@@ -127,10 +127,12 @@ Everything a person can do with an errand on the web, in the same words and the 
 
 - **What is sent is what stands on the sheet.** "Send it" posts the sheet's own text, so a change that was not saved goes with it, and a save that failed can't let an older text out. While it is being sent nothing can be written on the sheet, and an answer to an earlier save that comes afterwards is dropped. If the answer to the sending is lost, the page asks the server how the errand stands; it never sends a second time by itself.
 - A change that couldn't be saved ("Your changes are not saved yet.") is tried again every three seconds while the page is open, and when the person comes back to it. Leaving the page or the app saves at once. The unsaved text stays on the sheet as long as the app runs.
+- What the person did last wins, on the sheet, in what is kept and in what goes out. The page waits for a save under way before it asks the server, and drops an answer to a question asked before a save ended. What was typed and taken back is saved like any other change. The server leaves out spaces at the ends of lines; the sheet stays as it was written.
+- If the note is out and words were written on the sheet after that (another device sent it, or the answer to "Send it" was lost), the page says: "The note had already gone out. What you wrote after that isn't in it."
 - The page asks for news every three seconds, only while it is on the screen and the app is open. No push, no notification, nothing in the background: whoever comes back sees how it stands then.
 - The narrow order of the web: the sheet, what Loore left out, what stays theirs, "Send it" and where the text goes. Whether the last change is saved stands directly under the sheet.
 - "Delete" is asked in a dialog, as everywhere in the app. A page that couldn't be read says so and has "Try again".
-- The errand opens over the page it was opened from, and "Back to the session" leads there: to the thread, or to the running conversation in Voice. In Voice the offer stands under the player; "Write the note" doesn't leave the conversation, the note is a link there.
+- The errand opens over the page it was opened from, and "Back to the session" leads there: to the thread, or to Voice while the reply still stands there. Otherwise the thread opens. In Voice the offer stands under the player; "Write the note" doesn't leave the conversation, the note is a link there.
 - The app has no list "Actions taken", so under a reply that heard a yes stands that list's row on its own: "Note for the errand, open it", or "Note for the errand not written".
 - Pages in the trail and in the findings open like every other link in the app.
 

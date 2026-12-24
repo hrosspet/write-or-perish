@@ -182,6 +182,21 @@ object Errands {
 
     const val NO_ANSWER = "Loore did not answer. Try again in a moment."
 
+    /** Words written on the sheet after the note had gone out: from another device, or by a press whose answer was lost. */
+    const val ALREADY_OUT = "The note had already gone out. What you wrote after that isn't in it."
+
+    /**
+     * The same words, whatever the spaces: the server leaves out spaces at the ends of lines and what can't be seen
+     * (`utils/errand_text.py` `seen_text`), so what went out may differ from the sheet without a word less.
+     */
+    fun sameWords(a: String, b: String): Boolean = seen(a) == seen(b)
+
+    private fun seen(text: String) = text.filterNot {
+        it.isWhitespace() || it in '\uFE00'..'\uFE0F' || it.category in UNSEEN
+    }
+
+    private val UNSEEN = setOf(CharCategory.CONTROL, CharCategory.FORMAT, CharCategory.UNASSIGNED, CharCategory.SPACE_SEPARATOR)
+
     /** What a press that did not work says (web `errandProblem`): the server's sentence, when it gave one. */
     fun problem(error: Throwable): String = when (error) {
         is ApiError.Transport -> NO_ANSWER

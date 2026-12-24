@@ -1897,13 +1897,26 @@ Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`
   leaves itself there; a change was then never saved after the phone was
   turned without a connection. `ErrandModel.saveAfter` keeps the job first,
   and `ErrandsTest` runs the models on a dispatcher that behaves the same.
-- **Fixed on the way:** the Voice screen began its conversation again
-  whenever it was made anew (another tab, a page over it): a resumed reply
-  played from its beginning, and a conversation of several turns was lost. The
-  route's `parent` / `resume` / `glean` are now applied once for as long as the
-  page is on the stack (`SessionModels.voiceRoute`).
-- Tests: `ErrandsTest`, `ErrandScreensTest`, one in `VoiceScreenTest`,
-  `VoiceScreenModelTest` and `KeptStateTest`.
+- The sheet: `written` says that the person wrote since the last save that
+  reached the server; only without it does the server's text come onto the
+  sheet, and only when it is another one than before (`kept`, as the server
+  has it, without the spaces at the ends of lines). `epoch` grows when a save
+  begins and when it ends, so an answer to an earlier question is dropped, and
+  a question waits for the save under way.
+- **Changed for Voice as a whole:** the Voice screen is made anew after a page
+  over it, another tab or a turned phone, and began its conversation again each
+  time: the reply that was being heard was gone, and the next recording went
+  under the entry the page was opened from. Now it goes on, but only when all
+  of this holds (`VoicePage`, `SessionModels.voicePage`): no other Voice page
+  was opened since, nor the same one again (`Router.voiceOpenings`); the
+  conversation is the one this page began (`VoiceTurnController.conversation`
+  grows when one begins or ends); and a recording, the wait for a reply or a
+  reply stands on the screen. In every other case the page begins as it was
+  opened, as before. A conversation that was ended under an open page (half an
+  hour in the background) no longer makes the next recording a new thread: it
+  goes where the page was opened.
+- Tests: `ErrandsTest`, `ErrandScreensTest`; for Voice `VoiceScreenTest`
+  (which thread each recording goes into) and `VoiceScreenModelTest`.
 - On the emulator, against a server with played providers (nothing was
   paid): one errand from the offer to the judgement and a second one that is
   stopped and deleted; every state in dark and light, on a small phone, with

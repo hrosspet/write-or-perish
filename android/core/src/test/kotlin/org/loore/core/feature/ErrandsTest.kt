@@ -31,11 +31,13 @@ import org.loore.core.net.ApiError
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.showsSavedContent
 import org.loore.core.text.BubblePreview
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 
 private const val LINE = "I could find out what you would be liable for."
 private const val REPLY = "You put it back again.\n\n### Errand\n$LINE"
 private const val NOTE = "What is the person liable for who signs for the hall?"
+private const val MOVED = """{"error":"This errand has moved on meanwhile.","code":"not_now"}"""
 
 private fun meta(json: String): List<ToolCallMeta> = listOf(ToolCallMeta.from(LooreJson.parseObject(json)))
 
@@ -207,7 +209,8 @@ class ErrandModelTest : StubbedAppTest() {
         return fields.entries.joinToString(",", "{", "}") { "\"${it.key}\":${it.value}" }
     }
 
-    private val away = view("away", "step" to "\"searching\"", "sent" to "\"$NOTE\"", "sent_at" to "\"2027-01-04T21:10:00Z\"")
+    private fun away(sent: String = NOTE) = view("away", "step" to "\"searching\"", "sent" to "\"$sent\"", "sent_at" to "\"2027-01-04T21:10:00Z\"")
+    private val away = away()
     private val broken: MockResponse get() = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
 
     /** What the server answers; a test changes it on the way. */
@@ -224,15 +227,58 @@ class ErrandModelTest : StubbedAppTest() {
 
     private val offers = ErrandOffers(app, screens)
 
-    private suspend fun opened(answer: (Seen) -> MockResponse, saveMs: Long = 40): ErrandModel {
+    private suspend fun opened(answer: (Seen) -> MockResponse, saveMs: Long = 40, inVoice: (Int) -> Boolean = { false }): ErrandModel {
         answers = answer
         backend.stub { answers(it) }
         app.router.push(AppRoute.Thread(30))
         app.router.push(AppRoute.Errand(7))
-        val model = ErrandModel(7, app, screens, offers, pollMs = 40, saveMs = saveMs, retryMs = 40).apply { leaveMs = 0 }
+        val model = ErrandModel(7, app, screens, offers, pollMs = 40, saveMs = saveMs, retryMs = 40, inVoice = inVoice).apply { leaveMs = 0 }
         model.appeared()
         assertTrue(eventually { model.state.value.errand != null || model.state.value.gone || model.state.value.loadProblem != null })
         return model
+    }
+
+    /**
+     * The note as the real server keeps it: a question is answered with what was true when it
+     * arrived, however late the answer comes; a text is kept without the spaces at its lines' ends.
+     */
+    private inner class Server {
+        @Volatile var text = NOTE
+        @Volatile var sent: String? = null
+
+        /** How long the server works on a change before it is kept. */
+        @Volatile var works = 0L
+
+        /** How long an answer is on its way, and which answers are lost although the question arrived. */
+        @Volatile var late: (Seen) -> Long = { 0 }
+        @Volatile var lost: (Seen) -> Boolean = { false }
+
+        fun cleaned(text: String) = text.lines().joinToString("\n") { it.trimEnd() }.trim()
+
+        fun answer(r: Seen): MockResponse {
+            val put = r.json?.string("text")
+            if (r.method == "PUT") Thread.sleep(works)
+            val moved = sent != null && r.method != "GET"
+            if (!moved && put != null) if (r.path.endsWith("/send")) sent = cleaned(put) else text = cleaned(put)
+            val out = sent
+            val answer = when {
+                lost(r) -> return broken
+                moved -> json(409, MOVED)
+                out != null -> json(200, away(out.replace("\n", "\\n")))
+                else -> json(200, view("note", "text" to "\"${text.replace("\n", "\\n")}\""))
+            }
+            return answer.setBodyDelay(late(r), TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private suspend fun served(server: Server, saveMs: Long = 40): ErrandModel = opened(server::answer, saveMs)
+
+    /** The page is there again, and what it asked is answered. */
+    private suspend fun back(model: ErrandModel) {
+        val asked = calls.count { it == "GET /api/errands/7" }
+        model.appeared()
+        assertTrue(eventually { calls.count { it == "GET /api/errands/7" } > asked })
+        delay(60)
     }
 
     private val path: List<AppRoute> get() = app.router.path(app.router.selectedTab.value)
@@ -309,27 +355,184 @@ class ErrandModelTest : StubbedAppTest() {
 
     @Test
     fun leavingThePageSavesAtOnce() = test {
-        val model = opened({ json(200, view("note")) }, saveMs = 60_000)
+        val server = Server()
+        val model = served(server, saveMs = 60_000)
         model.change("Typed in the last second")
         model.left()
-        assertTrue(eventually { body("PUT /api/errands/7")?.string("text") == "Typed in the last second" })
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+        assertEquals("Typed in the last second", server.text)
         // Back on it: what the web changed meanwhile is shown, nothing of theirs is lost by it.
-        answers = { json(200, view("note", "text" to "\"Changed on the web\"")) }
+        server.text = "Changed on the web"
         model.appeared()
         assertTrue(eventually { model.state.value.text == "Changed on the web" })
+    }
+
+    // What the person did last wins (review of PR 999)
+
+    /** The page is there again, and its question is answered late, with the note as it was before the change was saved. */
+    @Test
+    fun anAnswerFromBeforeTheSaveIsNotShown() = test {
+        val server = Server()
+        val model = served(server, saveMs = 0)
+        model.left()
+        server.late = { if (it.method == "GET") 300 else 0 }
+        model.appeared()
+        assertTrue(eventually { calls.count { it == "GET /api/errands/7" } == 2 })
+        model.change("My own words")
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+        delay(400)
+        assertEquals("My own words", model.state.value.text)
+    }
+
+    /** The phone is turned right after a word: a question asked at once would be answered from before the save, and later than it. */
+    @Test
+    fun aPhoneTurnedRightAfterAWordKeepsItAndSendsIt() = test {
+        for (works in listOf(0L, 200L)) {
+            val server = Server()
+            val model = served(server, saveMs = 60_000)
+            server.works = works
+            server.late = { if (it.method == "GET") 300 else 0 }
+            model.change("My own words $works")
+            model.left()
+            model.appeared()
+            assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+            delay(500)
+            assertEquals("My own words $works", server.text)
+            assertEquals("My own words $works", model.state.value.text)
+            model.send()
+            assertTrue(eventually { model.state.value.errand?.state == ErrandState.AWAY })
+            assertEquals("My own words $works", server.sent)
+            assertNull(model.state.value.problem)
+            model.left()
+        }
+    }
+
+    /** A word that reached the server, though its answer was lost, and that was taken back meanwhile: it is not on the sheet again, and it does not go out. */
+    @Test
+    fun whatWasTakenBackDoesNotComeBack() = test {
+        val server = Server()
+        server.lost = { it.method == "PUT" }
+        val model = served(server)
+        model.change("$NOTE And who my brother is.")
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.NOT_YET })
+        assertEquals("$NOTE And who my brother is.", server.text)
+        model.change(NOTE)
+        model.left()
+        back(model)
+        assertEquals(NOTE, model.state.value.text)
+        server.lost = { false }
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+        assertEquals(NOTE, server.text)
+        // The same while the save is on its way: the page asks in between.
+        server.late = { if (it.method == "PUT") 200 else 0 }
+        model.change("$NOTE And her name.")
+        assertTrue(eventually { server.text.endsWith("And her name.") })
+        model.change(NOTE)
+        model.left()
+        model.appeared()
+        assertTrue(eventually { server.text == NOTE && model.state.value.saved == ErrandModel.Saved.SAVED })
+        delay(100)
+        assertEquals(NOTE, model.state.value.text)
+        model.send()
+        assertTrue(eventually { server.sent != null })
+        assertEquals(NOTE, server.sent)
+    }
+
+    /** The server leaves out the space the last save ended with: neither the sheet nor the words written after it change by that. */
+    @Test
+    fun aSaveThatEndedAtASpaceOrALineBreakLosesNothing() = test {
+        for (end in listOf(" ", "\n\n")) {
+            val server = Server()
+            val model = served(server)
+            model.change("My own$end")
+            assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+            assertEquals("My own", server.text)
+            model.left()
+            back(model)
+            assertEquals("My own$end", model.state.value.text)
+            // More words, without a connection.
+            server.lost = { it.method == "PUT" }
+            model.change("My own${end}words")
+            assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.NOT_YET })
+            model.left()
+            back(model)
+            assertEquals("My own${end}words", model.state.value.text)
+            server.lost = { false }
+            assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+            assertEquals("My own${end}words", server.text)
+            model.left()
+        }
+    }
+
+    /** "This note is too long to send" goes once a shorter one is saved, wherever it was said. */
+    @Test
+    fun aSentenceAboutTheTextGoesWithTheTextItWasAbout() = test {
+        val long = "This note is too long to send: it can have 8,000 characters."
+        val model = opened({ r ->
+            if (r.json?.string("text") == "long") json(400, """{"error":"$long","code":"note_too_long"}""") else json(200, view("note"))
+        })
+        model.change("long")
+        assertTrue(eventually { model.state.value.problem == long })
+        model.change("short")
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+        assertNull(model.state.value.problem)
+        model.change("long")
+        model.send()
+        assertTrue(eventually { model.state.value.problem == long && !model.state.value.busy })
+        model.change("short again")
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+        assertNull(model.state.value.problem)
+    }
+
+    private val alreadyOut = "The note had already gone out. What you wrote after that isn't in it."
+
+    /** The answer to "Send it" was lost, and so was the question after it: what is written then is not in the note, and the page says so. */
+    @Test
+    fun wordsWrittenAfterALostAnswerAreNotLostWithoutASentence() = test {
+        val server = Server()
+        val model = served(server)
+        server.lost = { true }
+        model.change("One ")
+        model.send()
+        assertTrue(eventually { model.state.value.problem == Errands.NO_ANSWER && !model.state.value.busy })
+        assertEquals("One", server.sent)
+        model.change("One and two")
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.NOT_YET })
+        server.lost = { false }
+        assertTrue(eventually { model.state.value.errand?.state == ErrandState.AWAY })
+        assertEquals("One", model.state.value.errand?.sent)
+        assertEquals(alreadyOut, model.state.value.problem)
+        // It stays while the page asks on.
+        delay(100)
+        assertEquals(alreadyOut, model.state.value.problem)
+    }
+
+    @Test
+    fun wordsWrittenAfterAnotherPhoneSentTheNoteAreNotLostWithoutASentence() = test {
+        for (more in listOf("$NOTE And two.", "$NOTE ")) {
+            val server = Server()
+            val model = served(server)
+            server.sent = NOTE
+            model.change(more)
+            assertTrue(eventually { model.state.value.errand?.state == ErrandState.AWAY })
+            // Only a space more: nothing of it is missing from the note.
+            if (more.endsWith(".")) assertEquals(alreadyOut, model.state.value.problem) else assertFalse(model.state.value.problem == alreadyOut)
+            model.left()
+        }
+        // Nothing was written: nothing is said.
+        val server = Server()
+        val model = served(server)
+        server.sent = "Changed there"
+        model.left()
+        model.appeared()
+        assertTrue(eventually { model.state.value.errand?.state == ErrandState.AWAY })
+        assertNull(model.state.value.problem)
     }
 
     /** An answer to a save that comes after "Send it" is an old one. */
     @Test
     fun aLateSaveDoesNotBringTheNoteBack() = test {
-        val model = opened({ r ->
-            when {
-                r.method == "PUT" -> json(200, view("note", "text" to "\"One\"")).setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS)
-                r.path.endsWith("/send") -> json(200, away)
-                r.method == "GET" && "POST /api/errands/7/send" in calls -> json(200, away)
-                else -> json(200, view("note"))
-            }
-        }, saveMs = 0)
+        val model = served(Server().apply { late = { if (it.method == "PUT") 300 else 0 } }, saveMs = 0)
         model.change("One")
         assertTrue(eventually { "PUT /api/errands/7" in calls })
         model.send()
@@ -478,13 +681,25 @@ class ErrandModelTest : StubbedAppTest() {
         assertTrue(eventually { path == listOf<AppRoute>(AppRoute.Thread(30)) })
     }
 
-    /** The conversation in Voice goes on: the way back is the way to it. */
+    /** The reply still stands in Voice: the way back is the way to it. Otherwise, and for what came back, the thread opens. */
     @Test
-    fun fromVoiceTheSessionIsTheConversation() = test {
-        val model = opened({ json(200, view("note")) })
-        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice(), AppRoute.Errand(7)))
+    fun fromVoiceTheSessionIsTheConversationWhileItIsThere() = test {
+        var there = 30
+        val model = opened({ json(200, view("note")) }, inVoice = { it == there })
+        val stack = listOf(AppRoute.Voice(), AppRoute.Errand(7))
+        app.router.setPath(AppTab.REFLECT, stack)
         model.toSession()
         assertEquals(listOf<AppRoute>(AppRoute.Voice()), path)
+        there = 0
+        app.router.setPath(AppTab.REFLECT, stack)
+        model.toSession()
+        assertEquals(stack + AppRoute.Thread(30), path)
+        there = 30
+        answers = { json(200, view("back", "sent_at" to "\"x\"", "result" to """{"answer":"Yes."}""", "result_node_id" to "41")) }
+        model.load()
+        app.router.setPath(AppTab.REFLECT, stack)
+        model.toSession()
+        assertEquals(stack + AppRoute.Thread(41), path)
     }
 
     @Test

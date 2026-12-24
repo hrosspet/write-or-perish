@@ -285,7 +285,7 @@ private fun LeftOut(items: List<String>) {
             Text(item, style = LooreType.sans(15.2f).copy(lineHeight = 23.sp), color = c.textSecondary, modifier = Modifier.padding(vertical = 7.dp))
         }
         Text(
-            "Only you see this list. If the errand should know something from it, write it into the note.",
+            "No other user sees this list. If the errand should know something from it, write it into the note.",
             style = ErrandType.small, color = c.textMuted, modifier = Modifier.padding(top = 10.dp),
         )
     }

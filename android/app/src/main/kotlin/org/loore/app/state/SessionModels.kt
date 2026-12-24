@@ -18,7 +18,7 @@ import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
 import org.loore.core.net.SseClient
 import org.loore.core.state.AppState
-import org.loore.core.voice.VoiceRouteParameters
+import org.loore.core.voice.VoicePage
 
 /**
  * The screens' models for one sign-in session. They outlive configuration
@@ -92,7 +92,7 @@ class SessionModels(
     val errandOffers = org.loore.core.feature.ErrandOffers(app, scope)
 
     fun errand(id: Int): org.loore.core.feature.ErrandModel =
-        keep("errand/$id") { org.loore.core.feature.ErrandModel(id, app, scope, errandOffers, prefetch) }
+        keep("errand/$id") { org.loore.core.feature.ErrandModel(id, app, scope, errandOffers, prefetch, inVoice = ::voiceShowsBelow) }
 
     /** The artifact list behind the workspace's bubbles, kept for the session. */
     val artifacts = org.loore.core.feature.ArtifactsStore(app.api)
@@ -105,14 +105,29 @@ class SessionModels(
         ThreadModel(route.id, route.awaitLLM, app, prefetch, scope, sse, llmInFlight)
     }
 
-    private val voiceRoutes = mutableMapOf<String, VoiceRouteParameters>()
+    private var voicePlace = ""
+    private var voicePage = VoicePage()
 
     /**
-     * What the Voice page at [index] of [tab]'s stack was opened with. Kept while the page is on the
-     * stack: coming back to it from an errand or another tab must not begin the conversation again.
+     * The Voice page at [index] of [tab]'s stack, for a screen that is made for it: coming back to it from
+     * an errand or another tab goes on with its conversation. Only the page opened last is kept, because
+     * opening another one, or the same one again, begins a conversation of its own.
      */
-    fun voiceRoute(tab: AppTab, index: Int, route: AppRoute.Voice): VoiceRouteParameters =
-        voiceRoutes.getOrPut("${tab.name}/$index/$route") { VoiceRouteParameters(route.parentId, route.resumeLLMId, route.glean) }
+    fun voicePage(tab: AppTab, index: Int, route: AppRoute.Voice): VoicePage {
+        val place = "${app.router.voiceOpenings}/${tab.name}/$index/$route"
+        if (place != voicePlace) {
+            voicePlace = place
+            voicePage = VoicePage()
+        }
+        return voicePage
+    }
+
+    /** The page under the top one is Voice, and [nodeId] is the reply that stands there. */
+    fun voiceShowsBelow(nodeId: Int): Boolean {
+        val tab = app.router.selectedTab.value
+        val below = app.router.previousRoute as? AppRoute.Voice ?: return false
+        return voicePage(tab, app.router.path(tab).size - 2, below).shows(nodeId)
+    }
 
     private val forms = mutableMapOf<String, NodeFormModel>()
 
@@ -145,9 +160,6 @@ class SessionModels(
         val live = paths.flatMap { (tab, path) ->
             path.withIndex().mapNotNull { (i, route) -> (route as? AppRoute.Thread)?.let { "${tab.name}/$i/${it.id}" } }
         }.toSet()
-        voiceRoutes.keys.retainAll(
-            paths.flatMap { (tab, path) -> path.withIndex().filter { it.value is AppRoute.Voice }.map { (i, route) -> "${tab.name}/$i/$route" } }.toSet(),
-        )
         threads.keys.retainAll { key ->
             (key in live).also { kept -> if (!kept) threads[key]?.stop() }
         }

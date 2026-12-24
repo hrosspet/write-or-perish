@@ -181,7 +181,7 @@ class ErrandScreensTest {
         open { call -> if (call.startsWith("PUT")) null else 200 to if (call.endsWith("/send")) view("away", "step" to "\"searching\"") else view("note") }
         inThisOrder(
             "The note", "For your intention “Let the repair café live without me”", "Whoever goes has only this sheet", NOTE, "What Loore left out",
-            "the name of the town", "Only you see this list.", "What stays yours: Whether you sign.", "Send it", "The text on the sheet is all that goes out.",
+            "the name of the town", "No other user sees this list.", "What stays yours: Whether you sign.", "Send it", "The text on the sheet is all that goes out.",
             "Back to the session",
         )
         // No connection while it is changed: it says so, and what goes is what stands there.

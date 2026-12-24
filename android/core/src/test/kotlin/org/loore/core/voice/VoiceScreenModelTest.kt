@@ -208,27 +208,38 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertNull("popped: the next Voice screen is a new conversation", voice.threadParentId)
     }
 
-    /** A page over Voice (an errand's note, A.240) makes the screen again on the way back: the conversation goes on. */
+    /**
+     * A page over Voice (an errand's note, A.240) makes the screen again on the way back: a reply that
+     * is awaited is still awaited, and the link's reply is not begun again. The threads the recordings
+     * go into are in the app's `VoiceScreenTest`.
+     */
     @Test
-    fun aScreenMadeAgainDoesNotBeginTheConversationAgain() = test {
-        val route = VoiceRouteParameters(12, null)
-        fun screen() = VoiceScreenModel(
-            app, voice, VoiceApprovals(backend.client, voice, scope), checks, player, host, prefetch, scope, 12, null, route = route,
+    fun aScreenMadeAgainForItsPageGoesOn() = test {
+        voiceBackend.llmStatuses[300] = listOf(
+            LLMStatus.from(LooreJson.parseObject("""{"node_id":300,"status":"processing","tts_streaming":true,"tts_task_status":"processing","warnings":[]}""")),
         )
-        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice(12)))
-        val first = screen()
+        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice(9, 300)))
+        val page = VoicePage()
+        fun screen(page: VoicePage) = VoiceScreenModel(
+            app, voice, VoiceApprovals(backend.client, voice, scope), checks, player, host, prefetch, scope, 9, 300, page = page,
+        )
+        val first = screen(page)
         first.appear()
         first.load()
-        assertEquals(12, voice.threadParentId)
-        // Two turns later the conversation has gone on; the note is opened and closed.
-        voice.setThreadParent(40)
-        app.router.push(AppRoute.Errand(7))
+        assertEquals(VoiceTurnController.State.AWAITING_AUDIO, voice.state)
+        assertTrue(page.goesOn)
+        val conversation = voice.conversation
         first.disappear()
-        app.router.pop()
-        val second = screen()
+        val second = screen(page)
         second.appear()
         second.load()
-        assertEquals(40, voice.threadParentId)
+        assertEquals(conversation, voice.conversation)
+        assertEquals(VoiceTurnController.State.AWAITING_AUDIO, voice.state)
+        // Another page with the same link begins its own.
+        screen(VoicePage()).load()
+        assertEquals(conversation + 1, voice.conversation)
+        assertFalse(page.goesOn)
+        assertFalse(page.isItsOwn)
     }
 
     /**

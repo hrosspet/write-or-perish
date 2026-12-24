@@ -27,7 +27,7 @@ import org.loore.core.voice.VoiceScreenModel
  * the iPhone; refusing either leaves the app usable.
  */
 @Composable
-fun VoiceRoute(route: AppRoute.Voice, parameters: org.loore.core.voice.VoiceRouteParameters, container: AppContainer, models: SessionModels) {
+fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int, container: AppContainer, models: SessionModels) {
     val context = LocalContext.current
     val audio = container.audio
     val pending = remember { arrayOfNulls<CompletableDeferred<Boolean>>(2) }
@@ -75,7 +75,7 @@ fun VoiceRoute(route: AppRoute.Voice, parameters: org.loore.core.voice.VoiceRout
         }
     }
     val scope = rememberCoroutineScope()
-    val model = remember(parameters, audio) {
+    val model = remember(route, audio) {
         VoiceScreenModel(
             app = container.app,
             voice = audio.voice,
@@ -88,7 +88,7 @@ fun VoiceRoute(route: AppRoute.Voice, parameters: org.loore.core.voice.VoiceRout
             parentId = route.parentId,
             resumeLLMId = route.resumeLLMId,
             glean = route.glean,
-            route = parameters,
+            page = models.voicePage(tab, index, route),
         )
     }
     DisposableEffect(model) {

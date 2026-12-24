@@ -30,9 +30,12 @@ import org.loore.core.state.AppState
  * out, word for word; only [send] sends, and it sends the text that stands
  * on the sheet in that moment, whatever was saved before.
  *
- * The page's model is kept for the session, so a text that could not be
- * saved yet stays on the sheet through a tab switch, a rotation or a lost
- * connection. It expects its calls on one thread (the app's main dispatcher).
+ * What the person did last wins: the server's text comes onto the sheet only
+ * while nothing they wrote waits to be saved, and only from a question asked
+ * after the last save had ended. The page's model is kept for the session, so
+ * a text that could not be saved yet stays on the sheet through a tab switch,
+ * a rotation or a lost connection. It expects its calls on one thread (the
+ * app's main dispatcher).
  */
 class ErrandModel(
     val id: Int,
@@ -43,6 +46,8 @@ class ErrandModel(
     private val pollMs: Long = POLL_MS,
     private val saveMs: Long = SAVE_MS,
     private val retryMs: Long = RETRY_MS,
+    /** The page under this one is Voice, and the reply that stands there is this node. */
+    private val inVoice: (Int) -> Boolean = { false },
 ) {
     enum class Saved(val text: String) {
         NOTHING(""),
@@ -81,13 +86,18 @@ class ErrandModel(
     /** How long the sheet takes to leave; 0 where the person turned animations off. */
     var leaveMs: Long = LEAVE_MS
 
-    /** The sheet's text as the server has it. */
+    /** The note as the server last had it. It leaves out spaces at the ends of lines, so the sheet may differ from it without a change. */
     private var kept: String? = null
-    private val unsaved: Boolean
-        get() = _state.value.let { it.errand?.state == ErrandState.NOTE && it.text != kept }
 
-    /** Grows with every press: an answer to a question asked before it is an old one. */
+    /** The person wrote on the sheet since the last save that reached the server: also when they took it back again. */
+    private var written = false
+    private val unsaved: Boolean get() = written && _state.value.errand?.state == ErrandState.NOTE
+
+    /** Grows with every press and with every save, when it begins and when it ends: an answer to a question asked before it is an old one. */
     private var epoch = 0
+
+    /** What the page says about a text the server refused: over once a text is saved. */
+    private var refusal: String? = null
     private var visible = false
 
     /** Deleted from here: nothing more is asked or saved. */
@@ -134,6 +144,7 @@ class ErrandModel(
     }
 
     suspend fun load() {
+        saving.withLock { } // a save under way comes first
         val asked = epoch
         try {
             val errand = app.api.get(ApiPath.errand(id), poll = true, read = Errand::from)
@@ -150,15 +161,23 @@ class ErrandModel(
         }
     }
 
-    /** What the server says now. A sheet with unsaved changes keeps its text. */
+    /**
+     * What the server says now. The sheet takes its text when that is another
+     * one than before and nothing the person wrote waits to be saved. When the
+     * note went out without what they wrote last (another phone sent it, or an
+     * answer was lost), the page says so.
+     */
     private fun show(errand: Errand) {
         val before = _state.value
-        val untouched = before.errand?.state != ErrandState.NOTE || before.text == kept
-        if (errand.state == ErrandState.NOTE) kept = errand.text
+        val wasNote = before.errand?.state == ErrandState.NOTE
+        val takes = errand.state == ErrandState.NOTE && !unsaved && !(wasNote && errand.text == kept)
+        val leftBehind = unsaved && errand.sent.isNotEmpty() && !Errands.sameWords(before.text, errand.sent)
+        if (errand.state == ErrandState.NOTE) kept = errand.text else written = false
         _state.update {
             it.copy(
                 errand = errand,
-                text = if (errand.state == ErrandState.NOTE && untouched) errand.text else it.text,
+                text = if (takes) errand.text else it.text,
+                problem = if (leftBehind) Errands.ALREADY_OUT else it.problem,
                 answers = if (errand.state == ErrandState.QUESTIONS && it.answers.size != errand.questions.size) {
                     errand.questions.map { "" }
                 } else {
@@ -173,6 +192,7 @@ class ErrandModel(
     /** The person writes on the sheet; it is saved by itself after a pause. */
     fun change(text: String) {
         if (_state.value.sending || text == _state.value.text) return
+        written = true
         _state.update { it.copy(text = text, saved = Saved.NOTHING) }
         saveIn(saveMs)
     }
@@ -196,17 +216,33 @@ class ErrandModel(
         next.start()
     }
 
-    private suspend fun save(): Unit = saving.withLock {
-        val text = _state.value.text
-        if (closed || !unsaved || _state.value.sending) return@withLock
+    private suspend fun save() {
+        val failed = saving.withLock {
+            val text = _state.value.text
+            if (closed || !unsaved || _state.value.sending) return
+            try {
+                val answer = put("text" to JsonPrimitive(text))
+                if (answer.state == ErrandState.NOTE) kept = answer.text
+                if (_state.value.text == text) written = false
+                saved(answer)
+                _state.update {
+                    it.copy(saved = if (it.text == text) Saved.SAVED else Saved.NOTHING, problem = it.problem.takeIf { p -> p != refusal })
+                }
+                return
+            } catch (e: ApiError) {
+                e
+            }
+        }
+        if (!failed.isCancelled) notSaved(failed)
+    }
+
+    /** A change on its way to the server: no question asked before it ended is answered with what is true after it. */
+    private suspend fun put(field: Pair<String, JsonElement>): Errand {
+        epoch += 1
         try {
-            val answer = app.api.put(ApiPath.errand(id), body("text" to JsonPrimitive(text)), Errand::from)
-            kept = text
-            saved(answer)
-            _state.update { it.copy(saved = if (it.text == text) Saved.SAVED else Saved.NOTHING) }
-        } catch (e: ApiError) {
-            if (e.isCancelled) return@withLock
-            notSaved(e)
+            return app.api.put(ApiPath.errand(id), body(field), Errand::from)
+        } finally {
+            epoch += 1
         }
     }
 
@@ -219,10 +255,16 @@ class ErrandModel(
             e is ApiError.Transport || (e.status ?: 0) >= 500 -> tryLater()
             e.isNotFound -> Unit // the text stays on the screen; the next visit says that the errand is gone
             else -> {
-                _state.update { it.copy(problem = Errands.problem(e)) }
+                refused(e)
                 if (e.status == 409) load()
             }
         }
+    }
+
+    /** The server's sentence about a text it did not take. */
+    private fun refused(e: ApiError) {
+        refusal = Errands.problem(e)
+        _state.update { it.copy(problem = refusal) }
     }
 
     /** Saved when the connection is back, or after a while if there is one. */
@@ -250,7 +292,7 @@ class ErrandModel(
         scope.launch {
             saving.withLock {
                 try {
-                    saved(app.api.put(ApiPath.errand(id), body("hers" to JsonPrimitive(next)), Errand::from))
+                    saved(put("hers" to JsonPrimitive(next)))
                 } catch (e: ApiError) {
                     if (!e.isCancelled) _state.update { it.copy(saved = Saved.NOT_YET) }
                 }
@@ -338,11 +380,14 @@ class ErrandModel(
                 _state.update { it.copy(busy = closed, sending = false, leaving = false) }
             }
             val error = failed?.takeIf { !it.isCancelled } ?: return@launch
-            _state.update { it.copy(problem = Errands.problem(error)) }
+            // A note the server can't send as it is: said until it is written differently.
+            if (error.status == 400) refused(error) else _state.update { it.copy(problem = Errands.problem(error)) }
             if (error is ApiError.Transport || error.status == 409) load()
             val now = _state.value
             // It had arrived after all.
-            if (error is ApiError.Transport && now.errand?.state != before?.state) _state.update { it.copy(problem = null) }
+            if (error is ApiError.Transport && now.errand?.state != before?.state) {
+                _state.update { it.copy(problem = it.problem.takeIf { p -> p == Errands.ALREADY_OUT }) }
+            }
             if (unsaved) saveIn(saveMs)
         }
     }
@@ -356,15 +401,14 @@ class ErrandModel(
 
     /**
      * The session: the page this one was opened from when that is it (a
-     * thread, or the conversation in Voice, which goes on), else its thread.
+     * thread, or Voice while the reply stands there), else its thread.
      */
     private fun openSession(nodeId: Int, replace: Boolean) {
         val router = app.router
         val before = router.previousRoute
         val sameThread = (before as? AppRoute.Thread)?.id == nodeId
-        val conversation = before is AppRoute.Voice && nodeId == _state.value.errand?.nodeId
         when {
-            sameThread || conversation -> router.pop()
+            sameThread || inVoice(nodeId) -> router.pop()
             replace && prefetch != null -> prefetch.open(nodeId, router) { router.replaceTop(AppRoute.Thread(nodeId)) }
             replace -> router.replaceTop(AppRoute.Thread(nodeId))
             prefetch != null -> prefetch.openThread(nodeId, router, app::open)
