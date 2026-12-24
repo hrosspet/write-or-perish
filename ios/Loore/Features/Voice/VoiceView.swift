@@ -740,8 +740,7 @@ struct VoiceView: View {
         // once it is released.
         await app.audio.releasingAbandoned?.value
         if let drafts: [InterruptedDraft] = try? await app.api.get(APIPath.interruptedDrafts),
-           // One finished with Stop and still on its way there is not unfinished.
-           let first = drafts.first(where: { !voice.isSending($0.sessionId) }) {
+           let first = drafts.first(where: { !VoiceRecorder.hasInHand($0.sessionId) }) {
             interrupted = first
             if player.isPlaying {
                 player.pause()

@@ -1985,8 +1985,13 @@ first of two Voice pages went on in the second one's conversation.
 - What was finished with Stop goes on being sent whichever way Voice is left, also while the next recording runs
   (`VoiceTurnController.send`: a task of its own per recording, with its thread, model and entry; `VoiceRecorder.stop`
   leaves the recorder free). Leaving Voice or a new conversation ends the turn only. A failure is said without a sound,
-  and the recording is offered as unfinished; while it is on its way it isn't (`isSending`). Out of the app iOS gives
-  it about 30 seconds (`BackgroundTime`); it goes on when the app is opened again. A sign-out ends it.
+  and the recording is offered as unfinished. Out of the app iOS gives it about 30 seconds (`BackgroundTime`); it goes
+  on when the app is opened again. A sign-out ends it.
+- For the server a recording without a new piece for 45 s was left behind: it gives its draft to the form of that
+  place and lists it as unfinished, and a form that takes it has it closed, so the piece still on its way is refused.
+  Everything that takes or offers an open recording asks `VoiceRecorder.hasInHand` first (recorded, paused, left with
+  its last piece on the way, or being sent, in Voice and in dictation): `DraftAutosaver.load` (every form: reply,
+  Write, Text Mode, edit) and `VoiceView.checkInterrupted`.
 - Back from the Voice page, or Home tapped on it, still ends a recording that runs and keeps it (#753).
 - `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
   `VoiceView` also follows the router (`isUp`).

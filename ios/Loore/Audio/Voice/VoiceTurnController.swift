@@ -738,6 +738,7 @@ final class VoiceTurnController {
         audio.refreshNowPlaying()
         tickTask?.cancel()
         let parentId = threadParentId, model = model(), entry = entry
+        VoiceRecorder.finishing.insert(sid)
         let sending = Task { await self.send(sid, gen, parentId: parentId, model: model, entry: entry) }
         sends[sid] = sending
         flowTask = Task { [weak self] in
@@ -774,8 +775,6 @@ final class VoiceTurnController {
         case failed(String)
     }
 
-    func isSending(_ sessionId: String) -> Bool { sends[sessionId] != nil }
-
     /// Signed out: nothing more is sent.
     func stopSending() { sends.values.forEach { $0.cancel() } }
 
@@ -784,6 +783,7 @@ final class VoiceTurnController {
         let time = BackgroundTime("loore.voice-send")
         defer {
             sends[sid] = nil
+            VoiceRecorder.finishing.remove(sid)
             time.end()
         }
         let outcome = await recorder.stop()

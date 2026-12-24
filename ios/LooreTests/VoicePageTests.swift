@@ -21,6 +21,15 @@ final class VoicePageTests: StubbedAppTestCase {
     private var refused: Set<String> = []
     /// The pieces that arrived, by recording.
     private var arrived: [String: Int] = [:]
+    /// The first recording's last piece arrived more than 45 s ago: the server gives its draft
+    /// to the form that asks, and a status request then closes it (`drafts.py`).
+    private var leftBehind = false
+    /// What the server has of it: "recording", "finalizing" (Stop's request came) or "completed".
+    private var server = "recording"
+    /// No piece but the first gets through.
+    private var cutOff = false
+    /// Seconds Stop's request takes to the server.
+    private var closing: TimeInterval = 0
     private var transport: ((URLRequest, URL) async throws -> (Data, HTTPURLResponse))?
 
     override func setUp() async throws {
@@ -46,6 +55,20 @@ final class VoicePageTests: StubbedAppTestCase {
                 return .json(200, closed.contains(parent) ? #"{"allowed":false,"code":"ai_usage_none","scope":"thread"}"#
                              : #"{"allowed":true}"#)
             case "/api/drafts/interrupted": return .json(200, "[]")
+            case "/api/drafts/" where leftBehind && request.httpMethod == "GET" && request.url?.query() == "parent_id=12":
+                return .json(200, #"{"id":5,"content":"The first part.","parent_id":12,"session_id":"s1","has_stored_chunks":true}"#)
+            case "/api/drafts/streaming/s1/transcribe-remaining": return .json(202, #"{"chunk_count":1}"#)
+            case "/api/drafts/streaming/s1/status" where leftBehind:
+                if server == "recording" { server = "completed" }
+                return .json(200, #"{"streaming_status":"\#(server)","content":"The first part."}"#)
+            case "/api/drafts/streaming/s1/finalize" where closing > 0:
+                Task {
+                    await self.pause(self.closing)
+                    if self.server == "recording" { self.server = "finalizing" }
+                }
+                var answer = StubResponse.json(202, #"{"message":"ok","draft_id":5}"#)
+                answer.chunkDelay = closing
+                return answer
             case "/api/drafts/streaming/init":
                 return .json(200, #"{"session_id":"s\#(calls.filter { $0.hasSuffix("/init") }.count)","draft_id":5}"#)
             default:
@@ -66,6 +89,13 @@ final class VoicePageTests: StubbedAppTestCase {
             let session = request.url!.pathComponents.dropLast().last ?? ""
             let number = Int(session.dropFirst()) ?? 1
             if number <= slow.count { try await Task.sleep(nanoseconds: UInt64(slow[number - 1] * 1_000_000_000)) }
+            if number == 1, arrived[session] != nil {
+                while cutOff { try await Task.sleep(nanoseconds: 50_000_000) }
+                if server != "recording" {
+                    return (Data(#"{"error":"Streaming session is not active","code":"session_not_active"}"#.utf8),
+                            HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+                }
+            }
             arrived[session, default: 0] += 1
             return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
@@ -359,7 +389,7 @@ final class VoicePageTests: StubbedAppTestCase {
         app.router.selectedTab = .log
         await pause(0.8)
         voice.stop()
-        XCTAssertTrue(voice.isSending("s1"))
+        XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
     }
 
     /// Stop, and at once "Voice Mode" in another thread, on a slow connection: the page pressed
@@ -392,7 +422,7 @@ final class VoicePageTests: StubbedAppTestCase {
         await pause(1.5)
         voice.stop()
         await wait("the second is sent") { sent == ["s2"] }
-        XCTAssertTrue(voice.isSending("s1"))
+        XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
         await wait("the first too") { sent == ["s2", "s1"] }
         XCTAssertEqual(told("s1", "parent_id"), 12)
         XCTAssertEqual(told("s2", "parent_id"), 99)
@@ -409,8 +439,8 @@ final class VoicePageTests: StubbedAppTestCase {
         await show(99, in: .log)
         await voiceMode(on: 99)
         _ = await record()
-        XCTAssertTrue(voice.isSending("s1"))
-        await wait("refused") { !voice.isSending("s1") }
+        XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
+        await wait("refused") { !VoiceRecorder.hasInHand("s1") }
         await pause(0.3)
         XCTAssertEqual(app.toasts.toasts.map(\.message).filter { $0.hasPrefix("Your recording could not be sent.") }.count, 1)
         try picture("refused-while-recording")
@@ -442,6 +472,101 @@ final class VoicePageTests: StubbedAppTestCase {
         }
         XCTAssertEqual(sent, ["s1", "s2", "s3"], "each once")
         XCTAssertEqual(app.toasts.toasts.count, 0)
+    }
+
+    // MARK: Its draft, while it is on its way
+
+    /// What stands in the reply form.
+    private var form: String? {
+        func fields(_ view: UIView) -> [UITextView] {
+            [view as? UITextView].compactMap { $0 }.filter(\.isEditable) + view.subviews.flatMap(fields)
+        }
+        return window.flatMap { fields($0).first?.text }
+    }
+    private var recovered: Bool { calls.contains("POST /api/drafts/streaming/s1/transcribe-remaining") }
+
+    /// A recording at 12, Stop, Home; the server hears nothing of it for 45 s, and the thread
+    /// is opened (fourth look at #1002).
+    private func openItsThreadMeanwhile(after seconds: Double) async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        _ = await record()
+        await pause(seconds)
+        voice.stop()
+        await pause(0.5)
+        app.router.popToRoot(.reflect)
+        await pause(0.5)
+        leftBehind = true
+        await show(12, in: .log)
+        await wait("the form") { form != nil }
+        await pause(2)
+    }
+
+    /// Its last piece is still on the phone.
+    func testTheReplyFormLeavesARecordingAloneThatIsBeingSent() async throws {
+        cutOff = true
+        await openItsThreadMeanwhile(after: 17)
+        XCTAssertEqual(arrived["s1"], 1, "the last piece is still on the phone")
+        XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
+        XCTAssertEqual(form, "")
+        XCTAssertFalse(recovered)
+        cutOff = false
+        await wait("sent") { sent == ["s1"] }
+        await pause(1)
+        XCTAssertEqual(sent, ["s1"], "once")
+        XCTAssertEqual(arrived["s1"], 2)
+        XCTAssertEqual(told("s1", "total_chunks"), 2, "whole")
+        XCTAssertEqual(told("s1", "parent_id"), 12)
+        XCTAssertEqual(server, "recording", "nobody closed it before")
+        XCTAssertEqual(form, "")
+        XCTAssertFalse(recovered)
+        XCTAssertEqual(app.toasts.toasts.count, 0)
+    }
+
+    /// Only Stop's own request is still on its way.
+    func testTheReplyFormLeavesARecordingAloneWhoseLastRequestIsOnItsWay() async throws {
+        closing = 6
+        await openItsThreadMeanwhile(after: 1.5)
+        XCTAssertEqual(sent, ["s1"])
+        XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
+        XCTAssertEqual(form, "")
+        await wait("arrived") { server != "recording" }
+        XCTAssertEqual(server, "finalizing", "the server makes the entry")
+        XCTAssertEqual(sent, ["s1"], "once")
+        XCTAssertFalse(recovered)
+        XCTAssertEqual(form, "")
+    }
+
+    /// Refused: the thread's form offers it as before.
+    func testTheReplyFormOffersARecordingThatCouldNotBeSent() async throws {
+        refused = ["s1"]
+        await openItsThreadMeanwhile(after: 1.5)
+        await wait("refused") { !VoiceRecorder.hasInHand("s1") }
+        app.router.popToRoot(.log)
+        await pause(0.8)
+        await show(12, in: .log)
+        await wait("its text in the form") { form == "The first part." }
+        await wait("the rest of it") { recovered }
+    }
+
+    /// While it is recorded, also paused for longer than 45 s.
+    func testTheReplyFormLeavesARunningRecordingAlone() async throws {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        _ = await record()
+        await pause(1)
+        voice.pauseRecording()
+        leftBehind = true
+        app.router.push(.thread(id: 12, awaitLLM: nil))
+        await wait("the form") { form != nil }
+        await pause(2)
+        XCTAssertEqual(form, "")
+        XCTAssertFalse(recovered)
+        voice.resumeRecording()
+        await pause(1)
+        voice.stop()
+        await wait("sent") { sent == ["s1"] }
+        XCTAssertEqual(told("s1", "total_chunks"), arrived["s1"])
     }
 
     func testASignOutEndsTheSending() async throws {

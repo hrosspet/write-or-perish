@@ -62,6 +62,7 @@ final class DraftAutosaver {
         startInterval()
         do {
             let loaded: Draft = try await api.get(APIPath.drafts, query: query)
+            if let recording = loaded.sessionId, VoiceRecorder.hasInHand(recording) { return }
             draft = loaded
             lastSaved = loaded.updatedAt
             savedId = loaded.id

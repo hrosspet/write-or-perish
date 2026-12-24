@@ -52,6 +52,18 @@ final class VoiceRecorder: VoiceRecording {
     /// session's, so it never touches a session continued meanwhile.
     private static var owners: [String: UUID] = [:]
     private var ownerToken: UUID?
+    /// Finished with Stop, in Voice or a dictation, until the server was told that the
+    /// recording is complete, or that failed.
+    static var finishing: Set<String> = []
+
+    /// This phone records the session or is still sending it. The server can't know: for it a
+    /// recording without a new piece for 45 s was left behind, and it gives it to whoever asks.
+    /// A form that took it would have it closed, and the piece still on its way refused. So
+    /// whatever takes or offers an open recording asks this first; once the sending has failed
+    /// the recording is offered again (#1002).
+    static func hasInHand(_ sessionId: String) -> Bool {
+        owners[sessionId] != nil || finishing.contains(sessionId)
+    }
 
     /// INTRODUCED HEURISTIC (#753 review): the least audio a recording left
     /// mid-way keeps when it has no earlier piece (none cut yet, not a

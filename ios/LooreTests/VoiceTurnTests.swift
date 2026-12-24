@@ -784,8 +784,8 @@ final class VoiceTurnTests: XCTestCase {
         recorder.stopDelay = 0.1
         await recordAndStop()
         turn.tearDown()
-        XCTAssertTrue(turn.isSending("sid-1"))
-        await wait("sent") { !turn.isSending("sid-1") }
+        XCTAssertTrue(VoiceRecorder.hasInHand("sid-1"))
+        await wait("sent") { !VoiceRecorder.hasInHand("sid-1") }
         XCTAssertEqual(finalized, ["finalize total=2 parent=50 model=gpt-6-luna"])
         XCTAssertFalse(recorder.calls.contains("cancel"))
         XCTAssertEqual(turn.state, .idle)
@@ -802,10 +802,10 @@ final class VoiceTurnTests: XCTestCase {
         turn.stop()
         await wait("the second's reply") { backend.streams[201] != nil }
         XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=claude-opus-5-6"])
-        XCTAssertTrue(turn.isSending("sid-1"))
+        XCTAssertTrue(VoiceRecorder.hasInHand("sid-1"))
         backend.push(201, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/r0.mp3","duration":2}"#)
         await wait("playing") { turn.state == .playing }
-        await wait("the first is sent") { !turn.isSending("sid-1") }
+        await wait("the first is sent") { !VoiceRecorder.hasInHand("sid-1") }
         XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=claude-opus-5-6",
                                    "finalize total=2 parent=50 model=gpt-6-luna"])
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -828,7 +828,7 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(audio.events.last, "activate.record")
         XCTAssertEqual(backend.discarded, [])
         XCTAssertEqual(recorder.forgotten, [])
-        XCTAssertFalse(turn.isSending("sid-1"), "offered as unfinished from now on")
+        XCTAssertFalse(VoiceRecorder.hasInHand("sid-1"), "offered as unfinished from now on")
 
         backend.finalizeError = nil
         turn.stop()
@@ -852,7 +852,7 @@ final class VoiceTurnTests: XCTestCase {
         await recordAndStop()
         turn.stopSending()
         turn.tearDown()
-        await wait("over") { !turn.isSending("sid-1") }
+        await wait("over") { !VoiceRecorder.hasInHand("sid-1") }
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(finalized, [])
         XCTAssertEqual(notices.toasts, [])
