@@ -12,6 +12,7 @@ import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import OfflineBanner from '../components/OfflineBanner';
+import ErrandOffer from "../components/ErrandOffer";
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
 import { useToolApprovals } from '../hooks/useToolApprovals';
@@ -1499,6 +1500,12 @@ function VoiceSession({
         toolCallsMeta={toolCallsMeta}
         onContentChange={setLlmContent}
         onError={(msg, ms) => addToast(msg, ms)}
+      />
+      <ErrandOffer
+        nodeId={lastLlmNodeIdRef.current}
+        content={llmContent}
+        toolCallsMeta={toolCallsMeta}
+        stay
       />
 
       <div style={{ height: '32px' }} />

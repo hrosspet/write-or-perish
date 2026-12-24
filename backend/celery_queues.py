@@ -159,6 +159,12 @@ TASK_QUEUES = {
     # and sends the windows of one run, and the beat that moves runs on.
     "backend.tasks.intentions_windows.render_intentions_windows": _B,
     "backend.tasks.intentions_windows.poll_intentions_runs": _B,
+    # Errands (A.240): the note a person waits for; the errand itself, one
+    # request a task, at most ERRANDS_AT_ONCE at a time; and the beat that
+    # sends one again whose worker died.
+    "backend.tasks.errands.write_note": _I,
+    "backend.tasks.errands.go": _B,
+    "backend.tasks.errands.poll_errands": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

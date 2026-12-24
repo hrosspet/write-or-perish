@@ -405,6 +405,26 @@ TRAIN_REFUSED_CODE = "x_api_no_train"
 # (Peter, 2026-09-29), and the training key leaves out only the call that
 # carries the reference itself (PayloadLicence.note_external), as before.
 X_API_INPUT = "x_api"
+# The mark on what an errand brought back from the web and on what a model
+# wrote with it in view (A.240, docs/ERRANDS.md): the two entries Loore
+# puts into the thread and every later reply there. Chat at most, like
+# X_API_INPUT. It stays with entries: a memory or a list written in such a
+# thread with the person's yes doesn't carry it on, as after a glean.
+WEB_INPUT = "web"
+INPUT_MARKS = (X_API_INPUT, WEB_INPUT)
+WEB_TRAIN_REFUSED_MESSAGE = (
+    "Written from pages of the web: it can't be used for training.")
+WEB_TRAIN_REFUSED_CODE = "web_no_train"
+
+
+def strongest_input(kinds):
+    """The one mark a row written from input of these *kinds* carries
+    (the column holds one value), in the order of INPUT_MARKS, else
+    None."""
+    kinds = set(kinds or ())
+    return next((mark for mark in INPUT_MARKS if mark in kinds), None)
+
+
 # The documents Loore's models write from the person's writing: profile
 # versions and windows, recent context, the todo list, the artifacts
 # (intentions, memory, digest, ...). Of an account that has had an X API
@@ -451,10 +471,12 @@ def x_api_account(user_id) -> bool:
 
 
 def unlicensed_input(row):
-    """``X_API_INPUT`` when *row* holds X API input, else None: an entry
-    fetched through the X API (provenance), a model-written node, artifact
-    or todo version marked so, or any document derived from the writing of
-    an account that has had an X API pre-fill (``x_api_account``)."""
+    """``X_API_INPUT`` when *row* holds X API input: an entry fetched
+    through the X API (provenance), a model-written node, artifact or todo
+    version marked so, or any document derived from the writing of an
+    account that has had an X API pre-fill (``x_api_account``).
+    ``WEB_INPUT`` when it is marked as written from an errand's pages.
+    Else None."""
     if getattr(row, "unlicensed_input", None) == X_API_INPUT:
         return X_API_INPUT
     if getattr(row, "provenance", None) in X_API_PROVENANCES:
@@ -462,12 +484,27 @@ def unlicensed_input(row):
     if (getattr(row, "__tablename__", None) in DERIVED_TABLES
             and x_api_account(getattr(row, "user_id", None))):
         return X_API_INPUT
+    if getattr(row, "unlicensed_input", None) == WEB_INPUT:
+        return WEB_INPUT
     return None
 
 
 def train_refused(row) -> bool:
-    """Whether *row* may never be at Train: it holds X API input."""
+    """Whether *row* may never be at Train because it holds X API input
+    (the screens then offer no Train and say why, #689)."""
     return unlicensed_input(row) == X_API_INPUT
+
+
+def never_train(row) -> bool:
+    """Whether *row* may never be at Train: it carries one of
+    INPUT_MARKS."""
+    return unlicensed_input(row) is not None
+
+
+def train_refused_message(row) -> str:
+    """Why *row* (never_train) may not be at Train, in the user's words."""
+    return (WEB_TRAIN_REFUSED_MESSAGE if unlicensed_input(row) == WEB_INPUT
+            else TRAIN_REFUSED_MESSAGE)
 
 
 def cap_ai_usage(ai_usage, provenance):
@@ -487,10 +524,10 @@ def chat_at_most(ai_usage):
 def effective_ai_usage(row):
     """The AI usage the training licence reads, and the screens show, for
     *row*: its stored ai_usage, Chat at most when the row holds X API input
-    (``unlicensed_input``, #689), so nothing stored at Train before the
+    (``unlicensed_input``, #689) or an errand's pages, so nothing stored at Train before the
     rule reaches the training key. Other rows read as stored."""
     stored = getattr(row, 'ai_usage', AIUsage.NONE.value)
-    return chat_at_most(stored) if train_refused(row) else stored
+    return chat_at_most(stored) if never_train(row) else stored
 
 
 # What the editors show is what the licence reads.

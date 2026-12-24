@@ -1,7 +1,8 @@
 """Which proposals a user may act on.
 
 A proposal is an AI reply that offers its user something to accept: todo
-changes, an issue to file, feedback to send, posts to save as shares. The
+changes, an issue to file, feedback to send, posts to save as shares, an
+errand to write the note for. The
 completion task marks a pending one (llm_completion._auto_create_drafts)
 with a Draft on the reply, labelled by kind (PROPOSAL_TOOLS), and writes
 the matching propose_* entry into the reply's tool_calls_meta.
@@ -23,6 +24,7 @@ PROPOSAL_TOOLS = {
     "github_issue_pending": "propose_github_issue",
     "feedback_pending": "propose_feedback",
     "share_pending": "propose_share",
+    "errand_pending": "propose_errand",
 }
 
 

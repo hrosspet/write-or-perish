@@ -1017,14 +1017,17 @@ def update_node(node_id):
         # form opened on an entry stored at Train before that rule sends
         # the stored value back with a text edit: the edit is saved and
         # the entry takes Chat, what the training licence reads anyway.
+        # The same for an entry written from an errand's pages (WEB_INPUT).
         from backend.utils.privacy import (
-            TRAIN_REFUSED_CODE, TRAIN_REFUSED_MESSAGE, train_refused,
+            TRAIN_REFUSED_CODE, WEB_TRAIN_REFUSED_CODE, never_train,
+            train_refused, train_refused_message,
         )
-        if ai_usage == "train" and train_refused(node):
+        if ai_usage == "train" and never_train(node):
             if node.ai_usage != "train":
                 return jsonify({
-                    "error": TRAIN_REFUSED_MESSAGE,
-                    "code": TRAIN_REFUSED_CODE,
+                    "error": train_refused_message(node),
+                    "code": (TRAIN_REFUSED_CODE if train_refused(node)
+                             else WEB_TRAIN_REFUSED_CODE),
                 }), 400
             ai_usage = "chat"
         # A read's nodes quote other people's public tweets, which Loore
@@ -1176,11 +1179,14 @@ def update_node(node_id):
         "descendants_updated": len(cascaded),
     }
     if kept_from_train:
-        # Replies fetched through the X API stayed off Train (#689); the
+        # Replies fetched through the X API stayed off Train (#689), or
+        # replies written from an errand's pages; the
         # clients say so with this text.
-        from backend.utils.privacy import TRAIN_REFUSED_MESSAGE
+        from backend.utils.privacy import train_refused, train_refused_message
         body["kept_from_train"] = len(kept_from_train)
-        body["kept_from_train_message"] = TRAIN_REFUSED_MESSAGE
+        body["kept_from_train_message"] = train_refused_message(next(
+            (n for n in kept_from_train if train_refused(n)),
+            kept_from_train[0]))
     return jsonify(body), 200
 
 # Retrieve a node with its full content (the highlighted node) plus previews of its children.
@@ -1678,12 +1684,13 @@ def get_node(node_id):
     # pre-selects it. The node's own ai_usage, except in the owner's read
     # thread, where the walk looks through the read (reply_ai_usage; only
     # there, so other threads pay no chain queries).
-    from backend.utils.privacy import shown_ai_usage_to
+    from backend.utils.privacy import INPUT_MARKS, shown_ai_usage_to
     reply_usage = shown_ai_usage_to(node) or current_user.default_ai_usage
-    # An AI reply written from posts fetched from X is Chat by construction
-    # (#689): the walk looks through it too.
+    # An AI reply written from posts fetched from X (#689), or from an
+    # errand's pages, is Chat by construction: the walk looks through it
+    # too.
     x_capped_reply = (node.node_type == "llm"
-                      and node.unlicensed_input == "x_api")
+                      and node.unlicensed_input in INPUT_MARKS)
     if ((in_read_thread or x_capped_reply)
             and (node.human_owner_id or node.user_id) == current_user.id):
         from backend.utils.llm_nodes import reply_ai_usage

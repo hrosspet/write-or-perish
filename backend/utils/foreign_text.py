@@ -18,7 +18,9 @@ it (llm_completion.generate_llm_response):
   * a {quote_ext:ID} of a saved reference (a clipped page, a bookmark, a
     tweet) in an entry of the requester's own;
   * a Glean reply's picks, which the history gives back as the tweets
-    themselves when a conversation continues under it.
+    themselves when a conversation continues under it;
+  * what an errand brought back from the web, and Loore's words about it
+    (A.240), in the thread or quoted in an entry of the requester's own.
 
 Not counted: what a placeholder fills in (the recent writing, the archive,
 the profile, memory; "The UX degradation would be too big compared to the
@@ -41,13 +43,19 @@ from backend.utils.quotes import (
 OTHER_USER = "other_user"
 SAVED_REFERENCE = "saved_reference"
 GLEAN = "glean"
+ERRAND = "errand"
 
 
 def _is_llm(node):
     return node.node_type == "llm" or bool(node.llm_model)
 
 
-def _quoted_by_others(text, user_id, depth, path, ext_ids):
+def _from_an_errand(node):
+    from backend.utils.errands import ENTRY_KINDS
+    return node.provenance in ENTRY_KINDS
+
+
+def _quoted_by_others(text, user_id, depth, path, ext_ids, kinds):
     """True when a {quote:ID} in *text* (the requester's own) resolves to
     a node another person wrote, at any depth the resolver follows: the
     quoted node is readable by the requester, alive and AI-readable, as
@@ -56,7 +64,8 @@ def _quoted_by_others(text, user_id, depth, path, ext_ids):
     over (the resolver's cycle rule, its _seen_ids), so a node quoted
     again elsewhere is followed again, as the message builder does. The
     saved references the requester's quoted entries carry are added to
-    *ext_ids*: the message's reference pass resolves them too."""
+    *ext_ids*: the message's reference pass resolves them too; a quote of
+    what an errand brought back adds ERRAND to *kinds*."""
     if depth <= 0 or not text:
         return False
     for qid in find_quote_ids(text):
@@ -70,10 +79,12 @@ def _quoted_by_others(text, user_id, depth, path, ext_ids):
             continue
         if not written_by(quoted, user_id):
             return True
+        if _from_an_errand(quoted):
+            kinds.add(ERRAND)
         quoted_text = quoted.get_content()
         ext_ids.extend(find_ext_quote_ids(quoted_text or ""))
         if _quoted_by_others(quoted_text, user_id, depth - 1,
-                             path | {qid}, ext_ids):
+                             path | {qid}, ext_ids, kinds):
             return True
     return False
 
@@ -93,8 +104,8 @@ def _reference_kinds(item_ids, user_id):
 
 def history_by_others(node_chain, user_id, read_reply_ids=()):
     """The kinds of text in *node_chain* (a reply's history, root first)
-    that *user_id* did not write: a set of OTHER_USER, SAVED_REFERENCE and
-    GLEAN, empty when the history is all theirs. *read_reply_ids* are the
+    that *user_id* did not write: a set of OTHER_USER, SAVED_REFERENCE,
+    GLEAN and ERRAND, empty when the history is all theirs. *read_reply_ids* are the
     Glean replies in the chain whose picks the history gives back as
     tweets."""
     kinds = set()
@@ -110,11 +121,13 @@ def history_by_others(node_chain, user_id, read_reply_ids=()):
             # reply's picks come back as the tweets.
             if node.id in read_reply_ids:
                 kinds.add(GLEAN)
+            if _from_an_errand(node):
+                kinds.add(ERRAND)
             continue
         content = node.get_content() or ""
         ext_ids = find_ext_quote_ids(content)
         if _quoted_by_others(content, user_id, DEFAULT_MAX_DEPTH,
-                             frozenset(), ext_ids):
+                             frozenset(), ext_ids, kinds):
             kinds.add(OTHER_USER)
         kinds |= _reference_kinds(ext_ids, user_id)
     return kinds

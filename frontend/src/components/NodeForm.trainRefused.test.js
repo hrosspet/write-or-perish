@@ -97,4 +97,6 @@ test('the cascade toast names the replies kept at Chat', () => {
   expect(keptFromTrainRepliesNote(0)).toBeNull();
   expect(keptFromTrainRepliesNote(1)).toBe(`1 reply stays at Chat. ${MESSAGE}`);
   expect(keptFromTrainRepliesNote(3)).toBe(`3 replies stay at Chat. ${MESSAGE}`);
+  // The server says which rule it was (an errand's result, A.240).
+  expect(keptFromTrainRepliesNote(1, 'Because of the web.')).toBe('1 reply stays at Chat. Because of the web.');
 });

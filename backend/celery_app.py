@@ -290,6 +290,13 @@ celery.conf.update(
             'task': 'backend.tasks.intentions_windows.poll_intentions_runs',
             'schedule': 60.0,  # every minute
         },
+        # Errands (A.240): sends one again that has something to do and no
+        # worker at it (killed by a deploy, or no free place). Returns at
+        # once while ERRANDS_V1 is off; one indexed query otherwise.
+        'poll-errands': {
+            'task': 'backend.tasks.errands.poll_errands',
+            'schedule': 60.0,  # every minute
+        },
     },
 )
 
@@ -360,3 +367,4 @@ from backend.tasks import first_reflection  # noqa: F401
 from backend.tasks import intentions_windows  # noqa: F401
 from backend.tasks import feedback_notices  # noqa: F401
 from backend.tasks import prefill_offer  # noqa: F401
+from backend.tasks import errands  # noqa: F401

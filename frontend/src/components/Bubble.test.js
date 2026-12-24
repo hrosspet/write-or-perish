@@ -41,6 +41,15 @@ test('a thread name replaces a markdown heading; the rest stays as the body', ()
   expect(screen.getByText('First line of the transcript.')).toBeInTheDocument();
 });
 
+test("an errand's headings (A.240) are no raw marks on a card of Loore's", () => {
+  const { rerender } = render(<Bubble node={card({ llm_model: 'm', preview: 'So it fits.\n\n### Errand\nI could find out.' })} />);
+  expect(screen.getByText('I could find out.')).toBeInTheDocument();
+  rerender(<Bubble node={card({ llm_model: 'm', preview: '### What came back\n\nThe signer is liable.' })} />);
+  expect(screen.getByText('What came back')).toBeInTheDocument();
+  rerender(<Bubble node={card({ preview: 'Mine\n### Errand\nmy own words' })} />);
+  expect(screen.getByText(/### Errand/)).toBeInTheDocument();
+});
+
 test('a thread name on plain text keeps every line as the body', () => {
   render(<Bubble node={card({ preview: 'Quick thought about X\nand a second line.', thread_name: 'Thoughts on X' })} />);
   expect(screen.getByText('Thoughts on X')).toBeInTheDocument();

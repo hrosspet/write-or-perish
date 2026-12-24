@@ -13,6 +13,7 @@ const KIND_PHRASES = {
   other_user: "another person's writing",
   saved_reference: "a saved reference",
   glean: "tweets from Glean",
+  errand: "what an errand brought back",
 };
 
 const joinNatural = (items) => (items.length <= 1 ? items.join("")

@@ -1163,6 +1163,8 @@ ACCOUNT_COLUMNS = {
     "discount_code_attempt.user_id": OWN,
     "discount_redemption.user_id": OWN,
     "draft.user_id": OWN,
+    # Errands (A.240): each one began with a press or a yes of the person.
+    "errand.user_id": OWN,
     "external_account.user_id": OWN,
     # Saved references: a clip, an uploaded PDF, imported or synced
     # bookmarks, a Community Archive fetch, a Glean pick. Preparing an

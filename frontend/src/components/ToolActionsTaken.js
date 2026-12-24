@@ -13,10 +13,12 @@ const SHARED_LABELS = {
   propose_github_issue: () => 'Issue proposed',
   propose_feedback: () => 'Feedback proposed',
   propose_share: () => 'Share proposed',
+  propose_errand: () => 'Errand offered',
   apply_todo_changes: ok => (ok ? 'Todo changes confirmed' : 'Todo apply failed'),
   apply_github_issue: ok => (ok ? 'Issue creation confirmed' : 'Issue creation failed'),
   apply_feedback: ok => (ok ? 'Feedback sent' : 'Feedback send failed'),
   apply_share: ok => (ok ? 'Share saved as a draft' : 'Share save failed'),
+  apply_errand: ok => (ok ? 'Note for the errand' : 'Note for the errand not written'),
   update_ai_preferences: () => 'Preferences updated',
   update_artifact: () => 'Wrote an artifact',
   read_artifact: () => 'Read an artifact',
@@ -30,7 +32,7 @@ export const sharedToolLabel = (tc) => {
   return label ? label(tc.status === 'success') : (tc?.name || 'Action');
 };
 
-const KNOWN_TOOLS = ['propose_todo', 'propose_github_issue', 'propose_feedback', 'propose_share', 'apply_todo_changes', 'apply_github_issue', 'apply_feedback', 'apply_share', 'update_ai_preferences', 'update_artifact', 'read_artifact', 'read_todo', 'semantic_search', 'read_full'];
+const KNOWN_TOOLS = ['propose_todo', 'propose_github_issue', 'propose_feedback', 'propose_share', 'propose_errand', 'apply_todo_changes', 'apply_github_issue', 'apply_feedback', 'apply_share', 'apply_errand', 'update_ai_preferences', 'update_artifact', 'read_artifact', 'read_todo', 'semantic_search', 'read_full'];
 
 // A call that waited for the user's approval (Peter, 2026-11-12): what
 // it would do, and that it waits or was declined. Approved, it reads as
@@ -45,6 +47,10 @@ const HELD_LABELS = {
 export const isHeld = (tc) => ['pending_approval', 'rejected'].includes(tc?.status);
 const heldLabel = (tc) => `${(HELD_LABELS[tc.name] || (() => tc.name))(tc)} — ${
   tc.status === 'rejected' ? 'declined' : 'waiting for your approval'}`;
+
+const ErrandLink = ({ id }) => (
+  <Link to={`/errands/${id}`} style={{ color: 'var(--accent)', textDecoration: 'none' }}>open it</Link>
+);
 
 // The owner's line: the action with its details and links.
 function OwnerToolLabel({ tc }) {
@@ -62,6 +68,14 @@ function OwnerToolLabel({ tc }) {
       )}
       {tc.name === 'propose_share' && (
         <>Share proposed{tc.apply_status === 'completed' && ' (saved as draft)'}{tc.apply_status === 'failed' && ' (failed)'}</>
+      )}
+      {tc.name === 'propose_errand' && (
+        <>Errand offered{tc.errand_id && <>, <ErrandLink id={tc.errand_id} /></>}{tc.apply_status === 'dismissed' && ' (set aside)'}</>
+      )}
+      {tc.name === 'apply_errand' && (
+        tc.status === 'success'
+          ? <>Note for the errand{tc.errand_id && <>, <ErrandLink id={tc.errand_id} /></>}</>
+          : 'Note for the errand not written'
       )}
       {tc.name === 'apply_todo_changes' && (
         tc.status !== 'success' ? 'Todo apply failed'

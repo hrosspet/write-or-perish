@@ -736,6 +736,58 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Errands (A.240, docs/ERRANDS.md) ---
+    # Dark, default off. Off: every /api/errands route answers 404, no reply
+    # offers one, and nothing goes out. On: for admins, for the user ids in
+    # ERRANDS_USER_IDS (comma-separated) and, with ERRANDS_FOR_ALL, for
+    # everyone.
+    ERRANDS_V1 = os.environ.get(
+        "ERRANDS_V1", "false").lower() in ("1", "true", "yes")
+    ERRANDS_FOR_ALL = os.environ.get(
+        "ERRANDS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    ERRANDS_USER_IDS = {
+        int(uid) for uid in
+        os.environ.get("ERRANDS_USER_IDS", "").replace(" ", "").split(",")
+        if uid.isdigit()}
+    # The limits of one errand. The one who goes is told the searches, pages
+    # and minutes; at any limit it stops searching and writes up what it has.
+    # Searches: a fact with its source takes one to five, a comparison about
+    # ten. In 16 test errands they were seven to fifteen.
+    ERRAND_MAX_SEARCHES = max(1, int(float_from_env(
+        "ERRAND_MAX_SEARCHES", 15)))
+    # Pages opened. In tests a model with twenty opened eighteen to twenty,
+    # whatever its prompt said about needing fewer, so the number is held
+    # here and not asked for. Compared blind, errands with a dozen were as
+    # good as with twenty. A page that doesn't open counts (one in five).
+    # Each page is read again by every later step of the same errand.
+    ERRAND_MAX_PAGES = max(1, int(float_from_env("ERRAND_MAX_PAGES", 12)))
+    # How much of one page is read, in tokens (Anthropic's parameter; OpenAI
+    # has none): most pages are far below it, a long law needs it.
+    ERRAND_PAGE_TOKENS = max(1000, int(float_from_env(
+        "ERRAND_PAGE_TOKENS", 12000)))
+    # Requests that search. Anthropic pauses after about ten steps and is
+    # asked to go on: four are about forty steps, more than the searches and
+    # pages above. OpenAI does everything in one.
+    ERRAND_MAX_REQUESTS = max(1, int(float_from_env(
+        "ERRAND_MAX_REQUESTS", 4)))
+    # Minutes from the press of "Send it": the page says "some minutes, up
+    # to half an hour".
+    ERRAND_MAX_MINUTES = positive_float_from_env("ERRAND_MAX_MINUTES", 25)
+    # The most one errand may cost, search fees and the second reading
+    # included, in USD. Checked before every request against what was spent
+    # plus an estimate of what follows, so only a request with unusually long
+    # pages can pass it (docs/ERRANDS.md, "How the ceiling is held").
+    ERRAND_MAX_USD = positive_float_from_env("ERRAND_MAX_USD", 3.0)
+    # Whether the model reads its result once more against the pages before
+    # it comes back (docs/ERRANDS.md, "The second reading"). Its cost is
+    # inside the ceiling above.
+    ERRAND_READ_AGAIN = os.environ.get(
+        "ERRAND_READ_AGAIN", "true").strip().lower() in ("1", "true", "yes")
+    # How many errands work at the same moment, for everybody together. An
+    # errand holds one of the background worker's two places while a request
+    # runs; the other stays free for profiles and imports.
+    ERRANDS_AT_ONCE = max(1, int(float_from_env("ERRANDS_AT_ONCE", 1)))
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment
@@ -1014,6 +1066,11 @@ class Config:
     #                       at all: a one-shot request (a digest, a profile
     #                       build, ...) on them asks for no prompt cache and
     #                       pays no cache write (#803, utils/one_shot_cache).
+    #   withdraws_tools   — Anthropic: the tools of a conversation can be taken
+    #                       away at its end without losing its prompt cache
+    #                       (llm_providers.TOOL_CHANGES_BETA; the models its
+    #                       page names, read 2026-12-23). An errand's private
+    #                       requests use it (A.240).
     #
     # Model picker keys (#355):
     #   deprecated — hidden from every picker and never inherited from a
@@ -1369,6 +1426,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-sonnet-5-5",
+            "withdraws_tools": True,
             "display_name": "Sonnet 5.5",
             # Read only (Peter, 2026-10-02): "for Read (not for normal
             # chatting, though)".
@@ -1391,6 +1449,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-haiku-5-5",
+            "withdraws_tools": True,
             "display_name": "Haiku 5.5",
             # Read only (Peter, 2026-10-08): "yes pls, add it to the list
             # of models for Read. We will see how good it is - if it's
@@ -1440,6 +1499,7 @@ class Config:
             # Effort: low, medium (the default), high, xhigh, max.
             "lowest_effort": "low",
             "api_model": "claude-opus-5-6",
+            "withdraws_tools": True,
             "display_name": "Opus 5.6",
             # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
             # featured beside Opus 5.5. An offer only: Anthropic's chat
@@ -1462,6 +1522,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-opus-5-5",
+            "withdraws_tools": True,
             "display_name": "Opus 5.5",
             "featured": True,
             "context_window": 1000000,
@@ -1479,6 +1540,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-fable-5-1",
+            "withdraws_tools": True,
             "display_name": "Fable 5.1",
             "context_window": 1000000,
             # Verified 2026-09-02 on the Anthropic pricing page.
@@ -1493,6 +1555,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-fable-5-2",
+            "withdraws_tools": True,
             "display_name": "Fable 5.2",
             "context_window": 1000000,
             # Verified 2026-11-10 on the Anthropic pricing page.
@@ -1506,6 +1569,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-opus-5",
+            "withdraws_tools": True,
             "display_name": "Opus 5",
             "context_window": 1000000,
             "input_price_per_mtok": 5.00,
@@ -1536,6 +1600,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-opus-4-8",
+            "withdraws_tools": True,
             "display_name": "Opus 4.8",
             "context_window": 1000000,
             "input_price_per_mtok": 5.00,
@@ -1556,6 +1621,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-fable-5",
+            "withdraws_tools": True,
             "display_name": "Fable 5",
             "context_window": 1000000,
             "input_price_per_mtok": 10.00,
@@ -1567,6 +1633,8 @@ class Config:
             "provider": "anthropic",
             "api_model": "claude-3-opus-20240229",
             "display_name": "Opus 3",
+            # Too old for Anthropic's search tool: no errands (A.240).
+            "web_search": False,
             "context_window": 200000,
             "max_output_tokens": 4096,
             "input_price_per_mtok": 15.00,

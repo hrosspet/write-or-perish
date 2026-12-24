@@ -120,9 +120,27 @@ def _node_spoken_text(content, tool_calls_meta=None):
             tool_names = {m.get('name') for m in json.loads(tool_calls_meta)}
         except (json.JSONDecodeError, TypeError):
             tool_names = set()
+        offer = ""
+        if "propose_errand" in tool_names:
+            # The offer is spoken without its heading, after the rest.
+            text, offer = _cut_errand_offer(text)
         if tool_names & _PROPOSAL_TOOLS:
             text = _strip_heading_sections(text)
+        text = f"{text.rstrip()}\n\n{offer}" if offer else text
+        if "_errand" in tool_names:
+            # Written by code, with every special character escaped.
+            return re.sub(r"\\([\\`*_\[\]<>|&~#])", r"\1",
+                          speak_links(text)).strip()
     return speak_links(text).strip()
+
+
+def _cut_errand_offer(text):
+    """(*text* without its "### Errand" section, that section's words)."""
+    match = re.search(r"^###[ \t]+Errand[ \t]*\n(.*?)(?=^###\s|\Z)", text,
+                      flags=re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    if match is None:
+        return text, ""
+    return text[:match.start()] + text[match.end():], match.group(1).strip()
 
 
 # Silence appended to a chapter's final audio chunk (#145 v3): the
