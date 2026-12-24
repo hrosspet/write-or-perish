@@ -66,6 +66,10 @@ of it.
 | 409 `recording_closed` (save-as-node) | The recording is no longer open and this press saved nothing: the text or a setting was changed after the first press, or the entry was deleted. | Shows `error` and lets go of the recording. The next Send goes as typed text. |
 | any other error | As without a key. | As today. |
 
+`task_id` can be null in the answer to a repeated press although the reply is
+there: the reply is saved first, its job is queued right after, and the press
+came in between. Follow the reply by `llm_node_id`; no client reads `task_id`.
+
 A request without a key is handled as before.
 
 ## Decisions
