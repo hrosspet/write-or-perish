@@ -176,6 +176,8 @@ struct VoiceView: View {
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
                 .padding(.bottom, 40)
+                // On a small phone the sentence beside Text Mode reaches down to it.
+                .opacity(returnSentence != nil && !typeSize.isAccessibilitySize ? 0 : 1)
             EcgView(active: recording && !voice.isPaused, showScanline: recording && !voice.isPaused,
                     dim: !recording)
                 .id(recording)
@@ -506,7 +508,7 @@ struct VoiceView: View {
     /// Why this page came up and not the one the person asked for: beside Text Mode, where
     /// it neither covers nor moves the page's buttons.
     @ViewBuilder private var returnNote: some View {
-        if app.voiceReturnedTo == opening, let line = Self.returnLine(voice) {
+        if let line = returnSentence {
             Text(line)
                 .font(LooreFont.sans(13.6, .light))
                 .foregroundStyle(LooreColor.textSecondary)
@@ -514,6 +516,10 @@ struct VoiceView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("voice.returned")
         }
+    }
+
+    private var returnSentence: String? {
+        app.voiceReturnedTo == opening ? Self.returnLine(voice) : nil
     }
 
     /// Nothing once the recording is being sent: the page shows that itself.
@@ -647,7 +653,8 @@ struct VoiceView: View {
         if app.router.path(for: app.router.selectedTab).last?.voiceOpening == nil {
             app.audio.voiceScreenVisible = false
         }
-        if app.voiceReturnedTo == opening { app.voiceReturnedTo = nil }
+        // SwiftUI can say so late, when the page is already up again.
+        if !isUp, app.voiceReturnedTo == opening { app.voiceReturnedTo = nil }
         // Popped (not a tab switch): end this page's conversation, like the web's unmount;
         // one that belongs to no page ends with the last of them.
         let open = app.router.paths.values.joined().compactMap(\.voiceOpening)
