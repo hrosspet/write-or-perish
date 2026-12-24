@@ -44,72 +44,30 @@ struct ThreadView: View {
     }
 }
 
-/// The thread's rows, in a lazy stack as long as the open entry is no longer than a few
-/// screens.
+/// The rows of a thread stand in a plain stack, not in one lazy stack as until 2026-12-24.
 ///
-/// A lazy stack guesses the height of the rows it has not drawn from those it has. An
-/// entry of many screens makes the guess several times too large (42,000 points for a page
-/// of 11,000), and at the entry's end, when the rows below were drawn and the page shrank,
-/// the page jumped back to the entry's beginning (found 2026-12-23 while reading an
-/// errand's result with its parts opened, and in an ordinary long entry). Such an entry
-/// stands in a plain stack; the rows above and below it are lazy among themselves when
-/// there are many.
-///
-/// Not every thread: in a plain stack the reply form's text, when it is long and focused
-/// with the caret at its end, now and then stops two lines short of the caret until the
-/// person types (5 of 25 runs of `ComposerLayoutTests` on an iPhone 17; the cause is the
-/// text view's own guess of its height, issue 948).
-///
-/// Decided once, when the thread is in: a change while the page is open would make the
-/// reply form anew, with a recording in it. So a reply still being written stands in a
-/// plain stack from the start: nobody knows yet how long it gets.
-struct ThreadStack<Rows: View>: View {
-    @State private var lazy: Bool
-    private let rows: (_ lazy: Bool) -> Rows
-
-    /// `rows` is told which stack it is in, for the many rows above and below (`ThreadRows`).
-    init(lazy: Bool, @ViewBuilder rows: @escaping (_ lazy: Bool) -> Rows) {
-        _lazy = State(initialValue: lazy)
-        self.rows = rows
-    }
-
-    var body: some View {
-        if lazy {
-            LazyVStack(alignment: .leading, spacing: 0) { rows(true) }
-        } else {
-            VStack(alignment: .leading, spacing: 0) { rows(false) }
-        }
-    }
-}
-
+/// - The app hung: a reply that had come while its thread lay under another page was drawn on
+///   Back, and with VoiceOver on, or while a UI test read the screen, SwiftUI laid the lazy
+///   stack out without end. Seen on an iPhone SE, at some lengths of the entry only;
+///   which part of the page does it was not found (`ThreadHangTests`).
+/// - A lazy stack guesses the height of the rows it has not drawn from those it has. At the
+///   end of a long entry the page jumped back to the entry's beginning (`ThreadOpensTests`).
 enum ThreadRows {
-    /// Heuristic, in characters: about four screens of an iPhone SE.
-    static let longEntry = 3000
     /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
     /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
     static let mostDrawnAtOnce = 30
 
-    /// What an errand brought back counts as long (its parts open), and so does a reply
-    /// that is still being written.
-    static func lazy(contentLength: Int, errandResult: Bool, beingWritten: Bool = false) -> Bool {
-        !errandResult && !beingWritten && contentLength <= longEntry
-    }
-
     /// How often the page scrolls to the open entry as it opens. Many rows above it stand in
-    /// a lazy stack of their own, whose height is guessed too, and one moving scroll ended
+    /// a lazy stack of their own, whose height is guessed, and one moving scroll ended
     /// hundreds of points beside the entry. So the page goes there at once, and again as the
     /// rows it met are drawn. Heuristic: three times, 60 ms apart.
-    static func scrolls(above: Int, lazy: Bool) -> Int {
-        !lazy && above > mostDrawnAtOnce ? 3 : 1
-    }
+    static func scrolls(above: Int) -> Int { above > mostDrawnAtOnce ? 3 : 1 }
     static let betweenScrolls: UInt64 = 60_000_000
 
     /// The entries above, or the replies below, the open entry.
     @ViewBuilder
-    static func rows<Rows: View>(_ count: Int, inLazyStack: Bool, @ViewBuilder rows: () -> Rows) -> some View {
-        if inLazyStack {
-            rows()
-        } else if count > mostDrawnAtOnce {
+    static func rows<Rows: View>(_ count: Int, @ViewBuilder rows: () -> Rows) -> some View {
+        if count > mostDrawnAtOnce {
             LazyVStack(alignment: .leading, spacing: 0) { rows() }
         } else {
             VStack(alignment: .leading, spacing: 0) { rows() }
@@ -143,9 +101,9 @@ private struct ThreadContent: View {
             let children = ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)
             ScrollViewReader { proxy in
                 ScrollView {
-                    ThreadStack(lazy: lazy(node)) { lazy in
+                    VStack(alignment: .leading, spacing: 0) {
                         header(node)
-                        ThreadRows.rows(node.ancestors.count, inLazyStack: lazy) {
+                        ThreadRows.rows(node.ancestors.count) {
                             ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
                                 BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
                                            userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
@@ -162,7 +120,7 @@ private struct ThreadContent: View {
                             .padding(.top, 8)
                         focalSection(node)
                         HairlineDivider().padding(.vertical, 8)
-                        ThreadRows.rows(children.count, inLazyStack: lazy) {
+                        ThreadRows.rows(children.count) {
                             ForEach(children) { row in
                                 ChildRowView(row: row) { child in
                                     AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
@@ -189,7 +147,7 @@ private struct ThreadContent: View {
                     // Once per focal node, after the first layout (web: scrollIntoView, block start).
                     guard !scrolledToFocal, !node.ancestors.isEmpty else { return }
                     scrolledToFocal = true
-                    let scrolls = ThreadRows.scrolls(above: node.ancestors.count, lazy: lazy(node))
+                    let scrolls = ThreadRows.scrolls(above: node.ancestors.count)
                     try? await Task.sleep(nanoseconds: 600_000_000)
                     guard scrolls > 1 else {
                         withAnimation(reduceMotion ? nil : LooreMotion.quick) { proxy.scrollTo("focal", anchor: .top) }
@@ -209,12 +167,6 @@ private struct ThreadContent: View {
                 if model.gleanSources.count > 1 && model.isOwner { app.refreshGleanWaiting() }
             }
         }
-    }
-
-    /// Asked when the thread is in (`ThreadStack` keeps the first answer).
-    private func lazy(_ node: NodeDetail) -> Bool {
-        ThreadRows.lazy(contentLength: node.content.jsLength, errandResult: model.errandOfResult != nil,
-                        beingWritten: model.isLLMPending)
     }
 
     private func bubbleData(_ ancestor: AncestorNode, at index: Int) -> BubbleData {

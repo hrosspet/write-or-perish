@@ -4,7 +4,7 @@ import XCTest
 @testable import Loore
 
 /// Where a thread opens when the open entry is long, and that it stays in place while one
-/// reads to its end (`ThreadStack`, `ThreadRows`). The app's real tabs and thread page.
+/// reads to its end (`ThreadRows`). The app's real tabs and thread page.
 @MainActor
 final class ThreadOpensTests: StubbedAppTestCase {
     private var window: UIWindow?
@@ -64,6 +64,10 @@ final class ThreadOpensTests: StubbedAppTestCase {
         views(UITextView.self).first { $0.bounds.height > 2000 }.map { $0.convert($0.bounds, to: window).minY }
     }
 
+    private var page: UIScrollView? {
+        views(UIScrollView.self).filter { !($0 is UITextView) }.max { $0.contentSize.height < $1.contentSize.height }
+    }
+
     func testAThreadOpensAtItsLongEntryHoweverManyAreAbove() throws {
         open(above: 4)
         let place = try XCTUnwrap(top)
@@ -77,8 +81,7 @@ final class ThreadOpensTests: StubbedAppTestCase {
 
     func testReadingToTheEndOfALongEntryDoesNotLeadBack() throws {
         open(above: 31)
-        let page = try XCTUnwrap(views(UIScrollView.self).filter { !($0 is UITextView) }
-            .max { $0.contentSize.height < $1.contentSize.height })
+        let page = try XCTUnwrap(page)
         for _ in 0..<40 {
             let end = page.contentSize.height - page.bounds.height + page.adjustedContentInset.bottom
             let to = min(page.contentOffset.y + 420, end)
@@ -90,10 +93,21 @@ final class ThreadOpensTests: StubbedAppTestCase {
         XCTFail("the end was not reached")
     }
 
+    /// No guess of rows that are not drawn yet: what a lazy stack does, and what the hang of
+    /// `ThreadHangTests` came with.
+    func testThePageKnowsItsHeightWhenItOpens() throws {
+        open(above: ThreadRows.mostDrawnAtOnce)
+        let page = try XCTUnwrap(page)
+        let height = page.contentSize.height
+        for part in [0, 0.5, 1] {
+            page.setContentOffset(CGPoint(x: 0, y: (height - page.bounds.height) * part), animated: false)
+            spin(0.5)
+            XCTAssertEqual(page.contentSize.height, height, accuracy: 1, "at \(part) of the page")
+        }
+    }
+
     func testWhichThreadsScrollMoreThanOnce() {
-        XCTAssertEqual(ThreadRows.scrolls(above: 100, lazy: true), 1, "a thread at a short entry opens as ever")
-        XCTAssertEqual(ThreadRows.scrolls(above: ThreadRows.mostDrawnAtOnce, lazy: false), 1)
-        XCTAssertEqual(ThreadRows.scrolls(above: ThreadRows.mostDrawnAtOnce + 1, lazy: false), 3)
-        XCTAssertFalse(ThreadRows.lazy(contentLength: 0, errandResult: false, beingWritten: true))
+        XCTAssertEqual(ThreadRows.scrolls(above: ThreadRows.mostDrawnAtOnce), 1)
+        XCTAssertEqual(ThreadRows.scrolls(above: ThreadRows.mostDrawnAtOnce + 1), 3)
     }
 }

@@ -270,12 +270,6 @@ final class ErrandTests: StubbedAppTestCase {
         XCTAssertEqual(APIPath.errand(7, "send"), "/api/errands/7/send")
     }
 
-    func testOnlyALongEntryStandsOutsideTheLazyStack() {
-        XCTAssertTrue(ThreadRows.lazy(contentLength: ThreadRows.longEntry, errandResult: false))
-        XCTAssertFalse(ThreadRows.lazy(contentLength: ThreadRows.longEntry + 1, errandResult: false))
-        XCTAssertFalse(ThreadRows.lazy(contentLength: 10, errandResult: true))
-    }
-
     /// "Read all of it in your session" from an errand opened in Voice leads to the thread:
     /// the Voice screen can't show what came back.
     func testBackToTheSessionOnlyWhereItIsUnderThePage() {
