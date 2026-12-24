@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # leaves in the reply's record (prompts/errand_offer.txt, utils/proposals).
 OFFER_HEADING = "Errand"
 OFFER_TOOL = "propose_errand"
+YES_TOOL = "apply_errand"       # a yes said in the session (llm_completion)
 OFFER_LABEL = "errand_pending"
 # Node.provenance of the two entries, and the note on them for the apps.
 RESULT_ENTRY, MEANING_ENTRY = "errand_result", "errand_meaning"
@@ -100,6 +101,31 @@ def offered_to(user):
     from backend.utils.subscriptions import ai_replies_allowed
     return (enabled_for(user) and account_allows_ai(user)
             and ai_replies_allowed(user))
+
+
+def shown_record(meta, user_id):
+    """A reply's record (its list) for the person's own apps. While errands
+    are off for them an old offer is plain text: without its entry no app
+    puts buttons under it. Nor does anything lead to an errand's page,
+    which isn't there then. Nothing stored changes."""
+    def is_a(entry, name):
+        return isinstance(entry, dict) and entry.get("name") == name
+    if (not any(is_a(m, OFFER_TOOL) or is_a(m, YES_TOOL) for m in meta)
+            or enabled_for(db.session.get(User, user_id))):
+        return meta
+    return [{k: v for k, v in m.items() if k != "errand_id"}
+            if is_a(m, YES_TOOL) else m
+            for m in meta if not is_a(m, OFFER_TOOL)]
+
+
+def notice_link(notice, user):
+    """Where a notice leads. What came back stands in the session and can
+    be read there, also while errands are off; an errand's page isn't there
+    then, so the notice of one that ended without a result has no link."""
+    if (notice.type == NOTIFICATION and not enabled_for(user)
+            and (notice.link or "").startswith("/errands/")):
+        return None
+    return notice.link
 
 
 def refusal(errand, user, cap=True):
@@ -326,9 +352,13 @@ def write_again(user, errand):
 def answer(user, errand, answers):
     """The person's answers to Loore's questions; the note is written with
     them. An empty one means: go without it."""
-    model_id = _model_for(errand, user)
-    texts = [str(a or "").strip()[:MAX_ANSWER_CHARS]
+    texts = [str(a or "").strip()
              for a in (answers if isinstance(answers, list) else [])]
+    if any(len(text) > MAX_ANSWER_CHARS for text in texts):
+        raise Refused("answer_too_long", (
+            "Your answer is" if len(texts) == 1 else "One of your answers is")
+            + f" too long: it can have {MAX_ANSWER_CHARS:,} characters.", 400)
+    model_id = _model_for(errand, user)
 
     def answered(note):
         questions = note.get("questions") or []
@@ -348,8 +378,10 @@ def edit(errand, text=None, hers=None):
     if text is not None:
         changed["text"] = _note_text(text)
     if hers is not None:
-        changed["hers"] = et.seen_text(
-            str(hers)[:RAW_TIMES * MAX_ANSWER_CHARS])[:MAX_ANSWER_CHARS]
+        if len(str(hers)) > et.MAX_TEXT_CHARS:
+            raise Refused("hers_too_long", "What stays yours is too long: it "
+                          f"can have {et.MAX_TEXT_CHARS:,} characters.", 400)
+        changed["hers"] = et.seen_text(str(hers))
 
     def edited(note):
         # From here on nothing but the person writes it (``again``).

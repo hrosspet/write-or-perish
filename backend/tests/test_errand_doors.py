@@ -175,10 +175,13 @@ def test_a_text_far_over_its_limit_is_not_looked_through(
         with pytest.raises(errands.Refused) as refused:
             change()
         assert refused.value.code == "note_too_long"
-    errands.edit(row(errand), hers="b" * 10 ** 6)
-    assert max(seen) <= 4 * errands.MAX_ANSWER_CHARS
-    assert errands.view(row(errand))["hers"] == "b" * 1000
-    assert errands.view(row(errand))["text"] == SENT
+    with pytest.raises(errands.Refused) as refused:
+        errands.edit(row(errand), hers="b" * 10 ** 6)
+    assert refused.value.code == "hers_too_long" and not seen
+    # As long as the model's own line may be: struck, it can be put back.
+    errands.edit(row(errand), hers="b" * et.MAX_TEXT_CHARS)
+    view = errands.view(row(errand))
+    assert view["hers"] == "b" * et.MAX_TEXT_CHARS and view["text"] == SENT
 
 
 def test_the_sheet_and_the_request_hold_the_same_text(

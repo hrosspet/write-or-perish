@@ -17,6 +17,7 @@ from backend.models import (
     ChangelogReadState, UserNotification, Poll, PollResponse,
 )
 from backend.utils.changelog import parse_changelog, unread_sections_for
+from backend.utils.errands import notice_link
 from backend.utils.own_entries import has_own_entries
 from backend.utils.profile_versions import current_profile_version
 from backend.utils.timefmt import iso_utc
@@ -176,7 +177,7 @@ def get_updates():
             "type": n.type,
             "title": n.title,
             "body": n.body,
-            "link": n.link,
+            "link": notice_link(n, current_user),
             "created_at": iso_utc(n.created_at),
             "meta": profile_meta if n.type == "profile_ready" else None,
         }
