@@ -610,6 +610,33 @@ def test_a_file_goes_on_where_the_first_press_ended(
     assert Node.query.count() == 2
 
 
+@pytest.mark.parametrize("case", ["deleted", "recorded again"])
+def test_ended_after_the_key_moved_and_before_the_new_entry(
+        app, ines, post, monkeypatch, case):
+    """The first entry has no key by then; the next press makes the entry
+    the ended one would have made, and only that."""
+    if case == "deleted":
+        send = again = _nodes(app, ines)
+    else:
+        send, again = _save_recording(app, ines), _save_recording(app, ines)
+    old = _saved_id(send(post))
+    if case == "deleted":
+        Node.query.get(old).deleted_at = datetime.utcnow()
+        _db.session.commit()
+    _breaks_once(monkeypatch, Node, "set_content")
+
+    assert again(post).status_code == 500
+    _db.session.rollback()
+    assert Node.query.filter(Node.send_key.isnot(None)).count() == 0
+
+    new = _saved_id(again(post))
+    assert new != old
+    assert _saved_id(again(post)) == new
+    kept = Node.query.get(old)
+    assert kept.get_content() == TEXT
+    assert (kept.deleted_at is None) == (case == "recorded again")
+
+
 def test_no_reply_is_made_up_for_an_entry_set_to_none_meanwhile(
         app, ines, post, tasks, monkeypatch):
     import backend.utils.llm_nodes as llm_nodes

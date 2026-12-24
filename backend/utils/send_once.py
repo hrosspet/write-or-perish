@@ -102,12 +102,27 @@ def begin(data, **press):
             # press meets the check again.
             _abort_still_saving()
         # An entry that has this key and isn't the answer (deleted, or
-        # another recording) gives it to the one made now.
-        Node.query.filter_by(
-            human_owner_id=current_user.id, send_key=digest).update(
-            {Node.send_key: None, Node.updated_at: Node.updated_at},
-            synchronize_session=False)
+        # another recording) gives it to the one made now, in a step of
+        # its own: committed, so the key is taken again, and another
+        # request may have saved this press or used the key meanwhile. A
+        # request that ends after this step leaves no entry with the key,
+        # and the next press makes the one this would have made.
+        while entry is None and _take_key_away(digest):
+            hold(digest)
+            entry = _entry_of(current_user.id, digest,
+                              press.get("session_id"))
     return digest, entry
+
+
+def _take_key_away(digest):
+    """Whether an entry of the account's had the key; it has none now."""
+    had = Node.query.filter_by(
+        human_owner_id=current_user.id, send_key=digest).update(
+        {Node.send_key: None, Node.updated_at: Node.updated_at},
+        synchronize_session=False)
+    if had:
+        db.session.commit()
+    return had > 0
 
 
 def _digest(user_id, data, place=None, agentic=False, content=None,

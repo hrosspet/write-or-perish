@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import uuid
+from datetime import datetime
 from io import BytesIO
 from unittest.mock import MagicMock
 
@@ -188,6 +189,14 @@ def _in_thread(app, url, kwargs, answers):
     return thread
 
 
+def _request_in_thread(app, url, kwargs):
+    """The answer of a request made and finished meanwhile."""
+    answers = []
+    _in_thread(app, url, kwargs, answers).join()
+    assert answers[0][0] == 201
+    return answers[0][1]
+
+
 def _waiting_in_the_database(app):
     with app.app_context():
         return _db.session.execute(text(
@@ -300,6 +309,83 @@ def test_a_file_that_is_being_stored(app, monkeypatch):
     second.join()
     _same(answers[0][1], answers[1][1])
     assert app.transcriptions.call_count == 1
+
+
+def _again(app, case):
+    """A first entry, and the press that makes another one with its key:
+    (the first entry's id, url, body)."""
+    url, body = (_typed if case == "deleted" else _recording)(app)
+    old = _request(app, url, **body()).get_json()["id"]
+    if case == "recorded again":
+        return (old, *_recording(app))
+    with app.app_context():
+        _db.session.get(Node, old).deleted_at = datetime.utcnow()
+        _db.session.commit()
+    return old, url, body
+
+
+@pytest.mark.parametrize("case", ["deleted", "recorded again"])
+def test_the_key_moves_in_a_step_of_its_own(app, monkeypatch, case):
+    """Another request can change the first entry while the new text is
+    prepared."""
+    old, url, body = _again(app, case)
+    stop = _Stop(monkeypatch, Node, "set_content")
+    answers = []
+    press = _in_thread(app, url, body(), answers)
+    assert stop.reached.wait(10)
+    try:
+        with app.app_context():
+            _db.session.execute(text("SET LOCAL statement_timeout = '2s'"))
+            row = _db.session.execute(text(
+                "UPDATE node SET updated_at = updated_at WHERE id = :id "
+                "RETURNING send_key"), {"id": old}).one()
+            assert row.send_key is None
+            _db.session.commit()
+    finally:
+        stop.go.set()
+        press.join()
+    assert answers[0][0] == 201
+    assert answers[0][1]["id"] != old
+
+
+@pytest.mark.parametrize("case", ["deleted", "recorded again"])
+def test_the_press_was_saved_while_the_key_moved(app, monkeypatch, case):
+    """Between the two steps another request of the same press comes first:
+    its entry is the answer."""
+    from backend.utils import send_once
+    old, url, body = _again(app, case)
+    real, between = send_once._take_key_away, []
+
+    def take(digest):
+        had = real(digest)
+        if had and not between:
+            between.append(1)
+            between.append(_request_in_thread(app, url, body()))
+        return had
+    monkeypatch.setattr(send_once, "_take_key_away", take)
+    answer = _request(app, url, **body())
+    assert answer.status_code == 201
+    assert answer.get_json()["id"] == between[1]["id"] != old
+
+
+def test_the_key_was_used_again_while_it_moved(app, monkeypatch):
+    """A third recording of the same words takes the key between the two
+    steps: every recording has its own entry."""
+    from backend.utils import send_once
+    old, url, body = _again(app, "recorded again")
+    third_url, third_body = _recording(app)
+    real, between = send_once._take_key_away, []
+
+    def take(digest):
+        had = real(digest)
+        if had and not between:
+            between.append(1)
+            between.append(_request_in_thread(app, third_url, third_body()))
+        return had
+    monkeypatch.setattr(send_once, "_take_key_away", take)
+    answer = _request(app, url, **body())
+    assert answer.status_code == 201
+    assert len({old, between[1]["id"], answer.get_json()["id"]}) == 3
 
 
 def test_another_key_and_no_key_wait_for_nothing(app, monkeypatch):
