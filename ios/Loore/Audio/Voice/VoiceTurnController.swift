@@ -333,7 +333,12 @@ final class VoiceTurnController {
 
     // MARK: Record
 
-    /// The Voice screen opened with `?parent=`: the next recording replies there.
+    /// The Voice page this conversation was begun on (`AppRoute.voiceOpening`), nil where
+    /// none was: only that page shows it and records into it (`VoiceView.ours`).
+    private(set) var page: Int?
+
+    /// The Voice screen opened with `?parent=` (or `?resume=`), before the server has said
+    /// whether Voice may run there: the next recording replies there.
     func setThreadParent(_ id: Int?) {
         guard state == .idle || state == .done else { return }
         threadParentId = id
@@ -342,8 +347,9 @@ final class VoiceTurnController {
     /// A new Voice screen: whatever the last turn was doing (thinking, playing,
     /// done) is set aside, as when the web's Voice page unmounts; the server
     /// still finishes a reply it is writing. Not while recording.
-    func startNewConversation(parentId: Int?, glean: Bool = false) {
+    func startNewConversation(parentId: Int?, glean: Bool = false, page: Int? = nil) {
         guard phase != .recording else { return }
+        self.page = page
         if state != .idle {
             timing.endTurn()
             resetTurn(keepQueue: false)
@@ -1847,6 +1853,7 @@ final class VoiceTurnController {
         // A refusal's sentence goes with the screen (#648).
         stopSpeech()
         // The next Voice screen is a new conversation, not a reply to this one.
+        page = nil
         threadParentId = nil
         lastReplyNodeId = nil
         resetGlean(session: false)

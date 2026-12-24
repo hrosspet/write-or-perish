@@ -39,6 +39,16 @@ final class Router {
     /// Hands an address to the phone's own browser (a test takes its place).
     @ObservationIgnored var openInBrowser: (URL) -> Void = { UIApplication.shared.open($0) }
 
+    /// How many Voice pages were opened. Never set back: a number stands for one page.
+    @ObservationIgnored private var voiceOpenings = 0
+
+    /// `route`, a Voice page with a number of its own.
+    private func numbered(_ route: AppRoute) -> AppRoute {
+        guard case .voice(let parentId, let resumeLLMId, let glean, _) = route else { return route }
+        voiceOpenings += 1
+        return .voice(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean, opening: voiceOpenings)
+    }
+
     func path(for tab: AppTab) -> [AppRoute] {
         paths[tab] ?? []
     }
@@ -74,6 +84,7 @@ final class Router {
     /// Replaces the top of the current tab's stack (`navigate(…, {replace: true})`).
     /// On a tab root, pushes instead.
     func replaceTop(with route: AppRoute) {
+        let route = numbered(route)
         var path = paths[selectedTab] ?? []
         if path.isEmpty { path.append(route) } else { path[path.count - 1] = route }
         paths[selectedTab] = path
@@ -185,6 +196,7 @@ final class Router {
             break
         }
 
+        let route = numbered(route)
         let from = selectedTab
         var tab = route.preferredTab ?? selectedTab
         if tab == .commons && !commonsAvailable { tab = .reflect }

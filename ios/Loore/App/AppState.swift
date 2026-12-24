@@ -652,7 +652,25 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
+        if case .voice = route, returnToRecording() { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
+    }
+
+    static let recordingGoesOn = "Your recording is still running. It goes to the conversation you began it in."
+
+    /// A running recording stays with the conversation it was begun in, so Voice opened
+    /// from anywhere else leads back to its page, over its own thread, and says so. False
+    /// when nothing is being recorded.
+    func returnToRecording() -> Bool {
+        guard audio.hasVoiceController, audio.voice.phase == .recording, let page = audio.voice.page else { return false }
+        let path = router.path(for: .reflect)
+        guard let place = path.lastIndex(where: { $0.voiceOpening == page }) else { return false }
+        if router.selectedTab != .reflect || place < path.count - 1 {
+            router.selectedTab = .reflect
+            router.setPath(Array(path[...place]), for: .reflect)
+            toasts.show(Self.recordingGoesOn, duration: 8)
+        }
+        return true
     }
 
     /// `/@username/slug` (web `PermalinkRoute`): a signed-in member gets the thread

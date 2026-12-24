@@ -1,0 +1,295 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+import XCTest
+@testable import Loore
+
+/// What is recorded on a Voice page lands in the thread the page was opened from. The app's
+/// real tabs, router, Voice page, conversation and recorder; the server is played and a tone
+/// file is the microphone. Entry 12 is a reply of Loore's in one thread, 99 in another; 40 is
+/// the reply to the turn spoken under 12.
+@MainActor
+final class VoicePageTests: StubbedAppTestCase {
+    private var window: UIWindow?
+    private var root: URL!
+    private var voice: VoiceTurnController { app.audio.voice }
+    /// Threads whose AI usage is None.
+    private var closed: Set<Int> = []
+
+    override func setUp() async throws {
+        try await super.setUp()
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("voice-page-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var launch = LaunchOptions()
+        launch.debugAudioFile = try tone().path
+        app = AppState(launch: launch, secureStore: InMemorySecureStore(), defaults: defaults)
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try decode(CurrentUser.self, Self.userJSON))
+
+        let node = try XCTUnwrap(JSONSerialization.jsonObject(with: try fixture("node_detail.json")) as? [String: Any])
+        StubURLProtocol.install { [unowned self] request in
+            let path = request.url?.path(percentEncoded: true) ?? ""
+            if request.httpMethod == "GET", path.hasPrefix("/api/nodes/"), let id = Int(path.dropFirst(11)) {
+                var it = node
+                it["id"] = id
+                return StubResponse(status: 200, chunks: [try! JSONSerialization.data(withJSONObject: it)])
+            }
+            switch path {
+            case "/api/voice/availability":
+                let parent = Int(request.url?.query()?.split(separator: "=").last ?? "") ?? 0
+                return .json(200, closed.contains(parent) ? #"{"allowed":false,"code":"ai_usage_none","scope":"thread"}"#
+                             : #"{"allowed":true}"#)
+            case "/api/drafts/interrupted": return .json(200, "[]")
+            case "/api/drafts/streaming/init": return .json(200, #"{"session_id":"s1","draft_id":5}"#)
+            default: return .json(503, #"{"error":"not now"}"#)
+            }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = UIHostingController(rootView: MainTabView()
+            .overlay(alignment: .bottom) { ToastStack(center: app.toasts).padding(.bottom, 64) }
+            .environment(app))
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+
+    override func tearDown() async throws {
+        app.audio.signedOut(unsentAudio: .delete(account: nil))
+        window?.isHidden = true
+        window?.rootViewController = nil
+        window = nil
+        try? FileManager.default.removeItem(at: root)
+        try await super.tearDown()
+    }
+
+    private func tone() throws -> URL {
+        let url = root.appendingPathComponent("tone.caf")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000 * 30)!
+        buffer.frameLength = buffer.frameCapacity
+        for i in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][i] = Float(sin(Double(i) * 0.0576) * 0.3) }
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        return url
+    }
+
+    private func pause(_ time: Double) async { try? await Task.sleep(nanoseconds: UInt64(time * 1_000_000_000)) }
+
+    private func wait(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+        for _ in 0..<100 where !condition() { await pause(0.05) }
+        XCTAssertTrue(condition(), "not seen: \(what)", file: file, line: line)
+    }
+
+    private func picture(_ name: String) throws {
+        guard let window, let dir = ProcessInfo.processInfo.environment["LOORE_SNAPSHOT_DIR"], !dir.isEmpty else { return }
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("voice-page-\(name).png"))
+    }
+
+    // MARK: What a person does
+
+    /// "Voice Mode" on a finished reply of Loore's in a session: the server names the reply
+    /// itself, the same each time.
+    private func voiceMode(on reply: Int) async {
+        app.open(.voice(parentId: reply, resumeLLMId: reply))
+        await pause(1.2)
+    }
+
+    /// A turn was spoken and answered: the conversation stands at `reply`.
+    private func spoke(answeredBy reply: Int) {
+        voice.cancelProcessing()
+        voice.setThreadParent(reply)
+        XCTAssertEqual(voice.threadParentId, reply)
+    }
+
+    private func show(_ reply: Int, in tab: AppTab) async {
+        app.router.selectedTab = tab
+        app.router.setPath([.thread(id: reply, awaitLLM: nil)], for: tab)
+        await pause(0.8)
+    }
+
+    /// Voice on 12 from the Log, one turn, and back to the Log by its tab.
+    private func firstConversation() async {
+        await show(12, in: .log)
+        await voiceMode(on: 12)
+        await wait("Voice at 12") { voice.threadParentId == 12 && voice.state == .awaitingAudio }
+        spoke(answeredBy: 40)
+        app.router.selectedTab = .log
+        await wait("the Log") { !app.audio.voiceScreenVisible }
+        await pause(0.5)
+    }
+
+    /// Record, and the entry the server is told to put it under.
+    private func record() async -> Int? {
+        voice.cancelProcessing()
+        voice.start()
+        for _ in 0..<60 where voice.state != .recording { await pause(0.05) }
+        return body(of: "POST /api/drafts/streaming/init")?["parent_id"] as? Int
+    }
+
+    private var asked: [String] {
+        StubURLProtocol.requests.compactMap { $0.url }.filter { $0.path == "/api/voice/availability" }.compactMap { $0.query() }
+    }
+
+    // MARK: The thread it lands in
+
+    func testVoiceModeAgainOnTheSameReplyBeginsThereAgain() async {
+        await firstConversation()
+        await voiceMode(on: 12)
+        await wait("the reply again") { voice.threadParentId == 12 && voice.state == .awaitingAudio }
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+        let parent = await record()
+        XCTAssertEqual(parent, 12)
+    }
+
+    func testVoiceModeInAnotherThreadBeginsInThatThread() async throws {
+        await firstConversation()
+        await show(99, in: .log)
+        await voiceMode(on: 99)
+        await wait("Voice at 99") { voice.threadParentId == 99 && voice.state == .awaitingAudio }
+        XCTAssertEqual(asked, ["parent=12", "parent=99"], "whether Voice may run is asked for that thread")
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+        XCTAssertEqual(voice.textModeNodeId, 99)
+        let parent = await record()
+        XCTAssertEqual(parent, 99)
+    }
+
+    /// Voice is closed in the other thread: the page says so and shows nothing of the first.
+    func testWhereVoiceIsClosedNothingOfTheOtherConversationShows() async throws {
+        await firstConversation()
+        closed = [99]
+        await show(99, in: .log)
+        await voiceMode(on: 99)
+        XCTAssertEqual(voice.phase, .ready)
+        XCTAssertEqual(voice.textModeNodeId, 99)
+        try picture("closed")
+        app.router.pop()
+        await pause(0.8)
+        XCTAssertNil(voice.page, "its page is gone, and so is the conversation")
+    }
+
+    func testBackToTheFirstOfTwoVoicePagesBeginsAtItsOwnEntry() async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        spoke(answeredBy: 40)
+        app.router.push(.thread(id: 99, awaitLLM: nil))
+        await pause(0.8)
+        await voiceMode(on: 99)
+        await wait("Voice at 99") { voice.threadParentId == 99 }
+        spoke(answeredBy: 105)
+        app.router.pop()
+        await pause(0.8)
+        XCTAssertFalse(app.audio.voiceScreenVisible)
+        app.router.pop()
+        await wait("Voice at 12 again") { voice.threadParentId == 12 && voice.state == .awaitingAudio }
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+        XCTAssertEqual(asked.last, "parent=12")
+        let parent = await record()
+        XCTAssertEqual(parent, 12)
+    }
+
+    /// Voice from Home's card or a notice while one is open: the new page lies directly on the
+    /// old one, and Back leads to the old one, which begins anew too.
+    func testAVoicePageDirectlyOnAnother() async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        spoke(answeredBy: 40)
+        app.open(.voice(parentId: nil, resumeLLMId: nil))
+        await pause(1.2)
+        XCTAssertNil(voice.threadParentId)
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+        app.router.pop()
+        await wait("Voice at 12 again") { voice.threadParentId == 12 && voice.state == .awaitingAudio }
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+    }
+
+    // MARK: What stays
+
+    func testAnotherTabAndBackGoesOnWithTheConversation() async {
+        await firstConversation()
+        app.router.selectedTab = .reflect
+        await pause(0.8)
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+        let parent = await record()
+        XCTAssertEqual(parent, 40)
+    }
+
+    func testTextModeAndBackGoesOnWithTheConversation() async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        spoke(answeredBy: 40)
+        app.router.push(.thread(id: 40, awaitLLM: nil))
+        await pause(0.8)
+        app.router.pop()
+        await pause(0.8)
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+        let parent = await record()
+        XCTAssertEqual(parent, 40)
+    }
+
+    func testLeavingThePageEndsItsConversation() async {
+        await firstConversation()
+        app.router.selectedTab = .reflect
+        await pause(0.5)
+        app.router.pop()
+        await wait("ended") { voice.threadParentId == nil && voice.page == nil }
+        XCTAssertFalse(app.audio.voiceScreenVisible)
+    }
+
+    // MARK: A recording that runs
+
+    /// "Voice Mode" in another thread while a recording runs: back to the recording's own page,
+    /// over its own thread, with a sentence that says so. No reply is asked for the other entry.
+    func testARunningRecordingShowsItsOwnPageAndThread() async throws {
+        await firstConversation()
+        app.router.selectedTab = .reflect
+        await pause(0.8)
+        let parent = await record()
+        XCTAssertEqual(parent, 40)
+        XCTAssertEqual(voice.state, .recording)
+        let stack = app.router.path(for: .reflect)
+        await show(99, in: .log)
+        try picture("recording-log")
+
+        let thread = ThreadModel(nodeId: 99, awaitLLM: nil, app: app)
+        thread.startVoice()
+        await pause(1.2)
+        XCTAssertFalse(thread.voiceLoading)
+        XCTAssertFalse(calls.contains("POST /api/voice/from-node/99"))
+        XCTAssertEqual(app.router.selectedTab, .reflect)
+        XCTAssertEqual(app.router.path(for: .reflect), stack)
+        XCTAssertEqual(stack.first, .thread(id: 12, awaitLLM: nil), "Back leads to its thread")
+        XCTAssertEqual(voice.textModeNodeId, 40, "and so does Text Mode")
+        XCTAssertEqual(voice.state, .recording)
+        XCTAssertEqual(app.toasts.toasts.map(\.message),
+                       ["Your recording is still running. It goes to the conversation you began it in."])
+        XCTAssertEqual(calls.filter { $0 == "POST /api/drafts/streaming/init" }.count, 1)
+        try picture("recording-returned")
+
+        // From a page over it too.
+        app.router.push(.thread(id: 99, awaitLLM: nil))
+        await pause(0.8)
+        app.open(.voice(parentId: nil, resumeLLMId: nil))
+        await pause(0.8)
+        XCTAssertEqual(app.router.path(for: .reflect), stack)
+        XCTAssertTrue(app.audio.voiceScreenVisible)
+    }
+
+    // MARK: The number of a page
+
+    func testEachOpeningIsAPageOfItsOwn() {
+        let router = Router()
+        router.open(.voice(parentId: 12, resumeLLMId: 12), environment: .local, commonsAvailable: false)
+        let first = router.path(for: .reflect).last
+        router.pop()
+        router.open(.voice(parentId: 12, resumeLLMId: 12), environment: .local, commonsAvailable: false)
+        XCTAssertNotEqual(router.path(for: .reflect).last, first)
+        router.replaceTop(with: .voice(parentId: nil, resumeLLMId: nil))
+        router.reset()
+        router.open(.voice(parentId: nil, resumeLLMId: nil), environment: .local, commonsAvailable: false)
+        XCTAssertEqual(router.path(for: .reflect).last?.voiceOpening, 4, "never the number of an earlier page")
+        XCTAssertNil(AppRoute.thread(id: 3, awaitLLM: nil).voiceOpening)
+    }
+}

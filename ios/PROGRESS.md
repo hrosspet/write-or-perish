@@ -1961,3 +1961,23 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## Voice begins in the thread it was opened from (2026-12-24)
+
+"Voice Mode" on a reply in the Log, a turn in Voice, back to the Log, "Voice Mode" again (on the same reply or in
+another thread): the recording went under the last turn of the first conversation. `NavigationStack` keeps the page of a
+route that is replaced at the same place by an equal or another one, and the page had read its thread once. Back to the
+first of two Voice pages went on in the second one's conversation.
+
+- `AppRoute.voice` has a number, `opening`, which `Router` gives (`numbered`), another one each time: a new page per
+  opening, and two pages with the same thread are two.
+- The conversation knows its page (`VoiceTurnController.page`). `VoiceView.ours`: only that page shows the
+  conversation and records into it. A page that comes up and finds another's conversation, or none, begins anew
+  at its own entry, after the page's usual checks (`beginAnew`).
+- What stays: another tab and back, or Text Mode and back, goes on with the conversation, under its last turn.
+- A running recording stays with its thread. "Voice Mode" (or Home's Voice) elsewhere brings back the recording's own
+  page, over its own thread, with a sentence (`AppState.returnToRecording`); no reply is asked for the other entry.
+- `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
+  `VoiceView` also follows the router (`isUp`).
+- Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
+  tone file as the microphone; the entry each recording is sent under). Not tried on a phone.

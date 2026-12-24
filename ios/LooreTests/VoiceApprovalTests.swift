@@ -411,6 +411,7 @@ final class VoiceApprovalAppTests: StubbedAppTestCase {
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
         window.overrideUserInterfaceStyle = .dark
+        app.router.setPath([.voice(parentId: 60, resumeLLMId: nil)], for: .reflect)
         window.rootViewController = UIHostingController(rootView: VoiceView(parentId: 60, resumeLLMId: nil)
             .environment(app))
         window.isHidden = false

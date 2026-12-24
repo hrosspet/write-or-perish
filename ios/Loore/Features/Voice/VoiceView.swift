@@ -23,6 +23,8 @@ struct VoiceView: View {
     let parentId: Int?
     let resumeLLMId: Int?
     var glean = false
+    /// This page's number (`AppRoute.voice`).
+    var opening = 0
 
     @Environment(AppState.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -33,11 +35,14 @@ struct VoiceView: View {
     /// The server's answer for the route's thread (`GET /api/voice/availability`).
     @State private var threadAvailability: VoiceAvailability?
     @State private var availabilityChecked = false
+    /// Counts the times this page began anew: its checks run again.
+    @State private var renewed = 0
 
-    init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false) {
+    init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0) {
         self.parentId = parentId
         self.resumeLLMId = resumeLLMId
         self.glean = glean
+        self.opening = opening
         _route = State(initialValue: VoiceRouteParameters(parentId: parentId, resumeLLMId: resumeLLMId,
                                                           glean: glean))
     }
@@ -48,6 +53,15 @@ struct VoiceView: View {
 
     /// The thread the route continues: `parent`, else the resumed reply.
     private var routeThreadId: Int? { parentId ?? resumeLLMId }
+
+    /// The conversation on the phone was begun on this page. Another page's is never shown
+    /// here, and nothing is recorded into it from here.
+    private var ours: Bool { voice.page == opening }
+
+    /// This page is the one on the screen's stack that shows.
+    private var isUp: Bool {
+        app.router.path(for: app.router.selectedTab).last?.voiceOpening == opening
+    }
 
     /// Why Voice mode is closed here, or nil. Never while a turn runs.
     private var aiBlock: VoiceAIBlock? {
@@ -99,8 +113,10 @@ struct VoiceView: View {
             if due { openDueApprovalDialog() }
         }
         .onAppear(perform: appear)
+        // Back from the pages over this one: SwiftUI doesn't always call `onAppear` then.
+        .onChange(of: isUp) { _, up in if up, !ours || !app.audio.voiceScreenVisible { appear() } }
         .onDisappear(perform: disappear)
-        .task {
+        .task(id: renewed) {
             await checkAvailability()
             await checkInterrupted()
         }
@@ -113,6 +129,8 @@ struct VoiceView: View {
             Color.clear.frame(height: 1)
         } else if let draft = interrupted, voice.phase != .recording {
             recoveryBanner(draft)
+        } else if !ours && voice.phase != .recording {
+            Color.clear.frame(height: 1) // about to begin anew
         } else {
             switch voice.phase {
             case .ready:
@@ -474,7 +492,7 @@ struct VoiceView: View {
     /// a fresh Voice conversation, as the Voice tab opens one.
     private func startNewThread() {
         voice.clearAIBlock()
-        voice.startNewConversation(parentId: nil, glean: glean && app.capabilities.gleanEnabled)
+        voice.startNewConversation(parentId: nil, glean: glean && app.capabilities.gleanEnabled, page: opening)
         if routeThreadId != nil {
             // A new screen without the thread: its route check finds no block.
             app.router.replaceTop(with: .voice(parentId: nil, resumeLLMId: nil, glean: glean))
@@ -482,7 +500,10 @@ struct VoiceView: View {
     }
 
     private func appear() {
+        // SwiftUI also calls it for a page that others stand on.
+        guard isUp else { return }
         app.audio.voiceScreenVisible = true
+        if !ours { beginAnew() }
         // Before the first check the route waits: a blocked thread's reply is not resumed.
         if availabilityChecked && aiBlock == nil { applyRoute() }
         // Back from the thread screen or another tab: the dialog the conversation
@@ -490,6 +511,21 @@ struct VoiceView: View {
         openDueApprovalDialog()
         if voice.approvalWaiting {
             Task { await voice.refreshApprovalsIfWaiting(openDialog: true) }
+        }
+    }
+
+    /// The conversation on the phone is another page's, or there is none: it is set aside,
+    /// and this page begins at its own entry (as a page of the web does each time it comes
+    /// up) once the server has said whether Voice may run there. A recording is never cut off.
+    private func beginAnew() {
+        guard voice.phase != .recording else { return }
+        voice.startNewConversation(parentId: nil, page: opening)
+        voice.setThreadParent(routeThreadId)
+        route = VoiceRouteParameters(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean)
+        threadAvailability = nil
+        if availabilityChecked {
+            availabilityChecked = false
+            renewed += 1
         }
     }
 
@@ -532,7 +568,8 @@ struct VoiceView: View {
 
     /// The route's `parent` / `resume` / `glean`, once per screen.
     private func applyRoute() {
-        route.applyOnce(to: voice, gleanEnabled: app.capabilities.gleanEnabled)
+        guard ours else { return }
+        route.applyOnce(to: voice, gleanEnabled: app.capabilities.gleanEnabled, page: opening)
     }
 
     /// Whether Voice mode may run here, once per screen and again on every return
@@ -560,16 +597,19 @@ struct VoiceView: View {
     }
 
     private func disappear() {
-        app.audio.voiceScreenVisible = false
-        // Popped (not a tab switch): end the conversation, like the web's unmount.
-        let stillOpen = app.router.paths.values.contains { path in
-            path.contains { if case .voice = $0 { return true } else { return false } }
+        // Another Voice page that took this one's place has said that it is visible.
+        if app.router.path(for: app.router.selectedTab).last?.voiceOpening == nil {
+            app.audio.voiceScreenVisible = false
         }
-        if !stillOpen { voice.tearDown() }
+        // Popped (not a tab switch): end this page's conversation, like the web's unmount;
+        // one that belongs to no page ends with the last of them.
+        let open = app.router.paths.values.joined().compactMap(\.voiceOpening)
+        if open.isEmpty || (ours && !open.contains(opening)) { voice.tearDown() }
     }
 
     private func startRecording() {
         guard aiBlock == nil else { return }
+        guard ours else { return beginAnew() }
         // The button is off while a change waits; the dialog is the way on.
         if voice.approvalWaiting {
             reviewApprovals()
@@ -615,6 +655,7 @@ struct VoiceView: View {
     }
 
     private func continueConversation() {
+        guard ours else { return beginAnew() }
         if voice.approvalWaiting {
             reviewApprovals()
             return
@@ -712,11 +753,11 @@ struct VoiceRouteParameters {
     /// replied to the last thread (deleted since, in the device test). A
     /// recording in progress is kept: it is the user's live audio.
     @MainActor
-    mutating func applyOnce(to voice: VoiceTurnController, gleanEnabled: Bool = false) {
+    mutating func applyOnce(to voice: VoiceTurnController, gleanEnabled: Bool = false, page: Int? = nil) {
         guard !applied else { return }
         applied = true
         guard voice.phase != .recording else { return }
-        voice.startNewConversation(parentId: parentId, glean: glean && gleanEnabled)
+        voice.startNewConversation(parentId: parentId, glean: glean && gleanEnabled, page: page)
         if let resumeLLMId {
             voice.resumeReply(nodeId: resumeLLMId, parentId: parentId)
         }

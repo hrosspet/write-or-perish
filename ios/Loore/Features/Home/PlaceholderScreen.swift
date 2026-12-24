@@ -89,7 +89,7 @@ extension AppRoute {
     var webPath: String? {
         switch self {
         case .home: return "/"
-        case .voice(let parent, let resume, let glean):
+        case .voice(let parent, let resume, let glean, _):
             var items: [String] = []
             if let resume { items.append("resume=\(resume)") }
             if let parent { items.append("parent=\(parent)") }

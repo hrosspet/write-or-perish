@@ -44,6 +44,11 @@ Thank you for helping to shape Loore.
 
 [Sage](https://twitter.com/hrosspet), the creator of Loore
 
+<!-- id: voice-opened-from-another-conversation -->
+## 2026-12-24 — iPhone app: Voice stays in its conversation
+
+Voice, opened from another conversation, no longer goes on in the one before.
+
 <!-- id: gpt-6-astra-sol-retired -->
 ## 2026-11-24 — GPT-6 Astra and GPT-6 Sol are replaced by their 6.2 versions
 
