@@ -282,7 +282,8 @@ class ErrandModelTest : StubbedAppTest() {
                 out != null -> json(200, away(out.replace("\n", "\\n")))
                 else -> json(200, view("note", "text" to "\"${text.replace("\n", "\\n")}\""))
             }
-            return answer.setBodyDelay(late(r), TimeUnit.MILLISECONDS)
+            // Late from its first byte: a test that ends meanwhile then ends a request that waits, not one that is being read.
+            return answer.setHeadersDelay(late(r), TimeUnit.MILLISECONDS)
         }
     }
 
