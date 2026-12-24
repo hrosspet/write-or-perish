@@ -205,7 +205,9 @@ def _waiting_in_the_database(app):
 
 
 def _same(one, two):
-    shared = set(one) & set(two)
+    # A reply is saved before its job is queued, so a press in between gets
+    # the reply without the job's id (docs/SEND-ONCE.md).
+    shared = set(one) & set(two) - {"task_id"}
     assert {k: one[k] for k in shared} == {k: two[k] for k in shared}
 
 
