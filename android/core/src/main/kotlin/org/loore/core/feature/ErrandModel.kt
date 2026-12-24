@@ -87,7 +87,8 @@ class ErrandModel(
 
     /** Grows with every press: an answer to a question asked before it is an old one. */
     private var epoch = 0
-    private var visible = false
+    private var views = 0
+    private val visible: Boolean get() = views > 0
 
     /** Deleted from here: nothing more is asked or saved. */
     private var closed = false
@@ -97,9 +98,13 @@ class ErrandModel(
 
     // The page is there, or it isn't
 
-    /** The page is on the screen (again): read it, and ask again while the server works on it. */
+    /**
+     * The page is on the screen (again): read it, and ask again while the
+     * server works on it. Counted: when the phone is turned, the new page can
+     * be there before the old one has left.
+     */
     fun appeared() {
-        visible = true
+        views += 1
         if (closed) {
             _state.update { it.copy(gone = true) }
             return
@@ -110,7 +115,8 @@ class ErrandModel(
 
     /** The page left the screen, or the app did: what was typed in the last second is saved at once. */
     fun left() {
-        visible = false
+        views = maxOf(0, views - 1)
+        if (visible) return
         watch?.cancel()
         watch = null
         if (timer?.isActive == true) saveIn(0)
@@ -460,8 +466,10 @@ class ErrandResultModel(
     private val _errand = MutableStateFlow<Errand?>(null)
     val errand: StateFlow<Errand?> = _errand.asStateFlow()
     private var watch: Job? = null
+    private var views = 0
 
     fun appeared() {
+        views += 1
         if (watch?.isActive == true) return
         watch = scope.launch {
             // Again while Loore writes, and after a lost connection: an answer
@@ -471,6 +479,8 @@ class ErrandResultModel(
     }
 
     fun left() {
+        views = maxOf(0, views - 1)
+        if (views > 0) return
         watch?.cancel()
         watch = null
     }

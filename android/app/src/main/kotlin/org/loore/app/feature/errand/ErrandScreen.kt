@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,6 +41,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -355,11 +357,14 @@ private fun Sent(errand: Errand, open: Boolean) {
 private fun ColumnScope.Away(model: ErrandModel, s: ErrandModel.State, errand: Errand, onLink: (String) -> Unit) {
     Title("On its way")
     Lead("It takes some minutes, up to half an hour. You can close this page. What comes back will stand in your session.")
-    Trail(Errands.trailNow(errand), Errands.now(errand), onLink)
-    if (Errands.canStop(errand)) {
-        ErrandRow(Modifier.padding(top = 18.dp)) { ErrandButton("Stop", "errand.stop", enabled = !s.busy, onClick = model::stop) }
+    // Above the trail, which grows: here it stays where it is. Once there is
+    // nothing left to stop, its room stays, so that the trail doesn't jump.
+    val stops = Errands.canStop(errand)
+    ErrandRow(Modifier.padding(top = 18.dp).then(if (stops) Modifier else Modifier.alpha(0f).clearAndSetSemantics {})) {
+        ErrandButton("Stop", "errand.stop", enabled = stops && !s.busy, onClick = model::stop)
     }
     ErrandProblem(s.problem)
+    Trail(Errands.trailNow(errand), Errands.now(errand), onLink)
     Sent(errand, open = false)
 }
 

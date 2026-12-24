@@ -11,12 +11,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -46,14 +48,18 @@ import org.loore.app.feature.errand.ErrandScreen
 import org.loore.app.feature.log.BubbleData
 import org.loore.app.feature.thread.ThreadPage
 import org.loore.app.feature.thread.ThreadScreen
+import org.loore.app.feature.updates.NotificationItem
 import org.loore.app.state.SessionModels
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
 import org.loore.core.json.LooreJson
+import org.loore.core.feature.UpdatesModel
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.LogCard
 import org.loore.core.model.ToolCallMeta
+import org.loore.core.model.UpdateNotification
+import org.loore.core.model.UpdatesPayload
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
 import org.loore.core.net.ApiClient
@@ -203,8 +209,8 @@ class ErrandScreensTest {
     fun onItsWayItSaysWhatItLooksFor() {
         open { 200 to view("away", "step" to "\"searching\"") }
         inThisOrder(
-            "On its way", "It takes some minutes, up to half an hour.", "What a private person is liable for", "searched for “liability hall town”",
-            "law.example, part 1 of 3", "Looking further", "Stop", "The note that went out",
+            "On its way", "It takes some minutes, up to half an hour.", "Stop", "What a private person is liable for", "searched for “liability hall town”",
+            "law.example, part 1 of 3", "Looking further", "The note that went out",
         )
         compose.onNodeWithText("law.example, part 1 of 3").performScrollTo().performClick()
         assertEquals(listOf("https://law.example/a"), links)
@@ -219,7 +225,29 @@ class ErrandScreensTest {
     fun pastTheSearchThereIsNothingToStop() {
         open { 200 to view("away", "step" to "\"meaning\"") }
         compose.onNodeWithText("Loore is writing what it means for you").assertExists()
+        // Its room stays, so that the trail doesn't jump; there is nothing to press or to hear.
         tag("errand.stop").assertDoesNotExist()
+        assertFalse(shown("Stop"))
+    }
+
+    /** The line on Home: looking is the main button of an errand's line, in the last place; "Got it" of every other. */
+    @Test
+    fun theLineOnHomeLeadsToTheErrand() {
+        val updates = UpdatesModel(UpdatesPayload(), app.api, scope)
+        val looked = mutableListOf<String>()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                Column {
+                    NotificationItem(UpdateNotification(1, "errand", "Your errand is back", link = "/node/41"), updates) { looked += it }
+                    NotificationItem(UpdateNotification(2, "profile_ready", "Your profile is ready", link = "/profile"), updates) { looked += it }
+                }
+            }
+        }
+        fun left(text: String, which: Int) = compose.onAllNodesWithText(text)[which].getUnclippedBoundsInRoot().left
+        assertTrue(left("Later", 0) < left("Got it", 0) && left("Got it", 0) < left("Take a look", 0))
+        assertTrue(left("Later", 1) < left("Take a look", 1) && left("Take a look", 1) < left("Got it", 1))
+        compose.onAllNodesWithText("Take a look")[0].performClick()
+        assertEquals(listOf("/node/41"), looked)
     }
 
     /** The answer, the server's sentences about the work, Loore's own words; then the rest. */

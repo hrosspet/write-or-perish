@@ -276,6 +276,34 @@ class ErrandModelTest : StubbedAppTest() {
         assertEquals("Changed again", body("PUT /api/errands/7")?.string("text"))
     }
 
+    /** The phone is turned: the new page is there before the old one has left, and goes on saving and asking. */
+    @Test
+    fun aTurnedPageGoesOnWhenTheOldOneLeavesLate() = test {
+        var connected = false
+        val model = opened({ r -> if (r.method == "PUT" && !connected) broken else json(200, view("note")) })
+        model.change("Changed before the turn")
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.NOT_YET })
+        model.appeared()
+        model.left()
+        delay(100)
+        connected = true
+        assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
+        assertEquals("Changed before the turn", body("PUT /api/errands/7")?.string("text"))
+        // And it asks on while the errand is away.
+        answers = { json(200, away) }
+        model.send()
+        model.appeared()
+        model.left()
+        val before = calls.size
+        assertTrue(eventually { calls.size > before + 2 })
+        // The last one gone, nothing is asked any more.
+        model.left()
+        delay(60)
+        val after = calls.size
+        delay(150)
+        assertEquals(after, calls.size)
+    }
+
     @Test
     fun leavingThePageSavesAtOnce() = test {
         val model = opened({ json(200, view("note")) }, saveMs = 60_000)

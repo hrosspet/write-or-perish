@@ -85,15 +85,17 @@ internal object ErrandType {
 internal fun WhileSeen(model: Any, appeared: () -> Unit, left: () -> Unit) {
     DisposableEffect(model) {
         appeared()
-        var backgrounded = false
+        var seen = true
+        // Every "appeared" has one "left": the models count them.
+        fun gone() {
+            if (seen) left()
+            seen = false
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    backgrounded = true
-                    left()
-                }
-                Lifecycle.Event.ON_START -> if (backgrounded) {
-                    backgrounded = false
+                Lifecycle.Event.ON_STOP -> gone()
+                Lifecycle.Event.ON_START -> if (!seen) {
+                    seen = true
                     appeared()
                 }
                 else -> {}
@@ -103,7 +105,7 @@ internal fun WhileSeen(model: Any, appeared: () -> Unit, left: () -> Unit) {
         process.addObserver(observer)
         onDispose {
             process.removeObserver(observer)
-            left()
+            gone()
         }
     }
 }
@@ -141,7 +143,7 @@ internal fun ErrandLink(text: String, tag: String, enabled: Boolean = true, onCl
 internal fun ErrandRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     FlowRow(
         modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically,
     ) { content() }
 }
 
@@ -166,7 +168,7 @@ internal fun ErrandFold(title: String, tag: String, initiallyOpen: Boolean = fal
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { open = !open }
-                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }.testTag(tag),
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }.testTag(tag).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
