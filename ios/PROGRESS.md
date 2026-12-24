@@ -1978,10 +1978,12 @@ The whole errand in the app; what it is and what a phone needed beyond the web: 
 - The focal card is now an accessibility container (`.contain`): before, its identifier replaced those of its parts.
 - `UpdatesSheet`: in the notice of an errand's end "Take a look" is the filled button, in the last place, and "Got it" the
   plain one (`UpdateNotification.lookFirst`); every other notice is as before.
-- A thread is no longer one lazy stack (`ThreadRows` in `ThreadView.swift`): with an entry of many screens the lazy
-  stack's guess of the page's height was several times too large, and at the entry's end the page jumped back to its
-  beginning. Ordinary long entries had this too. The rows above and the rows below are lazy only when there are more
-  than 30 of them (heuristic). Test: `ErrandUITests/testReadingToTheEnd`.
+- A thread whose open entry is long (over 3,000 characters, or what an errand brought back) is no longer one lazy stack
+  (`ThreadStack`, `ThreadRows` in `ThreadView.swift`): the lazy stack's guess of the page's height was several times too
+  large, and at the entry's end the page jumped back to its beginning. Ordinary long entries had this too. The rows above
+  and below such an entry are lazy only when there are more than 30 of them. Shorter threads are as before, because in a
+  plain stack the reply form now and then stops short of the caret (issue 948). Both numbers are heuristics.
+  Test: `ErrandUITests/testReadingToTheEnd`.
 - Lists: the marker's column is as wide as the list's widest marker (`MarkdownSpacing.markerColumn(_:depth:style:traits:)`).
   It was 18 points at every text size: a number that reached past it (any number at the largest sizes) left the rest of
   the text run undrawn. Test: `SelectableTextTests/testEveryNumberedItemIsThereAtEveryTextSize`.

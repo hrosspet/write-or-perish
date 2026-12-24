@@ -44,24 +44,61 @@ struct ThreadView: View {
     }
 }
 
-/// The entries above, or the replies below, the entry a thread is open at.
+/// The thread's rows, in a lazy stack as long as the open entry is no longer than a few
+/// screens.
 ///
-/// A lazy stack guesses the height of the rows it has not drawn from those it has. While
-/// the whole thread was one lazy stack, an entry of many screens made the guess several
-/// times too large (42,000 points for a page of 11,000), and at the entry's end, when the
-/// rows below were drawn and the page shrank, the page jumped back to the entry's
-/// beginning (found 2026-12-23 while reading an errand's result, and in an ordinary long
-/// entry). So the open entry is outside any lazy stack, and only many rows are lazy.
-private struct ThreadRows<Rows: View>: View {
-    /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
-    /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
-    static var mostDrawnAtOnce: Int { 30 }
+/// A lazy stack guesses the height of the rows it has not drawn from those it has. An
+/// entry of many screens makes the guess several times too large (42,000 points for a page
+/// of 11,000), and at the entry's end, when the rows below were drawn and the page shrank,
+/// the page jumped back to the entry's beginning (found 2026-12-23 while reading an
+/// errand's result with its parts opened, and in an ordinary long entry). Such an entry
+/// stands in a plain stack; the rows above and below it are lazy among themselves when
+/// there are many.
+///
+/// Not every thread: in a plain stack the reply form's text, when it is long and focused
+/// with the caret at its end, now and then stops two lines short of the caret until the
+/// person types (5 of 25 runs of `ComposerLayoutTests` on an iPhone 17; the cause is the
+/// text view's own guess of its height, issue 948).
+///
+/// Decided once, when the thread is in: a change while the page is open would make the
+/// reply form anew, with a recording in it.
+struct ThreadStack<Rows: View>: View {
+    @State private var lazy: Bool
+    private let rows: (_ lazy: Bool) -> Rows
 
-    let count: Int
-    @ViewBuilder let rows: () -> Rows
+    /// `rows` is told which stack it is in, for the many rows above and below (`ThreadRows`).
+    init(lazy: Bool, @ViewBuilder rows: @escaping (_ lazy: Bool) -> Rows) {
+        _lazy = State(initialValue: lazy)
+        self.rows = rows
+    }
 
     var body: some View {
-        if count > Self.mostDrawnAtOnce {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: 0) { rows(true) }
+        } else {
+            VStack(alignment: .leading, spacing: 0) { rows(false) }
+        }
+    }
+}
+
+enum ThreadRows {
+    /// Heuristic, in characters: about four screens of an iPhone SE.
+    static let longEntry = 3000
+    /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
+    /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
+    static let mostDrawnAtOnce = 30
+
+    /// What an errand brought back counts as long: its parts open.
+    static func lazy(contentLength: Int, errandResult: Bool) -> Bool {
+        !errandResult && contentLength <= longEntry
+    }
+
+    /// The entries above, or the replies below, the open entry.
+    @ViewBuilder
+    static func rows<Rows: View>(_ count: Int, inLazyStack: Bool, @ViewBuilder rows: () -> Rows) -> some View {
+        if inLazyStack {
+            rows()
+        } else if count > mostDrawnAtOnce {
             LazyVStack(alignment: .leading, spacing: 0) { rows() }
         } else {
             VStack(alignment: .leading, spacing: 0) { rows() }
@@ -95,10 +132,10 @@ private struct ThreadContent: View {
             let children = ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)
             ScrollViewReader { proxy in
                 ScrollView {
-                    // Not lazy as a whole: see `ThreadRows`.
-                    VStack(alignment: .leading, spacing: 0) {
+                    ThreadStack(lazy: ThreadRows.lazy(contentLength: node.content.jsLength,
+                                                      errandResult: model.errandOfResult != nil)) { lazy in
                         header(node)
-                        ThreadRows(count: node.ancestors.count) {
+                        ThreadRows.rows(node.ancestors.count, inLazyStack: lazy) {
                             ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
                                 BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
                                            userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
@@ -115,7 +152,7 @@ private struct ThreadContent: View {
                             .padding(.top, 8)
                         focalSection(node)
                         HairlineDivider().padding(.vertical, 8)
-                        ThreadRows(count: children.count) {
+                        ThreadRows.rows(children.count, inLazyStack: lazy) {
                             ForEach(children) { row in
                                 ChildRowView(row: row) { child in
                                     AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),

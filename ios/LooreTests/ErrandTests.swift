@@ -270,6 +270,12 @@ final class ErrandTests: StubbedAppTestCase {
         XCTAssertEqual(APIPath.errand(7, "send"), "/api/errands/7/send")
     }
 
+    func testOnlyALongEntryStandsOutsideTheLazyStack() {
+        XCTAssertTrue(ThreadRows.lazy(contentLength: ThreadRows.longEntry, errandResult: false))
+        XCTAssertFalse(ThreadRows.lazy(contentLength: ThreadRows.longEntry + 1, errandResult: false))
+        XCTAssertFalse(ThreadRows.lazy(contentLength: 10, errandResult: true))
+    }
+
     func testLookingIsTheMainButtonOfItsNoticeOnly() throws {
         func notice(_ type: String, _ link: String) throws -> UpdateNotification {
             try JSONDecoder().decode(UpdateNotification.self, from: Data(
