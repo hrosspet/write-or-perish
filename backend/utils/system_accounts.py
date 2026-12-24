@@ -24,7 +24,10 @@ logger = logging.getLogger(__name__)
 POLL_SYSTEM_USERNAME = "loore-polls"
 # Cost rows of purged users (#268), detached from the person.
 ERASED_SYSTEM_USERNAME = "loore-erased"
-SYSTEM_USERNAMES = (POLL_SYSTEM_USERNAME, ERASED_SYSTEM_USERNAME)
+# The entries Loore opens a thread of two with (utils/thread_of_two).
+INTRODUCTIONS_USERNAME = "loore-introductions"
+SYSTEM_USERNAMES = (POLL_SYSTEM_USERNAME, ERASED_SYSTEM_USERNAME,
+                    INTRODUCTIONS_USERNAME)
 
 
 def _get_or_create_system_user(username, label):

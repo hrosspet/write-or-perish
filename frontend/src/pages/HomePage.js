@@ -5,6 +5,7 @@ import { entryQuestion } from '../utils/entryPrompt';
 import { afterWaitLine } from '../utils/tweetSeed';
 import useFirstQuestion from '../hooks/useFirstQuestion';
 import { TextIcon, VoiceIcon } from '../components/ModeIcons';
+import HomeThreadLine from '../components/HomeThreadLine';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import PreparedAccountNotice from '../components/PreparedAccountNotice';
 import {
@@ -479,6 +480,8 @@ export default function HomePage() {
           letter: Loore started it from their tweets, once (Peter,
           2026-12-15). Never together with the one above. */}
       <PreparedAccountNotice />
+      {/* Somebody wrote in a thread of two (Circles). */}
+      <HomeThreadLine />
       {afterWait && (
         <p role="status" data-testid="home-after-wait" style={{
           fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.88rem",

@@ -72,7 +72,7 @@ PRIVATE_LETTER = f"You keep coming back to boats. {PRIVATE_WORDS}."
 QUESTION_WORDS = "MARA-QUESTION"
 QUESTION = f"What would you build if nobody watched? {QUESTION_WORDS}"
 REFLECTION_WORDS = "MARA-REFLECTION-WORDS"
-FIRST_MESSAGE = f"Welcome, Mara. Only you can read this. {QUESTION}"
+FIRST_MESSAGE = f"Welcome, Mara. No other user can read this. {QUESTION}"
 
 
 def _make_app():
@@ -3396,7 +3396,7 @@ def test_picture_files_are_checked_strictly(app, tmp_path):
 # reflection, with a limit; the old cohort date for invitations accepted
 # before. The URL map's walk is tests/test_free_period_gate.py.
 
-READY_MESSAGE = ("Welcome, Mara. Only you can read this. A question was "
+READY_MESSAGE = ("Welcome, Mara. No other user can read this. A question was "
                  "prepared for you. Are you ready for it?")
 
 
