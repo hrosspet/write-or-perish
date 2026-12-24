@@ -682,6 +682,31 @@ def test_a_changed_text_of_a_saved_recording(app, ines, post):
     assert Node.query.get(first["id"]).get_content() == TEXT
 
 
+def test_a_recording_saved_without_a_text_in_the_request(app, ines, post):
+    """The text on its row counts: the same press gets its entry; changed
+    after a first request that ended half way, it is an entry of its own."""
+    send = _save_recording(app, ines)
+    url = f"/api/drafts/streaming/{send.session}/save-as-node"
+    body = {k: v for k, v in _body().items() if k != "content"}
+    first = post(url, json=body)
+    assert first.get_json()["content"] == "as it was heard"
+    assert post(url, json=body).get_json() == first.get_json()
+
+    other = _save_recording(app, ines)
+    url = f"/api/drafts/streaming/{other.session}/save-as-node"
+    from unittest.mock import patch
+    with patch.object(app.drafts, "move_session_audio_to_node",
+                      side_effect=RuntimeError("restarted here")):
+        assert post(url, json={**body, "send_key": "two"}).status_code == 500
+    _db.session.rollback()
+    draft = Draft.query.filter_by(session_id=other.session).one()
+    draft.set_content("as it was corrected")
+    _db.session.commit()
+    again = post(url, json={**body, "send_key": "two"})
+    assert again.get_json()["content"] == "as it was corrected"
+    assert Node.query.count() == 3
+
+
 @pytest.mark.parametrize("first", [_save_recording, _start])
 def test_the_same_words_said_again_are_an_entry_with_their_own_sound(
         app, ines, post, first):

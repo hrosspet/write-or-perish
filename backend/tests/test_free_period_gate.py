@@ -36,7 +36,7 @@ for _mod in ["flask_login", "backend.models", "backend.extensions"]:
 import flask_login as _real_flask_login  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
-    Cohort, CohortInvitation, Draft, Node, User,
+    Cohort, CohortInvitation, Draft, Node, NodeTranscriptChunk, User,
 )
 import backend.models as _real_backend_models  # noqa: E402
 from backend.tests.test_payments_gate import (  # noqa: E402
@@ -285,44 +285,134 @@ def test_a_write_after_the_limit_answers_with_its_reason(real_app):
     assert CohortInvitation.query.first().reflection_limit_at is not None
 
 
-@pytest.mark.parametrize("recorded", [False, True])
-def test_send_pressed_again_after_a_lost_answer(real_app, recorded):
-    """#1008: the person's last turn was saved and its answer got lost.
-    The second press gets it, not the dialog; the recording's session is
-    gone by then. Another text, or an entry outside the thread, does not."""
-    from backend.utils.send_once import digest_of
-    mara, root, opening = _held()
-    real_app.config["FIRST_REFLECTION_TURNS"] = 1
-    body = {"parent_id": opening.id, "content": "a turn", "send_key": "k",
-            "privacy_level": "private", "ai_usage": "chat"}
-    parent = opening.id
-    for key in (digest_of(body, place=opening.id), None):
-        write = Node(user_id=mara.id, human_owner_id=mara.id,
-                     parent_id=parent, node_type="user", send_key=key,
-                     privacy_level="private", ai_usage="chat")
-        write.set_content("a turn")
-        _db.session.add(write)
+class TestSendPressedAgain:
+    """#1008, through the gate and the route together: the person's last
+    turn was saved and its answer got lost. The second press gets that
+    entry; whatever would save another one meets the limit."""
+
+    BODY = {"content": "a turn", "send_key": "k", "privacy_level": "private",
+            "ai_usage": "chat"}
+
+    @pytest.fixture
+    def turn(self, real_app):
+        """send(...): a request about the last turn, through the app."""
+        mara, root, opening = _held()
+        real_app.config["FIRST_REFLECTION_TURNS"] = 1
+        uid = mara.id
+        first = Node(user_id=uid, human_owner_id=uid, parent_id=opening.id,
+                     node_type="user", privacy_level="private",
+                     ai_usage="chat")
+        first.set_content("I am ready.")
+        _db.session.add(first)
         _db.session.commit()
-        parent = write.id
-    path = ("/api/drafts/streaming/gone/save-as-node" if recorded
-            else "/api/nodes/")
-    assert _gate(real_app, mara, "POST", path, json=body) is None
-    for change in ({"content": "another"}, {"send_key": "l"},
-                   {"send_key": None}, {"parent_id": root.id},
-                   {"ai_usage": "train"}):
-        assert _gate(real_app, mara, "POST", path, json={**body, **change})[
-            "error"] == "free_period_not_started", change
-    # A key opens no other route, and no entry of another thread.
-    assert _gate(real_app, mara, "POST", "/api/textmode/start",
-                 json=body) is not None
-    outside = Node(user_id=mara.id, human_owner_id=mara.id,
-                   node_type="user", privacy_level="private",
-                   send_key=digest_of({**body, "send_key": "m"},
-                                      place=opening.id))
-    _db.session.add(outside)
-    _db.session.commit()
-    assert _gate(real_app, mara, "POST", path,
-                 json={**body, "send_key": "m"}) is not None
+        place = first.id
+
+        def send(session=None, without=(), **changes):
+            body = {**self.BODY, "parent_id": place, **changes}
+            for key in without:
+                del body[key]
+            path = (f"/api/drafts/streaming/{session}/save-as-node"
+                    if session else "/api/nodes/")
+            return _client(real_app, _db.session.get(User, uid)).post(
+                path, json=body)
+
+        def record(session, text="a turn"):
+            draft = Draft(user_id=uid, session_id=session, parent_id=place,
+                          streaming_status="completed",
+                          privacy_level="private", ai_usage="chat")
+            draft.set_content(text)
+            _db.session.add_all([draft, NodeTranscriptChunk(
+                session_id=session, chunk_index=0, status="completed")])
+            _db.session.commit()
+            return session
+        def full():
+            """The conversation is at its length cap: the limit a save of
+            an open recording meets (a start meets the turns')."""
+            from backend.utils import free_period
+            real_app.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = \
+                free_period.conversation_tokens(_db.session.get(Node, place))
+        send.record, send.place, send.full = record, place, full
+        return send
+
+    @staticmethod
+    def _refused(answer, count):
+        assert answer.status_code == 402, answer.get_json()
+        assert answer.get_json()["error"] == "free_period_not_started"
+        assert Node.query.count() == count
+
+    @pytest.mark.parametrize("without", [(), ("content",)])
+    def test_a_recording(self, turn, without):
+        session = turn.record("s" * 16)
+        first = turn(session, without)
+        assert first.status_code == 201, first.get_json()
+        count = Node.query.count()
+        turn.full()
+
+        again = turn(session, without)
+        assert again.status_code == 201
+        assert again.get_json() == first.get_json()
+        assert Node.query.count() == count
+
+        # The same key with a second recording, open and with the same
+        # words, said in the request or only on its row.
+        turn.record("t" * 16)
+        for left_out in ((), ("content",), ("send_key",)):
+            self._refused(turn("t" * 16, left_out), count)
+        # The honest press still gets its answer after that.
+        assert turn(session, without).get_json() == first.get_json()
+
+    def test_a_typed_turn(self, turn):
+        first = turn()
+        assert first.status_code == 201, first.get_json()
+        count = Node.query.count()
+        assert turn().get_json() == first.get_json()
+        for change in ({"content": "another"}, {"send_key": "l"},
+                       {"send_key": None}, {"ai_usage": "train"},
+                       {"parent_id": first.get_json()["id"]}):
+            self._refused(turn(**change), count)
+        # Its key with a recording of the same words.
+        turn.full()
+        self._refused(turn(turn.record("t" * 16)), count)
+        assert Node.query.count() == count
+
+    def test_an_entry_deleted_since_is_not_an_answer(self, turn):
+        first = turn().get_json()
+        count = Node.query.count()
+        _db.session.get(Node, first["id"]).deleted_at = datetime.utcnow()
+        _db.session.commit()
+        # Deleting gives no turn back.
+        self._refused(turn(), count)
+
+    def test_deleted_between_the_check_and_the_route(self, turn, monkeypatch):
+        """Let through for its answer only: nothing is saved then."""
+        from backend.utils import send_once
+        first = turn().get_json()
+        count = Node.query.count()
+
+        def deleted_now(digest):
+            _db.session.get(Node, first["id"]).deleted_at = datetime.utcnow()
+            _db.session.commit()
+        monkeypatch.setattr(send_once, "hold", deleted_now)
+        answer = turn()
+        assert answer.status_code == 503
+        assert answer.get_json()["code"] == "still_saving"
+        assert Node.query.count() == count
+
+    def test_a_key_opens_no_other_route_and_no_other_thread(
+            self, real_app, turn):
+        from backend.utils.send_once import _digest
+        mara = User.query.filter_by(username="mara").one()
+        body = {**self.BODY, "parent_id": turn.place}
+        assert turn().status_code == 201
+        assert _gate(real_app, mara, "POST", "/api/textmode/start",
+                     json=body) is not None
+        body["send_key"] = "m"
+        outside = Node(user_id=mara.id, human_owner_id=mara.id,
+                       node_type="user", privacy_level="private",
+                       send_key=_digest(mara.id, body, place=turn.place))
+        _db.session.add(outside)
+        _db.session.commit()
+        self._refused(turn(send_key="m"), Node.query.count())
 
 
 def test_started_or_with_payments_off_nothing_is_held(real_app):

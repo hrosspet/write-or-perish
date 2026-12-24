@@ -12,6 +12,8 @@ gets.
   privacy, the AI usage, and whether it starts an agentic session, all as
   the request says them. Any of them changed gives another digest, so the
   change is saved as an entry of its own and never hidden behind the first.
+- **One decision** (same_press): whether a request is the same press as an
+  entry is decided here alone, for the routes and for any check before them.
 - **While the first request runs**, a second one asks for the key every
   RETRY_SECONDS and gives up after WAIT_SECONDS with 503
   ``still_saving``. It waits here and never inside the database, so it
@@ -27,12 +29,12 @@ import hashlib
 import json
 import time
 
-from flask import abort, current_app, jsonify, make_response
+from flask import abort, current_app, jsonify, make_response, request
 from flask_login import current_user
 from sqlalchemy import text
 
 from backend.extensions import db
-from backend.models import Node
+from backend.models import Draft, Node, NodeTranscriptChunk
 
 # INTRODUCED HEURISTICS (named in the PR). Saving an entry takes well under
 # a second; three seconds covers a slow one and is short enough to wait for
@@ -50,9 +52,66 @@ STILL_SAVING_ERROR = (
 # utils/recording_limits (694001), utils/llm_nodes (731001) and
 # utils/trial_alerts (738001).
 _LOCK_NAMESPACE = 1008001
+_ANSWER_ONLY = "loore.send_once.answer_only"
 
 
-def digest_of(data, place=None, agentic=False, content=None):
+def typed(data):
+    """What tells one press of Send from another for a text saved under the
+    entry its body names (POST /nodes/): the arguments of same_press and
+    begin. Kept here, so that a check before the route asks with the same
+    ones as the route."""
+    return {"data": data, "place": data.get("parent_id")}
+
+
+def recorded(data, session_id):
+    """The same for a recording saved as an entry (save-as-node)."""
+    return {"data": data, "place": data.get("parent_id"),
+            "agentic": data.get("agentic"), "session_id": session_id}
+
+
+def same_press(user_id, data, **press):
+    """THE decision: the live entry of the account that an earlier request
+    of this very press saved, or None when this request would save a new
+    one. The routes ask it through begin(); a check that stands before a
+    route asks it here (utils/free_period), so the two can't differ. Takes
+    nothing and writes nothing."""
+    return _entry_of(user_id, _digest(user_id, data, **press),
+                     press.get("session_id"))
+
+
+def answer_only(req):
+    """A check let *req* through only because same_press found its entry:
+    the route answers with that entry and saves nothing (begin)."""
+    req.environ[_ANSWER_ONLY] = True
+
+
+def begin(data, **press):
+    """(digest, entry): the key of this press, taken until the transaction
+    ends, and the entry of same_press, or None. Called before a route
+    writes or refuses anything: what it would refuse now (a day's last
+    public reply, the usage limit) may be full because of that very entry.
+    A new entry is saved with the digest."""
+    digest = _digest(current_user.id, data, **press)
+    if digest is None:
+        return None, None
+    hold(digest)
+    entry = _entry_of(current_user.id, digest, press.get("session_id"))
+    if entry is None:
+        if request.environ.get(_ANSWER_ONLY):
+            # The entry was there a moment ago (deleted since): the next
+            # press meets the check again.
+            _abort_still_saving()
+        # An entry that has this key and isn't the answer (deleted, or
+        # another recording) gives it to the one made now.
+        Node.query.filter_by(
+            human_owner_id=current_user.id, send_key=digest).update(
+            {Node.send_key: None, Node.updated_at: Node.updated_at},
+            synchronize_session=False)
+    return digest, entry
+
+
+def _digest(user_id, data, place=None, agentic=False, content=None,
+            session_id=None):
     """What is stored for the request *data* (a JSON body or a form), or
     None when it carries no key. *place* is the entry it is written under,
     as the request names it; *content* stands in for the text where there
@@ -62,25 +121,52 @@ def digest_of(data, place=None, agentic=False, content=None):
         return None
     if not isinstance(key, str) or len(key) > MAX_KEY_LENGTH:
         abort(make_response(jsonify({"error": "Invalid send_key"}), 400))
+    if content is None:
+        content = data.get("content")
+        if session_id and "content" not in data:
+            content = _text_of_recording(user_id, session_id)
     sent = [
         key, None if place in (None, "") else str(place), bool(agentic),
         data.get("entry"), data.get("privacy_level"), data.get("ai_usage"),
-        data.get("content") if content is None else content,
+        content,
     ]
     return hashlib.sha256(json.dumps(sent).encode("utf-8")).hexdigest()
 
 
-def begin(data, place=None, agentic=False, content=None):
-    """(digest, entry): the key of this press, taken until the
-    transaction ends, and the entry an earlier request of the same press
-    saved, or None. Called before a route writes or refuses anything: what
-    it would refuse now (a day's last public reply, the usage limit) may be
-    full because of that very entry."""
-    digest = digest_of(data, place, agentic, content)
-    if digest is None:
-        return None, None
-    hold(digest)
-    return digest, _saved_entry(digest)
+def _text_of_recording(user_id, session_id):
+    """The text a save of the recording without a text of its own keeps:
+    the draft's, or, when it is saved already, its entry's."""
+    draft = _open_recording(user_id, session_id)
+    if draft is not None:
+        return draft.get_content()
+    from backend.utils.node_split import split_chain_parts
+    entry = Node.query.join(
+        NodeTranscriptChunk, NodeTranscriptChunk.node_id == Node.id).filter(
+        NodeTranscriptChunk.session_id == session_id,
+        Node.human_owner_id == user_id, Node.deleted_at.is_(None)).first()
+    return None if entry is None else "".join(
+        part.get_content() or "" for part in
+        [entry, *split_chain_parts(entry)])
+
+
+def _open_recording(user_id, session_id):
+    return Draft.query.filter_by(
+        session_id=session_id, user_id=user_id).first()
+
+
+def _entry_of(user_id, digest, session_id=None):
+    """The live entry saved with *digest*, unless this request is another
+    recording than the entry's: an entry holds the sound of one, so the
+    same words recorded again are an entry of their own."""
+    entry = digest and Node.query.filter_by(
+        human_owner_id=user_id, send_key=digest, deleted_at=None).first()
+    if not entry or not session_id \
+            or _open_recording(user_id, session_id) is None:
+        return entry or None
+    other = not entry.streaming_transcription or NodeTranscriptChunk.query \
+        .filter(NodeTranscriptChunk.node_id == entry.id,
+                NodeTranscriptChunk.session_id != session_id).count() > 0
+    return None if other else entry
 
 
 def hold(digest):
@@ -94,9 +180,13 @@ def hold(digest):
     while not _try_lock(digest):
         db.session.rollback()
         if time.monotonic() >= give_up:
-            abort(make_response(jsonify(
-                {"error": STILL_SAVING_ERROR, "code": STILL_SAVING}), 503))
+            _abort_still_saving()
         time.sleep(RETRY_SECONDS)
+
+
+def _abort_still_saving():
+    abort(make_response(jsonify(
+        {"error": STILL_SAVING_ERROR, "code": STILL_SAVING}), 503))
 
 
 def _try_lock(digest):
@@ -108,35 +198,6 @@ def _try_lock(digest):
     return db.session.execute(
         text("SELECT pg_try_advisory_xact_lock(:namespace, :number)"),
         {"namespace": _LOCK_NAMESPACE, "number": number}).scalar()
-
-
-def _saved_entry(digest):
-    """The account's entry saved with *digest*. One that was deleted
-    meanwhile gives the key up: whoever sends the text again wants it
-    saved, so a new entry is made."""
-    entry = Node.query.filter_by(
-        human_owner_id=current_user.id, send_key=digest).first()
-    if entry is not None and entry.deleted_at is not None:
-        give_up_key(entry)
-        return None
-    return entry
-
-
-def give_up_key(entry):
-    """*entry* is not the answer after all: the caller makes a new one with
-    the key, in this transaction."""
-    Node.query.filter_by(id=entry.id).update(
-        {Node.send_key: None, Node.updated_at: Node.updated_at},
-        synchronize_session=False)
-
-
-def saved_before(user_id, data, place=None, agentic=False):
-    """The live entry an earlier request of this press saved, or None,
-    for a check that runs before the route (utils/free_period): takes
-    nothing and writes nothing."""
-    digest = digest_of(data, place, agentic)
-    return digest and Node.query.filter_by(
-        human_owner_id=user_id, send_key=digest, deleted_at=None).first()
 
 
 def agentic_root_id(entry, place=None):

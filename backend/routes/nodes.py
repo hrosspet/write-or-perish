@@ -765,7 +765,7 @@ def create_node():
 
     # Send pressed again after a lost answer (utils/send_once): the entry
     # is there already.
-    send_key, saved = send_once.begin(data, place=parent_id)
+    send_key, saved = send_once.begin(**send_once.typed(data))
     if saved is not None:
         from backend.utils.node_split import split_chain_parts
         return _created_entry(saved, split_chain_parts(saved))
