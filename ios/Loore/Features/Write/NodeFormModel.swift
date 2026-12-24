@@ -46,6 +46,8 @@ struct NodeFormSubmission {
     var privacy: PrivacyLevel
     var aiUsage: AIUsage
     var streamingSessionId: String?
+    /// Goes along as `send_key`: Send pressed again after a lost answer gets the entry that is there (#1008).
+    var sendKey: String?
 }
 
 /// What the form hands to its host after a successful send (the web's `onSuccess(data)`).
@@ -302,6 +304,10 @@ final class NodeFormModel {
             }
         }
         await draftLoad
+        // The key of a text that is no longer there (the app was ended while a saved entry's draft was
+        // being deleted) must not meet the same words written anew. After a press in this form the key
+        // is its own.
+        if drafts.hasNone, ownSendKey == nil { forgetSendKey() }
         if let draft = drafts.draft, !draft.content.isEmpty {
             if let edit = config.edit, draft.olderThanEntry {
                 // Saved before the entry changed (a ticked checkbox, an edit on
@@ -516,11 +522,14 @@ final class NodeFormModel {
             // its own and keeps the older one (#766).
             drafts.save(new)
             hasDraft = true
+        } else if !old.jsTrimmed.isEmpty {
+            forgetSendKey()
         }
         if !config.isEdit && uploadedFile != nil { uploadedFile = nil }
     }
 
     func discardDraft() {
+        forgetSendKey()
         if let older = olderDraft {
             // Only the text typed here; the older edit stays on offer (#766).
             Task { await drafts.deleteOwn(keeping: older.id) }
@@ -720,6 +729,9 @@ final class NodeFormModel {
             loading = false
             isUploading = false
             uploadProgress = 0
+            // The recording is no longer open, and this press saved nothing (#1008): the server's words
+            // say that the next Send saves the text, as a typed entry.
+            if (error as? APIError)?.code == Self.recordingClosedCode { streamingSessionId = nil }
             if let refusal = QuotesNotPublic(error) {
                 // Nothing was saved: the form keeps its text and settings.
                 dialog = .quotesNotPublic(refusal)
@@ -749,6 +761,30 @@ final class NodeFormModel {
         }
     }
 
+    /// 409 of `save-as-node`: the recording is no longer open and the press saved nothing (#1008).
+    static let recordingClosedCode = "recording_closed"
+
+    /// This form's key since its first press. Another form at the same place (Write New Entry beside
+    /// Text mode, a reply open in two tabs) that is sent or discarded takes only the phone's copy away.
+    @ObservationIgnored private var ownSendKey: String?
+
+    /// Goes along with every new entry, the same one until an answer says that the entry is saved: a
+    /// press after a lost answer gets the entry that is there (#1008, `docs/SEND-ONCE.md`). The server
+    /// compares the text and the settings, the form nothing.
+    private func sendKey() -> String {
+        let key = SendKeys.key(parentId: config.parentId, own: ownSendKey, defaults: defaults)
+        ownSendKey = key
+        return key
+    }
+
+    /// The entry is saved, the box was emptied or the draft discarded: what is written next is new.
+    /// An edit has no key.
+    private func forgetSendKey() {
+        guard !config.isEdit else { return }
+        ownSendKey = nil
+        SendKeys.forget(parentId: config.parentId, defaults: defaults)
+    }
+
     /// Returns the result to hand to the host, or nil when the form keeps
     /// waiting (an upload being transcribed reports through `onSuccess` itself).
     private func send(regenerateTts: Bool?, applyToReplies: Bool?) async throws -> NodeFormResult? {
@@ -759,7 +795,8 @@ final class NodeFormModel {
         if let override = config.submitOverride, !config.isEdit, uploadedFile == nil {
             let result = try await override(NodeFormSubmission(content: content, parentId: config.parentId,
                                                                privacy: privacyLevel, aiUsage: aiUsage,
-                                                               streamingSessionId: streamingSessionId))
+                                                               streamingSessionId: streamingSessionId,
+                                                               sendKey: sendKey()))
             await clearAfterSend()
             streamingSessionId = nil
             if result.spendCapped {
@@ -780,6 +817,7 @@ final class NodeFormModel {
             let body: JSONValue = .object([
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
                 "ai_usage": .string(aiUsage.rawString), "auto_generate": .bool(autoGenerateOn),
+                "send_key": .string(sendKey()),
             ])
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
             await clearAfterSend()
@@ -803,8 +841,10 @@ final class NodeFormModel {
             // The settings the form shows now, which can differ from the ones the recording started with.
             var body: [String: JSONValue] = [
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
-                "ai_usage": .string(aiUsage.rawString),
+                "ai_usage": .string(aiUsage.rawString), "send_key": .string(sendKey()),
             ]
+            // Read together with the key only; the entry goes where the recording was made.
+            if let parentId = config.parentId { body["parent_id"] = .int(parentId) }
             if topLevelWithAI && useAgenticPrompt { body["agentic"] = .bool(true) }
             if topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt { body["auto_generate"] = .bool(true) }
             let answer: SaveAsNodeResponse = try await api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
@@ -851,7 +891,7 @@ final class NodeFormModel {
 
         var body: [String: JSONValue] = [
             "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
-            "ai_usage": .string(aiUsage.rawString),
+            "ai_usage": .string(aiUsage.rawString), "send_key": .string(sendKey()),
         ]
         body["parent_id"] = .optional(config.parentId)
         let created: NodeCreateResponse = try await api.post(APIPath.nodes, json: .object(body))
@@ -895,6 +935,9 @@ final class NodeFormModel {
             await drafts.deleteShown(also: olderDraft?.id)
         } else {
             await drafts.delete()
+            // After the draft, never before it: ended in between, the app finds the draft with its key,
+            // or no draft and then forgets the key (`start`).
+            forgetSendKey()
         }
         hasDraft = false
         olderDraft = nil
@@ -917,9 +960,12 @@ final class NodeFormModel {
         let options = uploadReplyOptions
         if options.agentic { form.addField("agentic", "true") }
         if options.autoGenerate { form.addField("auto_generate", "true") }
+        form.addField("send_key", sendKey())
         var request = form.request(.post, APIPath.nodes)
         request.timeout = 300
         let created: NodeCreateResponse = try await app.api.send(request)
+        // Saved: the same file sent again after a failed transcription is a new entry (as on the web).
+        forgetSendKey()
         return created.id
     }
 

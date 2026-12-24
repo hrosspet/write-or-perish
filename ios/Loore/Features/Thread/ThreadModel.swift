@@ -732,7 +732,8 @@ final class ThreadModel {
             // plain note, as a typed one is below.
             var body: [String: JSONValue] = [
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
-                "ai_usage": .string(submission.aiUsage.rawString),
+                "ai_usage": .string(submission.aiUsage.rawString), "parent_id": .int(nodeId),
+                "send_key": .optional(submission.sendKey),
             ]
             if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
@@ -754,12 +755,14 @@ final class ThreadModel {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
+                "send_key": .optional(submission.sendKey),
             ]))
             return NodeFormResult(id: created.id)
         }
         var body: [String: JSONValue] = [
             "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
             "ai_usage": .string(submission.aiUsage.rawString), "auto_generate": .bool(auto),
+            "send_key": .optional(submission.sendKey),
         ]
         if let requestModel { body["model"] = .string(requestModel) }
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object(body))

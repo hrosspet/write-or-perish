@@ -1961,3 +1961,21 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## Send pressed again after a lost answer (2026-12-24, #1008, A.244)
+
+`docs/SEND-ONCE.md` says what a client sends and gets. In the iPhone app:
+
+- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`), and
+  `UserDefaults` has a copy per place (`loore_send_key:new`, `loore_send_key:<parent id>`), so it is there again when the
+  app was ended and the draft comes back.
+- It goes along with every request of the form that makes an entry: Write New Entry, Text mode, a reply, a reply under a
+  gleaning (`ThreadModel.submitReadReply`), a dictated entry of each (with `parent_id`, the entry it was recorded under)
+  and a file up to 10 MB. The form compares nothing. An edit has no key, nor has a file above 10 MB.
+- Forgotten when the entry is saved (after its draft is deleted, not before), when the box is emptied or the draft
+  discarded, and when a form opens and the server says that there is no draft (`DraftAutosaver.hasNone`: only a 404).
+  An uploaded file's key goes as soon as the server has the file.
+- 409 `recording_closed`: the form lets go of the recording, so the next Send saves the text as a typed entry. 503
+  `still_saving`: the server's words, and the key stays.
+- Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
+- Tests: `SendOnceTests`.
