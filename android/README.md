@@ -323,9 +323,9 @@ the emulator"). The list for the first device run (the iPhone's list in
   (dictating into it, pasting a long text, the cursor kept in view while a
   line is written at its end), "Send it" at the largest font; the train
   tunnel: change the note without a connection, close Loore, come back;
-  leave Loore for half an hour while the errand is away and return; "Stop"
-  while the list above it grows; a page of the findings opened in the
-  browser and Back. TalkBack on the whole way: the note's text is read
+  leave Loore for half an hour while the errand is away and return; the
+  phone turned while the note is changed; a page of the findings opened in
+  the browser and Back. TalkBack on the whole way: the note's text is read
   before "Send it", what is being looked for is said when it changes and not
   more often, "Expanded" and "Collapsed" on the closed parts.
 - Import: pick an archive from the Files app and from Google Drive; a large

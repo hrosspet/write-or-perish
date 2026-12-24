@@ -360,7 +360,7 @@ private fun ColumnScope.Away(model: ErrandModel, s: ErrandModel.State, errand: E
     // Above the trail, which grows: here it stays where it is. Once there is
     // nothing left to stop, its room stays, so that the trail doesn't jump.
     val stops = Errands.canStop(errand)
-    ErrandRow(Modifier.padding(top = 18.dp).then(if (stops) Modifier else Modifier.alpha(0f).clearAndSetSemantics {})) {
+    ErrandRow(Modifier.padding(top = 14.dp, bottom = 10.dp).then(if (stops) Modifier else Modifier.alpha(0f).clearAndSetSemantics {})) {
         ErrandButton("Stop", "errand.stop", enabled = stops && !s.busy, onClick = model::stop)
     }
     ErrandProblem(s.problem)

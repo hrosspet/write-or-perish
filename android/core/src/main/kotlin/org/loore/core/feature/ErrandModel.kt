@@ -1,6 +1,7 @@
 package org.loore.core.feature
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,8 +88,7 @@ class ErrandModel(
 
     /** Grows with every press: an answer to a question asked before it is an old one. */
     private var epoch = 0
-    private var views = 0
-    private val visible: Boolean get() = views > 0
+    private var visible = false
 
     /** Deleted from here: nothing more is asked or saved. */
     private var closed = false
@@ -98,13 +98,9 @@ class ErrandModel(
 
     // The page is there, or it isn't
 
-    /**
-     * The page is on the screen (again): read it, and ask again while the
-     * server works on it. Counted: when the phone is turned, the new page can
-     * be there before the old one has left.
-     */
+    /** The page is on the screen (again): read it, and ask again while the server works on it. */
     fun appeared() {
-        views += 1
+        visible = true
         if (closed) {
             _state.update { it.copy(gone = true) }
             return
@@ -115,8 +111,7 @@ class ErrandModel(
 
     /** The page left the screen, or the app did: what was typed in the last second is saved at once. */
     fun left() {
-        views = maxOf(0, views - 1)
-        if (visible) return
+        visible = false
         watch?.cancel()
         watch = null
         if (timer?.isActive == true) saveIn(0)
@@ -182,13 +177,23 @@ class ErrandModel(
         saveIn(saveMs)
     }
 
-    private fun saveIn(ms: Long) {
+    private fun saveIn(ms: Long) = saveAfter { delay(ms) }
+
+    /**
+     * Saves after [wait]. The timer is only what waits: a save under way is
+     * none, so that it is neither cancelled nor taken for the next try. It is
+     * kept before it starts, because on the screens' dispatcher it begins
+     * within its launch.
+     */
+    private fun saveAfter(wait: suspend () -> Unit) {
         timer?.cancel()
-        timer = scope.launch {
-            delay(ms)
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            wait()
             timer = null
             save()
         }
+        timer = next
+        next.start()
     }
 
     private suspend fun save(): Unit = saving.withLock {
@@ -223,14 +228,9 @@ class ErrandModel(
     /** Saved when the connection is back, or after a while if there is one. */
     private fun tryLater() {
         if (timer?.isActive == true) return
-        timer = scope.launch {
-            when {
-                !app.online.value -> app.online.first { it }
-                visible -> delay(retryMs)
-                else -> return@launch
-            }
-            timer = null
-            save()
+        when {
+            !app.online.value -> saveAfter { app.online.first { it } }
+            visible -> saveIn(retryMs)
         }
     }
 
@@ -466,10 +466,8 @@ class ErrandResultModel(
     private val _errand = MutableStateFlow<Errand?>(null)
     val errand: StateFlow<Errand?> = _errand.asStateFlow()
     private var watch: Job? = null
-    private var views = 0
 
     fun appeared() {
-        views += 1
         if (watch?.isActive == true) return
         watch = scope.launch {
             // Again while Loore writes, and after a lost connection: an answer
@@ -479,8 +477,6 @@ class ErrandResultModel(
     }
 
     fun left() {
-        views = maxOf(0, views - 1)
-        if (views > 0) return
         watch?.cancel()
         watch = null
     }

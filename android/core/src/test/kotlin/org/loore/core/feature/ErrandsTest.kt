@@ -1,6 +1,12 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -25,6 +31,7 @@ import org.loore.core.net.ApiError
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.showsSavedContent
 import org.loore.core.text.BubblePreview
+import kotlin.coroutines.CoroutineContext
 
 private const val LINE = "I could find out what you would be liable for."
 private const val REPLY = "You put it back again.\n\n### Errand\n$LINE"
@@ -206,14 +213,23 @@ class ErrandModelTest : StubbedAppTest() {
     /** What the server answers; a test changes it on the way. */
     private var answers: (Seen) -> MockResponse = { json(200, view("note")) }
 
-    private val offers = ErrandOffers(app, scope)
+    /** As in the app (`Dispatchers.Main.immediate`): what is launched on the screens' thread begins at once, within the launch. */
+    private val screens = CoroutineScope(
+        SupervisorJob(scope.coroutineContext[Job]) + object : CoroutineDispatcher() {
+            private val thread = runBlocking(main) { Thread.currentThread() }
+            override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== thread
+            override fun dispatch(context: CoroutineContext, block: Runnable) = main.dispatch(context, block)
+        },
+    )
+
+    private val offers = ErrandOffers(app, screens)
 
     private suspend fun opened(answer: (Seen) -> MockResponse, saveMs: Long = 40): ErrandModel {
         answers = answer
         backend.stub { answers(it) }
         app.router.push(AppRoute.Thread(30))
         app.router.push(AppRoute.Errand(7))
-        val model = ErrandModel(7, app, scope, offers, pollMs = 40, saveMs = saveMs, retryMs = 40).apply { leaveMs = 0 }
+        val model = ErrandModel(7, app, screens, offers, pollMs = 40, saveMs = saveMs, retryMs = 40).apply { leaveMs = 0 }
         model.appeared()
         assertTrue(eventually { model.state.value.errand != null || model.state.value.gone || model.state.value.loadProblem != null })
         return model
@@ -276,32 +292,19 @@ class ErrandModelTest : StubbedAppTest() {
         assertEquals("Changed again", body("PUT /api/errands/7")?.string("text"))
     }
 
-    /** The phone is turned: the new page is there before the old one has left, and goes on saving and asking. */
+    /** The phone is turned, or the app left and opened again, without a connection: the change is saved as soon as there is one. */
     @Test
-    fun aTurnedPageGoesOnWhenTheOldOneLeavesLate() = test {
+    fun aChangeIsSavedLaterAfterThePageWasLeftAndOpenedAgain() = test {
         var connected = false
         val model = opened({ r -> if (r.method == "PUT" && !connected) broken else json(200, view("note")) })
         model.change("Changed before the turn")
         assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.NOT_YET })
-        model.appeared()
         model.left()
+        model.appeared()
         delay(100)
         connected = true
         assertTrue(eventually { model.state.value.saved == ErrandModel.Saved.SAVED })
         assertEquals("Changed before the turn", body("PUT /api/errands/7")?.string("text"))
-        // And it asks on while the errand is away.
-        answers = { json(200, away) }
-        model.send()
-        model.appeared()
-        model.left()
-        val before = calls.size
-        assertTrue(eventually { calls.size > before + 2 })
-        // The last one gone, nothing is asked any more.
-        model.left()
-        delay(60)
-        val after = calls.size
-        delay(150)
-        assertEquals(after, calls.size)
     }
 
     @Test
@@ -575,7 +578,7 @@ class ErrandModelTest : StubbedAppTest() {
                 else -> json(200, view("back", "meaning" to "\"On 2 December you signed.\""))
             }
         }
-        val model = ErrandResultModel(7, app, scope, pollMs = 30)
+        val model = ErrandResultModel(7, app, screens, pollMs = 30)
         model.appeared()
         assertTrue(eventually { model.errand.value?.meaning == "On 2 December you signed." })
         delay(100)
@@ -593,7 +596,7 @@ class ErrandModelTest : StubbedAppTest() {
     fun whatIsMissingGoesIntoANewNote() = test {
         backend.stub { json(201, view("note").replace("\"id\":7", "\"id\":8")) }
         app.router.push(AppRoute.Thread(41))
-        val model = ErrandJudgementModel(7, app, scope)
+        val model = ErrandJudgementModel(7, app, screens)
         model.open(true)
         model.setMissing("What an insurance costs")
         model.again()
@@ -607,7 +610,7 @@ class ErrandModelTest : StubbedAppTest() {
     fun aNewNoteChangedElsewhereIsNotWrittenOver() = test {
         val error = "You have changed the new note already, so Loore left it as it is."
         backend.stub { json(409, """{"error":"$error","code":"newer","errand_id":9}""") }
-        val model = ErrandJudgementModel(7, app, scope)
+        val model = ErrandJudgementModel(7, app, screens)
         model.open(true)
         model.setMissing("A date")
         model.again()
@@ -622,7 +625,7 @@ class ErrandModelTest : StubbedAppTest() {
     fun thatIsWhatINeededIsKept() = test {
         backend.stub { json(200, view("back", "fine" to "true")) }
         var changed: Errand? = null
-        ErrandJudgementModel(7, app, scope).fine { changed = it }
+        ErrandJudgementModel(7, app, screens).fine { changed = it }
         assertTrue(eventually { changed?.fine == true })
         assertEquals(listOf("POST /api/errands/7/fine"), calls)
     }

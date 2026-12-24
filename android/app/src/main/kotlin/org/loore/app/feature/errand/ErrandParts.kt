@@ -85,17 +85,15 @@ internal object ErrandType {
 internal fun WhileSeen(model: Any, appeared: () -> Unit, left: () -> Unit) {
     DisposableEffect(model) {
         appeared()
-        var seen = true
-        // Every "appeared" has one "left": the models count them.
-        fun gone() {
-            if (seen) left()
-            seen = false
-        }
+        var backgrounded = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> gone()
-                Lifecycle.Event.ON_START -> if (!seen) {
-                    seen = true
+                Lifecycle.Event.ON_STOP -> {
+                    backgrounded = true
+                    left()
+                }
+                Lifecycle.Event.ON_START -> if (backgrounded) {
+                    backgrounded = false
                     appeared()
                 }
                 else -> {}
@@ -105,7 +103,7 @@ internal fun WhileSeen(model: Any, appeared: () -> Unit, left: () -> Unit) {
         process.addObserver(observer)
         onDispose {
             process.removeObserver(observer)
-            gone()
+            left()
         }
     }
 }
