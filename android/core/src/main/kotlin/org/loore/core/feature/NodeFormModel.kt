@@ -39,6 +39,7 @@ import org.loore.core.net.Poller
 import org.loore.core.state.AppState
 import org.loore.core.state.DevicePrefs
 import org.loore.core.state.PrefKey
+import org.loore.core.state.SendKeys
 import org.loore.core.text.JsText
 import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.StreamingSessionStatus
@@ -86,6 +87,8 @@ data class NodeFormSubmission(
     val parentId: Int?,
     val privacy: PrivacyLevel,
     val aiUsage: AIUsage,
+    /** Goes along as `send_key`: Send pressed again after a lost answer gets the entry that is there (#1008). */
+    val sendKey: String,
     /** A recorded transcript: the streaming draft becomes the entry (`save-as-node`). */
     val streamingSessionId: String? = null,
 )
@@ -537,11 +540,14 @@ class NodeFormModel(
             // With an older edit on offer the server saves this in a row of its own (#766).
             drafts.save(new)
             _state.update { it.copy(hasDraft = true) }
+        } else {
+            forgetSendKey()
         }
     }
 
     fun discardDraft() {
         val older = olderDraft
+        forgetSendKey()
         scope.launch { if (older != null) drafts.deleteOwn(older.id) else drafts.delete() }
         _state.update { it.copy(hasDraft = false, content = if (config.isEdit) it.base else "") }
     }
@@ -685,6 +691,9 @@ class NodeFormModel(
     private suspend fun failed(e: Exception) {
         val refusal = QuotesNotPublic.from(e)
         val apiError = e as? ApiError
+        // The recording is no longer open, and this press saved nothing (#1008): the server's words say that the
+        // next Send saves the text, as a typed entry.
+        if (apiError?.code == RECORDING_CLOSED_CODE) streamingSessionId = null
         when {
             // Nothing was saved: the form keeps its text and settings.
             refusal != null -> _state.update { it.copy(dialog = Dialog.QuotesRefused(refusal)) }
@@ -702,6 +711,18 @@ class NodeFormModel(
         }
     }
 
+    /**
+     * Goes along with every new entry, the same one until an answer says that the entry is saved: a press after
+     * a lost answer gets the entry that is there (#1008, `docs/SEND-ONCE.md`). The server compares the text and
+     * the settings, the form nothing.
+     */
+    private fun sendKey(): String = SendKeys.of(config.parentId, prefs)
+
+    /** The entry is saved, the box was emptied or the draft discarded: what is written next is new. An edit has no key. */
+    private fun forgetSendKey() {
+        if (!config.isEdit) SendKeys.forget(config.parentId, prefs)
+    }
+
     private suspend fun send(regenerateTts: Boolean?, applyToReplies: Boolean?): NodeFormResult {
         val api = app.api
         val privacyLevel = effectivePrivacy
@@ -710,7 +731,9 @@ class NodeFormModel(
         // Custom submit (Text mode, Glean replies).
         val override = config.submitOverride
         if (override != null && !config.isEdit) {
-            val result = override(NodeFormSubmission(s.content, config.parentId, privacyLevel, s.aiUsage, s.streamingSessionId))
+            val result = override(
+                NodeFormSubmission(s.content, config.parentId, privacyLevel, s.aiUsage, sendKey(), s.streamingSessionId),
+            )
             clearAfterSend()
             streamingSessionId = null
             if (result.spendCapped) {
@@ -732,6 +755,7 @@ class NodeFormModel(
                 put("privacy_level", privacyLevel.raw)
                 put("ai_usage", s.aiUsage.raw)
                 put("auto_generate", autoGenerateOn)
+                put("send_key", sendKey())
             }
             val answer = api.post(ApiPath.TEXTMODE_START, body, TextmodeStartResponse::from)
             clearAfterSend()
@@ -759,6 +783,9 @@ class NodeFormModel(
                 put("ai_usage", s.aiUsage.raw)
                 if (topLevelWithAI && s.useAgenticPrompt) put("agentic", true)
                 if (topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt) put("auto_generate", true)
+                put("send_key", sendKey())
+                // Read together with the key only; the entry goes where the recording was made.
+                config.parentId?.let { put("parent_id", it) }
             }
             val answer = api.post(ApiPath.streamingSaveAsNode(sid), body, SaveAsNodeResponse::from)
             clearAfterSend()
@@ -804,6 +831,7 @@ class NodeFormModel(
             put("privacy_level", privacyLevel.raw)
             put("ai_usage", s.aiUsage.raw)
             config.parentId?.let { put("parent_id", it) }
+            put("send_key", sendKey())
         }
         val created = api.post(ApiPath.NODES, body, NodeCreateResponse::from)
         clearAfterSend()
@@ -841,6 +869,8 @@ class NodeFormModel(
             drafts.deleteShown(olderDraft?.id)
         } else {
             drafts.delete()
+            // After the draft: if the app is ended in between, the draft comes back together with its key.
+            forgetSendKey()
         }
         _state.update { it.copy(hasDraft = false, olderDraft = null) }
     }
@@ -949,6 +979,9 @@ class NodeFormModel(
     }
 
     companion object {
+        /** 409 of `save-as-node`: the recording is no longer open and the press saved nothing (#1008). */
+        const val RECORDING_CLOSED_CODE = "recording_closed"
+
         /**
          * The privacy levels every route a new top-level entry may go to takes:
          * `/api/textmode/start` takes private, anonymous and public, `POST /api/nodes/`

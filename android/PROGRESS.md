@@ -1920,6 +1920,34 @@ change.
   marked as having a sign-in page while the server could be reached: Record
   stays on and records.
 
+## Send pressed again after a lost answer (2026-12-24, #1008, `docs/SEND-ONCE.md`)
+
+- On a weak connection an entry can be saved while its answer is lost. Send
+  pressed again now gets the entry that is there, with its thread and its one
+  reply; before, it was saved a second time. (A recorded entry was not: its
+  second press said "Streaming session not found", at every press.)
+- `SendKeys` (core) makes a random key at the first press, one per place as
+  for drafts, and keeps it in the phone's preferences, because the draft comes
+  back too when the app was ended. `NodeFormModel` sends it with every new
+  entry: Write New Entry, Text mode (also from Glean), a reply, and a recorded
+  entry of each (`save-as-node`, for a recorded reply with `parent_id`). It is
+  forgotten when the entry is saved, when the box is emptied by hand and when
+  the draft is discarded.
+- After a saved entry the draft is deleted first and the key forgotten after
+  it: an app that is ended in between finds both again.
+- 503 `still_saving` shows the server's words and keeps text and key. 409
+  `recording_closed` shows its words and lets go of the recording; the next
+  Send saves the text as a typed entry.
+- As on the web, the key is not bound to an account: the server looks keys up
+  among the account's own entries only.
+- No key: an edit (the same body again), and Voice's turns.
+- A recorded entry's draft goes with the entry on the server: an app ended
+  after the lost answer opens with an empty form, and the entry is in the Log.
+- Tests: `SendOnceTest`, with a server that saves an entry and cuts its answer.
+  On the emulator the same against this branch's server, for each form, with
+  the app ended and opened again (Text mode) and the screen turned (a reply)
+  between the two presses.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |

@@ -100,13 +100,13 @@ class DictationFormTest : StubbedAppTest() {
     @Test
     fun textModeSavesARecordedEntryWithTheFormsSettings() = test {
         backend.stub { json(201, """{"id":31,"user_node_id":31}""") }
-        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.OFF, streamingSessionId = "s2"), app)
+        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.OFF, "k", streamingSessionId = "s2"), app)
         val plain = body("POST /api/drafts/streaming/s2/save-as-node")!!
         assertEquals("private", plain.str("privacy_level"))
         assertEquals("none", plain.str("ai_usage"))
         assertNull(plain["agentic"])
         assertNull(plain["auto_generate"])
-        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PUBLIC, AIUsage.TRAIN, streamingSessionId = "s3"), app)
+        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PUBLIC, AIUsage.TRAIN, "k", streamingSessionId = "s3"), app)
         val agentic = body("POST /api/drafts/streaming/s3/save-as-node")!!
         assertEquals("public", agentic.str("privacy_level"))
         assertEquals("train", agentic.str("ai_usage"))
@@ -174,7 +174,7 @@ class DictationFormTest : StubbedAppTest() {
         model.streamingSessionId = "s1"
         model.submit()
         val sent = body(saveAsNode)!!
-        assertEquals(setOf("content", "privacy_level", "ai_usage"), sent.keys)
+        assertEquals(setOf("content", "privacy_level", "ai_usage", "send_key", "parent_id"), sent.keys)
         assertEquals(40, captured?.id)
         assertEquals(PrivacyLevel.PRIVATE, captured?.privacy)
         assertFalse(calls.contains("POST /api/nodes/"))
