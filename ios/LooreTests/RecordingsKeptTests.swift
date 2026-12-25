@@ -413,27 +413,119 @@ final class RecordingsKeptTests: XCTestCase {
         XCTAssertEqual(sent.map(\.number), [0])
     }
 
-    /// The manifest was lost (the storage was full when it was written), the audio is there.
+    /// The storage's last room went to the piece; the manifest after it could not be written.
+    func testAPieceItsManifestDoesNotListIsSentToo() async throws {
+        server = { _ in nil }
+        record("a", 0..<1, from: 0)
+        _ = await uploader.settle(sessionId: "a")
+        let before = try Data(contentsOf: manifest("a"))
+        record("a", 1..<2)
+        _ = await uploader.settle(sessionId: "a")
+        try before.write(to: manifest("a"))
+        server = { (202, Self.stored($0)) }
+        sent = []
+        await launch().resumePending().value
+        XCTAssertEqual(sent.map(\.number), [0, 1])
+        XCTAssertEqual(files("a"), [])
+    }
+
+    // MARK: Without a manifest that can be read
+
+    /// Pieces of `id` recorded without a connection by the account signed in, and then their manifest lost
+    /// (the storage was full when it was written) or cut off.
+    private func leave(_ id: String, _ numbers: Range<Int>, manifest left: String?) async throws {
+        server = { _ in nil }
+        record(id, numbers, from: numbers.lowerBound)
+        _ = await uploader.settle(sessionId: id)
+        if let left {
+            try Data(left.utf8).write(to: manifest(id))
+        } else {
+            try FileManager.default.removeItem(at: manifest(id))
+        }
+        server = { (202, Self.stored($0)) }
+        sent = []
+        released = []
+    }
+
     func testAudioWithoutItsManifestIsSentAtTheNextLaunch() async throws {
-        for (n, damage) in ["", "{\"sessionId\":"].enumerated() {
-            server = { _ in nil }
-            let id = "a\(n)"
-            record(id, 3..<5, from: 3)
-            _ = await uploader.settle(sessionId: id)
-            if damage.isEmpty {
-                try FileManager.default.removeItem(at: manifest(id))
-            } else {
-                try Data(damage.utf8).write(to: manifest(id))
-            }
-            server = { (202, Self.stored($0)) }
-            sent = []
-            released = []
+        uploader.resumePending(account: 7)
+        for (id, damage) in [("a", nil), ("b", "{\"sessionId\":")] as [(String, String?)] {
+            try await leave(id, 3..<5, manifest: damage)
             await launch().resumePending(account: 7).value
             XCTAssertEqual(sent.map(\.number), [3, 4])
             XCTAssertEqual(sent.map(\.recording), [id, id])
+            XCTAssertEqual(sent.map { $0.fields["recorded_by"] }, ["7", "7"])
             XCTAssertEqual(released, [id])
             XCTAssertEqual(files(id), [])
         }
+    }
+
+    /// Two people use the phone: the pieces say whose recording it is.
+    func testAudioWithoutItsManifestBelongsToTheAccountItsPiecesName() async throws {
+        uploader.resumePending(account: 7)
+        for (id, damage) in [("a", nil), ("b", "{")] as [(String, String?)] {
+            try await leave(id, 0..<2, manifest: damage)
+            let kept = files(id)
+            let phone = launch()
+
+            await phone.resumePending(account: 8).value
+            XCTAssertEqual(sent.count, 0, "never with another account's sign-in")
+            XCTAssertFalse(phone.holdsUnsentAudio(account: 8), "that account's Logout says nothing of it")
+            XCTAssertTrue(phone.holdsUnsentAudio(account: 7))
+            phone.reset(account: 8)
+            XCTAssertEqual(files(id), kept, "and leaves it")
+
+            await phone.resumePending(account: 7).value
+            XCTAssertEqual(sent.map(\.number), [0, 1])
+            XCTAssertEqual(sent.map { $0.fields["recorded_by"] }, ["7", "7"])
+            XCTAssertEqual(files(id), [])
+
+            try await leave(id, 2..<3, manifest: damage)
+            launch().reset(account: 7)
+            XCTAssertEqual(files(id), [], "its own Logout deletes it")
+        }
+    }
+
+    /// Pieces that name nobody, or two accounts: whose they are isn't known. Only going on with the
+    /// recording shows it, which the server lets none but its own account do.
+    func testAudioThatDoesNotSayWhoseItIsStaysAsItIs() async throws {
+        try await leave("a", 0..<2, manifest: "{")
+        uploader.resumePending(account: 7)
+        try await leave("b", 0..<1, manifest: nil)
+        uploader.resumePending(account: 8)
+        try await leave("c", 1..<2, manifest: nil)
+        try FileManager.default.moveItem(at: root.appendingPathComponent("c/chunk_1.body"),
+                                         to: root.appendingPathComponent("b/chunk_1.body"))
+        for (id, kept) in [("a", ["chunk_0.body", "chunk_1.body", "manifest.json"]), ("b", ["chunk_0.body", "chunk_1.body"])] {
+            let phone = launch()
+            sent = []
+            for account in [7, 8] {
+                await phone.resumePending(account: account).value
+                XCTAssertFalse(phone.holdsUnsentAudio(account: account))
+                phone.reset(account: account)
+            }
+            XCTAssertEqual(sent.count, 0)
+            XCTAssertEqual(files(id), kept)
+
+            await phone.resumePending(account: 7).value
+            let next = phone.open(sessionId: id, uploadURL: URL(string: "http://test/\(id)/audio-chunk")!, firstIndex: 1)
+            XCTAssertEqual(next, 2, "numbered past them")
+            await wait("sent") { sent.count == 2 }
+            XCTAssertEqual(sent.map(\.number), [0, 1])
+        }
+    }
+
+    func testADeletedAccountsAudioWithoutItsManifestLeavesThePhoneAtItsEnd() async throws {
+        uploader.resumePending(account: 7)
+        try await leave("a", 0..<1, manifest: nil)
+        let phone = launch(), end = Date(timeIntervalSince1970: 1_900_000_000)
+        phone.now = { end.addingTimeInterval(-1) }
+        phone.accountDeleted(DeletedAccount(account: 8, deleteOn: nil, restorable: false))
+        phone.accountDeleted(DeletedAccount(account: 7, deleteOn: end, restorable: true))
+        XCTAssertTrue(files("a").contains("chunk_0.body"), "it can still be restored")
+        phone.now = { end }
+        phone.removeEnded()
+        XCTAssertEqual(files("a"), [])
     }
 
     // MARK: Queued by an earlier build

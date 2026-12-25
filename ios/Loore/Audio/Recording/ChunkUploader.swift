@@ -47,7 +47,9 @@ import os
 ///   sent from there, its write tried again before each attempt; the recorder
 ///   stops, as at the recording's limit, and says so (`onLimit`). A folder
 ///   whose manifest is missing or unreadable but still holds bodies is made
-///   whole from them at the next launch, never deleted.
+///   whole from them when the account they name (`recorded_by`) signs in. When
+///   they name none, or several, it stays as it is, unsent, until its recording
+///   is continued here: the server lets only its own account do that.
 /// - Each session belongs to the account it was recorded under, and uploads
 ///   only while that account is signed in (#763). A sign-out the person did
 ///   not ask for (the server refused the sign-in) stops the uploads and keeps
@@ -332,7 +334,8 @@ final class ChunkUploader: NSObject {
     func open(sessionId: String, uploadURL: URL, firstIndex: Int = 0) -> Int {
         // On disk only: read it, so its queued chunks are neither lost nor
         // written over.
-        if manifests[sessionId] == nil, let saved = loadManifest(sessionId) {
+        if manifests[sessionId] == nil,
+           let saved = loadManifest(sessionId) ?? rebuiltManifest(in: directory(for: sessionId), uploadURL: uploadURL) {
             manifests[sessionId] = saved
         }
         heldSessions.remove(sessionId)
@@ -590,9 +593,10 @@ final class ChunkUploader: NSObject {
             persist(sessionId)
         }
         for dir in sessionDirectories() where manifests[dir.lastPathComponent] == nil {
-            guard var resumed = savedManifest(in: dir) ?? rebuiltManifest(in: dir) else {
-                // Unreadable and without audio: nothing to resume. One that
-                // holds audio stays.
+            let saved = savedManifest(in: dir)
+            guard var resumed = saved ?? rebuiltManifest(in: dir), saved != nil || resumed.account != nil else {
+                // Unreadable. Without audio there is nothing to resume; audio
+                // that does not say whose it is stays as it is.
                 if !holdsBodies(dir) { try? fileManager.removeItem(at: dir) }
                 continue
             }
@@ -655,6 +659,8 @@ final class ChunkUploader: NSObject {
     /// - Parameter owner: the account signing out; nil (it could not be
     ///   loaded) deletes every session's audio.
     func reset(account owner: Int?) {
+        // Asked before the manifests in memory go.
+        let going = sessionDirectories().filter { belongs($0, to: owner) }
         stopEveryUpload()
         // Another account's audio that only fits in memory stays there.
         let others = manifests.filter { sessionId, manifest in
@@ -674,10 +680,7 @@ final class ChunkUploader: NSObject {
         heldSessions = Set(others.keys)
         account = nil
         isHeld = false
-        for dir in sessionDirectories() {
-            if let owner, let recordedBy = savedManifest(in: dir)?.account, recordedBy != owner { continue }
-            try? fileManager.removeItem(at: dir)
-        }
+        for dir in going { try? fileManager.removeItem(at: dir) }
     }
 
     /// Whether this phone holds audio recorded under `owner` (under any
@@ -687,12 +690,19 @@ final class ChunkUploader: NSObject {
         for (sessionId, bodies) in inMemory where !bodies.isEmpty {
             if owner == nil || manifests[sessionId]?.account == nil || manifests[sessionId]?.account == owner { return true }
         }
-        for dir in sessionDirectories() {
-            let manifest = manifests[dir.lastPathComponent] ?? savedManifest(in: dir)
-            if let owner, let recordedBy = manifest?.account, recordedBy != owner { continue }
-            if holdsBodies(dir) { return true }
+        return sessionDirectories().contains { holdsBodies($0) && belongs($0, to: owner) }
+    }
+
+    /// Whether a folder goes with `owner`'s Logout: its session was recorded
+    /// under that account, or by an earlier build, which wrote none down. When
+    /// its manifest can't be read, its pieces say whose it is; when they don't,
+    /// it is not known, and the folder stays.
+    private func belongs(_ dir: URL, to owner: Int?) -> Bool {
+        guard let owner else { return true }
+        if let manifest = manifests[dir.lastPathComponent] ?? savedManifest(in: dir) {
+            return manifest.account == nil || manifest.account == owner
         }
-        return false
+        return !holdsBodies(dir) || accountNamed(in: dir) == owner
     }
 
     /// The phone learned that `deleted.account` is deleted (#777): the
@@ -712,7 +722,8 @@ final class ChunkUploader: NSObject {
             if manifests[sessionId]?.account == deleted.account {
                 manifests[sessionId]?.accountDeletedOn = removeAt
                 persist(sessionId)
-            } else if manifests[sessionId] == nil, var saved = savedManifest(in: dir), saved.account == deleted.account {
+            } else if manifests[sessionId] == nil, var saved = savedManifest(in: dir) ?? rebuiltManifest(in: dir),
+                      saved.account == deleted.account {
                 saved.accountDeletedOn = removeAt
                 write(saved)
             }
@@ -1354,30 +1365,64 @@ final class ChunkUploader: NSObject {
 
     private func savedManifest(in dir: URL) -> Manifest? {
         let file = dir.appendingPathComponent("manifest.json")
-        return (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Manifest.self, from: $0) }
+        guard let data = try? Data(contentsOf: file),
+              var manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { return nil }
+        // Written with the storage's last room, and the manifest after it no more.
+        for record in records(in: dir, except: Set(manifest.chunks.keys)) { manifest.chunks[record.index] = record }
+        return manifest
     }
 
     /// A folder whose manifest is missing or unreadable (the storage was full
     /// when it was written) but which still holds chunk bodies: a manifest made
-    /// from them, every chunk pending, the session closed, its account not
-    /// known. Each body's boundary comes from its first line. nil when no body
-    /// can be read.
-    private func rebuiltManifest(in dir: URL) -> Manifest? {
-        guard let url = chunkURL(dir.lastPathComponent) else { return nil }
+    /// from them, every chunk pending, the session closed, its account the one
+    /// they name. nil when no body can be read.
+    private func rebuiltManifest(in dir: URL, uploadURL: URL? = nil) -> Manifest? {
+        guard let url = uploadURL ?? chunkURL(dir.lastPathComponent) else { return nil }
         var manifest = Manifest(sessionId: dir.lastPathComponent, uploadURL: url)
-        for name in (try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? [] {
-            guard name.hasPrefix("chunk_"), name.hasSuffix(".body"), let index = Int(name.dropFirst(6).dropLast(5)),
-                  let body = try? Data(contentsOf: dir.appendingPathComponent(name)),
-                  let line = body.range(of: Data("\r\n".utf8)).map({ String(decoding: body[..<$0.lowerBound], as: UTF8.self) }),
-                  line.hasPrefix("--LooreBoundary-") else { continue }
-            manifest.chunks[index] = ChunkRecord(index: index, status: .pending,
-                                                 contentType: "multipart/form-data; boundary=\(line.dropFirst(2))",
-                                                 bytes: body.count)
-        }
+        for record in records(in: dir) { manifest.chunks[record.index] = record }
         guard let first = manifest.chunks.keys.min() else { return nil }
         manifest.firstIndex = first
+        manifest.account = accountNamed(in: dir)
         manifest.closed = true
         return manifest
+    }
+
+    /// Records for a folder's chunk bodies, from the bodies themselves: each
+    /// one's boundary is its first line.
+    private func records(in dir: URL, except known: Set<Int> = []) -> [ChunkRecord] {
+        bodies(in: dir, except: known).compactMap { index, body in
+            guard let end = body.range(of: Data("\r\n".utf8))?.lowerBound else { return nil }
+            let line = String(decoding: body[..<end], as: UTF8.self)
+            guard line.hasPrefix("--LooreBoundary-") else { return nil }
+            return ChunkRecord(index: index, status: .pending,
+                               contentType: "multipart/form-data; boundary=\(line.dropFirst(2))",
+                               bytes: body.count, sha256: Self.field("sha256", in: body))
+        }
+    }
+
+    /// The account a folder's pieces were recorded under (`recorded_by`); nil
+    /// when they name none, or several.
+    private func accountNamed(in dir: URL) -> Int? {
+        let named = Set(bodies(in: dir).compactMap { Self.field("recorded_by", in: $0.body) })
+        return named.count == 1 ? named.first.flatMap { Int($0) } : nil
+    }
+
+    private func bodies(in dir: URL, except known: Set<Int> = []) -> [(index: Int, body: Data)] {
+        ((try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? []).compactMap { name in
+            guard name.hasPrefix("chunk_"), name.hasSuffix(".body"), let index = Int(name.dropFirst(6).dropLast(5)),
+                  !known.contains(index),
+                  let body = try? Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+            else { return nil }
+            return (index, body)
+        }
+    }
+
+    /// A field of a chunk's body. The audio is before the fields, so it is
+    /// looked for from the end.
+    private static func field(_ name: String, in body: Data) -> String? {
+        guard let start = body.range(of: Data("name=\"\(name)\"\r\n\r\n".utf8), options: .backwards)?.upperBound,
+              let end = body.range(of: Data("\r\n".utf8), in: start..<body.endIndex)?.lowerBound else { return nil }
+        return String(decoding: body[start..<end], as: UTF8.self)
     }
 }
 

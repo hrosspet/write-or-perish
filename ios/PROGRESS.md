@@ -2060,6 +2060,9 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   none was confirmed for 60 s; once at Resume; once before iOS suspends the app (`…/alive`). An older server wants none.
 - Full storage: a piece that cannot be written is kept in memory and sent from there, and the recording stops and says why
   (`ChunkUploader.storageFullMessage`, Android's words).
+- A folder whose manifest is missing or can't be read is made whole from its pieces when the account they name signs in.
+  When they name none, or several, it stays as it is, unsent, at every sign-in and Logout, until its recording is continued
+  on this phone (`rebuiltManifest`, `belongs`).
 - Voice offers the unfinished recordings one after the other, also one that another device holds ("Continue here", "Leave
   it there"; not a browser's WebM), and with it the server's note (`RecordingOffer`). A Discard waits for the answer; one
   that is refused or fails is said in the banner, and the offer stays.
