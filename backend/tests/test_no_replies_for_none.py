@@ -772,24 +772,28 @@ class TestVoiceFinalize:
         assert _llm_count() == 0
         st._fake_llm.generate_llm_response.si.assert_not_called()
 
-    @pytest.mark.parametrize("thread,label,started,own,entry", [
+    @pytest.mark.parametrize("thread,label,started,chosen,entry", [
         # A dictation: what its form showed, or what was chosen in it since.
         ("chat", None, "chat", "none", "none"),
-        ("train", None, None, "chat", "chat"),
+        ("train", None, "chat", None, "chat"),
         ("chat", None, "chat", "train", "chat"),
-        # A Voice turn follows its thread, until one is chosen for its text.
-        ("train", "Voice", None, "chat", "train"),
+        # A Voice turn follows its thread, until one is chosen for its text,
+        # also the one it was started with.
+        ("train", "Voice", "chat", None, "train"),
         ("train", "Voice", "train", "none", "none"),
+        ("train", "Voice", "chat", "chat", "chat"),
     ])
     def test_a_recording_finished_here_keeps_its_own_ai_usage(
-            self, st, thread, label, started, own, entry):
+            self, st, thread, label, started, chosen, entry):
         """Begun in a writing form or taken up in one (A.245), then
         continued on the Voice screen: the stricter of the two counts."""
+        from backend.utils.draft_settings import store_settings
         user = _user()
         leaf = _node(user, _node(user, ai_usage=thread), ai_usage=thread)
-        draft = _voice_draft(user, "sess-own", own, text="said aloud",
+        draft = _voice_draft(user, "sess-own", started, text="said aloud",
                              parent=leaf)
-        draft.label, draft.started_ai_usage = label, started
+        draft.label = label
+        store_settings(draft, {"ai_usage": chosen} if chosen else {}, user)
         _db.session.commit()
 
         self._finalize(st, user, "sess-own", parent=leaf)

@@ -156,6 +156,11 @@ const NodeForm = forwardRef(
     // comes back when the form is opened again, and goes with it on Send and
     // "Discard draft".
     const chosenRef = useRef({});
+    // Track streaming session ID when transcription completes (for "review before save" flow)
+    // With draft-based streaming, no node exists until user explicitly saves
+    const [streamingSessionId, setStreamingSessionId] = useState(null);
+    const sessionRef = useRef(null);
+    sessionRef.current = streamingSessionId;
     const showSettings = useCallback(() => {
       const settings = { ...startRef.current, ...chosenRef.current };
       setPrivacyLevel(settings.privacy_level);
@@ -218,6 +223,7 @@ const NodeForm = forwardRef(
       // a draft written on an older version is offered, not loaded (#799).
       baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
       chosenRef,
+      sessionRef,
     });
 
     const choose = (setting) => {
@@ -261,9 +267,6 @@ const NodeForm = forwardRef(
     const [uploadedFile, setUploadedFile] = useState(null);
     const fileInputRef = React.useRef(null);
 
-    // Track streaming session ID when transcription completes (for "review before save" flow)
-    // With draft-based streaming, no node exists until user explicitly saves
-    const [streamingSessionId, setStreamingSessionId] = useState(null);
     // Recovery: transcribing stored chunks from a recovered draft
     const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
     // Track content that existed before streaming started (to append new transcript to it)
@@ -507,6 +510,7 @@ const NodeForm = forwardRef(
       // Only the text typed here; an older edit on offer stays (#766).
       deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
+      setStreamingSessionId(null);
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
       forgetChosen();
@@ -1449,7 +1453,7 @@ const NodeForm = forwardRef(
                   }}
                   onError={(err) => {
                     // Continued elsewhere, or ended: what is chosen from now
-                    // on is not for that recording.
+                    // on is for the form's next text.
                     if (err?.sessionEnded) endRecording();
                     // A start refused by the monthly spend cap is not a
                     // failure; the recorder already showed a toast (#341).

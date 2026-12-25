@@ -81,8 +81,10 @@ def store_settings(draft, settings, user, node=None, parent=None):
             value = None
         else:
             continue
+        # Also when the same one was chosen: it counts as chosen from now on
+        # (voice_turn_ai_usage).
         if (field == "ai_usage" and draft.session_id is not None
-                and value != stored and draft.started_ai_usage is None):
+                and draft.started_ai_usage is None):
             draft.started_ai_usage = stored
         setattr(draft, field, value)
 

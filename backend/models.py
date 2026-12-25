@@ -1659,9 +1659,10 @@ class Draft(db.Model):
     # through utils/draft_settings.
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
-    # A recording for whose text another AI usage was chosen since it began
-    # (A.245): the one it was started with, by which its audio is turned into
-    # text (utils/recording_ai_usage). NULL: ``ai_usage`` is still that one.
+    # A recording for whose text an AI usage was chosen since it began (A.245),
+    # also the same one: the one it was started with, by which its audio is
+    # turned into text (utils/recording_ai_usage). NULL: none was chosen, and
+    # ``ai_usage`` is the one it was started with.
     started_ai_usage = db.Column(db.String(20), nullable=True)
 
     # Server-side LLM generation: stores the LLM node ID when the finalize

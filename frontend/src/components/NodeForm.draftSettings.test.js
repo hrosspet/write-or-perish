@@ -463,6 +463,8 @@ describe('a dictation', () => {
     await act(async () => { answer({ data: {} }); });
     expect(mockServer.forRecording.map(([, body]) => body))
       .toEqual([{ ai_usage: 'none' }, { ai_usage: 'chat' }]);
+    await act(async () => { answer({ data: {} }); });
+    expect(mockServer.forRecording).toHaveLength(2);
   });
 
   test.each([404, 402])('a request that fails is sent again, unless the server refused it (%s)', async (status) => {
@@ -561,6 +563,97 @@ describe('a dictation', () => {
     await act(async () => { mockMic.onError(Object.assign(new Error('No.'), { sessionEnded })); });
     await choose(aiUsage, 'none');
     expect(mockServer.forRecording).toHaveLength(sent);
+  });
+
+  describe('a choice that is still on its way when the form lets go of the recording', () => {
+    const connection = (there) => {
+      mockServer.recordingAnswer = () => (there
+        ? Promise.resolve({ data: {} }) : Promise.reject(new Error('Network Error')));
+    };
+    const later = (ms = 3000) => act(async () => { jest.advanceTimersByTime(ms); });
+    // What is sent for the recording once the connection is back.
+    const arrives = async () => {
+      mockServer.forRecording = [];
+      connection(true);
+      await later();
+      const arrived = mockServer.forRecording.map(([url, body]) => {
+        expect(url).toBe(settingsOf('s'));
+        return body;
+      });
+      await later(60000);
+      expect(mockServer.forRecording).toHaveLength(arrived.length);
+      return arrived;
+    };
+
+    const dictating = async () => { await openForm(); await record(); };
+    const recovering = (status) => async () => {
+      mockServer.drafts['under null'] = { ...leftBehind, privacy_level: null };
+      mockServer.status = status;
+      await openForm();
+      await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+    };
+    const error = () => act(async () => {
+      mockMic.onError(Object.assign(new Error('No.'), { sessionEnded: true }));
+    });
+    const textIsIn = () => act(async () => {
+      mockMic.onComplete({ content: 'Said aloud.', sessionId: 's' });
+    });
+
+    test.each([
+      ['after an error', dictating, error],
+      ['with its text in the box', dictating, textIsIn],
+      ['when "Recover" has its text',
+        recovering({ streaming_status: 'completed', content: 'Said aloud.' }), later],
+      ['when another tab records it',
+        recovering({ streaming_status: 'recording', live: true }), later],
+      ['when the form is closed', dictating, leave],
+    ])('it arrives %s', async (_when, begin, end) => {
+      await begin();
+      connection(false);
+      await choose(aiUsage, 'none');
+      await end();
+      expect(await arrives()).toEqual([{ ai_usage: 'none' }]);
+    });
+
+    test('what is chosen in a form opened after it arrives with it', async () => {
+      await dictating();
+      connection(false);
+      await choose(aiUsage, 'none');
+      leave();
+      await recovering({ streaming_status: 'recording' })();
+      await choose(privacy, 'private');
+      expect(await arrives()).toEqual([{ ai_usage: 'none', privacy_level: 'private' }]);
+    });
+
+    test('with its text in the box, a later choice takes its place', async () => {
+      await dictating();
+      connection(false);
+      await choose(aiUsage, 'none');
+      await textIsIn();
+      await choose(aiUsage, 'train');
+      expect(await arrives()).toEqual([{ ai_usage: 'train' }]);
+      // It is there: from now on a choice goes with the text only.
+      await choose(aiUsage, 'chat');
+      expect(mockServer.forRecording).toHaveLength(1);
+      expect(draft()).toMatchObject({ content: 'Said aloud.', ai_usage: 'chat' });
+    });
+
+    test.each([
+      ['an error', error],
+      ['"Discard draft"', async () => {
+        await textIsIn();
+        fireEvent.click(screen.getByText('Discard draft'));
+        await settle();
+      }],
+    ])('a choice after %s is for the next text only', async (_what, end) => {
+      await dictating();
+      connection(false);
+      await choose(aiUsage, 'none');
+      await end();
+      await choose(aiUsage, 'train');
+      expect(await arrives()).toEqual([{ ai_usage: 'none' }]);
+      expect(pickers()).toEqual(['public', 'train']);
+    });
   });
 
   test('once it is discarded, the typed draft below it comes with its own', async () => {
