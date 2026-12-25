@@ -44,6 +44,12 @@ struct RecordingAnswer: Equatable {
         self.againIn = againIn
     }
 
+    /// Whether an answer's body is a JSON object, as each of the server's is. A page that stands
+    /// between (a network's own sign-in page, for one) confirms nothing.
+    static func isObject(_ body: Data) -> Bool {
+        (try? JSONSerialization.jsonObject(with: body)) is [String: Any]
+    }
+
     /// A body that is not a JSON object says nothing.
     init(body: Data) {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]

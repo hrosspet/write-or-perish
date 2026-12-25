@@ -2052,7 +2052,10 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
 
 - Every piece goes with its SHA-256 and the account it was recorded under. It leaves the phone when an answer names that
   very digest, or says that the person discarded the recording on this phone (`session_discarded`). A server that names no
-  digest is an older one: its 2xx counts as before. Every other answer keeps the piece (`ChunkUploader.attemptUpload`).
+  digest is an older one: its 2xx counts as before, if it is a JSON object. Every other answer keeps the piece
+  (`ChunkUploader.classify`), a network's own page in place of the server's answer too.
+- Stop waits for the pieces of the latest stretch (since the start, or since "Continue recording"). One of an earlier
+  stretch that the server doesn't take now stays on the phone and takes its place later (`Manifest.isPart`).
 - What waits is tried again at the next launch, when the app or the connection is back, with the next recording and with
   the next piece the server takes (`resumePending`, `sendWaiting`). Stop's pass over the queue ends at the first piece that
   gets no answer at all.
@@ -2098,6 +2101,10 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   and each save names both. It stays so when the entry above is made public later. A choice made since the recording
   began, or since Recover was pressed, counts for the whole and goes to the recording at once. One from before counts
   only where it is stricter; the recording gets it once Loore begins to make the text.
+- What the server leaves out of an offer is no stricter than what the form starts with then, so that is noted with the
+  offer (`NodeFormModel.offeredHere`): the start can become more open while the recording waits. At every "Recover" the
+  form asks what the recording has now. What that answer names counts, and what it leaves out stays as it was offered.
+  A choice still on its way to the recording comes with its text into the next form too (`show`).
 - While a recording on offer is turned into text the box is closed: the words so far are shown in it, and no draft gets
   them. When the text doesn't come they go, and the form has the text and the settings it had. The same when the person
   has emptied the box and nothing more is to come, and after "Discard draft".

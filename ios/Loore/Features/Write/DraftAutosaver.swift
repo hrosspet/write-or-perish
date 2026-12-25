@@ -196,15 +196,17 @@ final class DraftAutosaver {
 
     /// A draft's text comes into the form, and with it what was chosen for it, as if it had been
     /// chosen here. A choice the person has already made here stays, and is saved with the draft.
-    /// - Parameter isRecorded: the text of a recording. A choice from before it came was made for
-    ///   something else.
-    func take(_ its: ChosenSettings, with text: String, isRecorded: Bool = false) {
+    /// - Parameters:
+    ///   - isRecorded: the text of a recording. A choice from before it came was made for
+    ///     something else.
+    ///   - isUnsaved: its draft doesn't have all of `its` yet.
+    func take(_ its: ChosenSettings, with text: String, isRecorded: Bool = false, isUnsaved: Bool = false) {
         let here = chosen
         self.text = text
         chosen = here.after(its)
         (recorded, isEmptied) = (nil, false)
         if isRecorded { join(its.after(start)) }
-        if here.after(its) != its { saveChosen() }
+        if isUnsaved || here.after(its) != its { saveChosen() }
     }
 
     /// Words of a recording are in the text, or its sound goes with it: from now on the stricter holds
@@ -252,9 +254,11 @@ final class DraftAutosaver {
 
     /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is
     /// stricter: also if the form closes before the text is in.
-    /// - Parameter has: what was chosen for it where it was held, as it is now.
+    /// - Parameter has: what the server says of it now: maybe chosen elsewhere since it was offered
+    ///   here. What it leaves out is no stricter than what a new text starts with there now, which can
+    ///   have become as strict as the recording: that stays as it was offered.
     func recoveryGoesOn(has: ChosenSettings? = nil) {
-        if let has, let since = recording?.chosen { recording?.has = since.after(has) }
+        if let has, let before = recording { recording?.has = before.chosen.after(has).after(before.has) }
         chooseForRecording(chosen, beside: true)
     }
 
