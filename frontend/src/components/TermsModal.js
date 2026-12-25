@@ -118,8 +118,11 @@ function TermsModal({ onAccepted, onOutdated = () => window.location.reload() })
           marginTop: "2.5rem", paddingTop: "1.5rem", borderTop: "1px solid var(--border)",
         }}>
           <p style={{ ...quietText, color: "var(--text-secondary)" }}>
-            Not ready to agree? You can take your writing with you, delete
-            your account, or sign out, without agreeing.
+            {/* An account that waits for its approval can't export (the server
+                answers 403), so it isn't told that it can take its writing with it. */}
+            {user?.approved
+              ? "Not ready to agree? You can take your writing with you, delete your account, or sign out, without agreeing."
+              : "Not ready to agree? You can delete your account or sign out, without agreeing."}
           </p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "1.2rem" }}>
             {user?.approved && (

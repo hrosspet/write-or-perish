@@ -12,7 +12,7 @@ const AGAIN_MS = 3000;
 // refuses it.
 const onTheWay = new Map();
 
-export const isOnTheWay = (sessionId) => onTheWay.has(sessionId);
+export const choiceOnTheWay = (sessionId) => onTheWay.get(sessionId);
 
 const STRICTEST_FIRST = {
   privacy_level: ['private', 'circles', 'public'],

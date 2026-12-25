@@ -103,7 +103,7 @@
     {
       "type": "plainList",
       "items": [
-        "Private (default): only you",
+        "Private (default): no other user can see it",
         "Circles: shared with specific groups *(coming soon, not yet available)*",
         "Public: anyone"
       ]

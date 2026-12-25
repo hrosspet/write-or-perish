@@ -171,6 +171,22 @@ test('an edit that stays goes on from the settings just saved', async () => {
   ]);
 });
 
+test('an edit that only added a space, and was gone on with: it can be saved', async () => {
+  const form = await openForm({
+    editMode: true, nodeId: 7, initialContent: 'The entry.',
+    initialPrivacyLevel: 'private', initialAiUsage: 'chat',
+  });
+  form.write('The entry. ');
+  await form.send();
+  form.write('The entry. More.');
+  await arrives();
+  await form.send();
+  await arrives();
+  // The server doesn't store the space, so the entry's text is as before.
+  expect(server.edits[1]).toMatchObject({ content: 'The entry. More.', base_content: 'The entry.' });
+  expect(server.text).toBe('The entry. More.');
+});
+
 test('two forms open side by side: each one stays with its own text', async () => {
   const [left, right] = [await openForm(), await openForm()];
   left.write('On the left.');
@@ -206,6 +222,22 @@ test('the changed text is sent before the first answer: two entries, each answer
     ['Good morning.', 'Good morning. It snows.']);
   expect(localStorage.getItem('loore_send_key:new')).toBeNull();
   expect(drafts()).toEqual([]);
+});
+
+test('sent from two forms, and the first automatic reply is still asked for: no key is left', async () => {
+  localStorage.setItem('loore_agentic_reply', 'false');
+  const props = { allowAgenticPrompt: true };
+  const [one, two] = [await openForm(props), await openForm(props)];
+  for (const form of [one, two]) {
+    form.write('Good morning.');
+    await form.send();
+  }
+  await arrives();
+  expect(server.replies).toHaveLength(1);
+  expect(localStorage.getItem('loore_send_key:new')).toBe(server.entries[0].send_key);
+  await arrives();
+  expect(server.entries).toHaveLength(1);
+  expect(localStorage.getItem('loore_send_key:new')).toBeNull();
 });
 
 test('a form goes on in the draft it shows', async () => {
@@ -289,6 +321,145 @@ test('Send and "Discard draft" leave the draft that lies under the one shown', a
   expect(next.inside.queryByLabelText('Older draft')).toBeNull();
 });
 
+describe('copied from the older draft on offer', () => {
+  const older = (form) => form.inside.queryByTestId('older-draft');
+  const copied = async (text) => {
+    leftDraft('From yesterday. All of it.');
+    leftDraft('On top.');
+    const form = await openForm();
+    form.write(text);
+    await pass(1000);
+    return form;
+  };
+
+  test.each([
+    'From yesterday. All of it.', 'From yesterday.', 'From yesterday. All of it. And more.',
+  ])('and that one discarded: "%s" stays', async (text) => {
+    const form = await copied(text);
+    fireEvent.click(within(older(form)).getByRole('button', { name: 'Discard' }));
+    await pass(60000);
+    expect(older(form)).toBeNull();
+    form.close();
+    expect((await openForm()).box()).toHaveValue(text);
+  });
+
+  test.each(['From yesterday.', 'From yesterday. All of it. And more.'])(
+    '"%s" discarded: the older one stays', async (text) => {
+      const form = await copied(text);
+      fireEvent.click(form.inside.getByRole('button', { name: 'Discard draft' }));
+      await settle();
+      expect(older(form)).toBeInTheDocument();
+      form.close();
+      expect((await openForm()).box()).toHaveValue('From yesterday. All of it.');
+    });
+
+  test.each([
+    ['a new entry', {}],
+    ['a reply', { parentId: 7 }],
+    ['Text mode', { allowAgenticPrompt: true }],
+  ])('gone on with and sent: both are done with, %s', async (_, props) => {
+    leftDraft('From yesterday.', { place: props.parentId ? 'reply 7' : 'new' });
+    leftDraft('On top.', { place: props.parentId ? 'reply 7' : 'new' });
+    const form = await openForm(props);
+    form.write('From yesterday. And more.');
+    await pass(1000);
+    await form.send();
+    await arrives();
+    expect(server.entries).toHaveLength(1);
+    expect([...drafts(), ...drafts('reply 7')]).toEqual([]);
+  });
+});
+
+test('an older draft says which settings were chosen for it, where they are stricter', async () => {
+  leftDraft('Not for the AI.', { privacy_level: 'private', ai_usage: 'none' });
+  leftDraft('On top.');
+  const form = await openForm();
+  const says = () => form.inside.getByTestId('older-draft').querySelector('p').textContent;
+  expect(says()).toMatch(/into the form\. It was set to AI usage None\.$/);
+  form.choose('public', 'public');
+  expect(says()).toMatch(/It was set to Private and AI usage None\.$/);
+  form.choose('chat', 'none');
+  expect(says()).toMatch(/It was set to Private\.$/);
+  form.choose('public', 'private');
+  expect(says()).toMatch(/into the form\.$/);
+});
+
+test.each([
+  ['the entry\'s present text', 'The entry.', ['On the phone.']],
+  ['an older version of the entry', 'Before that.', []],
+])('Save beside another edit, on %s', async (_, base, left) => {
+  leftDraft('On the phone.', { place: 'edit 7', base });
+  leftDraft('On the laptop.', { place: 'edit 7' });
+  const form = await openForm({
+    editMode: true, nodeId: 7, initialContent: 'The entry.',
+    initialPrivacyLevel: 'private', initialAiUsage: 'chat',
+  });
+  expect(form.box()).toHaveValue('On the laptop.');
+  expect(form.inside.getByTestId('older-draft')).toBeInTheDocument();
+  await form.send();
+  await arrives();
+  expect(drafts('edit 7')).toEqual(left);
+});
+
+test('the same words again, after the answer has emptied the form opened again', async () => {
+  const first = await openForm({ parentId: 7 });
+  first.write('Yes.');
+  await pass(1000);
+  await first.send();
+  first.close();
+  const again = await openForm({ parentId: 7 });
+  await arrives();
+  expect(again.box()).toHaveValue('');
+  again.write('Yes.');
+  await pass(1000);
+  await again.send();
+  expect(entries()).toHaveLength(2);
+});
+
+describe('a server from before', () => {
+  // It answers no version, and reads only `draft_id`: without one it deletes
+  // every draft of the place.
+  const { api } = jest.requireActual('../draftServerHarness');
+  let left;
+  beforeEach(() => {
+    left = leftDraft('From yesterday.');
+    const unnamed = (now) => now().then(({ data: { version, ...data } }) => ({ data }));
+    server.onOpening = unnamed;
+    server.onSaving = unnamed;
+    jest.spyOn(api, 'delete').mockImplementation((url) => {
+      const ids = new URLSearchParams(url.split('?')[1]).getAll('draft_id').map(Number);
+      server.drafts = server.drafts.filter(({ id }) => ids.length && !ids.includes(id));
+      return Promise.resolve({ data: {} });
+    });
+  });
+  afterEach(() => api.delete.mockRestore());
+
+  test.each(['Send', 'Discard draft'])('a draft is done with as it was opened, by "%s"', async (name) => {
+    const form = await openForm();
+    expect(form.box()).toHaveValue(left.content);
+    fireEvent.click(form.inside.getByRole('button', { name }));
+    await settle();
+    if (name === 'Send') await arrives();
+    expect(drafts()).toEqual([]);
+  });
+
+  test.each(['Discard', 'Discard draft'])('one of two drafts is discarded, by "%s": the other one stays', async (name) => {
+    const top = leftDraft('On top.');
+    server.onOpening = () => Promise.resolve({
+      data: { ...top, older_draft: { id: left.id, content: left.content } } });
+    const form = await openForm();
+    form.write('On top. Longer.');
+    await pass(1000);
+    // Its number is the one that the save answered.
+    const [{ id }] = server.drafts;
+    fireEvent.click(form.inside.getByRole('button', { name }));
+    await settle();
+    const [gone, stays] = name === 'Discard' ? [left.id, id] : [id, left.id];
+    expect(server.drafts.map((row) => row.id)).not.toContain(gone);
+    expect(server.drafts.map((row) => row.id)).toContain(stays);
+  });
+});
+
 const dictate = async (form, session, content) => {
   await act(async () => { form.mic.onRecordingStart(); });
   await act(async () => { mockMics.last.onSession(session); });
@@ -364,6 +535,21 @@ describe('an audio file', () => {
     expect(form.box()).toHaveValue('');
     fireEvent.click(form.inside.getByRole('button', { name: 'Remove' }));
     expect(form.box()).toHaveValue('Typed before.');
+  });
+
+  test('chosen twice: "Remove" brings the text back, unless it was discarded', async () => {
+    const form = await openForm();
+    form.write('Typed before.');
+    await pass(1000);
+    await pick(await pick(form));
+    fireEvent.click(form.inside.getByRole('button', { name: 'Remove' }));
+    expect(form.box()).toHaveValue('Typed before.');
+    await pick(form);
+    fireEvent.click(form.inside.getByRole('button', { name: 'Discard draft' }));
+    fireEvent.click(form.inside.getByRole('button', { name: 'Remove' }));
+    await settle();
+    expect(form.box()).toHaveValue('');
+    expect(drafts()).toEqual([]);
   });
 
   test('chosen in the form opened again after Send: the form stays with it', async () => {

@@ -371,7 +371,7 @@ struct DeleteContentSection: View {
 /// The web's `DeleteWritingDialog` as a sheet (it is long, and has a text field
 /// the keyboard must not cover), as "Delete my account" is. The delete choice
 /// has the destructive role and stays disabled until the username is typed;
-/// "Keep my content", a swipe down and Cancel change nothing.
+/// "Keep my content" and a swipe down change nothing (off while the request runs).
 struct DeleteContentSheet: View {
     @Bindable var model: DeleteContentModel
     @Environment(\.dismiss) private var dismiss
@@ -416,7 +416,10 @@ struct DeleteContentSheet: View {
                         .disabled(!model.canConfirm)
                         .opacity(model.canConfirm ? 1 : 0.45)
                         .accessibilityIdentifier("deleteContent.confirm")
+                    // Off while the request runs, as a swipe down is: closed, the sheet would not say when it failed.
                     ChoiceButton(title: "Keep my content") { dismiss() }
+                        .disabled(model.busy)
+                        .opacity(model.busy ? 0.45 : 1)
                         .accessibilityIdentifier("deleteContent.keep")
                 }
                 .padding(.top, 4)

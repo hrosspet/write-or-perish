@@ -799,6 +799,23 @@ final class AppState {
     /// sign-out that waited sees whether it is still about the same one.
     @ObservationIgnored private var signIns = 0
 
+    /// A file of the signed-in person on its way to `tmp/` (the export, an
+    /// entry's audio). Nil when that sign-in ended meanwhile: the sign-out
+    /// swept the temporary files before this one was there (`PrivateFiles`),
+    /// so it is deleted here, and the sign-in screen reports no failure.
+    func fileOfThisSignIn(_ download: () async throws -> URL) async throws -> URL? {
+        let signIn = signIns
+        do {
+            let file = try await download()
+            if signIn == signIns { return file }
+            PrivateFiles.remove(file)
+            return nil
+        } catch {
+            guard signIn == signIns else { return nil }
+            throw error
+        }
+    }
+
     /// Sign out everywhere (A.153) was answered: the server ended every sign-in
     /// of the account, this phone's too, and the share sheet's tokens with them.
     /// The app forgets its session as a Logout does and shows the sign-in

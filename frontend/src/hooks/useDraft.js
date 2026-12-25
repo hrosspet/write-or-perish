@@ -3,7 +3,7 @@ import api from '../api';
 import { draftAndRecording } from '../utils/leftRecording';
 import { placeOf, putUnderWay, underWayAt } from '../utils/openForms';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
-import { isOnTheWay, saveForRecording, stricterThan } from '../utils/recordingSettings';
+import { choiceOnTheWay, saveForRecording, stricterThan } from '../utils/recordingSettings';
 import {
   change, enter, isUnsaved, leave, newWriting, save, saveNow, settle,
 } from '../utils/unsavedDrafts';
@@ -123,6 +123,8 @@ export function useDraft(options = {}) {
     let closed = false;
     let timer = null;
     let wait = FIRST_RETRY_MS;
+    // The connection came back while a question was on its way.
+    let isBack = false;
     // What the server has here. *version*: of the draft this form went on
     // with when it asked. A text that the form has already isn't shown again,
     // nor is the recording it came from.
@@ -137,6 +139,7 @@ export function useDraft(options = {}) {
     const ask = async () => {
       clearTimeout(timer);
       timer = null;
+      isBack = false;
       const earlier = underWayAt(place);
       if (earlier) await earlier;
       if (closed) return;
@@ -157,7 +160,7 @@ export function useDraft(options = {}) {
           console.error('Error loading draft:', err);
           setLoadError(worthAsking(err));
           if (worthAsking(err)) {
-            timer = setTimeout(ask, wait);
+            timer = setTimeout(ask, isBack ? 0 : wait);
             wait = Math.min(wait * 2, LONGEST_RETRY_MS);
           }
         }
@@ -165,7 +168,7 @@ export function useDraft(options = {}) {
         if (!closed) setIsLoaded(true);
       }
     };
-    const askNow = () => { if (timer) ask(); };
+    const askNow = () => { if (timer) ask(); else isBack = true; };
     window.addEventListener('online', askNow);
     askRef.current = ask;
     ask();
@@ -209,7 +212,7 @@ export function useDraft(options = {}) {
   // goes on in it.
   const holdDraft = useCallback((loaded) => {
     Object.assign(writingRef.current, {
-      text: loaded.content, version: loaded.version || null, kept: null,
+      text: loaded.content, version: loaded.version || null, id: loaded.id, kept: null,
     });
     if (loaded.updated_at) setLastSaved(utcDate(loaded.updated_at));
   }, []);
@@ -240,7 +243,7 @@ export function useDraft(options = {}) {
       saveForIt(recording.chosen);
     // Once the text is in, only an earlier choice that is still on its way
     // there is followed by this one: it must not be the last to arrive.
-    } else if (isOnTheWay(held)) saveForRecording(held, chosen);
+    } else if (choiceOnTheWay(held)) saveForRecording(held, chosen);
   }, [saveDraftNow, saveForIt, sessionRef]);
 
   // A recording begins with the settings `has`, or one left behind is turned
@@ -281,32 +284,39 @@ export function useDraft(options = {}) {
     () => !!recordingRef.current && !recordingRef.current.failed, []);
 
   // What the form knows of its draft at this moment: Send and "Discard
-  // draft" delete that, not what is written after.
+  // draft" delete that, not what is written after. `draft_id` is for a server
+  // from before, which reads nothing else.
   const present = useCallback(() => {
-    const { key, revision, version } = writingRef.current;
-    return { form_key: key, revision, shown: version ? [version] : [] };
+    const { key, revision, version, id } = writingRef.current;
+    return {
+      form_key: key, revision,
+      shown: version ? [version] : [], draft_id: id ? [id] : [],
+    };
   }, []);
 
   // The text the form had at `revision` (present(), when Send was pressed)
   // was saved as an entry, or is discarded: its draft goes, and the stored
   // drafts in `shown` unless somebody changed them since. Without `sent`: the
   // text as it is now, if this form still has it. What was written after that
-  // stays, here and there.
-  const deleteDraft = useCallback((sent) => {
+  // stays, here and there. `entryId`: the entry a new text was saved as; the
+  // server then also deletes an earlier state of it that lies there.
+  const deleteDraft = useCallback((sent, entryId) => {
     if (!sent && isTaken()) return Promise.resolve();
-    const { revision, shown } = sent || present();
+    const { revision, shown, draft_id } = sent || present();
     // The recording it is the text of goes too. One that was sent is part of
     // the entry already.
     const session_id = (!sent && sessionRef?.current) || null;
     const writing = writingRef.current;
     // Nothing was written here since the last deletion, or at all, and no
     // draft or recording was taken over.
-    if (revision === writing.deleted && !shown.length && !session_id) return Promise.resolve();
+    if (revision === writing.deleted && !shown.length && !draft_id.length
+      && !session_id) return Promise.resolve();
     writing.deleted = revision;
     const unchanged = () => writing.revision === revision;
     if (unchanged()) {
       writing.text = null;
       writing.version = null;
+      writing.id = null;
       settle(writing);
       clearTimeout(debounceTimerRef.current);
     }
@@ -316,7 +326,11 @@ export function useDraft(options = {}) {
         // DELETE, it would bring the draft back. A failed save does not skip
         // the DELETE.
         if (writing.request) await writing.request;
-        await api.delete(`/drafts/?${buildParams({ revision, shown, ...(session_id && { session_id }) })}`);
+        await api.delete(`/drafts/?${buildParams({
+          revision, shown, draft_id,
+          ...(session_id && { session_id }),
+          ...(entryId && { entry_id: entryId }),
+        })}`);
       } catch (err) {
         if (err.response?.status !== 404) {
           console.error('Error deleting draft:', err);
@@ -334,7 +348,9 @@ export function useDraft(options = {}) {
   // An older draft on offer beside the form's text: only that one goes.
   const discardOlder = useCallback(async (older) => {
     try {
-      await api.delete(`/drafts/?${buildParams({ shown: older.version })}`);
+      await api.delete(`/drafts/?${buildParams({
+        ...(older.version && { shown: older.version }), draft_id: older.id,
+      })}`);
     } catch (err) {
       if (err.response?.status !== 404) {
         console.error('Error discarding the older draft:', err);

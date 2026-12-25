@@ -82,7 +82,7 @@ enum TermsText {
         .paragraph("New content is **private by default**: no other user can see it. Unless you change it, AI may read it, so that Loore can reply to you."),
         .paragraph("**Who can see it:**"),
         .plainList([
-            "Private (default): only you",
+            "Private (default): no other user can see it",
             "Circles: shared with specific groups *(coming soon, not yet available)*",
             "Public: anyone",
         ]),
