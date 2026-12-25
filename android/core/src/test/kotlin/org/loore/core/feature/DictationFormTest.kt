@@ -382,6 +382,39 @@ class DictationFormTest : StubbedAppTest() {
         assertTrue("the text is saved in the draft", eventually { calls.contains("POST /api/drafts/") })
     }
 
+    /** What is written after "Discard draft" is no recording's text: it goes the way of a typed entry. */
+    @Test
+    fun afterDiscardDraftTheNextTextIsSentAsTyped() = test {
+        suspend fun discardsAndWrites(model: NodeFormModel, sent: String) {
+            backend.seen.clear()
+            model.discardDraft()
+            assertNull(model.streamingSessionId)
+            model.contentChanged("", "Typed.")
+            model.submit()
+            assertEquals("Typed.", body(sent)?.str("content"))
+            assertFalse("$calls", calls.any { it.endsWith("/save-as-node") })
+        }
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/drafts/" ->
+                    json(200, """{"id":12,"content":"","session_id":"r1","has_stored_chunks":true,"updated_at":"2026-12-11T09:00:00Z"}""")
+                "POST /api/drafts/streaming/r1/transcribe-remaining" -> json(500, """{"error":"boom"}""")
+                "POST /api/textmode/start" -> json(202, """{"conversation_id":1,"user_node_id":2,"llm_node_id":3}""")
+                "POST /api/nodes/" -> json(201, """{"id":20}""")
+                else -> json(200, """{"id":12,"content":"x","updated_at":"2026-12-11T10:00:00Z"}""")
+            }
+        }
+        val dictated = writeNewEntry(agentic = true)
+        dictated.dictationStarted()
+        dictated.dictationFinished("s1", "Said aloud.")
+        discardsAndWrites(dictated, "POST /api/textmode/start")
+
+        val recovered = form(NodeFormConfig(parentId = null))
+        recovered.start()
+        assertFalse("its text did not come", recovered.isRecoveringAudio)
+        discardsAndWrites(recovered, "POST /api/nodes/")
+    }
+
     @Test
     fun aDraftWithoutStoredChunksIsNotRecovered() = test {
         backend.stub { r ->

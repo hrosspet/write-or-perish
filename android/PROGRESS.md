@@ -1908,7 +1908,8 @@ change.
   the form's own start. What is chosen in the form before the draft arrives
   stays and is saved with the draft's text. An older edit brings its settings
   when it is used ("Use my edit").
-- Discard draft returns both selectors to the form's start. After Send the
+- Discard draft returns both selectors to the form's start, and what is
+  written next is a typed text, also where a recording's was. After Send the
   next entry starts from the account's defaults.
 - Without craft mode the form shows its two selectors for a draft that brings
   one of the two, until Discard draft or Send, so that the person sees what

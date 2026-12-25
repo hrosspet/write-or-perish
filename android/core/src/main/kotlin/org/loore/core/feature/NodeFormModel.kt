@@ -674,6 +674,8 @@ class NodeFormModel(
         draftText = null
         // What was chosen is for the recording's text, if one is still to come.
         if (isRecording || isRecoveringAudio) return
+        // A recording whose text was here goes with it: what is written next is a typed text.
+        streamingSessionId = null
         recordingSettings.leave()
         forgetSettings()
     }
