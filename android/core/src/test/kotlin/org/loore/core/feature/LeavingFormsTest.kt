@@ -387,9 +387,10 @@ class LeavingFormsTest : DraftFormsTest() {
         connection(false)
         form.type(text)
         form.chooseAIUsage(AIUsage.OFF)
-        becomes(1, place) { files() }
-        // Of several changes the last one is on the phone.
+        // Nothing of it is on its way to the server any more, and of several changes the last one is on the phone.
+        unsaved.arrived(form.drafts.place)
         phone.of(5)
+        assertEquals("$place", 1, files())
         appEnds()
     }
 

@@ -99,6 +99,7 @@ import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.SharedThread
@@ -233,7 +234,10 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                     .semantics { contentDescription = if (config.isEdit) "Your unsaved edit" else "Older draft" },
             ) {
                 Text(
-                    NodeFormModel.olderDraftNotice(older, s.entryChangedAt, config.isEdit, formShowsNewerText = s.content != s.base),
+                    NodeFormModel.olderDraftNotice(
+                        older, s.entryChangedAt, config.isEdit, formShowsNewerText = s.content != s.base,
+                        shown = ChosenSettings(s.privacy, s.aiUsage),
+                    ),
                     style = LooreType.sans(13f), color = c.textMuted,
                 )
                 Text(older.content, style = LooreType.sans(14f), color = c.textSecondary, maxLines = 8, modifier = Modifier.padding(top = 6.dp))

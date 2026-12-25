@@ -18,6 +18,7 @@ import org.junit.Test
 import org.loore.core.StubbedAppTest
 import org.loore.core.json.LooreJson
 import org.loore.core.model.AIUsage
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.Draft
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
@@ -744,10 +745,11 @@ class NodeFormModelTest : StubbedAppTest() {
         val draft = Draft.from(LooreJson.parseObject(olderDraftJSON))
         assertTrue(draft.olderThanEntry)
         val older = draft.asOlder()
+        val open = ChosenSettings(PrivacyLevel.PUBLIC, AIUsage.TRAIN)
         assertEquals(
             "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), " +
                 "so the form shows the entry as it is now.",
-            NodeFormModel.olderDraftNotice(older, draft.entryUpdatedAt, isEdit = true, formShowsNewerText = false, zone = ZoneOffset.UTC),
+            NodeFormModel.olderDraftNotice(older, draft.entryUpdatedAt, isEdit = true, formShowsNewerText = false, shown = open, zone = ZoneOffset.UTC),
         )
         val typed = Draft.from(LooreJson.parseObject(typedNextToOlder))
         assertFalse(typed.olderThanEntry)
@@ -755,18 +757,35 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals(
             "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), " +
                 "so the form shows what you typed since.",
-            NodeFormModel.olderDraftNotice(kept, typed.entryUpdatedAt, isEdit = true, formShowsNewerText = true, zone = ZoneOffset.UTC),
+            NodeFormModel.olderDraftNotice(kept, typed.entryUpdatedAt, isEdit = true, formShowsNewerText = true, shown = open, zone = ZoneOffset.UTC),
         )
         // Any other draft of the place.
         val other = Draft.OlderEdit(6, "x", draft.updatedAt, version = "6-x")
         assertEquals(
             "An older draft from 2026/11/20 14:03, not sent. Copy what you need into the form.",
-            NodeFormModel.olderDraftNotice(other, null, isEdit = false, formShowsNewerText = true, zone = ZoneOffset.UTC),
+            NodeFormModel.olderDraftNotice(other, null, isEdit = false, formShowsNewerText = true, shown = open, zone = ZoneOffset.UTC),
         )
         val plain = Draft.from(LooreJson.parseObject("""{"id":4,"content":"x"}"""))
         assertFalse(plain.olderThanEntry)
         assertNull(plain.entryUpdatedAt)
         assertNull(plain.olderDraft)
+    }
+
+    /** A copied text gets the form's settings. */
+    @Test
+    fun theNoticeSaysWhichStricterSettingsWereChosen() {
+        fun said(chosen: Pair<PrivacyLevel?, AIUsage?>, shown: Pair<PrivacyLevel, AIUsage>, isEdit: Boolean = false) = NodeFormModel.olderDraftNotice(
+            Draft.OlderEdit(6, "x", null, chosen.first, chosen.second, version = "6-x"), null, isEdit, formShowsNewerText = true,
+            shown = ChosenSettings(shown.first, shown.second),
+        ).substringAfter("Copy what you need into the form.")
+        val open = PrivacyLevel.PUBLIC to AIUsage.TRAIN
+        assertEquals(" It was set to Private.", said(PrivacyLevel.PRIVATE to null, open))
+        assertEquals(" It was set to AI usage None.", said(null to AIUsage.OFF, open))
+        assertEquals(" It was set to Private and AI usage None.", said(PrivacyLevel.PRIVATE to AIUsage.OFF, open, isEdit = true))
+        assertEquals(" It was set to Circles and AI usage Chat.", said(PrivacyLevel.CIRCLES to AIUsage.CHAT, open))
+        assertEquals(" It was set to AI usage None.", said(PrivacyLevel.PUBLIC to AIUsage.OFF, PrivacyLevel.PRIVATE to AIUsage.CHAT))
+        assertEquals("", said(PrivacyLevel.PRIVATE to AIUsage.CHAT, PrivacyLevel.PRIVATE to AIUsage.OFF))
+        assertEquals("", said(null to null, open))
     }
 
     /** An edit refused because the entry changed elsewhere keeps the text and saves it as a draft (#799). */

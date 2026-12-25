@@ -181,6 +181,7 @@ class LeftRecordingTest : StubbedAppTest() {
         model.submit()
         assertEquals("Typed.\n\nOne.\n\nTwo.", body(SEND)?.str("content"))
         assertNull(model.error)
+        assertTrue("the deletion names the entry", eventually { "entry_id=20" in backend.seen.lastOrNull { it.method == "DELETE" }?.query.orEmpty() })
     }
 
     @Test

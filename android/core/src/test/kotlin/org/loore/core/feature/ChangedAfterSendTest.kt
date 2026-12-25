@@ -241,6 +241,61 @@ class ChangedAfterSendTest : DraftFormsTest() {
         }
     }
 
+    /** Only then does the server delete an earlier state of the text, which another form has left here. */
+    @Test
+    fun theDeletionAfterASendNamesTheEntry() = test {
+        for (place in places) for (sends in listOf(true, false)) {
+            val form = open(place)
+            server.left("Good", place.name)
+            form.type(SENT)
+            form.drafts.flush()
+            assertEquals("$place", listOf(SENT, "Good"), server.texts(place.name))
+            if (sends) send(form).reaches(form) else form.discardDraft()
+            val isNew = sends && !place.name.startsWith("edit")
+            becomes(if (isNew) emptyList() else listOf("Good"), place) { server.texts(place.name) }
+            val deletion = backend.seen.last { it.method == "DELETE" }.query.orEmpty()
+            assertEquals("$place $deletion", if (isNew) "${server.entries.last().id}" else "", deletion.substringAfter("entry_id=", "").substringBefore("&"))
+            form.close()
+            forgetAll()
+            appEnds()
+        }
+    }
+
+    /** Without a number that one deletes every draft of the place. */
+    @Test
+    fun atAnOlderServerTheDeletionNamesTheDraftByItsNumber() = test {
+        server.isOld = true
+        for (place in places) for (sends in listOf(true, false)) {
+            val form = open(place)
+            form.type(SENT)
+            form.drafts.flush()
+            server.left("From elsewhere.", place.name)
+            if (sends) send(form).reaches(form) else form.discardDraft()
+            becomes(listOf("From elsewhere."), place) { server.texts(place.name) }
+            aWhile()
+            assertEquals("$place", listOf("From elsewhere."), server.texts(place.name))
+            form.close()
+            forgetAll()
+            appEnds()
+        }
+    }
+
+    /** It is an edit of its own, and is offered the next time. */
+    @Test
+    fun anotherEditOnThePresentTextStaysAfterTheSave() = test {
+        server.left("The entry, another way.", "edit 7")
+        server.left("The entry, changed.", "edit 7")
+        val form = open(edit)
+        assertEquals("The entry, changed." to "The entry, another way.", form.content to form.older)
+        send(form).reaches(form)
+        becomes(listOf("The entry, another way.")) { server.texts("edit 7") }
+        aWhile()
+        form.close()
+        val next = open(edit)
+        assertEquals("The entry, changed." to "The entry, another way.", next.content to next.older)
+        assertEquals(listOf("The entry, another way."), server.texts("edit 7"))
+    }
+
     @Test
     fun theOlderEditOnOfferGoesWithTheSave() = test {
         server.left("Another version of the entry.", "edit 7")

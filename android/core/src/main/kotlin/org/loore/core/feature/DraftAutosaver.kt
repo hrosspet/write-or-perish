@@ -261,10 +261,11 @@ class DraftAutosaver(
 
     /**
      * The draft of the text that was [sent] goes: that is an entry now. What was written since stays, here and at the
-     * server. Without [sent]: the draft of the form's present text, unless another form has it by now. [recording]: it
-     * was discarded with that recording's text.
+     * server. [entryId]: a new entry or a reply; the server then takes an earlier state of its text along that another
+     * form has left here. Without [sent]: the draft of the form's present text, unless another form has it by now.
+     * [recording]: it was discarded with that recording's text.
      */
-    internal fun delete(sent: Sent? = null, recording: String? = null): Job? {
+    internal fun delete(sent: Sent? = null, recording: String? = null, entryId: Int? = null): Job? {
         if (sent == null && isTaken) return null
         val writing = writing
         val revision = sent?.revision ?: writing.revision
@@ -284,8 +285,10 @@ class DraftAutosaver(
             writing.request?.join()
             val more = listOfNotNull(
                 "revision" to "$revision", version?.let { "shown" to it }, recording?.let { "session_id" to it },
-                // A server from before deletes what this names (an edit's other drafts stay, #799).
-                ("draft_id" to "${writing.row ?: row ?: 0}").takeIf { nodeId != null },
+                entryId?.let { "entry_id" to "$it" },
+                // A server from before deletes what this names, and without it every draft of the place: an edit's other
+                // drafts stay (#799).
+                (writing.row ?: row ?: 0.takeIf { nodeId != null })?.let { "draft_id" to "$it" },
             )
             remove(query(sent?.formKey ?: writing.key) + more)
             if (isUnchanged()) {
@@ -298,10 +301,8 @@ class DraftAutosaver(
     }
 
     /** The draft on offer beside the form's text goes, and only that one. */
-    internal fun discard(older: Draft.OlderEdit): Job? {
-        // Without either a server from before would delete every draft of the place.
-        if (older.version == null && nodeId == null) return null
-        val which = listOfNotNull(older.version?.let { "shown" to it }, ("draft_id" to "${older.id}").takeIf { nodeId != null })
+    internal fun discard(older: Draft.OlderEdit): Job {
+        val which = listOfNotNull(older.version?.let { "shown" to it }, "draft_id" to "${older.id}")
         return scope.launch { remove(query(writing.key) + which) }.also { unsavedDrafts.putUnderWay(place, it) }
     }
 

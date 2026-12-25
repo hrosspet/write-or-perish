@@ -124,7 +124,7 @@ internal class Sent(
     val formKey: String,
     val revision: Int,
     val version: String?,
-    /** The older edit on offer then: it goes with this one. */
+    /** The edit on offer then that was written on an older version of the entry: it goes with this one. */
     val olderEdit: Draft.OlderEdit?,
 )
 
@@ -185,7 +185,7 @@ class UnsavedDrafts(
 
     private val forms = LinkedHashSet<OpenForm>()
 
-    /** Forms that wait for the answer to their Send, also when they were closed by then. */
+    /** Forms that don't know yet whether their Send has saved the entry, also when they were closed by then. */
     private val sending = mutableSetOf<OpenForm>()
 
     internal fun opened(form: OpenForm) {
@@ -202,7 +202,7 @@ class UnsavedDrafts(
         if (yes) sending += form else sending -= form
     }
 
-    /** Whether a form at the [place], other than [form], waits for the answer to its Send. */
+    /** Whether a form at the [place], other than [form], doesn't know yet whether its Send has saved the entry. */
     internal fun othersSend(place: FormPlace, form: OpenForm): Boolean = sending.any { it !== form && it.drafts.place == place }
 
     /** The other forms at the place that show the same as [writing] does now and have changed nothing. */

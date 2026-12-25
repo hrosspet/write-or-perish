@@ -505,7 +505,8 @@ class NodeFormModel(
     }
 
     private fun offer(draft: Draft) {
-        if (draft.content == content || draft.content == base) return
+        // An edit of the present text can have that text, with other settings.
+        if (draft.content == content || (draft.olderThanEntry && draft.content == base)) return
         _state.update { it.copy(olderDraft = draft.asOlder(), entryChangedAt = draft.entryUpdatedAt) }
     }
 
@@ -540,7 +541,7 @@ class NodeFormModel(
     private fun InterruptedDraft.having(its: ChosenSettings) = copy(privacyLevel = its.privacy, aiUsage = its.aiUsage)
 
     /** One whose text did not come waits on offer with what was chosen for it here. */
-    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let(::having) ?: this
+    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let { having(it) } ?: this
 
     /**
      * A draft that the form has now ([DraftAutosaver.hold]) is its text, with what was chosen for it. That of a
@@ -1012,7 +1013,7 @@ class NodeFormModel(
         val writing = drafts.writing
         val sent = Sent(
             unsavedDrafts.moment(), s.content, ChosenSettings(s.privacy, s.aiUsage), s.streamingSessionId, writing.key,
-            writing.revision, writing.version, s.olderDraft.takeIf { config.isEdit },
+            writing.revision, writing.version, s.olderDraft?.takeIf { config.isEdit && it.olderThanEntry },
         )
         unsavedDrafts.isSending(atPlace, true)
         try {
@@ -1189,11 +1190,13 @@ class NodeFormModel(
     }
 
     /**
-     * What was [sent] is an entry: its draft goes, and with it the key. After the draft, never before it: ended in
-     * between, the app finds the draft with its key, or none and then forgets the key ([arrived]).
+     * What was [sent] is an entry (a new one: [entryId]): its draft goes, and with it the key. After the draft, never
+     * before it: ended in between, the app finds the draft with its key, or none and then forgets the key ([arrived]).
      */
-    private fun entryIsSaved(sent: Sent) {
-        val deletion = drafts.delete(sent)
+    private fun entryIsSaved(sent: Sent, entryId: Int?) {
+        // Also when it still asks for the entry's reply: this Send needs the key no more.
+        unsavedDrafts.isSending(atPlace, false)
+        val deletion = drafts.delete(sent, entryId = entryId)
         val key = ownSendKey ?: return
         ownKeyIsSpent()
         unsavedDrafts.spentKeys += key
@@ -1218,7 +1221,7 @@ class NodeFormModel(
                     s.content, config.parentId, privacyLevel, s.aiUsage, sendKey(), s.streamingSessionId, sent.formKey, sent.revision,
                 ),
             )
-            entryIsSaved(sent)
+            entryIsSaved(sent, result.entryId)
             if (result.spendCapped) {
                 app.notifySpendBlocked(result.spendCapLiftsWithPayment, result.spendCapLiftsOn, result.spendCapFreePeriodMessage)
             }
@@ -1241,7 +1244,7 @@ class NodeFormModel(
                 put("send_key", sendKey())
             }
             val answer = api.post(ApiPath.TEXTMODE_START, body, TextmodeStartResponse::from)
-            entryIsSaved(sent)
+            entryIsSaved(sent, answer.userNodeId)
             if (answer.spendCapped) {
                 app.notifySpendBlocked(answer.spendCapLiftsWithPayment, answer.spendCapLiftsOn, answer.freePeriodCapMessage)
             }
@@ -1274,7 +1277,7 @@ class NodeFormModel(
                 put("revision", sent.revision)
             }
             val answer = api.post(ApiPath.streamingSaveAsNode(sid), body, SaveAsNodeResponse::from)
-            entryIsSaved(sent)
+            entryIsSaved(sent, answer.userNodeId ?: answer.id)
             if (answer.spendCapped) {
                 app.notifySpendBlocked(answer.spendCapLiftsWithPayment, answer.spendCapLiftsOn, answer.freePeriodCapMessage)
             }
@@ -1304,7 +1307,7 @@ class NodeFormModel(
                 if (applyToReplies == true) put("apply_to_descendants", true)
             }
             val answer = api.put(ApiPath.node(edit.nodeId), body, NodeUpdateResponse::from)
-            entryIsSaved(sent)
+            entryIsSaved(sent, entryId = null)
             return NodeFormResult(
                 id = answer.node.id, editedNode = answer.node, descendantsUpdated = answer.descendantsUpdated,
                 keptFromTrain = answer.keptFromTrain, privacy = answer.node.privacyLevel,
@@ -1320,7 +1323,7 @@ class NodeFormModel(
             put("send_key", key)
         }
         val created = api.post(ApiPath.NODES, body, NodeCreateResponse::from)
-        entryIsSaved(sent)
+        entryIsSaved(sent, created.id)
         app.signals.postNodeCreated(created.id)
 
         // Auto-generate without Agentic Reply (Write New Entry only). A long entry is a chain of parts: the
@@ -1608,21 +1611,38 @@ class NodeFormModel(
         const val DRAFT_NOT_CHECKED =
             "Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile."
 
-        /** The words above the text of a draft on offer. An edit written on an older version of the entry is told apart. */
+        /**
+         * The words above the text of a draft on offer. An edit written on an older version of the entry is told apart.
+         * [shown]: the form's settings, which a copied text gets.
+         */
         fun olderDraftNotice(
             older: Draft.OlderEdit,
             entryChangedAt: Instant?,
             isEdit: Boolean,
             formShowsNewerText: Boolean,
+            shown: ChosenSettings,
             zone: ZoneId = ZoneId.systemDefault(),
         ): String {
             val saved = LooreDateFormat.dateTime(older.updatedAt, zone = zone)
             val from = if (saved.isEmpty()) "" else " from $saved"
-            if (!isEdit) return "An older draft$from, not sent. Copy what you need into the form."
-            if (!older.olderThanEntry) return "Another unsaved edit$from. Copy what you need into the form."
             val changed = entryChangedAt?.let { " (${LooreDateFormat.dateTime(it, zone = zone)})" } ?: ""
-            return "Your unsaved edit$from. The entry changed after it$changed, so the form shows " +
-                (if (formShowsNewerText) "what you typed since." else "the entry as it is now.")
+            val what = when {
+                !isEdit -> "An older draft$from, not sent. Copy what you need into the form."
+                !older.olderThanEntry -> "Another unsaved edit$from. Copy what you need into the form."
+                else -> "Your unsaved edit$from. The entry changed after it$changed, so the form shows " +
+                    (if (formShowsNewerText) "what you typed since." else "the entry as it is now.")
+            }
+            return what + chosenFor(older, shown)
+        }
+
+        /** The settings chosen for it, where they are stricter than the form's. */
+        private fun chosenFor(older: Draft.OlderEdit, shown: ChosenSettings): String {
+            val stricter = older.chosen.stricterThan(shown)
+            val names = listOfNotNull(
+                stricter.privacy?.let { if (it == PrivacyLevel.CIRCLES) "Circles" else "Private" },
+                stricter.aiUsage?.let { if (it == AIUsage.CHAT) "AI usage Chat" else "AI usage None" },
+            )
+            return if (names.isEmpty()) "" else " It was set to ${names.joinToString(" and ")}."
         }
     }
 }

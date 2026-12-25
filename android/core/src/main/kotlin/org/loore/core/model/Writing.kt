@@ -101,6 +101,8 @@ data class Draft(
         /** An edit written on an older version of the entry. */
         val olderThanEntry: Boolean = false,
     ) {
+        val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
+
         /** As the draft of its place. */
         fun asDraft() = Draft(
             id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage, note = note,

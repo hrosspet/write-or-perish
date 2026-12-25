@@ -2121,10 +2121,15 @@ Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
   one opened since, stays open with it and says so ("What you sent is saved as
   an entry. Send saves this text as a new one."); the page does what doesn't
   leave it (`onSavedMeanwhile`). The others let go of the same text
-  (`NodeFormModel.succeed`, `OpenForm`).
+  (`NodeFormModel.succeed`, `OpenForm`). The deletion names the new entry
+  (`entry_id`): the server then takes an earlier state of its text along. After
+  an edit's Save the edit on offer goes only if it was written on an older
+  version of the entry.
 - **A draft that comes in late** never takes the place of what was begun here: a
   typed text, a dictation, a Send that waits (`hasBegun`). It is offered below
-  the box, like any other draft that lies under the one shown. When the server
+  the box, like any other draft that lies under the one shown, and the line
+  above it names the settings chosen for it that are stricter than the form's
+  (`olderDraftNotice`), because a copied text gets the form's. When the server
   doesn't say whether there is a draft, the form says so and asks again after 3,
   6, 12, 24 and then every 30 s, and at once when the connection is back
   (`DraftAutosaver.askUntilAnswered`).
@@ -2141,8 +2146,8 @@ Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
   a setting chosen in the one counts in the other before it sends.
 - **An older server** names no `version` and keeps one draft for a new entry and
   for each reply. A draft that comes in late goes before what was typed there,
-  because the next save would replace it (`showBefore`); an edit's deletion goes
-  on naming `draft_id`.
+  because the next save would replace it (`showBefore`); each deletion names
+  the draft's `draft_id` for it.
 - Heuristics (the web's): the pauses above, and a form waits at most 5 s for
   what is on its way before it asks for its draft.
 - What is left: what the server or the form said about a recording (its note)

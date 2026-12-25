@@ -199,7 +199,8 @@ internal class DraftServer(private val backend: TestBackend) {
                 if (row.form != null && row.form in all("form_key") && upTo >= 0) row.revision <= upTo else row.version in all("shown")
             }
         }
-        val earlier = here.filter { row -> !isOld && !place.startsWith("edit") && gone.any { it.content.startsWith(row.content) } }
+        val entry = entries.firstOrNull { "${it.id}" in all("entry_id") }
+        val earlier = here.filter { row -> !isOld && row.session == null && entry?.content?.startsWith(row.content) == true }
         drafts.removeAll(gone + earlier)
         return if (gone.isEmpty()) backend.json(404, "{}") else backend.json(200, """{"message":"Draft deleted"}""")
     }
