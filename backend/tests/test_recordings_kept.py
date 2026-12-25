@@ -11,6 +11,7 @@ import io
 import os
 import re
 import shutil
+import time
 import uuid
 
 import pytest
@@ -903,6 +904,92 @@ class TestGone:
         assert own != session and world.drafts() == [own]
         assert world.folders() == {
             f"drafts/{world.user_id}/{own}": ["w2"]}
+
+    @pytest.mark.parametrize("step", ["_stored_chunk_size_error",
+                                      "stage_encrypted_file"])
+    def test_sent_while_a_piece_is_being_stored(
+            self, world, phone, monkeypatch, step):
+        # The entry gets all the audio that was there, not the piece's
+        # half-finished file; the piece gets a place of its own.
+        phone.start()
+        phone.say("w1", "w2", "w3")
+        phone.send_one()
+        phone.send_one()
+        session = phone.rec.session
+        world.pass_time(minutes=4)
+
+        real, sent = getattr(world.routes, step), []
+
+        def meanwhile(*args):
+            if not sent:
+                sent.append(None)
+                sent[0] = _saved_by_a_form(world)
+            return real(*args)
+        monkeypatch.setattr(world.routes, step, meanwhile)
+        answer = phone.send_one()
+        own = answer.get_json()["session_id"]
+        assert answer.status_code == 202 and own != session
+        assert world.folders() == {
+            f"nodes/{world.user_id}/{sent[0]}": ["w1", "w2"],
+            f"drafts/{world.user_id}/{own}": ["w3"]}
+        assert not [f.name for f in world.root.rglob("upload-*")]
+        assert not (world.root / "drafts" / str(world.user_id)
+                    / session).exists()
+
+    @pytest.mark.parametrize("joined", [False, True])
+    def test_files_that_go_while_the_others_move_to_the_entry(
+            self, tmp_path, monkeypatch, joined):
+        # An upload's file ends, or a worker joins two pieces: everything
+        # else is moved all the same, and the joined file too.
+        import logging
+        from backend.utils import audio_storage
+        before, entry = tmp_path / "recording", tmp_path / "entry"
+        before.mkdir()
+        for n in range(6):
+            (before / f"chunk_{n:04d}.webm").write_bytes(b"w%d " % n)
+        real, gone = shutil.move, []
+
+        def move(source, target):
+            real(source, target)
+            if not gone:
+                gone.extend(sorted(before.iterdir())[1:3])
+                words = b"".join(f.read_bytes() for f in gone)
+                for f in gone:
+                    f.unlink()
+                if joined:
+                    (before / "batch_0001-0002.webm").write_bytes(words)
+        monkeypatch.setattr(audio_storage.shutil, "move", move)
+        audio_storage.move_draft_audio_to_node_dir(
+            before, entry, logging.getLogger(__name__))
+        lost = b"" if joined else b"".join(
+            b"w%d " % int(f.stem.split("_")[1]) for f in gone)
+        words = b"".join(sorted(f.read_bytes() for f in entry.iterdir()))
+        assert sorted((words + lost).split()) == [
+            b"w%d" % n for n in range(6)]
+        assert len(gone) == 2 and not before.exists()
+
+    def test_half_finished_uploads_go_after_a_day(self, world, phone):
+        # The server was stopped while it took in a piece. Its file goes; a
+        # stored piece stays however old it is, and so does an upload that
+        # may still be running.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        folder = (world.root / "drafts" / str(world.user_id)
+                  / phone.rec.session)
+        for name in ("upload-1.webm", "upload-2.webm.enc", "upload-3.webm"):
+            (folder / name).write_bytes(b"half")
+        stored = {f.name for f in folder.iterdir()} - {
+            "upload-1.webm", "upload-2.webm.enc", "upload-3.webm"}
+        for hours, name in [(25, "upload-1.webm"), (25, "upload-2.webm.enc"),
+                            (23, "upload-3.webm"),
+                            *((24 * 40, name) for name in stored)]:
+            then = time.time() - hours * 3600
+            os.utime(folder / name, (then, then))
+        world.clean_up()
+        assert {f.name for f in folder.iterdir()} == {
+            *stored, "upload-3.webm"}
+        assert {"chunk_0000.webm", "chunk_0001.webm"} <= stored
 
     def test_a_file_put_into_the_folder_while_it_is_deleted(
             self, world, phone, monkeypatch):
