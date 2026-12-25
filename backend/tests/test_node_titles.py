@@ -159,6 +159,24 @@ def test_titles_prefer_thread_name_on_root(app, alice):
     assert titles[str(child.id)]["title"] == "first line of the child"
 
 
+@pytest.mark.parametrize("who,title", [
+    ("alice", "NAME IN HER LOG"), ("bob", "first line of the root")])
+def test_a_threads_name_is_shown_to_the_one_who_gave_it(
+        app, alice, bob, who, title):
+    """The name is a label in its owner's Log: a link to the thread shows
+    anybody else its first line, as every other place does."""
+    root = _make_node(alice, content="first line of the root",
+                      privacy_level="public")
+    t = Thread(root_node_id=root.id)
+    t.set_name("NAME IN HER LOG")
+    _db.session.add(t)
+    _db.session.commit()
+    client = app.test_client()
+    _login(client, {"alice": alice, "bob": bob}[who])
+    r = client.get(f"/nodes/titles?ids={root.id}")
+    assert r.get_json()["titles"][str(root.id)]["title"] == title
+
+
 def test_titles_hide_private_and_missing_alike_but_mark_own_deleted(app, alice, bob):
     client = app.test_client()
     _login(client, alice)

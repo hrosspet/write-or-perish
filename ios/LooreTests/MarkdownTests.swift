@@ -192,6 +192,35 @@ final class BubblePreviewTests: XCTestCase {
         XCTAssertEqual(BubblePreview.split(""), .init(title: "", body: "", isHeading: false))
     }
 
+    func testTheLinesUnderTheTitleArePlain() {
+        XCTAssertEqual(BubblePreview.withoutMarks("One line.\n\n## What @ana read\n\n**Somebody who** left"),
+                       "One line.\n\nWhat @ana read\n\nSomebody who left")
+        XCTAssertEqual(BubblePreview.withoutMarks("> **Saturday**\n>\n> Today"), "Saturday\n\nToday")
+        XCTAssertEqual(BubblePreview.withoutMarks("Cut off in **the midd..."), "Cut off in the midd...")
+        XCTAssertEqual(BubblePreview.withoutMarks("#tag 2 ** 3 = 8, 5 > 3, - a point"), "#tag 2 ** 3 = 8, 5 > 3, - a point")
+        XCTAssertEqual(BubblePreview.withoutMarks(""), "")
+        XCTAssertEqual(BubblePreview.display(text: "# Title\n## Part\nWords", threadName: nil).body, "Part\nWords")
+        // `split`, which others use, keeps them.
+        XCTAssertEqual(BubblePreview.split("# Title\n## Part\nWords").body, "## Part\nWords")
+    }
+
+    func testCodeUnderTheTitleStaysAsItIsWritten() {
+        for text in ["```sh\n# install it\nnpm i\n```",
+                     "Do this:\n\n```\n# cut off\n> by the **end** of",
+                     "~~~\n**a**\n~~~",
+                     "Call `f(*a, **kw)` and `**x**`",
+                     "Cut off in `f(*a, **kw",
+                     "    # four spaces are code",
+                     "> ```\n> # in a quote\n> ```"] {
+            XCTAssertEqual(BubblePreview.withoutMarks(text), text)
+        }
+        // Around it the marks go as before.
+        XCTAssertEqual(BubblePreview.withoutMarks("## Part\n```\n# a\n```\n## Next **one**, `**b**` **c**"),
+                       "Part\n```\n# a\n```\nNext one, `**b**` c")
+        XCTAssertEqual(BubblePreview.withoutMarks("**run `npm i` first**"), "run `npm i` first")
+        XCTAssertEqual(BubblePreview.withoutMarks("A lone ` and\n## a part"), "A lone ` and\na part")
+    }
+
     func testWithoutAThreadNameTheFirstLineIsTheTitle() {
         let d = BubblePreview.display(text: voiceNote, threadName: nil)
         XCTAssertEqual(d.heading, "2026-09-05 12:12:01 Voice note")

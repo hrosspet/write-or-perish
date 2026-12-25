@@ -82,7 +82,7 @@ test('a private entry keeps the stored Auto-generate', async () => {
 
 test('a public entry shows Auto-generate off, disabled, and asks for no reply', async () => {
   const { ref } = renderForm();
-  fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
+  fireEvent.change(screen.getByDisplayValue(/Private · No other user can see this/), { target: { value: 'public' } });
   const button = autoGenerateButton();
   expect(button).toBeDisabled();
   expect(button).toHaveAttribute('aria-pressed', 'false');
@@ -125,7 +125,10 @@ test('a refused publish opens the dialog naming the quoted entry', async () => {
 test('quotesNotPublicError reads only that refusal', () => {
   expect(quotesNotPublicError({ response: { status: 409, data: { code: 'other' } } })).toBeNull();
   expect(quotesNotPublicError({ response: { status: 409, data: { code: 'quotes_not_public', error: 'x', quoted: [{ id: 1 }] } } }))
-    .toEqual({ message: 'x', quoted: [{ id: 1 }] });
+    .toEqual({ message: 'x', quoted: [{ id: 1 }], shared: false });
+  // Circles: the same refusal for a share with a circle.
+  expect(quotesNotPublicError({ response: { status: 409, data: { code: 'quotes_not_shared', error: 'y', quoted: [{ id: 2 }] } } }))
+    .toEqual({ message: 'y', quoted: [{ id: 2 }], shared: true });
 });
 
 

@@ -8,7 +8,7 @@ import XCTest
 final class AccountOrderTests: XCTestCase {
     func testPrivacyAndAIUsageStandTogetherWithGleanAfterThem() {
         XCTAssertEqual(AccountSetting.order, [
-            .model, .backgroundTasks, .privacy, .aiUsage, .glean, .externalReferences, .publicSharing, .tweetSeed,
+            .model, .backgroundTasks, .privacy, .aiUsage, .circles, .glean, .externalReferences, .publicSharing, .tweetSeed,
             .craftMode, .aiPreferences,
         ])
     }
