@@ -159,6 +159,9 @@ TASK_QUEUES = {
     # and sends the windows of one run, and the beat that moves runs on.
     "backend.tasks.intentions_windows.render_intentions_windows": _B,
     "backend.tasks.intentions_windows.poll_intentions_runs": _B,
+    # Share suggestions (SHARE_SUGGEST_V1): a look through a person's
+    # writing takes minutes, and the page says that it can be left.
+    "backend.tasks.share_suggestions.look": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

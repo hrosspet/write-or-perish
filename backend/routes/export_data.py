@@ -19,6 +19,8 @@ from backend.utils.quotes import (
     quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
     reference_markers_kept, reference_title_lines,
 )
+from backend.utils.share_looks import (
+    iter_export_part as iter_suggestions_part)
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
 from backend.utils.encryption import dek_cached, prefetch_deks
@@ -3245,10 +3247,11 @@ def iter_user_export(user):
     built while it is sent (#591). The pieces join to the text of
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
-    drafts before the end (iter_drafts_part; the download only); for a
-    user with replies in other people's shared threads (Circles) a section
-    with those replies follows the threads (_circle_reply_pieces; download
-    only).
+    drafts (iter_drafts_part) and what Loore suggested they could give
+    (share_looks.iter_export_part) before the end; for a user with replies
+    in other people's shared threads (Circles) a section with those
+    replies follows the threads (_circle_reply_pieces). All three in the
+    download only.
 
     A piece is yielded once it is due (_Pieces). Every
     EXPORT_PAUSE_EVERY_SECONDS of work the generator sleeps briefly
@@ -3265,11 +3268,13 @@ def iter_user_export(user):
         if not pieces:
             yield NO_THREADS_TEXT
             yield from iter_drafts_part(user)
+            yield from iter_suggestions_part(user)
             return
         yield "\n".join(_export_header_lines(user, len(roots))) + "\n"
         for piece in pieces:
             yield piece
         yield from iter_drafts_part(user)
+        yield from iter_suggestions_part(user)
         yield "*End of Export*"
         return
 
@@ -3349,6 +3354,7 @@ def iter_user_export(user):
             yield out.take()
     yield out.take()
     yield from iter_drafts_part(user)
+    yield from iter_suggestions_part(user)
     yield "*End of Export*"
 
 
