@@ -2087,9 +2087,11 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   nothing is saved: the first text takes the choice along.
 - While the form dictates, and until the text is in it, a choice is also saved
   at once with the recording's own draft (`RecordingSettings`, `POST
-  …/streaming/<id>/settings`): everything chosen so far, one request at a
-  time, as soon as the recording has its id. Without an answer or with a 5xx
-  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  …/streaming/<id>/settings`): each choice once, one request at a time, as
+  soon as the recording has its id. What the server has answered does not go
+  again with the next choice, because something else can have been chosen for
+  the recording on another device since. Without an answer or with a 5xx it
+  goes again after 3 s, also when the form is gone; a refusal (4xx: an
   entry already, or discarded) is final, and the choice stays in the form. The
   same while a recording that waited is turned into text. After a failure the
   recording waits in this place, so a later choice still reaches it, but never

@@ -20,14 +20,20 @@ import org.loore.core.net.ApiRequest
  * What was chosen for recordings, on its way to their own drafts (port of the
  * iPhone's `RecordingSettings.swift`, A.245). It is no form's: it has to
  * arrive also when the form has let go of the recording by then, or was
- * closed. One request at a time for each recording, with everything chosen so
- * far; one without an answer, or with a 5xx, goes again. One for each session
+ * closed. One request at a time for each recording, with everything that has no
+ * answer yet; one without an answer, or with a 5xx, goes again. What the server
+ * has answered never goes again: another device can have chosen something else
+ * for the recording since. One for each session
  * ([UnsavedDrafts]; [scope] is the session's).
  */
 internal class RecordingChoices(private val scope: CoroutineScope) {
     /** What was chosen for the recording itself, and what for a text beside it: that counts only where it is stricter. */
     private data class Choice(val forIt: ChosenSettings, val ifStricter: ChosenSettings) {
         fun after(settings: ChosenSettings): ChosenSettings = forIt.after(ifStricter.strictestWith(settings))
+
+        /** What was chosen since [sent] went out; null: nothing. */
+        fun since(sent: Choice): Choice? =
+            Choice(forIt.otherThan(sent.forIt), ifStricter.otherThan(sent.ifStricter)).takeUnless { it.forIt.isEmpty && it.ifStricter.isEmpty }
     }
 
     /** By recording (its session), until the server has it or refuses it. */
@@ -58,7 +64,12 @@ internal class RecordingChoices(private val scope: CoroutineScope) {
         scope.launch {
             while (true) {
                 val sent = onTheWay[sessionId] ?: break
-                if (!answered(api, sessionId, sent)) delay(againMs) else if (onTheWay[sessionId] == sent) onTheWay.remove(sessionId)
+                if (!answered(api, sessionId, sent)) {
+                    delay(againMs)
+                    continue
+                }
+                val next = onTheWay[sessionId]?.since(sent)
+                if (next == null) onTheWay.remove(sessionId) else onTheWay[sessionId] = next
             }
         }
     }
@@ -110,7 +121,7 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
     /** What the recording whose text is still to come has by now; null: there is none. */
     val has: ChosenSettings? get() = recording?.has
 
-    /** Of that, what the person chose here since it began. */
+    /** Which of them the person chose here since it began. */
     val since: ChosenSettings get() = recording?.since ?: ChosenSettings()
 
     /** A dictation begins with these settings; its id comes later ([named]). */
@@ -135,11 +146,12 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
     /**
      * What the server says that it has now: maybe chosen where it was held, since it was offered here. One that a server
      * from before doesn't name is no stricter than what a new text starts with there now. That can have become as strict
-     * as this recording without this app knowing: what the offer said stays.
+     * as this recording without this app knowing: what the offer said stays. Of what was chosen here since, and what the
+     * server says, the stricter one counts: a choice that arrived is in that already.
      */
     fun hasNow(named: ChosenSettings) {
         val r = recording ?: return
-        r.has = r.since.after(choices.newest(r.sessionId ?: return, named)).after(r.has)
+        r.has = r.since.strictestWith(choices.newest(r.sessionId ?: return, named)).after(r.has)
     }
 
     /** The person chose [setting] just now. [held]: the recording whose text the form has already. */
@@ -147,7 +159,7 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
         val r = recording
         if (r != null) {
             r.since = setting.after(r.since)
-            save(r, r.since)
+            save(r, setting)
         } else if (held != null && choices.isOnTheWay(held)) {
             // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
             choices.save(api, held, setting, intervalMs)

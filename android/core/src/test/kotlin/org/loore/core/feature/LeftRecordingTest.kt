@@ -102,12 +102,13 @@ class LeftRecordingTest : StubbedAppTest() {
     /** What the app keeps for its forms while it runs. */
     private val unsaved = UnsavedDrafts(scope, intervalMs = 60_000)
 
-    private fun form(config: NodeFormConfig = WriteNewEntry.config(craftMode = true)) = NodeFormModel(
-        config, app, scope, debounceMs = 60_000, intervalMs = 60_000, unsavedDrafts = unsaved,
+    private fun form(config: NodeFormConfig = WriteNewEntry.config(craftMode = true), againMs: Long = 60_000) = NodeFormModel(
+        config, app, scope, debounceMs = 60_000, intervalMs = againMs, unsavedDrafts = unsaved,
         leftRecording = LeftRecording(app.api, hooks, lookAgainAfterMs = 20) { System.currentTimeMillis() + ahead },
     )
 
-    private suspend fun open(): NodeFormModel = form().also {
+    /** [againMs]: when a choice for a recording that got no answer goes again. */
+    private suspend fun open(againMs: Long = 60_000): NodeFormModel = form(againMs = againMs).also {
         it.start()
         it.formAppeared()
     }
@@ -308,10 +309,66 @@ class LeftRecordingTest : StubbedAppTest() {
         model.takeRecording()
         assertTrue(eventually { model.content == "Spo" })
         model.choosePrivacy(PrivacyLevel.PUBLIC)
-        status("completed", "Spoken.", more = """,${recorded("private", "none")}""")
+        assertTrue(eventually { calls.contains(SETTINGS) })
+        status("completed", "Spoken.", more = """,${recorded("public", "none")}""")
         model.offerJob!!.join()
         assertEquals("Spoken.", model.content)
         assertEquals("public none", model.shown)
+    }
+
+    /** The form's own None is on its way, then None is chosen for the recording itself: that has to go too. */
+    @Test
+    fun theSameChosenForTheRecordingItselfGoesToo() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("public", "train")))
+        status("finalizing", "Spo", more = """,${recorded("public", "train")}""")
+        val model = open()
+        model.chooseAIUsage(AIUsage.OFF)
+        answer(SETTINGS, afterMs = 200)
+        model.takeRecording()
+        assertTrue(eventually { calls.contains(SETTINGS) })
+        assertEquals(listOf("ai_usage"), onlyStricter())
+        model.chooseAIUsage(AIUsage.OFF)
+        assertTrue(eventually { calls.count { it == SETTINGS } == 2 })
+        assertEquals("none", body(SETTINGS)!!.str("ai_usage"))
+        assertNull(onlyStricter())
+        model.leave()
+    }
+
+    /** It has no answer yet, so what the server says is from before it. */
+    @Test
+    fun aChoiceSinceThatHasNotArrivedCountsToo() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("private", "none")))
+        status("finalizing", "Spo", more = """,${recorded("private", "none")}""")
+        answer(SETTINGS, 503)
+        val model = open()
+        model.takeRecording()
+        assertTrue(eventually { model.content == "Spo" })
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        status("completed", "Spoken.", more = """,${recorded("private", "none")}""")
+        model.offerJob!!.join()
+        assertEquals("public none", model.shown)
+    }
+
+    /** Chat was chosen here and has arrived, then None on another device: neither the next choice nor the text brings Chat back. */
+    @Test
+    fun noneChosenElsewhereAfterAChoiceHereStays() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("public", "train")))
+        status("finalizing", "Spo", more = """,${recorded("public", "train")}""")
+        val model = open()
+        model.takeRecording()
+        assertTrue(eventually { model.content == "Spo" })
+        fun told() = backend.seen.filter { it.call == SETTINGS }.map { "${it.json!!.str("privacy_level")} ${it.json!!.str("ai_usage")}" }
+        model.chooseAIUsage(AIUsage.CHAT)
+        assertTrue(eventually { told() == listOf("null chat") })
+        delay(50)
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        assertTrue("${told()}", eventually { told().size == 2 })
+        assertEquals("each goes once, alone", listOf("null chat", "private null"), told())
+        status("completed", "Spoken.", more = """,${recorded("private", "none")}""")
+        model.offerJob!!.join()
+        assertEquals("private none", model.shown)
+        model.drafts.flush()
+        assertEquals("private" to "none", body(SAVE)!!.let { it.str("privacy_level") to it.str("ai_usage") })
     }
 
     /**
@@ -629,16 +686,14 @@ class LeftRecordingTest : StubbedAppTest() {
         place(draft("", unfinished(), nothingChosen, recorded("public", "train")))
         status("finalizing", "Spo", more = """,${recorded("public", "train")}""")
         answer(SETTINGS, 503)
-        val model = open()
+        val model = open(againMs = 30)
         model.choosePrivacy(PrivacyLevel.PRIVATE)
         model.chooseAIUsage(AIUsage.CHAT)
         model.takeRecording()
         assertTrue(eventually { calls.contains(SETTINGS) && model.content == "Spo" })
         assertEquals(listOf("privacy_level", "ai_usage"), onlyStricter())
         model.chooseAIUsage(AIUsage.TRAIN)
-        backend.seen.clear()
-        answer(SETTINGS)
-        assertTrue(eventually { body(SETTINGS)?.str("ai_usage") == "train" })
+        assertTrue(eventually { body(SETTINGS)!!.str("ai_usage") == "train" })
         assertEquals("private", body(SETTINGS)!!.str("privacy_level"))
         assertEquals(listOf("privacy_level"), onlyStricter())
         status("completed", "Spoken.", more = """,${recorded("private", "train")}""")
