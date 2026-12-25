@@ -206,6 +206,29 @@ stop_services_for_upgrade() {
     SERVICES_STOPPED=1
 }
 
+# Somebody's shell (flask shell, psql) that has read a table and was left
+# open holds a lock on it, and the upgrade would wait for that shell with the
+# site stopped. Everything of the site is stopped by now, so what only keeps
+# a transaction open is such a shell: its session is ended, and it connects
+# again at its next command (what it had not committed is undone). A running
+# backup is waited for.
+end_open_transactions() {
+    python - >> "$LOG_FILE" 2>&1 <<'PY' || true
+from sqlalchemy import create_engine, text
+
+from backend.config import Config
+
+with create_engine(Config.SQLALCHEMY_DATABASE_URI).connect() as conn:
+    ended = conn.execute(text("""
+        SELECT pid, xact_start, pg_terminate_backend(pid)
+        FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND usename = current_user AND application_name <> 'pg_dump'
+          AND state LIKE 'idle in transaction%'""")).all()
+    print("Transactions left open and ended:", ended)
+PY
+}
+
 log "Running database migrations..."
 export FLASK_APP="$BACKEND_DIR/app.py"
 if [ -d "migrations" ]; then
@@ -275,9 +298,14 @@ if [ -d "migrations" ]; then
         log "Pending migration (${CURRENT_REV:-none} -> $HEAD_REV)"
         stop_services_for_upgrade
         # Its output (and its error, if any) goes to LOG_FILE on the VM
-        # only; the redirect keeps the command's own exit status.
-        flask db upgrade >> "$LOG_FILE" 2>&1 \
-            || error "Database migration failed; the error is in deployment.log on the VM"
+        # only; the redirect keeps the command's own exit status. The first
+        # try waits ten seconds for a lock; a try that fails changes nothing.
+        if ! PGOPTIONS="-c lock_timeout=10s" flask db upgrade >> "$LOG_FILE" 2>&1; then
+            warn "The schema upgrade is tried once more, after ending database sessions that were left open; the first try's error is in deployment.log on the VM"
+            end_open_transactions
+            flask db upgrade >> "$LOG_FILE" 2>&1 \
+                || error "Database migration failed; the error is in deployment.log on the VM"
+        fi
         NEW_REV=$( (flask db current 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
         log "Database now at ${NEW_REV:-unknown}"
     else

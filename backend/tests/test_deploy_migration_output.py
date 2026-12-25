@@ -44,6 +44,7 @@ def _deploy_block():
 
 _FAKES = """
 stop_services_for_upgrade() { echo "services stopped"; }
+end_open_transactions() { echo "open transactions ended"; }
 flask() {
     case "$2" in
         migrate)
@@ -60,6 +61,9 @@ flask() {
             else echo "aaaa1111"; fi ;;
         upgrade)
             echo "INFO  [alembic.runtime.migration] Running upgrade aaaa1111 -> bbbb2222"
+            if [ -n "$PGOPTIONS" ] && [ "$LEFT_OPEN" = 1 ]; then
+                echo "canceling statement due to lock timeout" >&2; return 1
+            fi
             if [ "$UPGRADE_EXIT" -ne 0 ]; then
                 echo "sqlalchemy.exc.IntegrityError: could not create unique index" >&2
                 echo "DETAIL:  Key (email)=($VALUE) is duplicated." >&2
@@ -72,7 +76,7 @@ flask() {
 
 
 def _run(tmp_path, migrate_exit=0, upgrade_exit=0, at_head=False,
-         no_database=False, migrate_says=""):
+         no_database=False, migrate_says="", left_open=False):
     (tmp_path / "migrations").mkdir()
     script = _FAKES + _deploy_block() + '\necho "the deploy went on"'
     result = subprocess.run(
@@ -84,6 +88,7 @@ def _run(tmp_path, migrate_exit=0, upgrade_exit=0, at_head=False,
              "MIGRATE_SAYS": migrate_says,
              "AT_HEAD": "1" if at_head else "0",
              "NO_DATABASE": "1" if no_database else "0",
+             "LEFT_OPEN": "1" if left_open else "0",
              "UPGRADE_EXIT": str(upgrade_exit)})
     log_file = tmp_path / "deployment.log"
     return result, log_file
@@ -102,7 +107,7 @@ def test_a_failed_upgrade_prints_no_database_text(tmp_path):
     assert "the deploy went on" not in printed
     # The full text stays on the VM, for the owner only.
     kept = log_file.read_text()
-    assert kept.count(VALUE) == 2
+    assert kept.count(VALUE) == 3    # the upgrade is tried twice
     assert "Running upgrade aaaa1111 -> bbbb2222" in kept
     assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
 
@@ -118,6 +123,27 @@ def test_a_successful_upgrade_prints_its_revisions(tmp_path):
     assert "Running upgrade" not in printed
     assert VALUE not in printed
     assert "Running upgrade aaaa1111 -> bbbb2222" in log_file.read_text()
+
+
+def test_a_shell_left_open_does_not_keep_the_site_stopped(tmp_path):
+    """The first try gives up on the lock such a shell holds; then its
+    transaction is ended, and the second try applies the migration."""
+    result, log_file = _run(tmp_path, left_open=True)
+
+    printed = result.stdout + result.stderr
+    assert result.returncode == 0, printed
+    assert printed.index("services stopped") < printed.index(
+        "open transactions ended") < printed.index(
+        "Database now at bbbb2222")
+    assert "the deploy went on" in printed
+    assert "lock timeout" in log_file.read_text()
+
+
+def test_without_one_no_session_is_ended(tmp_path):
+    result, _ = _run(tmp_path)
+    assert result.returncode == 0
+    assert "open transactions ended" not in result.stdout
+    assert "tried once more" not in result.stdout
 
 
 def test_a_failed_migrate_ends_the_deploy_before_anything_is_stopped(
