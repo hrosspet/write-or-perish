@@ -155,6 +155,7 @@ struct StreamingMicButton: View {
             session: { model.dictationSession($0) },
             transcript: { model.dictationTranscript($0) },
             finished: { model.dictationFinished(sessionId: $0, transcript: $1) },
+            over: { model.dictationOver() },
             failed: { message, capped in
                 if message == nil && !capped { model.dictationLeft() } else { model.dictationFailed(message, spendCapped: capped) }
             },

@@ -39,6 +39,8 @@ final class DictationController {
         var transcript: (String) -> Void = { _ in }
         /// Transcription finished: the session id (for `save-as-node`) and the transcript.
         var finished: (String, String) -> Void = { _, _ in }
+        /// Another device goes on with the recording, or ended it (A.247); `failed` says it next.
+        var over: () -> Void = {}
         /// Failed or refused; `spendCapped` = the cap refused the start (a toast was shown).
         var failed: (String?, Bool) -> Void = { _, _ in }
         /// All of a recording left behind (`leave`) is on the server, which offers it from now
@@ -175,7 +177,9 @@ final class DictationController {
         recorder.onFatal = { [weak self] message in self?.cannotGoOn(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onRefused = { [weak self] in self?.stop() }
-        recorder.onOver = { [weak self] words in self?.cannotGoOn(words ?? RecordingDevice.takenOverMessage) }
+        recorder.onOver = { [weak self] words in
+            self?.cannotGoOn(words ?? RecordingDevice.takenOverMessage, isOver: true)
+        }
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in
             self?.holdForInterruption("Recording paused — the microphone stopped after an audio device change. Everything up to here is saved. Press Resume to continue.")
@@ -309,7 +313,7 @@ final class DictationController {
                 app.audio.sounds.playError()
                 // Another device goes on with it, or ended it (A.247): as the refusal below.
                 if outcome.over != nil { LocalNotifier.post(.recordingStopped, body: message) }
-                self.fail(message)
+                self.fail(message, isOver: outcome.over != nil)
                 return
             }
             if outcome.gone {
@@ -346,7 +350,8 @@ final class DictationController {
                 app.audio.sounds.playError()
                 // Another device went on with it, or ended it (#388, A.247): the
                 // server says where what was said is.
-                self.fail((error as? APIError).flatMap(RecordingDevice.wordsWhenOver) ?? "Streaming transcription failed")
+                let over = (error as? APIError).flatMap(RecordingDevice.wordsWhenOver)
+                self.fail(over ?? "Streaming transcription failed", isOver: over != nil)
                 return
             }
             finalized = true
@@ -532,7 +537,7 @@ final class DictationController {
     /// its audio, or another device goes on with it or ended it (A.247). It
     /// stops as when the form goes away, so the unfinished piece is kept with
     /// the others, and nothing is finalized. The message says what becomes of it.
-    private func cannotGoOn(_ message: String) {
+    private func cannotGoOn(_ message: String, isOver: Bool = false) {
         guard state == .recording, let recorder, let app else { return }
         generation += 1
         let api = app.api
@@ -543,13 +548,14 @@ final class DictationController {
         endInterruption()
         app.audio.sounds.playError()
         LocalNotifier.post(.recordingStopped, body: message)
-        fail(message)
+        fail(message, isOver: isOver)
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: String, isOver: Bool = false) {
         sseTask?.cancel()
         tickTask?.cancel()
         state = .error
+        if isOver { callbacks.over() }
         callbacks.failed(message, false)
     }
 }

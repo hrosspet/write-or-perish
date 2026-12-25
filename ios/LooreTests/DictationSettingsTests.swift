@@ -13,6 +13,7 @@ final class DictationSettingsTests: XCTestCase {
     /// What the server answers to a choice, and to Stop.
     private var settingsStatus = 200
     private var finalizeStatus = 200
+    private var finalizeAnswer = "{}"
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-settings-\(UUID().uuidString)")
@@ -38,7 +39,7 @@ final class DictationSettingsTests: XCTestCase {
             switch request.url?.path(percentEncoded: true) ?? "" {
             case APIPath.streamingInit: return .json(200, #"{"session_id":"d1","draft_id":5}"#)
             case APIPath.streamingSettings("d1"): return .json(self.settingsStatus, "{}")
-            case APIPath.streamingFinalize("d1"): return .json(self.finalizeStatus, "{}")
+            case APIPath.streamingFinalize("d1"): return .json(self.finalizeStatus, self.finalizeAnswer)
             case APIPath.streamingStatus("d1"):
                 return .json(200, #"{"session_id":"d1","streaming_status":"completed","content":"What was said.","chunks":[]}"#)
             case APIPath.drafts where request.httpMethod == "GET": return .json(404, "{}")
@@ -110,12 +111,30 @@ final class DictationSettingsTests: XCTestCase {
         XCTAssertEqual(dictation.state, .idle)
         XCTAssertTrue(locked)
 
-        // The next one can start, and a choice now is for its text only.
+        // The next one can start, with Chat. Loore still has the failed one, which stays at None.
+        await app.recordingSettings.arrived()
         let sent = calls.filter { $0.hasSuffix("/settings") }.count
         model.chooseAIUsage(.chat)
         XCTAssertFalse(locked)
-        await model.drafts.flush()
+        await app.recordingSettings.arrived()
         XCTAssertEqual(calls.filter { $0.hasSuffix("/settings") }.count, sent)
+    }
+
+    /// Another device goes on with it, or ended it (A.247): it isn't this form's any more.
+    func testAfterItWasEndedElsewhereAChoiceIsForTheNextTextOnly() async {
+        for code in [RecordingDevice.takenOverCode, RecordingDevice.endedCode] {
+            dictation.start(parentId: nil, privacy: "private", aiUsage: "chat")
+            await wait("recording") { dictation.state == .recording }
+            await wait("0.5 s recorded") { dictation.elapsed >= 0.5 }
+            (finalizeStatus, finalizeAnswer) = (409, #"{"error":"It was ended elsewhere.","code":"\(code)"}"#)
+            dictation.stop()
+            await wait("over") { dictation.state == .error }
+            dictation.clearError()
+            model.chooseAIUsage(.off)
+            model.chooseAIUsage(.chat)
+            await app.recordingSettings.arrived()
+            XCTAssertFalse(calls.contains { $0.hasSuffix("/settings") }, code)
+        }
     }
 
     /// The form is closed before the text is in, and the choice has not reached the server yet.

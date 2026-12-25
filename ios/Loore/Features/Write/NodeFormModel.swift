@@ -623,11 +623,15 @@ final class NodeFormModel {
     }
 
     /// "Discard draft": the text goes, and with it what was chosen for it. The form shows
-    /// what it starts with again.
+    /// what it starts with again. A recording whose text is still to come goes on, and what was
+    /// chosen stays with it.
     func discardDraft() {
-        drafts.forget()
+        let recordingGoesOn = isRecordingBusy
+        drafts.forget(keepsChoice: recordingGoesOn)
+        spoken = SpokenText(after: "")
         // The text of a recording goes with it.
         streamingSessionId = nil
+        if !recordingGoesOn { drafts.recordingEnds() }
         recordingNote = nil
         offerProblem = nil
         if let older = olderDraft {
@@ -638,6 +642,7 @@ final class NodeFormModel {
         }
         hasDraft = false
         content = config.isEdit ? base : ""
+        if recordingGoesOn { return }
         draftHasSettings = false
         privacy = startsAt.privacy
         aiUsage = startsAt.aiUsage
@@ -1179,7 +1184,11 @@ final class NodeFormModel {
 
     private func recordingAnswered(_ recording: InterruptedDraft, _ outcome: LeftRecording.Outcome) async {
         isRecoveringAudio = false
-        drafts.recordingEnds(recording.sessionId)
+        switch outcome {
+        // Without its text it is still what this form offers, or sends with what is written here.
+        case .stays, .text(""): recordingFailed()
+        default: drafts.recordingEnds(recording.sessionId)
+        }
         switch outcome {
         case .text(let text):
             streamingSessionId = recording.sessionId
@@ -1211,6 +1220,7 @@ final class NodeFormModel {
         guard let recording = recordingOnOffer, !isDiscardingRecording else { return }
         offerProblem = nil
         if recording.liveElsewhere {
+            drafts.recordingEnds(recording.sessionId)
             leftThere.insert(recording.sessionId)
             recordingOnOffer = nil
             offerTask = Task { await lookAgain() }
@@ -1221,6 +1231,7 @@ final class NodeFormModel {
             offerProblem = await leftRecording.discard(recording.sessionId)
             isDiscardingRecording = false
             guard offerProblem == nil else { return }
+            drafts.recordingEnds(recording.sessionId)
             recordingOnOffer = nil
             await lookAgain()
         }
@@ -1281,10 +1292,18 @@ final class NodeFormModel {
         drafts.recordingEnds()
     }
 
+    /// Another device goes on with the recording, or ended it: it isn't this form's any more.
+    func dictationOver() { drafts.recordingEnds() }
+
     func dictationFailed(_ message: String?, spendCapped: Bool) {
-        drafts.recordingEnds()
+        recordingFailed()
         isRecording = false
         loading = false
         if !spendCapped { error = message ?? "Streaming transcription failed" }
+    }
+
+    /// Nothing happens where the form has the recording's text, or has let go of it.
+    private func recordingFailed() {
+        drafts.recordingFailed(ChosenSettings(privacy: privacy, aiUsage: aiUsage))
     }
 }

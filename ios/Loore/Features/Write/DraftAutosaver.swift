@@ -50,6 +50,8 @@ final class DraftAutosaver {
         var sessionId: String?
         /// A setting was chosen for its text.
         var chosen = false
+        /// The settings it has, once it ended without its text (`recordingFailed`).
+        var has: ChosenSettings?
     }
     @ObservationIgnored private var recording: Recording?
     @ObservationIgnored private let recordingSettings: RecordingSettings
@@ -139,7 +141,13 @@ final class DraftAutosaver {
         chosen = settings
         if recording != nil {
             recording?.chosen = true
-            if let sessionId = recording?.sessionId { recordingSettings.save(settings, for: sessionId, api: api) }
+            // One without its text: the choice may be for another text, typed or recorded next. A
+            // stricter one is for it too, a more open one never.
+            let its = recording?.has.map { settings.stricter(than: $0) } ?? settings
+            if let has = recording?.has { recording?.has = its.after(has) }
+            if its != ChosenSettings(), let sessionId = recording?.sessionId {
+                recordingSettings.save(its, for: sessionId, api: api)
+            }
         } else if let held, recordingSettings.isOnTheWay(held) {
             recordingSettings.save(settings, for: held, api: api)
         }
@@ -160,10 +168,13 @@ final class DraftAutosaver {
     }
 
     /// "Discard draft" and Send: nothing of the draft is saved again, its choice included.
-    func forget() {
+    /// - Parameter keepsChoice: a recording goes on whose text is still to come into the form:
+    ///   what was chosen is for that too.
+    func forget(keepsChoice: Bool = false) {
         pending = nil
         debounceTask?.cancel()
         text = nil
+        if keepsChoice { return }
         chosen = ChosenSettings()
         clearsUnchosen = true
         recording?.chosen = false
@@ -182,11 +193,18 @@ final class DraftAutosaver {
         if recording?.chosen == true { recordingSettings.save(chosen, for: sessionId, api: api) }
     }
 
-    /// The recording's text is in the form, or the form lets go of it: it failed, goes on on
-    /// another device, was left behind, sent or discarded. What was chosen for it until now still
-    /// arrives; what is chosen from now on is for the form's text.
+    /// The recording's text is in the form, or the form lets go of it: it goes on on another
+    /// device, holds nothing, was left behind, sent or discarded. What was chosen for it until now
+    /// still arrives; what is chosen from now on is for the form's text.
     func recordingEnds(_ sessionId: String? = nil) {
         if sessionId == nil || recording?.sessionId == sessionId { recording = nil }
+    }
+
+    /// The recording ended without its text. If it began, Loore has it, and its text may still
+    /// come, here or in the next form: what is chosen from now on is for it too, where that is
+    /// stricter than what it has (`shown`: what the form shows now).
+    func recordingFailed(_ shown: ChosenSettings) {
+        if recording?.sessionId == nil { recording = nil } else { recording?.has = shown }
     }
 
     /// Queues `content` (the form only calls this with non-blank text).

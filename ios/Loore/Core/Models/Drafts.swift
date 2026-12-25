@@ -21,12 +21,22 @@ struct ChosenSettings: Equatable, Sendable {
     ///   - start: what it shows where nothing was chosen.
     func joined(with shown: (privacy: PrivacyLevel, aiUsage: AIUsage),
                 start: (privacy: PrivacyLevel, aiUsage: AIUsage)) -> ChosenSettings {
-        func stricter<Level>(_ own: Level?, _ start: Level, _ shown: Level, _ openness: (Level) -> Int) -> Level? {
+        func joined<Level>(_ own: Level?, _ start: Level, _ shown: Level, _ openness: (Level) -> Int) -> Level? {
             if openness(own ?? start) < openness(shown) { return own ?? start }
             return own == nil ? nil : shown
         }
-        return ChosenSettings(privacy: stricter(privacy, start.privacy, shown.privacy, \.openness),
-                              aiUsage: stricter(aiUsage, start.aiUsage, shown.aiUsage, \.openness))
+        return ChosenSettings(privacy: joined(privacy, start.privacy, shown.privacy, \.openness),
+                              aiUsage: joined(aiUsage, start.aiUsage, shown.aiUsage, \.openness))
+    }
+
+    /// Those of these that are stricter than what a text has, nil for the others.
+    func stricter(than has: ChosenSettings) -> ChosenSettings {
+        func kept<Level>(_ own: Level?, _ has: Level?, _ openness: (Level) -> Int) -> Level? {
+            guard let own, let has else { return own }
+            return openness(own) < openness(has) ? own : nil
+        }
+        return ChosenSettings(privacy: kept(privacy, has.privacy, \.openness),
+                              aiUsage: kept(aiUsage, has.aiUsage, \.openness))
     }
 }
 
