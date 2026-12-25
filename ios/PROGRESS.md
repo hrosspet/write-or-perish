@@ -2105,6 +2105,31 @@ before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already w
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
 
+## Errands (2026-12-23, A.240)
+
+The whole errand in the app; what it is and what a phone needed beyond the web: `docs/ERRANDS.md`, "iPhone".
+
+- `Core/Models/Errands.swift`: the errand as the server tells it, and the words that depend on it (`ErrandText`, a port
+  of `frontend/src/utils/errands.js`: the offer's line, the parts of what came back, the trail, how it ended).
+- `Features/Errands/ErrandModel.swift`: `ErrandModel` (one errand's page: reading, saving, sending), `ErrandDesk` (in
+  `AppState`: words that could not be saved yet with the texts the server may have, errands deleted here, which page of
+  an errand is up; emptied at sign-out), `ErrandPress` (a press and its answer). Words left out of the errand:
+  `ErrandModel.behind`, `ErrandWordsBehind`. `ErrandView.swift`: the page. `SheetText.swift`: the note's text view. `ErrandParts.swift`: the offer,
+  what stands under the answer, the judgement.
+- Elsewhere: `AppRoute.errand(id:)`; `ThreadView`'s focal card (the offer under a reply; under what came back Loore's
+  words, then the rest); `VoiceView` (`VoiceErrandSlot`); cards leave out the heading over an offer; "what an errand
+  brought back" among the reasons why a write waits for approval; the server's sentence why replies stay at Chat.
+- The focal card is now an accessibility container (`.contain`): before, its identifier replaced those of its parts.
+- `UpdatesSheet`: in the notice of an errand's end "Take a look" is the filled button, in the last place, and "Got it" the
+  plain one (`UpdateNotification.lookFirst`); every other notice is as before.
+- The thread's rows stand in a plain stack: "A thread's rows stand in a plain stack" below. It came out of this work.
+- Lists: the marker's column is as wide as the list's widest marker (`MarkdownSpacing.markerColumn(_:depth:style:traits:)`).
+  It was 18 points at every text size: a number that reached past it (any number at the largest sizes) left the rest of
+  the text run undrawn. Test: `SelectableTextTests/testEveryNumberedItemIsThereAtEveryTextSize`.
+- Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandNoteTests` (words taken back, saves and
+  sends whose answer was lost, changed, sent or deleted in another place, two tabs), `ErrandUITests` (README, "UI
+  tests").
+
 ## Voice begins in the thread it was opened from (2026-12-24)
 
 "Voice Mode" on a reply in the Log, a turn in Voice, back to the Log, "Voice Mode" again (on the same reply or in

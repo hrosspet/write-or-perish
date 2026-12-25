@@ -70,6 +70,10 @@ struct UpdateNotification: Decodable, Identifiable, Hashable, Sendable {
     static let circleShareType = "circle_share"
     var isCircleShare: Bool { type == Self.circleShareType }
 
+    /// The notice of an errand's end only says that something is waiting behind the
+    /// link: there "Take a look" is the main button, in its last place (web `lookFirst`).
+    var lookFirst: Bool { type == "errand" && !(link ?? "").isEmpty }
+
     struct Meta: Decodable, Hashable, Sendable {
         var version: Int?
         var createdAt: Date?
