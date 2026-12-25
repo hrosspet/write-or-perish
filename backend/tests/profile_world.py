@@ -1090,19 +1090,26 @@ class World:
             stack += [row.parent_profile_id, *_recorded(row)]
         return seen
 
-    def _read_in_part(self, rows, row_id):
-        """What version ``row_id`` contains without some lines: a merge
-        left them to a later edit, made on it, that waited then, and the
-        person went back past that one. Only this is merged again."""
-        found = set()
-        for i in filter(lambda i: _recorded(rows[i]),
-                        self._held(rows, row_id)):
-            waited = getattr(rows[i], "waiting_profile_ids", None) or ()
-            for later in self.said.ever_aside.intersection(waited):
+    def _read_whole(self, rows, row_id, so_far=None):
+        """What version ``row_id`` contains, without what a merge among its
+        predecessors read in part only: it left lines to a later edit, made
+        on that, which waited then, and the person went back past that one.
+        This, and nothing else, is merged a second time."""
+        so_far = {} if so_far is None else so_far
+        row = rows.get(row_id)
+        if row is None:
+            return set()
+        if row_id not in so_far:
+            found = set().union(*(
+                self._read_whole(rows, i, so_far)
+                for i in (row.parent_profile_id, *_recorded(row))))
+            for later in self.said.ever_aside.intersection(
+                    _recorded(row) and row.waiting_profile_ids or ()):
                 saves = self._saves(rows, later)
-                found |= {v for v in self._held(rows, i)
-                          if saves & self._saves(rows, v)}
-        return found
+                found = {i for i in found
+                         if saves.isdisjoint(self._saves(rows, i))}
+            so_far[row_id] = found | {row_id}
+        return so_far[row_id]
 
     def _may_be_there(self, rows, profile, waiting, mark):
         """Whether a sentence the person took out, by an edit or by going
@@ -1189,8 +1196,9 @@ class World:
                 if getattr(row, "window_set", None):
                     continue    # a final names those of its base too
                 twice = set(_recorded(row)) & self._held(
-                    rows, row.parent_profile_id) - self._read_in_part(
-                        rows, row.parent_profile_id)
+                    rows, row.parent_profile_id)
+                if twice and hasattr(row, "waiting_profile_ids"):
+                    twice &= self._read_whole(rows, row.parent_profile_id)
                 if twice:
                     self._fail(f"version {row.id} merged {sorted(twice)} "
                                f"again", profile, waiting)
@@ -1212,9 +1220,13 @@ class World:
         def after(job):
             job()
             self.check()
-            while self.queue:
+            for _ in range(200):
+                if not self.queue:
+                    return
                 self.run()
                 self.check()
+            raise Failure("a job asks for the next one without end\n  "
+                          + "\n  ".join(self.trace))
         self.ai(True)
         quiet = 0
         for _ in range(rounds):
