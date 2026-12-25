@@ -343,7 +343,7 @@ if [ -d "migrations" ]; then
             end_open_transactions
             if ! upgrade_schema; then
                 if echo "$UPGRADE_OUTPUT" | grep -q "lock timeout"; then
-                    error "The schema was not changed, because something is working in the database: a backup, or a script or a shell on the server. Wait until it has ended"
+                    error "The schema was not changed, because something is working in the database: a backup, or a script or a shell on the server. Let it end, or close it"
                 fi
                 error "Database migration failed; the error is in deployment.log on the VM"
             fi
