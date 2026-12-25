@@ -41,7 +41,7 @@ jest.mock('../api', () => ({
 
 const state = (streaming_status, content = '', more = {}) =>
   () => Promise.resolve({ data: { streaming_status, content, ...more } });
-const refuse = (status) => () => Promise.reject({ response: { status, data: {} } });
+const refuse = (status, data = {}) => () => Promise.reject({ response: { status, data } });
 const unreachable = () => Promise.reject(new Error('Network Error'));
 
 beforeEach(() => {
@@ -53,9 +53,10 @@ beforeEach(() => {
   Object.assign(mockServer, {
     posted: [],
     deleted: [],
+    recorded: 'none',
     draft: () => Promise.resolve({ data: {
       id: 1, content: '', session_id: 's', has_stored_chunks: true, version: '1-a',
-      privacy_level: 'public', ai_usage: 'train', updated_at: '2026-12-24T10:00:00Z',
+      privacy_level: null, ai_usage: mockServer.recorded, updated_at: '2026-12-24T10:00:00Z',
     } }),
     transcribe: () => Promise.resolve({ data: {} }),
     status: state('recording', 'Said'),
@@ -97,11 +98,11 @@ const sent = async () => {
   await settle();
   return mockServer.posted;
 };
-// With the form's own settings, and with those of the recording.
+// With the form's own settings, and with the stricter one of the recording.
 const typedAlone = expect.objectContaining(
   { content: 'Typed before.', privacy_level: 'private', ai_usage: 'chat' });
 const withIts = (content) => expect.objectContaining(
-  { content, privacy_level: 'public', ai_usage: 'train' });
+  { content, privacy_level: 'private', ai_usage: 'none' });
 
 const choose = async (aiUsage) => {
   fireEvent.change(screen.getAllByRole('combobox')
@@ -115,15 +116,12 @@ const FAILURES = [
     mockServer.transcribe = refuse(500);
     await recover();
   }],
-  ['what became of it is not known', async (meanwhile = nothing) => {
+  ['what became of it is not known for minutes', async (meanwhile = nothing) => {
     await begun();
     await meanwhile();
     await answers(unreachable);
-  }],
-  ['there is none', async (meanwhile = nothing) => {
-    await begun();
-    await meanwhile();
-    await answers(state('failed'));
+    expect(send()).toBeDisabled();
+    await pass(5 * 60 * 1000);
   }],
   ['it takes too long', async (meanwhile = nothing) => {
     await begun();
@@ -184,22 +182,27 @@ test('recovered while Send waits for its answer: the recording stays with its te
 });
 
 test.each([
-  ['at once', async () => { mockServer.transcribe = refuse(409); await recover(); }],
+  ['at once', async () => {
+    mockServer.transcribe = refuse(409, { code: 'session_live' });
+    await recover();
+  }],
   ['later', async () => { await begun(); await answers(state('recording', 'Said', { live: true })); }],
 ])('it goes on in another tab, seen %s: the box is as it was', async (_when, goesOn) => {
   await openForm();
+  mockServer.draft = refuse(404); // the form asks once more
   await goesOn();
   expect(box()).toHaveValue('Typed before.');
   expect(screen.queryByText('Recover')).toBeNull();
   expect(await sent()).toEqual([['/nodes/', typedAlone]]);
 });
 
-test('its end failed, but it has a text: the text is an entry, and the recording stays', async () => {
+test('its end failed, but it has a text: the entry gets that and its sound', async () => {
   await openForm();
   await begun();
   await answers(state('failed', 'Said aloud.'));
   expect(box()).toHaveValue('Typed before.\n\nSaid aloud.');
-  expect(await sent()).toEqual([['/nodes/', withIts('Typed before.\n\nSaid aloud.')]]);
+  expect(await sent()).toEqual([['/drafts/streaming/s/save-as-node',
+    withIts('Typed before.\n\nSaid aloud.')]]);
 });
 
 test('the rest of the form waits for the text, Send also by the keyboard', async () => {
@@ -216,7 +219,9 @@ test('the rest of the form waits for the text, Send also by the keyboard', async
   expect(mockServer.posted).toEqual([]);
   await answers(state('completed', 'Said aloud.'));
   expect(screen.getByText('Discard draft')).toBeEnabled();
+  await choose('chat');
   expect(mockMics.last.disabled).toBe(false);
+  mockServer.posted = [];
   fireEvent.keyDown(box(), { key: 'Enter', metaKey: true });
   await settle();
   expect(mockServer.posted.map(([url]) => url)).toEqual(['/drafts/streaming/s/save-as-node']);
@@ -234,6 +239,7 @@ describe('the form is closed meanwhile: the recording stays at its place with it
   });
 
   test('before that has begun: with what was chosen in the form', async () => {
+    mockServer.recorded = 'chat';
     const { unmount } = await openForm();
     await choose('none');
     let begins;
@@ -259,6 +265,7 @@ test.each([
   const late = {};
   await answers(() => new Promise((arrives, fails) => { Object.assign(late, { arrives, fails }); }));
   await pass(5 * 60 * 1000);
+  await pass(3000);
   fireEvent.change(box(), { target: { value: 'Typed before. And on.' } });
   await act(async () => { comes(late); });
   await settle();

@@ -347,8 +347,8 @@ def refuse_not_let_in(user):
 RECORDING_IN_PROGRESS_MAX_AGE = timedelta(hours=3)
 
 _DRAFT_SESSION_CALL = re.compile(
-    r"^/api/drafts/streaming/([^/]+)/(audio-chunk|finalize|release|settings|"
-    r"status)$")
+    r"^/api/drafts/streaming/([^/]+)/"
+    r"(audio-chunk|alive|finalize|release|settings|status)$")
 _DRAFT_SESSION_STREAM = re.compile(
     r"^/api/sse/drafts/([^/]+)/transcription-stream$")
 _UPLOAD_CALLS = ("/api/nodes/upload/chunk", "/api/nodes/upload/finalize")
@@ -384,7 +384,7 @@ def finishes_recording_in_progress(user, req, now=None):
                 or draft.created_at < since:
             return False
         status = draft.streaming_status
-        if action in ("audio-chunk", "release"):
+        if action in ("audio-chunk", "alive", "release"):
             # Whatever the gap since its last sign of life: a long pause or
             # a relaunch must not lose the rest (the route still refuses a
             # device the session was taken over from).

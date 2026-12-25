@@ -29,6 +29,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,6 +48,10 @@ import org.loore.core.net.ApiClient
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 import org.loore.core.state.InMemoryPrefs
+import org.robolectric.shadows.ShadowLooper
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -63,14 +68,22 @@ class DraftSettingsScreenTest {
     /** The new entry's draft, as the last save left it. */
     private val draft = AtomicReference<JsonObject?>(null)
 
+    private val saves = AtomicInteger(0)
+
+    /** No request gets an answer, as without a connection. */
+    @Volatile
+    private var offline = false
+
     private val answeringClient = OkHttpClient.Builder().addInterceptor { chain ->
+        if (offline) throw IOException("no connection")
         val request = chain.request()
         val drafts = request.url.encodedPath == "/api/drafts/"
         when {
             drafts && request.method == "POST" -> {
                 val sent = LooreJson.parseObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
                 val kept = draft.get() ?: JsonObject(mapOf("privacy_level" to JsonNull, "ai_usage" to JsonNull))
-                draft.set(JsonObject(kept + sent + ("id" to JsonPrimitive(5))))
+                val savedAt = JsonPrimitive("2026-12-24T10:00:%02dZ".format(saves.incrementAndGet()))
+                draft.set(JsonObject(kept + sent + ("id" to JsonPrimitive(5)) + ("updated_at" to savedAt)))
             }
             drafts && request.method == "DELETE" -> draft.set(null)
         }
@@ -141,6 +154,12 @@ class DraftSettingsScreenTest {
         compose.onNodeWithTag("nodeForm.privacyNotice").assertTextEquals("This entry will be public.")
     }
 
+    /** Waits for [what] while the form's own pauses (a save 1 s after the last letter) go by. */
+    private fun waitFor(what: () -> Boolean) = compose.waitUntil(5_000) {
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+        what()
+    }
+
     private fun kept(key: String): String? = (draft.get()?.get(key) as? JsonPrimitive)?.contentOrNull
 
     @Test
@@ -158,6 +177,25 @@ class DraftSettingsScreenTest {
         shows("Private", "None")
         discard()
         shows("Public", "Chat")
+    }
+
+    /** Chosen without a connection, the form closed and opened again; then saved once the connection is back. */
+    @Test
+    fun aChoiceWithoutAConnectionIsKept() = log(craftMode = true) {
+        compose.onNodeWithTag("log.write").performClick()
+        compose.onNodeWithTag("nodeForm.text.new").performTextReplacement("A first line.")
+        waitFor { kept("content") == "A first line." }
+        offline = true
+        choose("privacy.select", "Private · No other user can see this")
+        choose("aiUsage.select", "None · No AI access")
+        close()
+
+        openAgain("A first line.")
+        shows("Private", "None")
+        close()
+        assertNull(kept("privacy_level"))
+        offline = false
+        waitFor { kept("privacy_level") == "private" && kept("ai_usage") == "none" }
     }
 
     @Test

@@ -159,8 +159,11 @@ class DictationControllerTest : StubbedAppTest() {
         SpendCap.liftsWithPayment = false
     }
 
+    /** How often the form heard that the recording went on or ended on another device. */
+    private var elsewhere = 0
+
     private fun dictation(t: DictationController.Timings = timings) =
-        DictationController(app, platform, scope, streams.opener, t).also(heard::wire)
+        DictationController(app, platform, scope, streams.opener, t).also(heard::wire).also { it.callbacks.elsewhere = { elsewhere += 1 } }
 
     private val finalizing = """{"session_id":"d1","streaming_status":"finalizing","content":"","chunks":[]}"""
     private val completed = """{"session_id":"d1","streaming_status":"completed","content":"hello","chunks":[]}"""
@@ -202,7 +205,7 @@ class DictationControllerTest : StubbedAppTest() {
         assertNull("no Voice label: the server only transcribes", init["label"])
         assertEquals(listOf("start d1 from 0"), recorder.calls)
         assertEquals("/api/sse/drafts/d1/transcription-stream", streams.opened.single().first)
-        assertEquals(listOf("device_key" to "KEY"), streams.opened.single().second)
+        assertEquals(listOf("device_key" to "KEY", "keeps_audio" to "1"), streams.opened.single().second)
         assertSame(d, platform.recording)
         assertEquals(listOf("activate"), platform.events)
         assertEquals(1, permissions.microphoneAsked)
@@ -228,6 +231,7 @@ class DictationControllerTest : StubbedAppTest() {
         d.stop()
         assertEquals(DictationController.State.FINALIZING, d.state)
         assertTrue(eventually { calls.contains("POST /api/drafts/streaming/d1/finalize") })
+        assertEquals(listOf("device_key" to "KEY", "keeps_audio" to "1"), streams.opened.single().second)
         val finalize = body("POST /api/drafts/streaming/d1/finalize")!!
         assertEquals(2, finalize["total_chunks"]?.jsonPrimitive?.int)
         assertEquals("KEY", finalize["device_key"]?.jsonPrimitive?.content)
@@ -275,6 +279,7 @@ class DictationControllerTest : StubbedAppTest() {
         assertEquals(listOf<Pair<String?, Boolean>>(VoiceTurnController.MISSING_CHUNKS_MESSAGE to false), heard.failures)
         assertTrue(platform.events.contains("sound.error"))
         assertFalse(calls.any { it.endsWith("/finalize") })
+        assertEquals("sent when that works again, then offered", listOf("d1"), recorder.letGone)
     }
 
     @Test
@@ -286,6 +291,7 @@ class DictationControllerTest : StubbedAppTest() {
         assertTrue(eventually { heard.finished.isNotEmpty() })
         assertEquals(listOf("d1" to "hello"), heard.finished)
         assertFalse(platform.events.contains("sound.error"))
+        assertTrue(recorder.letGone.isEmpty())
     }
 
     @Test
@@ -298,6 +304,38 @@ class DictationControllerTest : StubbedAppTest() {
         assertEquals(listOf<Pair<String?, Boolean>>(RecordingDevice.TAKEN_OVER_MESSAGE to false), heard.failures)
         assertTrue(platform.events.contains("sound.error"))
         assertFalse(calls.any { it.endsWith("/status") })
+        assertEquals(listOf("d1"), recorder.letGone)
+        assertEquals("its settings are not this form's any more", 1, elsewhere)
+    }
+
+    // A.247: Stop learned it from its last pieces already.
+    @Test
+    fun aDictationEndedElsewhereIsNotFinalized() = test {
+        stubServer()
+        recorder.outcome = UploadOutcome(produced = 1, stored = 1, failed = emptyList(), elsewhere = RecordingDevice.ENDED_MESSAGE)
+        val d = dictation()
+        recording(d)
+        d.stop()
+        assertTrue(eventually { d.state == DictationController.State.ERROR })
+        assertEquals(listOf<Pair<String?, Boolean>>(RecordingDevice.ENDED_MESSAGE to false), heard.failures)
+        assertTrue(platform.events.contains("post RECORDING_STOPPED: ${RecordingDevice.ENDED_MESSAGE}"))
+        assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
+        assertEquals(1, elsewhere)
+        assertTrue(eventually { recorder.letGone == listOf("d1") })
+    }
+
+    // The account signed out while Stop sent the last pieces: they wait for it, and nobody is told.
+    @Test
+    fun aDictationStoppedAtASignOutSaysNothing() = test {
+        stubServer()
+        recorder.outcome = UploadOutcome(produced = 1, stored = 0, failed = listOf(0), gone = true)
+        val d = dictation()
+        recording(d)
+        d.stop()
+        assertTrue(eventually { heard.failures.isNotEmpty() })
+        assertEquals(listOf<Pair<String?, Boolean>>(null to false), heard.failures)
+        assertEquals(DictationController.State.IDLE, d.state)
+        assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
     }
 
     @Test
@@ -594,10 +632,12 @@ class DictationControllerTest : StubbedAppTest() {
         streams.push(RecordingDevice.TAKEN_OVER_CODE, """{"message":"taken over"}""")
         assertTrue(eventually { d.state == DictationController.State.ERROR })
         assertEquals(listOf<Pair<String?, Boolean>>(RecordingDevice.TAKEN_OVER_MESSAGE to false), heard.failures)
-        assertTrue(recorder.calls.contains("cancel"))
-        assertEquals(listOf("d1"), recorder.forgotten)
-        assertTrue(platform.events.containsAll(listOf("deactivate", "sound.error")))
+        assertTrue("its last piece is sent, too", recorder.calls.contains("leave") && !recorder.calls.contains("cancel"))
+        assertTrue(eventually { recorder.letGone == listOf("d1") })
+        assertTrue(platform.events.containsAll(listOf("deactivate", "sound.error", "post RECORDING_STOPPED: ${RecordingDevice.TAKEN_OVER_MESSAGE}")))
         assertNull(platform.recording)
+        assertEquals(1, elsewhere)
+        assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
     }
 
     @Test
@@ -609,6 +649,7 @@ class DictationControllerTest : StubbedAppTest() {
         assertEquals(DictationController.State.ERROR, d.state)
         assertEquals(listOf<Pair<String?, Boolean>>("The recording could not be read." to false), heard.failures)
         assertTrue(recorder.forgotten.isEmpty())
+        assertEquals("it is still this form's", 0, elsewhere)
         delay(30)
         assertFalse(calls.any { it.endsWith("/finalize") })
     }
@@ -696,6 +737,9 @@ class DictationLeaveTest : StubbedAppTest() {
     /** Chunks the server stored (written on the server's thread). */
     private val stored = java.util.concurrent.CopyOnWriteArrayList<String>()
 
+    /** The recordings the queue released, once all of them was sent. */
+    private val released = mutableListOf<String>()
+
     @Volatile
     private var initDelayMs = 0L
     private val sources = mutableListOf<FeedSource>()
@@ -704,9 +748,10 @@ class DictationLeaveTest : StubbedAppTest() {
     private val uploader = ChunkUploader(root, "KEY", scope).apply {
         retryDelay = { 1L }
         transport = { r ->
-            val (status, body) = app.api.uploadFile(r.url, r.contentType, r.body)
+            val (status, body) = app.api.uploadBytes(r.url, r.contentType, r.body)
             ChunkUploader.UploadAnswer(status, body)
         }
+        release = { released += it; true }
     }
 
     private val platform = FakeDictationPlatform {
@@ -805,8 +850,7 @@ class DictationLeaveTest : StubbedAppTest() {
         assertEquals(RecordingLeft.Stored("d1"), left!!.await())
 
         assertEquals(listOf("d1"), stored.toList())
-        assertTrue(eventually { calls.contains("POST /api/drafts/streaming/d1/release") })
-        assertEquals("KEY", body("POST /api/drafts/streaming/d1/release")?.get("device_key")?.jsonPrimitive?.content)
+        assertEquals(listOf("d1"), released)
         assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
     }
 
@@ -845,8 +889,7 @@ class DictationLeaveTest : StubbedAppTest() {
 
         assertEquals(RecordingLeft.Empty("d1"), d.leave()!!.await())
         assertTrue(eventually { calls.contains("DELETE /api/drafts/streaming/d1/discard") })
-        assertTrue(stored.isEmpty())
-        assertFalse(calls.any { it.endsWith("/release") })
+        assertTrue(stored.isEmpty() && released.isEmpty())
     }
 
     /** The form closed while the session was being made: no recording starts, and the session made for it is discarded. */
@@ -884,7 +927,8 @@ class DictationLeaveTest : StubbedAppTest() {
 
         assertTrue(eventually { transcript == "hello" })
         assertTrue(calls.contains("POST /api/drafts/streaming/d1/finalize"))
-        assertFalse(calls.any { it.endsWith("/release") || it.endsWith("/discard") })
+        assertFalse(calls.any { it.endsWith("/discard") })
+        assertTrue(released.isEmpty())
     }
 
     @Test

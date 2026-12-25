@@ -96,13 +96,15 @@ function releaseSession(sessionId) {
 /**
  * Make this page the writer of an interrupted session before it continues
  * recording it (#388), so the device that recorded it before is refused
- * from now on. Resolves to the chunk index to continue from; rejects with a
- * fatal, user-facing error when the session cannot be continued.
+ * from now on. *takeOver*: the person takes it from the tab or device that
+ * holds it (A.247). Resolves to the chunk index to continue from; rejects
+ * with a fatal, user-facing error when the session cannot be continued.
  */
-async function claimSession(sessionId, listedChunkCount) {
+async function claimSession(sessionId, listedChunkCount, takeOver) {
   try {
     const res = await api.post(`/drafts/streaming/${sessionId}/claim`, {
       device_key: RECORDING_DEVICE_KEY,
+      ...(takeOver && { take_over: true }),
     });
     const next = res.data?.next_chunk_index;
     return Number.isInteger(next) ? next : (listedChunkCount || 0);
@@ -1027,7 +1029,10 @@ export function useStreamingTranscription(options = {}) {
   //   that cannot record (mic denied, a format this browser can't record)
   //   fails before the claim and leaves the session to that device. Chunks
   //   wait for the claim's answer and are numbered from the index it names.
-  const resumeStreaming = useCallback(async (existingSessionId, existingDraftId, existingChunkCount, existingMimeType) => {
+  const resumeStreaming = useCallback(async (
+    existingSessionId, existingDraftId, existingChunkCount, existingMimeType,
+    { takeOver } = {},
+  ) => {
     let initSucceeded = false;
     finalizeRequestedRef.current = false;
     releasedSessionRef.current = null;
@@ -1061,7 +1066,7 @@ export function useStreamingTranscription(options = {}) {
       });
 
       try {
-        const next = await claimSession(existingSessionId, listedIndex);
+        const next = await claimSession(existingSessionId, listedIndex, takeOver);
         claim.shift = next - listedIndex;
         totalChunksRef.current = next;
         settleClaim(true);

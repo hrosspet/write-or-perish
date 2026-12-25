@@ -62,10 +62,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +87,7 @@ import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
 import org.loore.app.state.SessionModels
+import org.loore.core.audio.RecordingOffer
 import org.loore.core.feature.DraftAutosaver
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormModel
@@ -118,7 +121,10 @@ fun NodeForm(
     modifier: Modifier = Modifier,
 ) {
     val model = models.form(key) {
-        NodeFormModel(config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation)
+        NodeFormModel(
+            config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation,
+            unsavedDrafts = models.unsavedDrafts,
+        )
     }
     SideEffect { model.onSuccess = onSuccess }
     DisposableEffect(model) {
@@ -202,7 +208,14 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 sendInView.formHeight = it.size.height
             },
     ) {
-        Editor(model, s.content, s.ready, tag, sendInView)
+        s.recordingNote?.let { note ->
+            Text(
+                note, style = LooreType.sans(13.6f), color = c.textSecondary,
+                modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("nodeForm.recordingNote"),
+            )
+        }
+        Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
         s.olderDraft?.let { older ->
             Column(
                 Modifier.padding(top = 10.dp).fillMaxWidth()
@@ -256,12 +269,12 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         }
         // Status lines.
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            s.offer?.let { RecordingOfferBox(it, model, enabled = !s.isDiscardingRecording) }
             if (s.isRecoveringAudio) {
-                Text(
-                    "Transcribing recovered audio...", style = LooreType.sans(13.6f), color = c.textSecondary,
-                    modifier = Modifier.fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp))
-                        .border(1.dp, c.border, RoundedCornerShape(6.dp)).padding(vertical = 8.dp, horizontal = 12.dp),
-                )
+                Text(NodeFormModel.RECOVERING, style = LooreType.sans(13.6f), color = c.textSecondary, modifier = Modifier.statusBox())
+            }
+            s.offerProblem?.let {
+                Text(it, style = LooreType.sans(13.6f), color = c.error, modifier = Modifier.testTag("nodeForm.recording.problem"))
             }
             if (!online) Text("You're offline", style = LooreType.sans(13.6f), color = c.textMuted)
             s.error?.let { error ->
@@ -292,6 +305,29 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (!pinned) actions()
     }
     FormDialogs(model, s)
+}
+
+/** A box of its own among the form's status lines. */
+@Composable
+private fun Modifier.statusBox(): Modifier {
+    val c = Loore.colors
+    return fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp)).border(1.dp, c.border, RoundedCornerShape(6.dp))
+        .padding(vertical = 8.dp, horizontal = 12.dp)
+}
+
+/** A recording that waits in this place (#389, A.247): the person is asked before its text comes into the box. */
+@Composable
+private fun RecordingOfferBox(offer: RecordingOffer, model: NodeFormModel, enabled: Boolean) {
+    val c = Loore.colors
+    Column(Modifier.statusBox(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(offer.title, style = LooreType.serif(16f, FontWeight.Light, italic = true), color = c.textSecondary,
+            modifier = Modifier.testTag("nodeForm.recording"))
+        offer.note?.let { Text(it, style = LooreType.sans(13.6f), color = c.textMuted, modifier = Modifier.testTag("nodeForm.recording.note")) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LooreButton(offer.goOn, model::takeRecording, enabled = enabled, modifier = Modifier.testTag("nodeForm.recording.take"))
+            LooreButton(offer.dismiss, model::dismissRecording, enabled = enabled, modifier = Modifier.testTag("nodeForm.recording.dismiss"))
+        }
+    }
 }
 
 /**
@@ -345,7 +381,7 @@ private fun FormActions(
                     Modifier
                         .size(width = 44.dp, height = 40.dp)
                         .border(1.dp, c.border, RoundedCornerShape(LooreRadius.control))
-                        .clickable(enabled = !s.loading, role = Role.Button, onClick = model::discardPressed)
+                        .clickable(enabled = !s.loading && !s.isRecoveringAudio, role = Role.Button, onClick = model::discardPressed)
                         .semantics { contentDescription = "Discard draft" }
                         .testTag("nodeForm.discard.$tag"),
                     contentAlignment = Alignment.Center,
@@ -553,7 +589,7 @@ fun rememberCopier(): (String) -> Unit {
 }
 
 @Composable
-private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: String, sendInView: SendInView) {
+private fun Editor(model: NodeFormModel, content: String, ready: Boolean, recovering: Boolean, tag: String, sendInView: SendInView) {
     val c = Loore.colors
     val config = model.config
     val placeholder = config.placeholder ?: "What's present for you right now..."
@@ -565,15 +601,16 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     var field by remember(model) { mutableStateOf(TextFieldValue(content, TextRange(content.length))) }
     LaunchedEffect(content) {
         if (content != field.text && content == model.content) {
-            field = TextFieldValue(content, TextRange(content.length))
-            sendInView.caret = content.length
-            sendInView.caretAtEnd = true
+            field = TextFieldValue(content, caretIn(content, field))
+            sendInView.caret = field.selection.end
+            sendInView.caretAtEnd = field.selection.collapsed && field.selection.end == content.length
         }
     }
     BasicTextField(
         value = field,
-        onValueChange = { next ->
+        onValueChange = { typed ->
             val old = model.content
+            val next = typedInto(field, typed, old)
             if (next.text != old) model.contentChanged(old, next.text)
             val now = model.content
             field = if (now == next.text) next else TextFieldValue(now, TextRange(now.length))
@@ -586,6 +623,8 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
         },
         // An edit form waits until it has read the entry (#799 review).
         enabled = ready,
+        // A recording's words are the person's own once all of them are here, with its settings (A.247).
+        readOnly = recovering,
         minLines = if (config.compact) 3 else 6,
         maxLines = if (config.compact) 12 else 18,
         textStyle = LooreType.sans(16.8f).copy(color = c.textPrimary),
@@ -612,6 +651,63 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
             }
         },
     )
+}
+
+/**
+ * Where the caret goes in a [text] that comes into the [field] from the model: to its end, but it stays at its letter
+ * where the person is writing further up, while a recording's words come in around it (A.247).
+ */
+internal fun caretIn(text: String, field: TextFieldValue): TextRange {
+    if (field.selection.max < field.text.length) {
+        val start = placeIn(text, field.text, field.selection.start)
+        val end = placeIn(text, field.text, field.selection.end)
+        if (start != null && end != null) return TextRange(start, end)
+    }
+    return TextRange(text.length)
+}
+
+/**
+ * What the person has [typed] into a [field] that doesn't show yet which words of a recording have come into the form's
+ * [text]: with those, so that neither is lost.
+ */
+internal fun typedInto(field: TextFieldValue, typed: TextFieldValue, text: String): TextFieldValue {
+    val old = field.text
+    if (text == old) return typed
+    // One piece of the old text was replaced, maybe an empty one.
+    val before = old.commonPrefixWith(typed.text).length
+    val after = old.substring(before).commonSuffixWith(typed.text.substring(before)).length
+    val start = placeIn(text, old, before) ?: return typed
+    val end = placeIn(text, old, old.length - after) ?: return typed
+    if (start > end || text.substring(start, end) != old.substring(before, old.length - after)) return typed
+    val longer = typed.text.length - old.length
+    fun place(at: Int): Int = when {
+        at < before -> placeIn(text, old, at) ?: start
+        at <= typed.text.length - after -> start + at - before
+        else -> (placeIn(text, old, at - longer) ?: end) + longer
+    }
+    fun places(range: TextRange) = TextRange(place(range.start), place(range.end))
+    return typed.copy(
+        text = text.substring(0, start) + typed.text.substring(before, typed.text.length - after) + text.substring(end),
+        selection = places(typed.selection), composition = typed.composition?.let(::places),
+    )
+}
+
+/**
+ * Where a [place] in the [old] text is in [text], which has more before it, after it or both; null: another text.
+ * Words of a recording come in between paragraphs, so the paragraph around the place is in both.
+ */
+private fun placeIn(text: String, old: String, place: Int): Int? {
+    // HEURISTIC (as the web's NEXT_TO_IT): 40 letters to each side tell it from others, if they stand in the text once.
+    val from = maxOf(place - 40, old.lastIndexOf("\n\n", place - 2).let { if (it < 0) 0 else it + 2 })
+    val to = minOf(place + 40, old.indexOf("\n\n", maxOf(from, place - 1)).let { if (it < 0) old.length else maxOf(it, place) })
+    val paragraph = old.substring(from, to)
+    val found = text.indexOf(paragraph)
+    return when {
+        paragraph.isNotEmpty() && found >= 0 && text.indexOf(paragraph, found + 1) < 0 -> found + place - from
+        text.startsWith(old.substring(0, place)) && (place > 0 || text.startsWith(paragraph)) -> place
+        text.endsWith(old.substring(place)) && (place < old.length || text.endsWith(paragraph)) -> text.length - (old.length - place)
+        else -> null
+    }
 }
 
 /** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`). */

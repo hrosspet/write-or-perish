@@ -12,17 +12,22 @@ const AGAIN_MS = 3000;
 // refuses it.
 const onTheWay = new Map();
 
-export const isOnTheWay = (sessionId) => onTheWay.has(sessionId);
+export const choiceOnTheWay = (sessionId) => onTheWay.get(sessionId);
 
-// From the strictest to the most open.
-const VALUES = {
+const STRICTEST_FIRST = {
   privacy_level: ['private', 'circles', 'public'],
   ai_usage: ['none', 'chat', 'train'],
 };
+
+// Of each setting the strictest value that one of these has.
+export const strictestOf = (...settings) => Object.fromEntries(
+  Object.entries(STRICTEST_FIRST).map(([name, order]) =>
+    [name, order.find((value) => settings.some((one) => one?.[name] === value))]));
+
 // Of `chosen` only what is stricter than what a recording has.
 export const stricterThan = (has, chosen) => Object.fromEntries(
   Object.entries(chosen).filter(([name, value]) =>
-    VALUES[name].indexOf(value) < VALUES[name].indexOf(has[name])));
+    STRICTEST_FIRST[name].indexOf(value) < STRICTEST_FIRST[name].indexOf(has[name])));
 
 export async function saveForRecording(sessionId, settings) {
   const going = onTheWay.has(sessionId);

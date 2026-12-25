@@ -5,8 +5,9 @@ Runs once per day. Two distinct actions per soft-deleted candidate:
 
 1. **Full purge** when the row has zero children in DB. Deletes the
    node's audio files, then NodeVersion / NodeTranscriptChunk / TTSChunk /
-   Draft references, the errands agreed in it and the row itself. Same
-   body as the legacy
+   Draft references, the errands agreed in it, what is remembered of its
+   recording (utils/recording_pieces) and the row itself. Same body as the
+   legacy
    `delete_node()` cleanup minus the orphan-children step (which is
    unnecessary by the predicate).
 
@@ -62,6 +63,7 @@ from backend.models import (
     ReferenceAction, ShareDraft, Thread,
 )
 from backend.utils.draft_settings import settings_without_place
+from backend.utils.recording_pieces import forget_entry
 
 logger = get_task_logger(__name__)
 
@@ -96,6 +98,7 @@ def _full_purge(node):
     """
     audio = _delete_audio(node)
     NodeVersion.query.filter_by(node_id=node.id).delete()
+    forget_entry(node.id)
     NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
 
@@ -125,8 +128,8 @@ def _full_purge(node):
     from backend.utils.circles import node_rows_filters
     for model, cond in node_rows_filters([node.id]):
         model.query.filter(cond).delete(synchronize_session=False)
-    from backend.utils.thread_of_two import forget_entry
-    forget_entry(node.id)
+    from backend.utils import thread_of_two
+    thread_of_two.forget_entry(node.id)
     # What the reader did with the reply's recommendations (#352). Its
     # FeedPick rows go with the node (ORM cascade); the actions are
     # deleted rather than set to NULL, which would read as done outside
@@ -200,6 +203,7 @@ def _wipe_content_and_versions(node):
     for name in _KEPT_TEXT_COLUMNS:
         setattr(node, name, None)
     NodeVersion.query.filter_by(node_id=node.id).delete()
+    forget_entry(node.id)
     NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
     # Edit drafts' copies of the entry's text (#799); their own text stays.

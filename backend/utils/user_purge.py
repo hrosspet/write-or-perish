@@ -93,7 +93,8 @@ from backend.models import (
     NodeVersion, OwnHome, OwnHomeProposal, PollDraftBatchJob, PollResponse,
     PrefillBundleLoad, PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft,
-    ShareLook, ShareSuggestion, TTSChunk, Thread,
+    ShareLook, ShareSuggestion, StreamingPiece, StreamingRecording, TTSChunk,
+    Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
     YearReview,
@@ -115,6 +116,8 @@ _DATED_USER_TABLES = {
     ProfileBlockedRange: ProfileBlockedRange.created_at,
     IntentionsRun: IntentionsRun.started_at,
     FixCopy: FixCopy.created_at,
+    StreamingPiece: StreamingPiece.created_at,
+    StreamingRecording: StreamingRecording.created_at,
 }
 
 # ── Heuristics (see the PR for why each value) ──────────────────────────
@@ -445,13 +448,18 @@ def plan_nodes(user_id, scope=None):
 
 def _session_ids(user_id, plan):
     """Streaming sessions of the user: their drafts' sessions, their
-    nodes' sessions and the session folders under ``drafts/<id>/`` (left
-    by abandoned recordings whose draft is gone). Draft session ids are
-    server uuids, so none can be another user's."""
+    nodes' sessions, the ones without a draft that are remembered
+    (StreamingRecording) and the session folders under ``drafts/<id>/``
+    (left by abandoned recordings whose draft is gone). Draft session ids
+    are server uuids, so none can be another user's."""
     from backend.utils.audio_storage import is_storage_id
     scope = plan._scope(user_id)
     sessions = {s for (s,) in db.session.query(Draft.session_id).filter(
         scope.rows(Draft), Draft.session_id.isnot(None))}
+    sessions.update(s for (s,) in db.session.query(
+        StreamingRecording.session_id).filter(
+        scope.rows(StreamingRecording), ~select(Draft.id).where(
+            Draft.session_id == StreamingRecording.session_id).exists()))
     for chunk in _chunks(plan.parents):
         sessions.update(s for (s,) in db.session.query(
             Node.streaming_session_id).filter(
@@ -1199,6 +1207,10 @@ _USER_TABLES = (
     # and answers, what came back. Those whose entries go in a round have
     # gone with them (_delete_node_rows_dependents).
     (Errand, "errand"),
+    # What is remembered of the account's recordings beside their drafts
+    # (utils/recording_pieces, A.247): settings, piece numbers and digests.
+    (StreamingPiece, "streaming_piece"),
+    (StreamingRecording, "streaming_recording"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set

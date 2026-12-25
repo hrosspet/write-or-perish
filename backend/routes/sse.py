@@ -478,6 +478,25 @@ def profile_tts_stream(profile_id):
     )
 
 
+# INTRODUCED HEURISTIC (A.247): how long the stream of a device stays open
+# whose recording another one continued, when its app can't be told so there
+# (keeps_audio in draft_transcription_stream). It only keeps the app quiet
+# and asks nothing of the database; an app that still records opens the next
+# one, and that one looks again.
+TAKEN_OVER_STREAM_SECONDS = 15 * 60
+
+
+def _heartbeats_only(interval):
+    """A stream that says nothing but that it is there, for
+    TAKEN_OVER_STREAM_SECONDS."""
+    ends = time.time() + TAKEN_OVER_STREAM_SECONDS
+    while time.time() < ends:
+        yield format_sse_message({"timestamp": time.time()},
+                                 event="heartbeat")
+        time.sleep(interval)
+    yield format_sse_message({"message": "Connection timeout"}, event="close")
+
+
 @sse_bp.route("/drafts/<session_id>/transcription-stream")
 @login_required
 def draft_transcription_stream(session_id):
@@ -494,11 +513,15 @@ def draft_transcription_stream(session_id):
     - event: error - An error occurred
     - event: heartbeat - Keep-alive ping
     - event: session_taken_over - Another device continued the recording
-      (#388); the stream ends
+      (#388); the stream ends. Only with keeps_audio=1 (below)
 
     Query params:
     - last_chunk: Index of the last chunk the client has received
     - device_key: the recording device's key (#388), optional
+    - keeps_audio: "1" from an app that keeps the audio it has not sent yet
+      when the recording went on elsewhere (A.247). An older one deletes it
+      on session_taken_over; it is not told here but at its Stop, where it
+      deletes nothing, and what it records until then is kept.
     """
     from backend.utils.recording_device import (
         TAKEN_OVER, TAKEN_OVER_ERROR, is_taken_over,
@@ -511,6 +534,7 @@ def draft_transcription_stream(session_id):
     # Get the last chunk index the client has seen
     last_chunk = request.args.get('last_chunk', -1, type=int)
     device_key = request.args.get('device_key') or None
+    keeps_audio = request.args.get('keeps_audio') == '1'
 
     slot = open_streams.admit(current_user.id)
     if slot is None:
@@ -537,6 +561,7 @@ def draft_transcription_stream(session_id):
         # 'completed' or 'failed'. This just prevents orphaned connections.
         max_connection_time = 7200  # 2 hours
         start_time = time.time()
+        quiet = False   # taken over, and its app can't be told here
 
         while True:
             # Check for max connection time (safety net)
@@ -557,10 +582,12 @@ def draft_transcription_stream(session_id):
                 # the session nor takes that device's all_complete (whose
                 # handling deletes the draft).
                 if is_taken_over(current_draft, device_key):
-                    yield format_sse_message({
-                        "error": TAKEN_OVER_ERROR,
-                        "code": TAKEN_OVER,
-                    }, event=TAKEN_OVER)
+                    if keeps_audio:
+                        yield format_sse_message({
+                            "error": TAKEN_OVER_ERROR,
+                            "code": TAKEN_OVER,
+                        }, event=TAKEN_OVER)
+                    quiet = not keeps_audio
                     break
 
                 # Get any new completed chunks
@@ -673,6 +700,10 @@ def draft_transcription_stream(session_id):
 
             # Sleep briefly before checking again (outside app context)
             time.sleep(1)
+
+        if quiet:
+            # Outside the app context: it holds no database connection.
+            yield from _heartbeats_only(heartbeat_interval)
 
     return Response(
         open_streams.CountedStream(generate(), slot),

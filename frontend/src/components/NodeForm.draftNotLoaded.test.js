@@ -199,7 +199,7 @@ test('a server that cannot answer now is asked again', async () => {
   expect(box()).toHaveValue('Yesterday.');
 });
 
-test('a recording left behind is offered in its banner, the draft under it below the form', async () => {
+test('a recording left behind is offered in its banner, the draft under it is the text', async () => {
   const under = leftDraft('Typed before.');
   server.onOpening = () => Promise.resolve({ data: {
     id: 90, content: '', version: '90-', updated_at: '2026-12-25T01:00:00Z',
@@ -208,8 +208,8 @@ test('a recording left behind is offered in its banner, the draft under it below
   } });
   await openForm();
   expect(screen.getByRole('button', { name: 'Recover' })).toBeInTheDocument();
-  expect(box()).toHaveValue('');
-  expect(older()).toHaveValue('Typed before.');
+  expect(box()).toHaveValue('Typed before.');
+  expect(older()).toBeNull();
 });
 
 test.each(['', 'Today.'])('a recording without a text yet keeps no draft back that lies under it, "%s" typed', async (typed) => {

@@ -40,12 +40,14 @@ limits apply:
   end ``failed`` with NOT_TRANSCRIBED_TEXT, so the finalize waits for them
   no longer, and the recording's text ends with a note
   (untranscribed_note).
-- Its audio is refused from chunk index MAX_STREAMING_CHUNKS on (four
-  hours at 15 s a chunk), and past bounds no recording made in the apps
-  reaches: a chunk over MAX_STREAMING_CHUNK_BYTES, or more than
-  MAX_STREAMING_SESSION_BYTES in all. Audio accepted before stays; the
-  apps then stop, say it in the server's words, and finalize with the
-  chunks the server took.
+- It takes MAX_STREAMING_CHUNKS chunks (four hours at 15 s a chunk;
+  length_refusal). An app that sends each chunk's digest is told so, stops
+  and finalizes, and what it sends after that is kept as a recording of
+  its own (utils/recording_pieces); an older app gets the refusal's words,
+  stops, and finalizes with the chunks the server took.
+- Its audio is refused past bounds no recording made in the apps reaches:
+  a chunk over MAX_STREAMING_CHUNK_BYTES, or more than
+  MAX_STREAMING_SESSION_BYTES in all. Audio accepted before stays.
 
 An account holds at most MAX_OPEN_RECORDINGS open recordings that hold
 audio (open_recordings); a new start beyond them is refused. A recording
@@ -122,11 +124,12 @@ MAX_STREAMING_CHUNK_BYTES = 8 * 1024 * 1024
 MAX_TRANSCRIBED_SECONDS = 2 * 60 * 60
 
 # Peter's decision (2026-11-21, "make the limit 4 hours"; it was twelve):
-# chunks one recording may have (a chunk_index must be below it), twice the
-# chunks of the longest transcribed recording: 960, four hours at 15 s a
-# chunk. The shorter chunks that pausing, a locked phone or a resume cut
-# count too, so a recording with many of them reaches it a little before
-# four hours of audio.
+# chunks one recording may have (counted, length_refusal: their numbers say
+# where they belong, utils/recording_pieces), twice the chunks of the
+# longest transcribed recording: 960, four hours at 15 s a chunk. The
+# shorter chunks that pausing, a locked phone or a resume cut count too, so
+# a recording with many of them reaches it a little before four hours of
+# audio.
 MAX_STREAMING_CHUNKS = 2 * MAX_TRANSCRIBED_SECONDS // STREAMING_CHUNK_SECONDS
 
 # INTRODUCED HEURISTIC (derived): audio bytes one recording may store: all
@@ -147,19 +150,14 @@ MAX_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 # announce 40 for a 200 MB file.
 MAX_UPLOAD_CHUNKS = 200
 
-# The words for a chunk from MAX_STREAMING_CHUNKS on (``chunk_index_out_of_range``,
+# The words for a chunk past MAX_STREAMING_CHUNKS (LONGEST_RECORDING_CODE,
 # routes/drafts and the older node path): the apps stop there, show these
 # words and finalize with the chunks taken. The bound counts chunks, and
 # pauses cut shorter ones, so "about" four hours.
 LONGEST_RECORDING_TEXT = ("This recording has reached the longest Loore "
                           "takes, about four hours, and has stopped. "
                           "Everything before this is saved.")
-# The words for a chunk past the count a finalizing recording announced
-# (``chunk_not_announced``): the recording was finished without it. The apps
-# finalize only after their uploads settled, so they do not send one; its
-# own code keeps it apart from the four-hour bound.
-NOT_ANNOUNCED_TEXT = ("This recording was already finished, so this part "
-                      "was not added to it.")
+LONGEST_RECORDING_CODE = "chunk_index_out_of_range"
 
 # Room for the multipart form around a chunk (its fields and boundaries)
 # when a request's Content-Length is checked before the form is read.
@@ -312,6 +310,12 @@ NOTE_UNREADABLE = ("*Note: Part of this recording could not be read, so it "
                    "was not turned into text. Its audio is saved.*")
 NOTE_INVALID = ("*Note: Part of this recording is not valid audio, so it "
                 "was not turned into text. Its audio is saved.*")
+# Part of the recording has no text for another reason: it never came, so
+# there is no audio either; or its transcription failed.
+NOTE_MISSING = ("*Note: Part of this recording did not reach Loore, so its "
+                "text is missing here.*")
+NOTE_FAILED = ("*Note: Part of this recording could not be turned into text. "
+               "Its audio is saved.*")
 
 
 def body_too_large(max_bytes):
@@ -349,6 +353,25 @@ def int_in_range(value, low, high):
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value if low <= value <= high else None
+
+
+def length_refusal(draft):
+    """None while the recording *draft* takes another chunk, else (words,
+    code) for the one it takes no more: it holds MAX_STREAMING_CHUNKS.
+    Asked once for each new chunk, with the draft's row locked."""
+    from backend.models import NodeTranscriptChunk
+    held = NodeTranscriptChunk.query.filter_by(
+        session_id=draft.session_id).count()
+    if held < MAX_STREAMING_CHUNKS:
+        return None
+    return LONGEST_RECORDING_TEXT, LONGEST_RECORDING_CODE
+
+
+def piece_message(draft):
+    """A sentence for the person with the answer to a chunk that was stored
+    in *draft*, or None: what they should know of the recording's length
+    while it goes on. Nothing yet."""
+    return None
 
 
 def _since(now, delta):
@@ -463,40 +486,62 @@ def remove_empty_recordings(now=None, limit=None, root=None):
     screen opened and left, makes one.
 
     Never touches a recording that holds audio: a row with a chunk row, a
-    session folder that holds a file, or text in the draft is left alone.
-    The draft's text is compared as stored (an empty draft is stored
-    empty), so nothing is decrypted. Returns how many were removed."""
+    session folder that holds a file, or text in the draft is left alone,
+    asked again with the row locked, so a first chunk that arrives in the
+    same moment is either stored before (and the recording stays) or finds
+    it gone and gets a recording of its own (utils/recording_pieces). A
+    first chunk that comes later does too. The draft's text is compared as
+    stored (an empty draft is stored empty), so nothing is decrypted.
+    Returns how many were removed."""
     import pathlib
     from backend.extensions import db
     from backend.models import Draft
+    from backend.utils import recording_pieces
     from backend.utils.audio_storage import AUDIO_STORAGE_ROOT, storage_path
+    from backend.utils.recording_device import SessionBusy
     now = now or datetime.utcnow()
     limit = limit or EMPTY_SESSIONS_REMOVED_PER_RUN
     root = AUDIO_STORAGE_ROOT if root is None else pathlib.Path(root)
-    candidates = Draft.query.filter(
+    empty = db.and_(
         Draft.session_id.isnot(None),
         Draft.streaming_status == "recording",
         ~_has_audio(),
         db.or_(Draft.content.is_(None), Draft.content == ""),
         Draft.created_at < now - EMPTY_SESSION_REMOVED_AFTER,
-    ).order_by(Draft.id).limit(limit).all()
+    )
+    candidates = [i for (i,) in db.session.query(Draft.id).filter(
+        empty).order_by(Draft.id).limit(limit)]
     removed = 0
-    for draft in candidates:
+    for draft_id in candidates:
         try:
-            folder = storage_path(root, "drafts", draft.user_id,
-                                  draft.session_id)
-            if folder.is_symlink():
+            recording_pieces.locked_draft(draft_id)
+        except SessionBusy:
+            continue
+        draft = Draft.query.filter(Draft.id == draft_id, empty).first()
+        try:
+            if draft is None or not _remove_empty_folder(storage_path(
+                    root, "drafts", draft.user_id, draft.session_id)):
+                db.session.rollback()
                 continue
-            if folder.exists():
-                if any(folder.iterdir()):
-                    continue    # it holds a file: left alone
-                folder.rmdir()
         except (ValueError, OSError):
+            db.session.rollback()
             continue
         db.session.delete(draft)
+        db.session.commit()
         removed += 1
-    db.session.commit()
     return removed
+
+
+def _remove_empty_folder(folder):
+    """Remove a session's folder; False when it is a link or holds a
+    file."""
+    if folder.is_symlink():
+        return False
+    if folder.exists():
+        if any(folder.iterdir()):
+            return False
+        folder.rmdir()
+    return True
 
 
 class RecordingsBusy(Exception):

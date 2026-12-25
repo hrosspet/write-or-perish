@@ -5,7 +5,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,7 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.loore.core.audio.RecordingDevice
@@ -527,6 +525,7 @@ class VoiceTurnController(
     init {
         recorder.onSourceEnded = { stop() }
         recorder.onFatal = { uploadFailedFatally(it) }
+        recorder.onElsewhere = { continuedElsewhere(it) }
         recorder.onLimit = { reachedLimit(it) }
         recorder.onRefused = { stop() }
         recorder.onSourceFailed = { microphoneFailed() }
@@ -716,12 +715,13 @@ class VoiceTurnController(
                 // continue whose microphone could not start never got here and
                 // left the session to that device. The claim names the index the
                 // held chunks are numbered from.
-                val claim = attempt { backend.claimSession(sid) }
+                recorder.beforeClaim(sid)
+                val claim = attempt { backend.claimSession(sid, takeOver = draft.liveElsewhere) }
                 if (gen != generation) return@launch
                 val claimed = claim.getOrNull()
                 if (claimed == null) {
                     recorder.cancel()
-                    failStart((claim.exceptionOrNull() as? ApiError)?.userMessage(CLAIM_FAILED_MESSAGE) ?: CLAIM_FAILED_MESSAGE)
+                    failStart(CLAIM_FAILED_MESSAGE, claim.exceptionOrNull())
                     return@launch
                 }
                 recorder.releaseHeldChunks(claimed.nextChunkIndex ?: draft.chunkCount)
@@ -775,16 +775,20 @@ class VoiceTurnController(
                 audio.refreshNowPlaying()
                 speakThenDeactivate(SpokenRefusal.APPROVAL_WAITING)
             }
-            else -> failStart((error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE)
+            else -> failStart(START_FAILED_MESSAGE, error)
         }
     }
 
-    private fun failStart(message: String) {
-        notices.toast(message, 8.0)
-        audio.deactivate()
+    /** [error]: what the request for the recording got. That Loore can't be reached is said aloud (#1032), as a refusal is (#651). */
+    private fun failStart(message: String, error: Throwable? = null) {
+        val refusal = error as? ApiError
+        notices.toast(refusal?.userMessage(message) ?: message, 8.0)
+        val said = refusal?.isNotReached == true
+        if (!said) audio.deactivate()
         state = State.IDLE
         flagError()
         audio.refreshNowPlaying()
+        if (said) speakThenDeactivate(SpokenRefusal.NOT_REACHED)
     }
 
     /** Pause (lock screen or on-screen): the segment so far is flushed and uploaded. */
@@ -949,70 +953,96 @@ class VoiceTurnController(
         cueOn()
         audio.refreshNowPlaying()
         tickJob?.cancel()
-        // Started even when the turn is left before it runs (as a Swift task
-        // runs): the recorder must stop, and its uploads finish, whatever comes
-        // next. A turn torn down meanwhile must not reactivate the audio (M11):
-        // the return from a cancelled flow ends it there.
-        flowJob = scope.launch(start = CoroutineStart.ATOMIC) {
-            val outcome = withContext(NonCancellable) { recorder.stop() }
-            if (gen != generation) return@launch
+        val parentId = threadParentId
+        val model = model()
+        val entry = entry
+        // Not the turn's own job: Stop sends the recording also when Voice is left
+        // meanwhile, or the next one begins. It runs even when the turn is left
+        // before it has begun, since the recorder must stop.
+        scope.launch(start = CoroutineStart.ATOMIC) {
+            val sent = send(sid, gen, parentId, model, entry)
+            if (gen != generation) {
+                // Only what went wrong is still said, without the sound: the next recording may run.
+                when (sent) {
+                    is Sent.Kept -> notices.toast(sent.message, 8.0)
+                    is Sent.Stopped -> sayStopped(sent.words)
+                    else -> {}
+                }
+                return@launch
+            }
+            when (sent) {
+                Sent.Finalized -> {
+                    timing.mark("finalize_acked")
+                    state = State.TRANSCRIBING
+                    audio.refreshNowPlaying()
+                    flowJob = scope.launch { waitForTranscript(sid, gen) }
+                }
+                Sent.Nothing -> finishQuietly()
+                is Sent.Kept -> endTurnWithError(sent.message, sound = true)
+                is Sent.Stopped -> {
+                    sayStopped(sent.words)
+                    endTurnWithError(null, sound = true)
+                }
+            }
+        }
+    }
+
+    /** What became of a recording that was stopped. */
+    private sealed interface Sent {
+        /** Its entry is on its way. */
+        data object Finalized : Sent
+
+        /** There is nothing to send: nothing was recorded, or the account signed out meanwhile. */
+        data object Nothing : Sent
+
+        /** Nothing is lost: [message] says where the recording is. */
+        data class Kept(val message: String) : Sent
+
+        /**
+         * As [Kept], in the server's words: it refused the audio (#755), or the
+         * recording is not this phone's to finalize any more (A.247).
+         */
+        data class Stopped(val words: String) : Sent
+    }
+
+    /** Sends the rest of a stopped recording and finalizes it. One that is not finalized is let go: Voice offers it again. */
+    private suspend fun send(sid: String, gen: Int, parentId: Int?, model: String?, entry: String?): Sent {
+        val outcome = recorder.stop()
+        if (gen == generation) {
+            // Not once the turn was left: that would reactivate the audio (M11).
             audio.switchToPlayback()
             elapsed = recorder.elapsed
-            val fatal = outcome.fatalMessage
-            if (fatal != null) {
-                // #388: see uploadFailedFatally.
-                if (fatal == RecordingDevice.TAKEN_OVER_MESSAGE) recorder.forget(sid)
-                endTurnWithError(fatal, sound = true)
-                return@launch
-            }
-            if (outcome.produced == 0 && outcome.prior == 0) {
+        }
+        val sent = when {
+            outcome.gone -> Sent.Nothing
+            outcome.elsewhere != null -> Sent.Stopped(outcome.elsewhere)
+            outcome.fatalMessage != null -> Sent.Kept(outcome.fatalMessage)
+            outcome.produced == 0 && outcome.prior == 0 -> {
                 backend.discard(sid)
                 recorder.forget(sid)
-                if (gen != generation) return@launch
-                finishQuietly()
-                return@launch
+                return Sent.Nothing
             }
-            if (outcome.failed.isNotEmpty()) {
-                // Finalizing now would leave those chunks out of the transcript
-                // (B1). They stay queued on the phone; the draft stays on the server.
-                val refusal = outcome.refusal
-                if (refusal != null) {
-                    // The server refused them (#755): in its words, which stay until
-                    // dismissed, with a notification, as at the recording's limit (#736).
-                    notices.lastingToast(refusal)
-                    notices.notify(LocalNotice.RECORDING_STOPPED, refusal)
-                    endTurnWithError(null, sound = true)
-                } else {
-                    endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
-                }
-                return@launch
-            }
-            val finalized = attempt {
-                backend.finalize(sid, outcome.totalForFinalize, threadParentId, model(), entry)
-            }
-            val error = finalized.exceptionOrNull()
-            when {
-                error == null -> {}
-                // A retried finalize whose first answer was lost (C §8.1).
-                error is ApiError && isAlreadyFinalizing(error) -> {}
-                error is ApiError && error.code == RecordingDevice.TAKEN_OVER_CODE -> {
-                    // #388: another device continued the session while this phone held it.
-                    if (gen != generation) return@launch
-                    endTurnWithError(RecordingDevice.TAKEN_OVER_MESSAGE, sound = true)
-                    return@launch
-                }
-                else -> {
-                    if (gen != generation) return@launch
-                    endTurnWithError(NOT_SENT_MESSAGE, sound = true)
-                    return@launch
+            // Finalizing now would leave those chunks out of the transcript (B1).
+            outcome.failed.isNotEmpty() -> outcome.refusal?.let { Sent.Stopped(it) } ?: Sent.Kept(MISSING_CHUNKS_MESSAGE)
+            else -> {
+                val error = attempt { backend.finalize(sid, outcome.totalForFinalize, parentId, model, entry) }.exceptionOrNull()
+                val words = RecordingDevice.wordsAtStop(error)
+                when {
+                    // The second: a retried finalize whose first answer was lost (C §8.1).
+                    error == null || error is ApiError && isAlreadyFinalizing(error) -> Sent.Finalized
+                    words != null -> Sent.Stopped(words)
+                    else -> Sent.Kept(NOT_SENT_MESSAGE)
                 }
             }
-            if (gen != generation) return@launch
-            timing.mark("finalize_acked")
-            state = State.TRANSCRIBING
-            audio.refreshNowPlaying()
-            waitForTranscript(sid, gen)
         }
+        if (sent == Sent.Finalized) recorder.forget(sid) else recorder.letGo(sid)
+        return sent
+    }
+
+    /** The server's words about a recording that stopped stay until dismissed, with a notification, as at its limit (#736). */
+    private fun sayStopped(words: String) {
+        notices.lastingToast(words)
+        notices.notify(LocalNotice.RECORDING_STOPPED, words)
     }
 
     /**
@@ -1027,21 +1057,33 @@ class VoiceTurnController(
      */
     private fun reachedLimit(message: String) {
         if (state != State.RECORDING && state != State.STOPPING) return
-        notices.lastingToast(message)
+        sayStopped(message)
         audio.playErrorSound()
-        notices.notify(LocalNotice.RECORDING_STOPPED, message)
         if (state == State.RECORDING) stop()
     }
 
     private fun uploadFailedFatally(message: String) {
         if (state != State.RECORDING && state != State.STARTING) return
-        generation += 1
-        recorder.cancel()
-        // #388: the session is another device's now. Its upload state here (a
-        // fatal chunk) would drop every chunk if this phone continues it later.
-        val sid = sessionId
-        if (message == RecordingDevice.TAKEN_OVER_MESSAGE && sid != null) recorder.forget(sid)
+        stopUnfinished()
         endTurnWithError(message, sound = true)
+    }
+
+    /**
+     * Another device went on with the recording, or it was ended there (A.247).
+     * Said as at the recording's limit, since the phone may be in a pocket.
+     */
+    private fun continuedElsewhere(sentence: String) {
+        if (state != State.RECORDING && state != State.STARTING) return
+        stopUnfinished()
+        sayStopped(sentence)
+        endTurnWithError(null, sound = true)
+    }
+
+    /** Recording stops as when Voice is left: what is not sent yet is sent, and nothing is finalized. */
+    private fun stopUnfinished() {
+        generation += 1
+        recorder.leave(discard = {})
+        endInterruption()
     }
 
     /**
@@ -1058,12 +1100,10 @@ class VoiceTurnController(
                 if (gen != generation) return
                 when (status.streamingStatus) {
                     StreamingStatus.COMPLETED -> {
-                        recorder.forget(sid)
                         transcriptReady(status, sid, gen)
                         return
                     }
                     StreamingStatus.FAILED -> {
-                        recorder.forget(sid)
                         endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
                         return
                     }
@@ -2111,16 +2151,16 @@ class VoiceTurnController(
         // with the others, so the recovery banner has everything said, and is
         // free at once (`resetTurn`'s cancel finds nothing running). Then a
         // recording with no earlier piece and under the shortest kept recording
-        // (a Record tapped by accident) is discarded; one whose chunks are all on
-        // the server is released, so the next Voice screen offers it at once;
-        // one with chunks still on the phone is left as it is, and so is one this
-        // phone continued meanwhile. In `STARTING` the recorder runs only for a
+        // (a Record tapped by accident) is discarded; any other is released once
+        // the server has all of it, so that Voice offers it, unless this phone
+        // continued it meanwhile. One that was stopped is sent as usual ([stop]).
+        // In `STARTING` the recorder runs only for a
         // continued session waiting for its claim, which sends nothing (#388);
         // `sessionId` may still name the last turn's session, and a new session
         // created meanwhile is discarded by the start flow. Returned: the left
         // recording, which a Logout waits for (#768).
         val left = if (state == State.RECORDING || state == State.STARTING) {
-            recorder.leave(release = { backend.release(it) }, discard = { backend.discard(it) })
+            recorder.leave(discard = { backend.discard(it) })
         } else {
             null
         }

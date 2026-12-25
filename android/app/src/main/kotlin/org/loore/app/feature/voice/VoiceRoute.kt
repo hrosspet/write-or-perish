@@ -69,12 +69,6 @@ fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int
             override fun callPressed() = audio.call.press()
 
             override fun voiceScreenVisible(visible: Boolean) = audio.setVoiceScreenVisible(visible)
-
-            override fun forgetLocalChunks(sessionId: String) = container.uploads.uploader.forget(sessionId)
-
-            override suspend fun awaitAbandonedReleased() {
-                container.uploads.releasing?.join()
-            }
         }
     }
     val scope = rememberCoroutineScope()

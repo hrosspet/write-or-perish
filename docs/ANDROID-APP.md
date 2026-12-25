@@ -308,6 +308,8 @@ Each flow lists: what the iPhone app does, the Swift files, the routes (methods 
 
 ### 3.12 Uploads, offline, and recovery
 
+Since A.247 (2026-12-25) both apps keep every recorded chunk until the server has confirmed that very audio. Where the answers, the release and the next launch below say otherwise, `android/PROGRESS.md`, "Recorded audio stays on the phone until the server has it", holds.
+
 **iPhone** (`Audio/Recording/ChunkUploader.swift`, `Audio/AudioCenter.swift`)
 - Each chunk's multipart body is written to `VoiceUploads/<sid>/chunk_<i>.body` with a `manifest.json` before it is sent; files are protected until first unlock, so uploads work with the phone locked; a body is deleted once the server has it.
 - **Order:** one worker per recording, in index order. Chunk 0 goes first and nothing overtakes it. While recording, chunk 0 is never given up on a transport error or 5xx (retried with a 16 s cap, and handed to the background uploader after 4 retries).

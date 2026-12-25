@@ -69,6 +69,7 @@ import org.loore.app.feature.thread.ToolApprovalDialog
 import org.loore.app.feature.write.GleanLine
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.RecordingOffer
 import org.loore.core.feature.ProposalParser
 import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.ThreadLength
@@ -224,7 +225,7 @@ private fun ColumnScope.PhaseContent(
     val phase = state.turn.phase
     when {
         !state.screen.ready -> Spacer(Modifier.height(1.dp))
-        draft != null && phase != Phase.RECORDING -> RecoveryBanner(draft, model)
+        draft != null && phase != Phase.RECORDING -> RecoveryBanner(draft, state.screen, model)
         phase == Phase.READY -> {
             val block = state.aiBlock
             if (block != null) AIBlockView(block, state, model) else RecordingPhase(state, model, level)
@@ -637,22 +638,43 @@ private fun StartCallLink(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RecoveryBanner(draft: InterruptedDraft, model: VoiceScreenModel) {
+private fun RecoveryBanner(draft: InterruptedDraft, screen: VoiceScreenModel.ScreenState, model: VoiceScreenModel) {
     val c = Loore.colors
+    val offer = RecordingOffer.of(draft)
+    val problem = screen.discardProblem
     EcgView(active = false, showScanline = false, dim = true)
     Text(
-        "Unfinished ${draft.label ?: "Voice"} recording",
+        offer.title,
         style = LooreType.serif(16f, FontWeight.Light, italic = true),
         color = c.textSecondary,
         textAlign = TextAlign.Center,
-        modifier = Modifier.padding(bottom = 32.dp).testTag("voice.recovery"),
+        modifier = Modifier.padding(bottom = if (offer.note == null && problem == null) 32.dp else 16.dp).testTag("voice.recovery"),
     )
+    offer.note?.let {
+        Text(
+            it,
+            style = LooreType.sans(14.4f, FontWeight.Light),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 340.dp).padding(bottom = 28.dp).testTag("voice.recovery.note"),
+        )
+    }
+    problem?.let {
+        Text(
+            it,
+            style = LooreType.sans(14.4f),
+            color = c.error,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 340.dp).padding(bottom = 28.dp).testTag("voice.recovery.problem"),
+        )
+    }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RecoveryButton("Continue recording", accent = true, tag = "voice.recovery.continue") { model.continueRecording(draft) }
-        RecoveryButton("Discard", accent = false, tag = "voice.recovery.discard") { model.discard(draft) }
+        val enabled = !screen.discarding
+        RecoveryButton(offer.goOn, accent = true, tag = "voice.recovery.continue", enabled = enabled) { model.continueRecording(draft) }
+        RecoveryButton(offer.dismiss, accent = false, tag = "voice.recovery.discard", enabled = enabled) { model.dismiss(draft) }
     }
 }
 
@@ -700,16 +722,17 @@ private fun AIBlockButtons(block: VoiceAIBlock, model: VoiceScreenModel) {
 }
 
 @Composable
-internal fun RecoveryButton(text: String, accent: Boolean, tag: String, onClick: () -> Unit) {
+internal fun RecoveryButton(text: String, accent: Boolean, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = Loore.colors
     Text(
         text,
         style = LooreType.sans(13.6f, FontWeight.Normal),
         color = if (accent) c.accent else c.textMuted,
         modifier = Modifier
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(RoundedCornerShape(6.dp))
             .border(1.dp, if (accent) c.accent else c.border, RoundedCornerShape(6.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 10.dp)
             .testTag(tag),
     )

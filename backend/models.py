@@ -1966,7 +1966,9 @@ class Draft(db.Model):
     # A recording for whose text an AI usage was chosen since it began (A.245),
     # also the same one: the one it was started with, by which its audio is
     # turned into text (utils/recording_ai_usage). NULL: none was chosen, and
-    # ``ai_usage`` is the one it was started with.
+    # ``ai_usage`` is the one it was started with. A recording made for late
+    # pieces (A.247) has it from its start: the one of the recording they
+    # belong to.
     started_ai_usage = db.Column(db.String(20), nullable=True)
 
     # Server-side LLM generation: stores the LLM node ID when the finalize
@@ -1990,11 +1992,32 @@ class Draft(db.Model):
 
     # The device (or tab) that records this session (#388): its key is
     # set at init and by the claim of a device that continues the
-    # session. Chunks, finalize, release and the transcription stream
-    # sent with another key are refused, so two devices never record into
-    # one session. NULL for a session started by a client older than
-    # #388. See backend/utils/recording_device.py.
+    # session. Finalize, release and the transcription stream of another
+    # device are refused; its pieces are taken, each into the stretch it
+    # was recorded in (#769, utils/recording_pieces). NULL for a session
+    # started by a client older than #388. See
+    # backend/utils/recording_device.py.
     streaming_device_key = db.Column(db.String(64), nullable=True)
+
+    # When the writer's last audio came (or it started or claimed the
+    # recording). A recording that is only paused has other signs of life
+    # but no audio: those count for ALIVE_WITHOUT_AUDIO after it, and
+    # another device may take it over by hand once the audio is
+    # LIVE_SESSION_WINDOW_SEC old (utils/streaming_session, #752). NULL for
+    # a recording started before this was kept.
+    streaming_audio_at = db.Column(db.DateTime, nullable=True)
+    # The writer said it still holds the recording (paused, or sending):
+    # live until then (POST /streaming/<id>/alive, #752).
+    streaming_alive_until = db.Column(db.DateTime, nullable=True)
+    # What the writer's Stop announced: one past the last piece of its
+    # stretch (utils/recording_pieces); streaming_total_chunks is the
+    # count of the whole recording's pieces. NULL until then, and for a
+    # recording that ended without its writer's Stop.
+    streaming_end_index = db.Column(db.Integer, nullable=True)
+    # From here on the recording takes no more pieces: its text is put
+    # together, or it was taken by a form or saved. What still comes gets a
+    # recording of its own (utils/recording_pieces, #752, #987).
+    streaming_closed_at = db.Column(db.DateTime, nullable=True)
 
     # An edit draft (node_id): the entry's text the form was opened on, as
     # the form sends it with each autosave; encrypted like content. When it
@@ -2856,7 +2879,10 @@ class NodeTranscriptChunk(db.Model):
     node_id = db.Column(db.Integer, db.ForeignKey("node.id"), nullable=True)
     # Session ID for draft-based streaming (links to Draft.session_id)
     session_id = db.Column(db.String(36), nullable=True, index=True)
-    # Zero-based index of the chunk
+    # The chunk's place in the recording. A recording's own numbers start at
+    # 0; each device that continues it counts from the next multiple of
+    # recording_pieces.STRETCH_STEP (#769), so the order of the numbers is
+    # the order of the recording, and two devices never share one.
     chunk_index = db.Column(db.Integer, nullable=False)
     # Transcribed text for this chunk
     text = db.Column(db.Text, nullable=True)
@@ -2897,6 +2923,87 @@ class NodeTranscriptChunk(db.Model):
     def get_text(self) -> str:
         """Get decrypted text."""
         return decrypt_content(self.text)
+
+
+class StreamingRecording(db.Model):
+    """What Loore remembers of a recording beside its draft (A.247,
+    utils/recording_pieces): how many stretches were begun and, once it
+    ended, what a piece that still comes needs to get a recording of its
+    own: the label, the place and the settings. Nothing that was said.
+
+    Written at the recording's start and kept for MEMORY_KEPT_FOR after its
+    end and the last piece of it (recording_pieces.forget_ended, daily). Gone earlier with the
+    account (utils/user_purge) and with an entry that is deleted for good
+    (tasks/node_cleanup). The entry and the place are plain numbers, not
+    foreign keys: a deleted entry never waits for this row."""
+    __tablename__ = "streaming_recording"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    # The recording (Draft.session_id while it is there).
+    session_id = db.Column(db.String(36), nullable=False)
+    # Stretches begun so far: one at the start, one more at each claim.
+    stretches = db.Column(db.Integer, nullable=False, default=1)
+    # A recording of its own for pieces that had no place any more: the
+    # recording they were sent for, why (recording_pieces.ENDED, ...), and
+    # the first stretch recorded into this one itself (the ones before it
+    # are the other recording's).
+    recovered_from = db.Column(db.String(36), nullable=True, index=True)
+    recovered_because = db.Column(db.String(20), nullable=True)
+    own_from = db.Column(db.Integer, nullable=False, default=0)
+    # When a form last asked for the text of what was left behind here
+    # (transcribe-remaining): what comes while it waits becomes text at
+    # once. NULL again once somebody goes on recording.
+    text_asked_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    # Written when it ends.
+    ended_at = db.Column(db.DateTime, nullable=True, index=True)
+    ended_how = db.Column(db.String(20), nullable=True)
+    # The entry it became, if any.
+    node_id = db.Column(db.Integer, nullable=True, index=True)
+    # Its last writer, and whether that one's own Stop ended it.
+    device_key = db.Column(db.String(64), nullable=True)
+    finished = db.Column(db.Boolean, nullable=True)
+    parent_id = db.Column(db.Integer, nullable=True)
+    # The next four as its draft had them (the same names).
+    label = db.Column(db.String(20), nullable=True)
+    privacy_level = db.Column(db.String(20), nullable=True)
+    ai_usage = db.Column(db.String(20), nullable=True)
+    started_ai_usage = db.Column(db.String(20), nullable=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "session_id",
+                            name="uq_streaming_recording_session"),
+    )
+
+
+class StreamingPiece(db.Model):
+    """One piece of audio the server has said yes to (A.247,
+    utils/recording_pieces): the recording and the number it was sent for,
+    a digest of its bytes, and the recording that holds it. "Already there"
+    is said only of the same digest (#769). Kept and deleted with its
+    StreamingRecording.
+
+    *header*: for a piece that opens an audio stream, the stream's
+    technical header (the init segment as stored, no sound), which every
+    later piece of that stretch needs to be read. *header_ext*: its file
+    ending, e.g. ".mp4.enc"."""
+    __tablename__ = "streaming_piece"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    session_id = db.Column(db.String(36), nullable=False)
+    chunk_index = db.Column(db.Integer, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False)
+    stored_in = db.Column(db.String(36), nullable=False)
+    header = db.Column(db.LargeBinary, nullable=True)
+    header_ext = db.Column(db.String(12), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "session_id", "chunk_index", "sha256",
+                            name="uq_streaming_piece"),
+        db.Index("ix_streaming_piece_stored_in", "stored_in", "chunk_index"),
+    )
 
 
 class APICostLog(db.Model):
@@ -5475,6 +5582,12 @@ _install_hidden_rows()
 from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
 
 _install_feedback_notice()
+
+# What a recording leaves behind for a piece that comes after its end is
+# written when its draft goes, whichever route deletes it (A.247).
+from backend.utils.recording_pieces import install as _install_recording_pieces  # noqa: E402
+
+_install_recording_pieces()
 
 # A review account's rows stay private and its AI usage None, whatever a
 # route sets (utils/review_account._keep_closed).

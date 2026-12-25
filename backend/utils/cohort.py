@@ -1251,6 +1251,11 @@ ACCOUNT_COLUMNS = {
     # An uninvited person's first question (utils/signup_reflection):
     # ids and times; its thread is the node columns above.
     "signup_reflection.user_id": RECORD,
+    # What is remembered of a recording for the pieces of it that still come
+    # (A.247): ids, digests, settings and times; the recording itself is the
+    # draft and node columns above.
+    "streaming_piece.user_id": RECORD,
+    "streaming_recording.user_id": RECORD,
     "user_notification.user_id": RECORD,
     "username_history.user_id": RECORD,
 }
