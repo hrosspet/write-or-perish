@@ -79,6 +79,10 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         app.launchRoute = options.route
         app.skipUpdates = options.skipUpdates
         app.recordingHooks = uploads
+        app.unsentTexts = org.loore.core.state.UnsentTexts(
+            File(appContext.noBackupFilesDir, "unsent-texts/${environment.id}"),
+            CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1)),
+        )
     }
 
     /** A sign-in session's models; its writing forms dictate through the app's audio. */
@@ -142,6 +146,7 @@ class AppContainer(context: Context, val options: LaunchOptions) {
                 app.profileWatcher.resume()
                 org.loore.app.audio.Alerts.appInFront = true
                 uploads.cameToFront()
+                scope.launch(Dispatchers.IO) { app.unsentTexts?.removeEnded() }
                 audioCenter?.appBecameActive()
             }
 

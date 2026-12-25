@@ -59,13 +59,13 @@ class NodeFormModelTest : StubbedAppTest() {
             else json(200, "{}")
         }
         val model = form(NodeFormConfig(parentId = 7))
-        model.content = "hi"
+        model.contentChanged("", "hi")
         model.submit()
         assertEquals(42, captured?.id)
         assertNull(captured?.awaitLLM)
         assertEquals(7, body("POST /api/nodes/")?.integer("parent_id"))
         assertEquals("hi", body("POST /api/nodes/")?.str("content"))
-        assertTrue(calls.contains("DELETE /api/drafts/"))
+        assertTrue(eventually { calls.contains("DELETE /api/drafts/") })
     }
 
     /** A control sends exactly what its label says: Public and Train go out as "public" and "train". */
@@ -535,11 +535,11 @@ class NodeFormModelTest : StubbedAppTest() {
             }),
         )
         assertEquals(AIUsage.CHAT, model.aiUsage) // the account default
-        model.content = "typed"
+        model.contentChanged("", "typed")
         model.submit()
         assertEquals("typed", got?.content)
         assertEquals(6, captured?.llmNodeId)
-        assertTrue(calls.contains("DELETE /api/drafts/"))
+        assertTrue(eventually { calls.contains("DELETE /api/drafts/") })
         assertEquals("refused", app.toasts.toasts.value.last().message)
     }
 
@@ -610,7 +610,9 @@ class NodeFormModelTest : StubbedAppTest() {
         return NodeFormModel(NodeFormConfig(edit = NodeFormConfig.Edit(9, entry, PrivacyLevel.PRIVATE, AIUsage.CHAT)), app, scope)
     }
 
-    private fun deleteQueries(): List<String> = backend.seen.filter { it.method == "DELETE" }.map { it.query ?: "" }
+    /** What the deletions named, without the form's own name and count. */
+    private fun deleteQueries(): List<String> = backend.seen.filter { it.method == "DELETE" }
+        .map { it.query.orEmpty().split("&").filterNot { "form_key=" in it || "revision=" in it }.joinToString("&") }
 
     @Test
     fun anEditDraftOlderThanTheEntryIsOfferedNotLoaded() = test {
@@ -662,7 +664,7 @@ class NodeFormModelTest : StubbedAppTest() {
         model.useOlderDraft()
         assertEquals("typed text is never replaced", "- [x] milk\n- [x] bread", model.content)
         assertNotNull(model.olderDraft)
-        model.drafts.suspend() // the form closes
+        model.drafts.flush() // the form closes
         assertEquals("- [x] milk\n- [x] bread", body("POST /api/drafts/")?.str("content"))
         assertTrue("nothing deletes the older edit", deleteQueries().isEmpty())
 
@@ -733,9 +735,7 @@ class NodeFormModelTest : StubbedAppTest() {
         model.start()
         model.submit()
         assertEquals("- [x] milk", body("PUT /api/nodes/9")?.str("content"))
-        val delete = backend.seen.last { it.method == "DELETE" }
-        assertEquals("/api/drafts/", delete.path)
-        assertEquals("node_id=9&draft_id=3", delete.query)
+        assertTrue("${deleteQueries()}", eventually { deleteQueries() == listOf("node_id=9&draft_id=3") })
         assertNull(model.olderDraft)
     }
 
@@ -743,11 +743,11 @@ class NodeFormModelTest : StubbedAppTest() {
     fun theOlderEditsNoticeSaysWhenEachWasMade() {
         val draft = Draft.from(LooreJson.parseObject(olderDraftJSON))
         assertTrue(draft.olderThanEntry)
-        val older = Draft.OlderEdit(draft.id, draft.content, draft.updatedAt)
+        val older = draft.asOlder()
         assertEquals(
             "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), " +
                 "so the form shows the entry as it is now.",
-            NodeFormModel.olderDraftNotice(older, draft.entryUpdatedAt, false, ZoneOffset.UTC),
+            NodeFormModel.olderDraftNotice(older, draft.entryUpdatedAt, isEdit = true, formShowsNewerText = false, zone = ZoneOffset.UTC),
         )
         val typed = Draft.from(LooreJson.parseObject(typedNextToOlder))
         assertFalse(typed.olderThanEntry)
@@ -755,7 +755,13 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals(
             "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), " +
                 "so the form shows what you typed since.",
-            NodeFormModel.olderDraftNotice(kept, typed.entryUpdatedAt, true, ZoneOffset.UTC),
+            NodeFormModel.olderDraftNotice(kept, typed.entryUpdatedAt, isEdit = true, formShowsNewerText = true, zone = ZoneOffset.UTC),
+        )
+        // Any other draft of the place.
+        val other = Draft.OlderEdit(6, "x", draft.updatedAt, version = "6-x")
+        assertEquals(
+            "An older draft from 2026/11/20 14:03, not sent. Copy what you need into the form.",
+            NodeFormModel.olderDraftNotice(other, null, isEdit = false, formShowsNewerText = true, zone = ZoneOffset.UTC),
         )
         val plain = Draft.from(LooreJson.parseObject("""{"id":4,"content":"x"}"""))
         assertFalse(plain.olderThanEntry)
@@ -776,7 +782,7 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals(NodeFormModel.NEWER_ENTRY_EDIT_MESSAGE, model.error)
         assertTrue(model.state.value.newerVersion)
         assertEquals("mine", model.content)
-        assertEquals("mine", body("POST /api/drafts/")?.str("content"))
+        assertTrue(eventually { body("POST /api/drafts/")?.str("content") == "mine" })
         assertEquals("old", body("POST /api/drafts/")?.str("base_content"))
     }
 
@@ -805,24 +811,23 @@ class DraftAutosaverTest : StubbedAppTest() {
     @Test
     fun leavingTheScreenSavesTheTextStillInTheDebounce() = test {
         backend.stub { json(200, """{"id":1,"content":"typed"}""") }
-        val drafts = DraftAutosaver(app.api, null, 7, scope = scope, debounceMs = 5_000, intervalMs = 60_000)
+        val drafts = DraftAutosaver(app.api, null, 7, scope = scope, debounceMs = 5_000)
         drafts.save("typed")
-        drafts.suspend()
+        drafts.saveSoon()
+        assertTrue(eventually { !drafts.hasPendingChanges })
         assertEquals(listOf("typed"), postedContents)
-        assertFalse(drafts.hasPendingChanges)
     }
 
     @Test
-    fun aFailedSaveIsRetriedWhenTheFormIsBack() = test {
+    fun aFailedSaveIsTriedAgain() = test {
         val fail = AtomicBoolean(true)
         backend.stub { if (fail.get()) json(500, """{"error":"down"}""") else json(200, """{"id":1,"content":"typed"}""") }
-        val drafts = DraftAutosaver(app.api, null, 7, scope = scope, debounceMs = 5_000, intervalMs = 100)
+        val drafts = DraftAutosaver(app.api, null, 7, scope = scope, debounceMs = 5_000, againMs = 100)
         drafts.save("typed")
-        drafts.suspend()
+        drafts.flush()
         assertTrue("kept for a retry", drafts.hasPendingChanges)
         fail.set(false)
-        drafts.resume()
-        assertTrue("the retry interval runs again", eventually { !drafts.hasPendingChanges })
+        assertTrue("tried again by itself", eventually { !drafts.hasPendingChanges })
         assertEquals("typed", postedContents.last())
         drafts.close()
     }
@@ -833,12 +838,12 @@ class DraftAutosaverTest : StubbedAppTest() {
             MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
                 .setBody("""{"id":1,"content":"x"}""").setHeadersDelay(200, TimeUnit.MILLISECONDS)
         }
-        val drafts = DraftAutosaver(app.api, null, 7, scope = scope, debounceMs = 5_000, intervalMs = 60_000)
+        val drafts = DraftAutosaver(app.api, null, 7, scope = scope, debounceMs = 5_000)
         drafts.save("first")
         val first = launch { drafts.flush() }
-        yield()
+        assertTrue(eventually { postedContents.size == 1 })
         drafts.save("first and more")
-        drafts.suspend()
+        drafts.flush()
         first.join()
         assertEquals(listOf("first", "first and more"), postedContents)
         assertFalse(drafts.hasPendingChanges)
@@ -859,11 +864,11 @@ class DraftAutosaverTest : StubbedAppTest() {
                     .setBody("""{"id":1,"content":"sent"}""").setHeadersDelay(300, TimeUnit.MILLISECONDS)
             }
         }
-        val drafts = DraftAutosaver(app.api, null, null, scope = scope, debounceMs = 5_000, intervalMs = 60_000)
+        val drafts = DraftAutosaver(app.api, null, null, scope = scope, debounceMs = 5_000)
         drafts.save("sent")
         val save = launch { drafts.flush() }
-        yield()
-        drafts.delete()
+        assertTrue(eventually { postStarted.get() > 0 })
+        drafts.delete()!!.join()
         save.join()
         assertTrue(postStarted.get() > 0 && deleteStarted.get() > 0)
         assertTrue((deleteStarted.get() - postStarted.get()) / 1_000_000 >= 250)

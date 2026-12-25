@@ -1,0 +1,544 @@
+package org.loore.core.feature
+
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.loore.core.audio.DictationController
+import org.loore.core.audio.FakeDictationPlatform
+import org.loore.core.audio.FakePermissions
+import org.loore.core.audio.FakeStreams
+import org.loore.core.model.AIUsage
+import org.loore.core.model.PrivacyLevel
+import org.loore.core.state.PrefKey
+import org.loore.core.state.SendKeys
+import org.loore.core.voice.FakeRecorder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+private const val SENT = "Good morning."
+private const val MORE = "Good morning. It snows."
+
+/**
+ * The answer to Send is for what was sent (#1014, `docs/DRAFTS.md`; port of the web's `changedAfterSend.test.js` and
+ * `NodeForm.changedAfterSend.test.js`): what the person changed since stays, in the form and as a draft, to be sent on
+ * its own.
+ */
+class ChangedAfterSendTest : DraftFormsTest() {
+    /** The answer to its Send is on the way. */
+    private suspend fun sent(place: Place): Pair<NodeFormModel, DraftServer.Answer> {
+        val model = open(place)
+        model.type(SENT)
+        model.drafts.flush()
+        assertEquals(listOf(SENT), server.texts(place.name))
+        return model to send(model)
+    }
+
+    private fun saved(place: Place) =
+        if (place.name.startsWith("edit")) server.edits.map { it.field("content") } else server.entries.map { it.content }
+
+    private fun forgetAll() {
+        listOf(server.drafts, server.entries, server.edits, server.waiting).forEach { it.clear() }
+        server.text = "The entry."
+        prefs.values.keys.filter { it.startsWith("loore_send_key") }.forEach(prefs::remove)
+    }
+
+    private suspend fun atEachPlace(case: suspend (Place) -> Unit) {
+        for (place in places) {
+            case(place)
+            forgetAll()
+            appEnds()
+        }
+    }
+
+    /** [form] still has the changed text, which is a draft and can be sent. */
+    private suspend fun staysToBeSent(place: Place, form: NodeFormModel) {
+        assertEquals("$place", MORE, form.content)
+        assertTrue("$place says so", form.saidSaved)
+        assertNull(form.error)
+        val isEdit = place.name.startsWith("edit")
+        if (!isEdit) assertEquals(server.entries[0].id, form.state.value.savedMeanwhile?.entryId)
+        becomes(listOf(MORE), place) { server.texts(place.name) }
+        send(form).reaches(form)
+        assertNull(form.error)
+        assertEquals("$place", listOf(SENT, MORE), saved(place))
+        if (!isEdit) assertNotEquals(server.entries[0].key, server.entries[1].key)
+        assertEquals("$place", emptyList<String>(), server.texts(place.name))
+        assertFalse(form.saidSaved)
+        assertEquals(1, went[form]?.size)
+    }
+
+    @Test
+    fun moreTypedInTheSameFormStaysToBeSentOnItsOwn() = test {
+        atEachPlace { place ->
+            val (form, answer) = sent(place)
+            form.type(MORE)
+            answer.reaches(form)
+            assertNull("the page stays", went[form])
+            assertEquals("and does what else it does for a saved entry", 1, stayed[form]?.size)
+            staysToBeSent(place, form)
+        }
+    }
+
+    @Test
+    fun closedOpenedAgainAndChangedItStaysToo() = test {
+        atEachPlace { place ->
+            val (first, answer) = sent(place)
+            first.close()
+            val again = open(place)
+            assertEquals("$place", SENT, again.content)
+            again.type(MORE)
+            answer.reaches(first)
+            assertNull(went[first])
+            staysToBeSent(place, again)
+        }
+    }
+
+    @Test
+    fun changedSavedAndClosedBeforeTheAnswerItIsThereAtTheNextOpening() = test {
+        atEachPlace { place ->
+            val (first, answer) = sent(place)
+            first.close()
+            val again = open(place)
+            again.type(MORE)
+            again.drafts.flush()
+            again.close()
+            answer.reaches(first)
+            assertEquals("$place", listOf(MORE), server.texts(place.name))
+            assertEquals(MORE, open(place).content)
+        }
+    }
+
+    @Test
+    fun theLastLettersTypedRightBeforeTheFormIsClosedAreSaved() = test {
+        atEachPlace { place ->
+            val (form, answer) = sent(place)
+            form.type(MORE)
+            form.close()
+            becomes(listOf(MORE), place) { server.texts(place.name) }
+            answer.reaches(form)
+            aWhile()
+            assertEquals("$place", listOf(MORE), server.texts(place.name))
+        }
+    }
+
+    @Test
+    fun closedAndOpenedAgainUnchangedNothingIsLeft() = test {
+        atEachPlace { place ->
+            val (first, answer) = sent(place)
+            first.close()
+            val again = open(place)
+            answer.reaches(first)
+            assertEquals("the page goes on", 1, went[first]?.size)
+            becomes(emptyList(), place) { server.texts(place.name) }
+            assertFalse(again.saidSaved)
+            assertEquals("$place", if (place.name == "edit 7") SENT else "", again.content)
+            assertFalse(again.hasDraft)
+        }
+    }
+
+    @Test
+    fun openedAgainAndEmptiedNothingIsLeft() = test {
+        atEachPlace { place ->
+            val (first, answer) = sent(place)
+            first.close()
+            val again = open(place)
+            again.type("")
+            answer.reaches(first)
+            assertEquals(1, went[first]?.size)
+            becomes(emptyList(), place) { server.texts(place.name) }
+            assertFalse(again.saidSaved)
+        }
+    }
+
+    @Test
+    fun notSavedTheChangedTextStaysAndNothingIsSaidToBeSaved() = test {
+        atEachPlace { place ->
+            val (form, answer) = sent(place)
+            form.type(MORE)
+            answer.fails()
+            assertTrue(eventually { !form.loading })
+            assertEquals(MORE, form.content)
+            assertFalse(form.saidSaved)
+            assertNotNull(form.error)
+            form.drafts.flush()
+            assertEquals("$place", listOf(MORE), server.texts(place.name))
+        }
+    }
+
+    @Test
+    fun discardDraftThenTakesOnlyTheChangedText() = test {
+        atEachPlace { place ->
+            val (form, answer) = sent(place)
+            form.type(MORE)
+            answer.reaches(form)
+            becomes(listOf(MORE), place) { server.texts(place.name) }
+            form.discardDraft()
+            becomes(emptyList(), place) { server.texts(place.name) }
+            assertFalse(form.saidSaved)
+            assertEquals("$place", if (place.name == "edit 7") SENT else "", form.content)
+            assertEquals(listOf(SENT), saved(place))
+        }
+    }
+
+    // What counts as another text
+
+    @Test
+    fun onlyASettingChangedAfterSendIsAnotherEntry() = test {
+        val (first, answer) = sent(newEntry)
+        first.close()
+        val again = open(newEntry)
+        again.chooseAIUsage(AIUsage.OFF)
+        answer.reaches(first)
+        assertNull(went[first])
+        assertEquals(1, stayed[first]?.size)
+        assertEquals(SENT, again.content)
+        assertTrue(again.saidSaved)
+        becomes(listOf(SENT to "none")) { server.drafts.map { it.content to it.aiUsage } }
+        send(again).reaches(again)
+        assertEquals(listOf(SENT to ("private" to "chat"), SENT to ("private" to "none")), server.entries.map { it.content to it.settings })
+    }
+
+    @Test
+    fun theChangedTextKeepsWhatWasChosenForIt() = test {
+        val form = open(newEntry)
+        form.type(SENT)
+        form.chooseAIUsage(AIUsage.OFF)
+        val answer = send(form)
+        form.type(MORE)
+        answer.reaches(form)
+        becomes(listOf(MORE)) { server.texts() }
+        form.close()
+        val again = open(newEntry)
+        assertEquals(MORE to ("private" to "none"), again.content to again.shown)
+        send(again).reaches(again)
+        assertEquals(listOf("private" to "none", "private" to "none"), server.entries.map { it.settings })
+    }
+
+    @Test
+    fun aSpaceOrAChoiceTakenBackIsTheSameTextAndGoes() = test {
+        val changes = listOf<(NodeFormModel) -> Unit>(
+            { it.type("$SENT ") },
+            { it.chooseAIUsage(AIUsage.OFF); it.chooseAIUsage(AIUsage.CHAT) },
+        )
+        for (change in changes) for (closed in listOf(false, true)) {
+            val (form, answer) = sent(newEntry)
+            change(form)
+            if (closed) form.close()
+            answer.reaches(form)
+            assertEquals(1, went[form]?.size)
+            assertFalse(form.saidSaved)
+            becomes(emptyList()) { server.texts() }
+            if (!closed) assertEquals("", form.content)
+            aWhile()
+            assertEquals("nothing of it comes back", "", open(newEntry).content)
+            forgetAll()
+            appEnds()
+        }
+    }
+
+    @Test
+    fun anEditThatStaysGoesOnFromTheSettingsJustSaved() = test {
+        val form = open(edit)
+        form.choosePrivacy(PrivacyLevel.PUBLIC)
+        form.type("The entry, longer.")
+        val answer = send(form)
+        form.type("The entry, longer still.")
+        answer.reaches(form)
+        form.chooseAIUsage(AIUsage.OFF)
+        send(form).reaches(form)
+        assertNull(form.error)
+        assertEquals(
+            listOf(listOf("The entry, longer.", "The entry.", "public", "chat"), listOf("The entry, longer still.", "The entry, longer.", "public", "none")),
+            server.edits.map { body -> listOf("content", "base_content", "privacy_level", "ai_usage").map { body.field(it) } },
+        )
+    }
+
+    // Several forms at one place
+
+    @Test
+    fun twoFormsSideBySideEachStayWithTheirOwnText() = test {
+        val left = open(newEntry)
+        val right = open(newEntry)
+        left.type("On the left.")
+        right.type("On the right.")
+        left.drafts.flush()
+        right.drafts.flush()
+        assertEquals(listOf("On the left.", "On the right."), server.texts().sorted())
+        send(left).reaches(left)
+        // The right one has a text of its own since before that Send: it stays as it is, and the page of the left one goes on.
+        assertEquals(1, went[left]?.size)
+        assertFalse(left.saidSaved)
+        assertEquals("On the right.", right.content)
+        assertFalse(right.saidSaved)
+        assertEquals(listOf("On the right."), server.texts())
+    }
+
+    /** Text mode's form stays open behind Write New Entry with the same draft. */
+    @Test
+    fun whatIsChosenInOneFormCountsInTheOtherThatShowsTheSame() = test {
+        val behind = open(textMode)
+        behind.type(SENT)
+        behind.drafts.flush()
+        behind.formDisappeared()
+        val inFront = open(newEntry)
+        assertEquals(SENT, inFront.content)
+        inFront.chooseAIUsage(AIUsage.OFF)
+        assertEquals("before it is saved", "private" to "none", behind.shown)
+        inFront.type(MORE)
+        assertEquals(MORE, behind.content)
+        inFront.close()
+        becomes(listOf(MORE to "none")) { server.drafts.map { it.content to it.aiUsage } }
+        send(behind).reaches(behind)
+        assertEquals(listOf(MORE to ("private" to "none")), server.entries.map { it.content to it.settings })
+        assertEquals(emptyList<String>(), server.texts())
+    }
+
+    @Test
+    fun aFormWithATextOfItsOwnFollowsNoOther() = test {
+        val behind = open(textMode)
+        behind.type(SENT)
+        behind.drafts.flush()
+        val inFront = open(newEntry)
+        inFront.type(MORE)
+        inFront.drafts.flush()
+        assertEquals(MORE, behind.content)
+        // From here on each has its own.
+        behind.type("Another thought.")
+        assertEquals("an open form that shows the same goes along", "Another thought.", inFront.content)
+        server.isOffline = true
+        inFront.type("In front.")
+        behind.type("Behind.")
+        assertEquals("In front.", inFront.content)
+        assertEquals("Behind.", behind.content)
+    }
+
+    @Test
+    fun discardedInOneFormItIsGoneInTheOther() = test {
+        val behind = open(textMode)
+        behind.type(SENT)
+        behind.chooseAIUsage(AIUsage.OFF)
+        behind.drafts.flush()
+        val inFront = open(newEntry)
+        inFront.discardDraft()
+        assertEquals("", behind.content)
+        assertEquals("private" to "chat", behind.shown)
+        becomes(emptyList()) { server.texts() }
+    }
+
+    @Test
+    fun theChangedTextSentBeforeTheFirstAnswerIsASecondEntry() = test {
+        val (first, answer) = sent(newEntry)
+        first.close()
+        val again = open(newEntry)
+        again.type(MORE)
+        val second = send(again)
+        answer.reaches(first)
+        assertEquals("its own Send waits still", MORE, again.content)
+        assertTrue(again.loading)
+        assertEquals("the phone keeps its key", server.entries[1].key, SendKeys.copy(null, prefs))
+        second.reaches(again)
+        assertEquals(1, went[again]?.size)
+        assertEquals(listOf(SENT, MORE), server.entries.map { it.content })
+        becomes(null) { SendKeys.copy(null, prefs) }
+        assertEquals(emptyList<String>(), server.texts())
+    }
+
+    @Test
+    fun itsAnswerLostItIsSavedOnceWhenPressedAgain() = test {
+        val (first, answer) = sent(newEntry)
+        first.close()
+        val again = open(newEntry)
+        again.type(MORE)
+        val second = send(again)
+        answer.reaches(first)
+        second.isLost()
+        assertTrue(eventually { !again.loading })
+        assertNotNull(again.error)
+        send(again).reaches(again)
+        assertEquals(1, went[again]?.size)
+        assertEquals(listOf(SENT, MORE), server.entries.map { it.content })
+    }
+
+    // The deletion of what was sent
+
+    @Test
+    fun whenItTakesLongTheChangedTextIsThereAfterIt() = test {
+        val (form, answer) = sent(newEntry)
+        val through = CountDownLatch(1)
+        server.instead["DELETE /api/drafts/"] = { r ->
+            through.await(10, TimeUnit.SECONDS)
+            server.now(r)
+        }
+        form.type(MORE)
+        answer.arrives()
+        assertTrue(eventually { !form.loading })
+        assertEquals(MORE, form.content)
+        through.countDown()
+        becomes(listOf(MORE)) { server.texts() }
+        aWhile()
+        assertEquals(listOf(MORE), server.texts())
+    }
+
+    @Test
+    fun theNextFormAsksForADraftAfterIt() = test {
+        val (form, answer) = sent(newEntry)
+        val through = CountDownLatch(1)
+        server.instead["DELETE /api/drafts/"] = { r ->
+            through.await(10, TimeUnit.SECONDS)
+            server.now(r)
+        }
+        answer.arrives()
+        assertTrue(eventually { !form.loading })
+        form.close()
+        val next = form(newEntry.config)
+        val opening = scope.launch { next.start() }
+        aWhile()
+        through.countDown()
+        opening.join()
+        assertEquals("", next.content)
+        assertNull(next.older)
+    }
+
+    @Test
+    fun sendAndDiscardDraftLeaveTheDraftThatLiesUnderTheOneShown() = test {
+        for (place in listOf(newEntry, reply)) {
+            server.left("An older one.", place.name)
+            server.left("The newest.", place.name)
+            val form = open(place)
+            assertEquals("The newest." to "An older one.", form.content to form.older)
+            send(form).reaches(form)
+            becomes(listOf("An older one."), place) { server.texts(place.name) }
+            form.close()
+
+            server.left("Newer again.", place.name)
+            val next = open(place)
+            next.discardDraft()
+            becomes(listOf("An older one."), place) { server.texts(place.name) }
+            assertEquals("An older one.", next.older)
+            // Discarded itself, it goes alone.
+            next.type("Typed since.")
+            next.drafts.flush()
+            next.discardOlderDraft()
+            becomes(listOf("Typed since."), place) { server.texts(place.name) }
+            assertNull(next.older)
+            next.close()
+            forgetAll()
+        }
+    }
+
+    // A dictation
+
+    private val recorder = FakeRecorder(scope)
+
+    private fun dictating(place: Place): NodeFormModel {
+        server.instead["POST /api/drafts/streaming/init"] = { json(201, """{"session_id":"s1"}""") }
+        server.instead["POST /api/drafts/streaming/s1/finalize"] = { json(200, "{}") }
+        val streams = FakeStreams()
+        return form(place.config, makeDictation = {
+            DictationController(
+                app, FakeDictationPlatform { recorder }, scope, streams.opener,
+                DictationController.Timings(tick = 0.01, statusPoll = 0.02, statusGiveUp = 5.0),
+            )
+        })
+    }
+
+    private suspend fun NodeFormModel.record() {
+        dictationPressed(FakePermissions())
+        assertTrue(eventually { dictation!!.state == DictationController.State.RECORDING })
+    }
+
+    private suspend fun NodeFormModel.stop(text: String) {
+        server.instead["GET /api/drafts/streaming/s1/status"] = { json(200, """{"streaming_status":"completed","content":"$text"}""") }
+        server.left(text, session = "s1")
+        dictationPressed(FakePermissions())
+        assertTrue(eventually { content.endsWith(text) && !isRecording })
+    }
+
+    @Test
+    fun moreTypedAfterADictationWasSentIsATypedDraft() = test {
+        for (closed in listOf(false, true)) {
+            val form = dictating(newEntry)
+            form.start()
+            form.record()
+            form.stop("Said aloud.")
+            form.drafts.flush()
+            assertEquals(listOf("s1"), server.drafts.map { it.session })
+            val answer = send(form)
+            assertTrue(calls.contains("POST /api/drafts/streaming/s1/save-as-node"))
+            form.type("Said aloud. And typed.")
+            if (closed) form.close()
+            answer.reaches(form)
+            becomes(listOf("Said aloud. And typed." to null)) { server.drafts.map { it.content to it.session } }
+            if (!closed) {
+                assertNull("its sound belongs to the entry", form.streamingSessionId)
+                send(form).reaches(form)
+                assertEquals("Said aloud. And typed.", server.entries[1].content)
+                assertEquals("private" to "chat", server.entries[1].settings)
+            }
+            forgetAll()
+            appEnds()
+        }
+    }
+
+    @Test
+    fun aDictationBegunInTheFormOpenedAgainIsLeftAloneByTheAnswer() = test {
+        val (first, answer) = sent(newEntry)
+        first.close()
+        val again = dictating(newEntry)
+        again.start()
+        assertEquals(SENT, again.content)
+        again.record()
+        answer.reaches(first)
+        assertNull("the page stays", went[first])
+        assertTrue(again.isRecording)
+        again.stop("Said aloud.")
+        assertTrue(again.content, again.content.endsWith("Said aloud."))
+        assertEquals("s1", again.streamingSessionId)
+        again.close()
+    }
+
+    // A server from before
+
+    /** It has one draft for the place, and deletes it whoever asks. */
+    @Test
+    fun atAnOlderServerTheChangedTextStaysToo() = test {
+        server.isOld = true
+        for (place in listOf(newEntry, reply)) {
+            val (form, answer) = sent(place)
+            form.type(MORE)
+            form.drafts.flush()
+            answer.reaches(form)
+            assertEquals(MORE, form.content)
+            assertTrue(form.saidSaved)
+            becomes(listOf(MORE), place) { server.texts(place.name) }
+            send(form).reaches(form)
+            assertEquals(listOf(SENT, MORE), server.entries.map { it.content })
+            becomes(emptyList(), place) { server.texts(place.name) }
+            forgetAll()
+            appEnds()
+        }
+    }
+
+    @Test
+    fun whatAFormIsCalledAndWhichChangeItSendsGoAlongWithEachSave() = test {
+        prefs.setBool(PrefKey.AUTO_GENERATE, false)
+        server.left("Yesterday.")
+        val form = open(newEntry)
+        form.type("Yesterday. Today.")
+        form.drafts.flush()
+        val save = body("POST /api/drafts/")!!
+        assertTrue(save.field("continues")!!.contains("Yesterday."))
+        assertEquals("5", save.field("user_id"))
+        send(form).reaches(form)
+        val deletion = backend.seen.last { it.method == "DELETE" }
+        assertTrue("${deletion.query}", deletion.query!!.contains("form_key=${save.field("form_key")}"))
+        assertTrue("${deletion.query}", deletion.query!!.contains("revision=${save.field("revision")}"))
+        assertTrue("${deletion.query}", deletion.query!!.contains("shown="))
+        assertTrue(calls.count { it.startsWith("GET /api/drafts/") } == 1)
+    }
+}

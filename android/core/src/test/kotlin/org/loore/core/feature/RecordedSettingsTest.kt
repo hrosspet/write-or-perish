@@ -46,7 +46,7 @@ class RecordedSettingsTest : StubbedAppTest() {
     @Before
     fun standIn() {
         backend.stub { r -> answers[r.call]?.invoke() ?: json(404, """{"error":"unexpected ${r.call}"}""") }
-        answers[SAVE] = { json(200, """{"id":5,"content":"","updated_at":"2026-12-25T10:00:00Z"}""") }
+        answers[SAVE] = { json(200, """{"id":5,"content":"","version":"5-saved","updated_at":"2026-12-25T10:00:00Z"}""") }
         answers["POST /api/drafts/streaming/init"] = { json(201, """{"session_id":"s1"}""") }
         for (call in listOf(SETTINGS, "POST /api/drafts/streaming/s1/transcribe-remaining", "DELETE /api/drafts/")) {
             answers[call] = { json(200, "{}") }
@@ -63,9 +63,9 @@ class RecordedSettingsTest : StubbedAppTest() {
 
     /** A recording that waits in the form's place, [its] settings, and what was typed there before it ([typed]: settings). */
     private fun leftBehind(its: String, typed: String? = null) {
-        val older = typed?.let { ""","older_draft":{"id":4,"content":"Typed before.","updated_at":"2026-12-24T09:00:00Z"$it}""" }
+        val older = typed?.let { ""","older_draft":{"id":4,"content":"Typed before.","version":"4-a","updated_at":"2026-12-24T09:00:00Z"$it}""" }
         answers[PLACE] = {
-            json(200, """{"id":5,"content":"","session_id":"s1","has_stored_chunks":true$its${older.orEmpty()}}""")
+            json(200, """{"id":5,"content":"","version":"5-a","session_id":"s1","has_stored_chunks":true$its${older.orEmpty()}}""")
         }
         status("recording", "Said")
     }

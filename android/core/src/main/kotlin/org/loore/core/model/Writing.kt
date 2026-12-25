@@ -62,7 +62,7 @@ data class Draft(
     val olderThanEntry: Boolean = false,
     /** When the entry last changed (set with [olderThanEntry] or [olderDraft]). */
     val entryUpdatedAt: Instant? = null,
-    /** An older edit kept beside this newer draft (#766). */
+    /** Another draft of the place that lies under this one (#766, #1014). */
     val olderDraft: OlderEdit? = null,
     val privacyLevel: PrivacyLevel? = null,
     val aiUsage: AIUsage? = null,
@@ -73,15 +73,20 @@ data class Draft(
      * that another tab or device holds.
      */
     val recordingOnOffer: InterruptedDraft? = null,
+    /** The server's name for this draft as it is now (`docs/DRAFTS.md`); null: a server from before. */
+    val version: String? = null,
 ) {
     /** Nobody has ended that recording: its text is still to come, and the form offers it. */
     val isUnfinishedRecording: Boolean get() = sessionId != null && recordingOnOffer?.sessionId == sessionId
 
     val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
 
+    /** This draft, to be offered beside the form's text. */
+    fun asOlder() = OlderEdit(id, content, updatedAt, privacyLevel, aiUsage, sessionId, note, version, olderThanEntry)
+
     /**
-     * An edit draft saved before its entry last changed (#761, #766), with the settings chosen for it. Of a new
-     * entry or a reply: what was typed before the recording that the draft is (#1027).
+     * A draft that isn't the form's text, with the settings chosen for it: offered beside that, never loaded over it
+     * (#761, #766, #1014).
      */
     data class OlderEdit(
         val id: Int,
@@ -92,18 +97,27 @@ data class Draft(
         /** The finished recording whose text this is, and what the server says about that. */
         val sessionId: String? = null,
         val note: String? = null,
+        val version: String? = null,
+        /** An edit written on an older version of the entry. */
+        val olderThanEntry: Boolean = false,
     ) {
         /** As the draft of its place. */
         fun asDraft() = Draft(
             id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage, note = note,
+            version = version, olderThanEntry = olderThanEntry,
         )
 
         companion object {
-            fun from(o: JsonObject) = OlderEdit(
-                o.requireInt("id"), o.string("content", ""), o.instant("updated_at"),
-                o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage), o.string("session_id"),
-                o.string("note"),
-            )
+            fun from(o: JsonObject): OlderEdit {
+                val version = o.string("version")
+                return OlderEdit(
+                    o.requireInt("id"), o.string("content", ""), o.instant("updated_at"),
+                    o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage), o.string("session_id"),
+                    o.string("note"), version,
+                    // A server from before names no version, and only edits of that kind.
+                    olderThanEntry = o.bool("older_than_entry", version == null),
+                )
+            }
         }
     }
 
@@ -132,6 +146,7 @@ data class Draft(
             aiUsage = o.string("ai_usage")?.let(::AIUsage),
             note = o.string("note"),
             recordingOnOffer = if (o.string("session_id") != null && o.bool("has_stored_chunks", false)) InterruptedDraft.from(o) else offered(o),
+            version = o.string("version"),
         )
     }
 }

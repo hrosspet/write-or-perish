@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +46,7 @@ import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.InterruptedDraft
 import java.time.Instant
 import java.time.ZoneId
+import java.util.UUID
 
 /** What the host passes to a writing form (web `NodeForm` props). */
 data class NodeFormConfig(
@@ -94,6 +94,9 @@ data class NodeFormSubmission(
     val sendKey: String,
     /** A recorded transcript: the streaming draft becomes the entry (`save-as-node`). */
     val streamingSessionId: String? = null,
+    /** Which form this is, and which change of its text it sends (`docs/DRAFTS.md`): both go along with a recording. */
+    val formKey: String? = null,
+    val revision: Int = 0,
 )
 
 /** What the form hands to its host after a successful send (the web's `onSuccess(data)`). */
@@ -123,10 +126,13 @@ data class NodeFormResult(
     val privacy: PrivacyLevel? = null,
     /** The press's key, for a host that asks for the reply itself (`AskOnce`). */
     val sendKey: String? = null,
-)
+) {
+    /** The entry that was saved. */
+    val entryId: Int? get() = userNodeId ?: id
+}
 
 /**
- * The writing form's state and its submit decision tree (port of
+ * One opening of a writing form: its state and its submit decision tree (port of
  * `NodeFormModel.swift`, the web's `NodeForm.handleSubmit`): typed text,
  * dictation ([dictation], saved with `save-as-node`) and a recording that
  * waits in this place ([offer]: the person is asked before its text comes into
@@ -134,6 +140,10 @@ data class NodeFormResult(
  * and never replaces what was typed or corrected meanwhile ([SpokenText]).
  * Audio files are not built on Android yet (the picker needs a device to
  * verify).
+ *
+ * What a person writes stays until they send or discard it (A.246, `docs/DRAFTS.md`). A draft of the place that comes
+ * in after something was begun here is offered below ([arrived]). The answer to Send is for what was sent ([Sent]):
+ * a form that holds something else by then stays open with it, this one or another at the place ([succeed]).
  *
  * Privacy and AI usage go to the server exactly as the selectors show them;
  * nothing is sent before the person presses Send, except the draft of what
@@ -164,7 +174,7 @@ class NodeFormModel(
     makeDictation: (() -> DictationController)? = null,
     private val leftRecording: LeftRecording = LeftRecording(app.api, app.recordingHooks),
     /** What closed forms could not save, kept for the session. */
-    private val unsavedDrafts: UnsavedDrafts = UnsavedDrafts(scope),
+    private val unsavedDrafts: UnsavedDrafts = UnsavedDrafts(app.api, scope, intervalMs, app.online),
 ) {
     sealed interface Dialog {
         data object Tts : Dialog
@@ -192,11 +202,13 @@ class NodeFormModel(
         val useAutoGenerate: Boolean,
         val dialog: Dialog? = null,
         val pendingPaste: String? = null,
-        /** An edit draft saved before the entry changed (#761), offered beside the form's text. */
+        /** A draft of the place that isn't the form's text (#761, #1014), offered beside it. */
         val olderDraft: Draft.OlderEdit? = null,
         val entryChangedAt: Instant? = null,
         /** The edit's Save was refused: the entry changed since the form was opened (#799). */
         val newerVersion: Boolean = false,
+        /** What was sent is saved, and the form stays open with what was changed since (#1014), until the next Send. */
+        val savedMeanwhile: SavedMeanwhile? = null,
         /** The entry's text this edit form works on (sent as `base_content`). */
         val base: String,
         /** False while an edit form reads the entry and its draft: the editor waits. */
@@ -224,9 +236,12 @@ class NodeFormModel(
                 ?.let { RecordingOffer.of(it, inForm = true) }
     }
 
+    /** What a Send saved while the form was changed: the entry, to look at it. */
+    data class SavedMeanwhile(val entryId: Int?)
+
     val drafts = DraftAutosaver(
-        app.api, config.edit?.nodeId, if (config.isEdit) null else config.parentId,
-        config.edit?.initialContent, scope, debounceMs, intervalMs, unsavedDrafts, app.recordingHooks,
+        app.api, config.edit?.nodeId, config.parentId, config.edit?.initialContent, scope, debounceMs, intervalMs, unsavedDrafts,
+        app.recordingHooks, app.user.value?.id,
     )
 
     /** The dictation, or the recording taken at the offer, whose text is still to come. */
@@ -248,15 +263,20 @@ class NodeFormModel(
     private val _state: MutableStateFlow<State>
     val state: StateFlow<State>
 
+    /** The entry is saved, and no form at the place holds anything else: the host goes on to it. */
     var onSuccess: (NodeFormResult) -> Unit = {}
+
+    /** The entry is saved, and a form at the place stays open with another text: only what doesn't leave the page. */
+    var onSavedMeanwhile: (NodeFormResult) -> Unit = {}
 
     /** The submit a dialog answer started; tests join it. */
     var dialogSubmit: Job? = null
         private set
 
     private var started = false
-    /** The text of this form's draft, as last queued or loaded; null while it has none. */
-    private var draftText: String? = null
+
+    /** When the person last changed something here ([UnsavedDrafts.moment]). */
+    private var changedAt = 0L
 
     /** What was chosen by hand for the text: in this form, or brought by its draft. */
     private var chosen = ChosenSettings()
@@ -378,7 +398,13 @@ class NodeFormModel(
     /** Set when a recording's transcript is in the form: Send saves it through `save-as-node`. */
     var streamingSessionId: String?
         get() = _state.value.streamingSessionId
-        set(value) = _state.update { it.copy(streamingSessionId = value) }
+        internal set(value) = holdRecording(value)
+
+    /** The form's text is this recording's; null: no recording's any more. */
+    private fun holdRecording(sessionId: String?, note: String? = null) {
+        _state.update { it.copy(streamingSessionId = sessionId, recordingNote = note) }
+        drafts.holdRecording(sessionId, note)
+    }
 
     var privacy: PrivacyLevel
         get() = _state.value.privacy
@@ -408,12 +434,19 @@ class NodeFormModel(
     suspend fun start() {
         if (started) return
         started = true
+        unsavedDrafts.opened(atPlace)
         // Read before the draft: an earlier press still under way (its page left, its sheet closed) can take the
         // draft and the key away while this form loads.
-        keyAtOpening = if (config.isEdit) null else SendKeys.copy(config.parentId, prefs)
+        keyAtOpening = placeKey()
         coroutineScope {
             val entryRead = CompletableDeferred<Unit>()
-            val draftLoad = async { drafts.load(entryRead) }
+            val opening = launch {
+                drafts.open(entryRead) { hasBegun }?.let(::show)
+                drafts.askUntilAnswered { found ->
+                    entryRead.join()
+                    arrived(found)
+                }
+            }
             config.edit?.let { readCurrentEntry(it) }
             entryRead.complete(Unit)
             val parentId = config.parentId
@@ -438,38 +471,61 @@ class NodeFormModel(
                     if (hostAIUsage == usageBefore) followThread(parent.replyAIUsage ?: parent.aiUsage)
                 }
             }
-            draftLoad.await()
+            opening.join()
         }
+        _state.update { it.copy(ready = true) }
+    }
+
+    /** Whether something was written here, or is on its way into the box or to the server: a draft doesn't take its place. */
+    private val hasBegun: Boolean
+        get() = isRecordingBusy || loading || streamingSessionId != null || (content.isNotBlank() && content != base)
+
+    /**
+     * What the server has at this place is in: it becomes the form's text. If something was begun here before that, or it
+     * was written on an older version of the entry (#761), it is offered beside the form's text (#1014).
+     */
+    private fun arrived(found: DraftAutosaver.Found) {
+        if (isClosed) return
         // The key of a text that is no longer there (the app was ended while a saved entry's draft was being
         // deleted) must not meet the same words written anew. After a press in this form the key is its own.
-        if (drafts.hasNone && ownSendKey == null) forgetSendKey()
-        val draft = drafts.draft
-        val chosenHere = !chosen.isEmpty
-        if (draft != null && draft.content.isNotEmpty()) {
-            if (config.isEdit && draft.olderThanEntry) {
-                // Saved before the entry changed: offered, never loaded over the newer text (#761).
-                if (draft.content != base) {
-                    _state.update {
-                        it.copy(
-                            olderDraft = Draft.OlderEdit(
-                                draft.id, draft.content, draft.updatedAt, draft.privacyLevel, draft.aiUsage,
-                            ),
-                            entryChangedAt = draft.entryUpdatedAt,
-                        )
-                    }
-                }
-            } else {
+        if (found.none && ownSendKey == null) forgetSendKey()
+        val recording = found.recording?.takeIf { it.sessionId !in leftThere && it.sessionId != streamingSessionId }
+        _state.update { it.copy(recordingOnOffer = recording?.offeredHere()) }
+        val draft = found.draft?.takeIf { it.content.isNotEmpty() } ?: return
+        val isTyped = !isRecordingBusy && !loading && streamingSessionId == null && draft.content == content
+        when {
+            config.isEdit && draft.olderThanEntry -> offer(draft)
+            hasBegun && !isTyped -> if (keepsOneDraft(draft)) showBefore(draft) else offer(draft)
+            else -> {
+                drafts.hold(draft)
                 show(draft)
-                // Typed after an older edit was offered, which is still kept (#766).
-                val older = draft.olderDraft
-                if (config.isEdit && older != null && older.content != draft.content) {
-                    _state.update { it.copy(olderDraft = older, entryChangedAt = draft.entryUpdatedAt) }
-                }
+                draft.olderDraft?.let { offer(it.asDraft().copy(entryUpdatedAt = draft.entryUpdatedAt)) }
             }
         }
-        _state.update { it.copy(ready = true, recordingOnOffer = drafts.recordingOnOffer?.offeredHere()) }
-        // Chosen here before the draft arrived: saved with its text now.
-        if (chosenHere) saveChoice()
+    }
+
+    private fun offer(draft: Draft) {
+        if (draft.content == content || draft.content == base) return
+        _state.update { it.copy(olderDraft = draft.asOlder(), entryChangedAt = draft.entryUpdatedAt) }
+    }
+
+    /** A server from before has one draft for a new entry or a reply: the next save goes over it, so it has to be in the box. */
+    private fun keepsOneDraft(draft: Draft): Boolean = draft.version == null && !config.isEdit && !loading &&
+        !isRecoveringAudio && streamingSessionId == null && (draft.sessionId == null || !isRecording)
+
+    /** Both are in the box: the [draft], and after it what was begun here. */
+    private fun showBefore(draft: Draft) {
+        takeKey()
+        val whole = if (isRecording) spoken.putBefore(draft.content, content) else SpokenText().putBefore(draft.content, content)
+        chosen = chosen.after(draft.chosen.allowedHere)
+        _state.update { it.copy(content = whole, hasDraft = true, draftHasSettings = !draft.chosen.isEmpty) }
+        if (draft.sessionId == null) {
+            showSettings()
+        } else {
+            holdRecording(draft.sessionId, draft.note)
+            takeRecorded(draft.chosen.allowedHere.after(startsAt))
+        }
+        saveDraft(atOnce = true)
     }
 
     /** As the form offers it: where its settings are left out, they are no stricter than what the form starts with now. */
@@ -477,17 +533,18 @@ class NodeFormModel(
         this.chosen.after(startsAt).let { copy(privacyLevel = it.privacy, aiUsage = it.aiUsage) }
 
     /**
-     * A draft becomes the form's text, with what was chosen for it. That of a finished recording keeps its session,
-     * so that Send makes the entry of it, with its audio (A.247). A dictation that runs goes on after it.
+     * A draft that the form has now ([DraftAutosaver.hold]) is its text, with what was chosen for it. That of a
+     * finished recording keeps its session, so that Send makes the entry of it, with its audio (A.247).
      */
     private fun show(draft: Draft) {
         takeKey()
-        if (isRecording) spoken = SpokenText(draft.content)
-        takeSettings(draft)
-        draftText = draft.content
         _state.update {
             it.copy(content = draft.content, hasDraft = true, streamingSessionId = draft.sessionId, recordingNote = draft.note)
         }
+        val chosenHere = chosen
+        takeSettings(draft)
+        // Chosen here before the draft was in: saved with its text now.
+        if (chosenHere.after(draft.chosen) != draft.chosen) saveChoice()
     }
 
     /** An edit form works on the entry as the server has it now (#799 review). Offline: the page's copy. */
@@ -548,6 +605,7 @@ class NodeFormModel(
 
     /** A choice counts for all of the text, and for the recording whose text is still to come (A.245). */
     private fun choose(setting: ChosenSettings) {
+        changedAt = unsavedDrafts.moment()
         chosen = setting.after(chosen)
         showSettings()
         recordingSettings.choose(setting, held = streamingSessionId)
@@ -573,12 +631,14 @@ class NodeFormModel(
      * where it is stricter.
      */
     private fun takeSettings(draft: Draft) {
-        val its = draft.chosen.copy(privacy = draft.privacyLevel?.let(::sendable))
+        val its = draft.chosen.allowedHere
         chosen = chosen.after(its)
         recorded = null
         _state.update { it.copy(draftHasSettings = !its.isEmpty) }
         if (draft.sessionId == null) showSettings() else takeRecorded(its.after(startsAt))
     }
+
+    private val ChosenSettings.allowedHere: ChosenSettings get() = copy(privacy = privacy?.let(::sendable))
 
     /**
      * Words of a recording are in the box, or its sound goes with what is there. From now on the stricter one holds of
@@ -602,20 +662,16 @@ class NodeFormModel(
     private val startAIUsage: AIUsage get() = openedAIUsage ?: threadAIUsage ?: app.user.value?.defaultAIUsage ?: AIUsage.OFF
     private val startsAt: ChosenSettings get() = ChosenSettings(startPrivacy, startAIUsage)
 
-    /** Queues [text] with the settings chosen by hand for it, and with both while it has words of a recording. */
-    private fun saveDraft(text: String = content) {
-        draftText = text
-        val its = if (recorded == null) chosen else ChosenSettings(privacy, aiUsage)
-        drafts.save(text, its.privacy, its.aiUsage)
-    }
+    /** Saves [text] with the settings chosen by hand for it, and with both while it has words of a recording. */
+    private fun saveDraft(text: String = content, atOnce: Boolean = false) =
+        drafts.save(text, if (recorded == null) chosen else ChosenSettings(privacy, aiUsage), atOnce)
 
     /**
      * A choice counts at once: it is saved with the draft's text, also when no letter follows it. While there is none,
      * the first text saved takes it along.
      */
     private fun saveChoice() {
-        saveDraft(draftText ?: return)
-        scope.launch { drafts.flush() }
+        drafts.text?.let { saveDraft(it, atOnce = true) }
     }
 
     /**
@@ -633,12 +689,11 @@ class NodeFormModel(
     fun formDisappeared() {
         defaultsWatch?.cancel()
         defaultsWatch = null
-        scope.launch { drafts.suspend() }
+        drafts.saveSoon()
     }
 
     /** The form is on screen: the account's defaults now, and any change of them while it stays. */
     fun formAppeared() {
-        drafts.resume()
         followAccountDefaults()
         if (newEntry && defaultsWatch == null) {
             defaultsWatch = scope.launch { app.user.collect { followAccountDefaults(it) } }
@@ -748,9 +803,9 @@ class NodeFormModel(
             _state.update { it.copy(content = old, pendingPaste = new, dialog = Dialog.Split) }
             return
         }
+        changedAt = unsavedDrafts.moment()
         _state.update { it.copy(content = new) }
         if (JsText.trim(new).isNotEmpty()) {
-            // With an older edit on offer the server saves this in a row of its own (#766).
             saveDraft(new)
             _state.update { it.copy(hasDraft = true) }
         } else {
@@ -772,17 +827,19 @@ class NodeFormModel(
         discardDraft()
     }
 
-    /** The text goes, and with it what was chosen for it. While a dictation runs only what was typed does. */
+    /**
+     * The text goes, and with it what was chosen for it. While a dictation runs only what was typed does. A draft on
+     * offer below stays (#766).
+     */
     fun discardDraft() {
         if (isRecoveringAudio) return
-        val older = olderDraft
         forgetSendKey()
-        scope.launch { if (older != null) drafts.deleteOwn(older.id) else drafts.delete() }
-        draftText = null
+        unsavedDrafts.together(drafts.writing) { drafts.delete(recording = streamingSessionId) }
+        holdRecording(null)
         _state.update {
             it.copy(
                 hasDraft = false, content = if (it.isRecording) spoken.discardWritten() else if (config.isEdit) it.base else "",
-                streamingSessionId = null, recordingNote = null, offerProblem = null,
+                offerProblem = null, savedMeanwhile = null,
             )
         }
         recorded = null
@@ -793,33 +850,43 @@ class NodeFormModel(
             return
         }
         recordingSettings.leave()
+        forgetSettings()
+    }
+
+    /** What was chosen by hand goes with the text it was for, and what its recording had. */
+    private fun forgetSettings() {
+        recorded = null
         chosen = ChosenSettings()
         _state.update { it.copy(draftHasSettings = false) }
         showSettings()
     }
 
-    /** "Use my edit" is offered while the form still shows the entry's text: it never replaces text typed here. */
+    /**
+     * "Use my edit" is offered for an edit on an older version of the entry while the form still shows the entry's
+     * text: it never replaces text typed here. Any other draft on offer is there to copy from.
+     */
     val canUseOlderDraft: Boolean
-        get() = olderDraft != null && content == (if (config.isEdit) base else "")
+        get() = config.isEdit && olderDraft?.olderThanEntry == true && content == base
 
     /** "Use my edit": the older edit becomes the form's text; its older row goes once that save landed. */
     fun useOlderDraft() {
         val older = olderDraft
         if (!canUseOlderDraft || older == null) return
+        changedAt = unsavedDrafts.moment()
         _state.update { it.copy(olderDraft = null, content = older.content, hasDraft = true) }
         takeSettings(older.asDraft())
         saveDraft()
         scope.launch {
             drafts.flush()
-            if (!drafts.hasPendingChanges) drafts.deleteRow(older.id)
+            if (!drafts.hasPendingChanges) drafts.discard(older)
         }
     }
 
-    /** "Discard": only the older edit's row goes; the form's text stays. */
+    /** "Discard": only the draft on offer goes; the form's text stays. */
     fun discardOlderDraft() {
         val older = olderDraft ?: return
         _state.update { it.copy(olderDraft = null) }
-        scope.launch { drafts.deleteRow(older.id) }
+        drafts.discard(older)
     }
 
     // Dialog answers
@@ -845,6 +912,7 @@ class NodeFormModel(
         splitAcknowledged = true
         val paste = _state.value.pendingPaste
         if (paste != null) {
+            changedAt = unsavedDrafts.moment()
             _state.update { it.copy(dialog = null, content = paste, hasDraft = true, pendingPaste = null) }
             saveDraft()
         } else {
@@ -854,9 +922,14 @@ class NodeFormModel(
 
     fun cancelSplit() = _state.update { it.copy(dialog = null, pendingPaste = null) }
 
-    /** A quoted entry tapped in "Not public yet": its page opens; a form in a sheet closes the sheet first. */
+    /** A quoted entry tapped in "Not public yet". */
     fun openQuoted(id: Int) {
         _state.update { it.copy(dialog = null) }
+        open(id)
+    }
+
+    /** An entry's page opens from the form; a form in a sheet closes the sheet first. Its text stays in its draft. */
+    fun open(id: Int) {
         val leave = config.leaveForNode
         if (leave == null) {
             openNode(id)
@@ -921,38 +994,136 @@ class NodeFormModel(
             return
         }
 
-        _state.update { it.copy(dialog = null, loading = true, error = null, newerVersion = false) }
+        _state.update { it.copy(dialog = null, loading = true, error = null, newerVersion = false, savedMeanwhile = null) }
+        val writing = drafts.writing
+        val sent = Sent(
+            unsavedDrafts.moment(), s.content, ChosenSettings(s.privacy, s.aiUsage), s.streamingSessionId, writing.key,
+            writing.revision, writing.version, s.olderDraft.takeIf { config.isEdit },
+        )
+        unsavedDrafts.isSending(atPlace, true)
         try {
-            val result = send(regenerateTts, applyToReplies)
-            _state.update { it.copy(loading = false) }
+            val result = send(sent, regenerateTts, applyToReplies)
+            answered()
             if (!config.isEdit) app.markHasOwnEntries()
-            onSuccess(result)
+            succeed(sent, result)
         } catch (e: CancellationException) {
-            _state.update { it.copy(loading = false) }
+            answered()
             throw e
         } catch (e: Exception) {
-            _state.update { it.copy(loading = false) }
-            failed(e)
+            answered()
+            failed(sent, e)
         }
     }
 
-    private suspend fun failed(e: Exception) {
+    private fun answered() {
+        unsavedDrafts.isSending(atPlace, false)
+        _state.update { it.copy(loading = false) }
+    }
+
+    /**
+     * What was [sent] is saved as an entry. A form at the place that holds something else by now, this one or one
+     * opened since, stays open with that. The others let go of the text, and the host goes on, unless one stays.
+     */
+    private fun succeed(sent: Sent, result: NodeFormResult) {
+        val (staying, others) = unsavedDrafts.formsAt(drafts.place).partition { it.holdsAnother(sent) }
+        (others - atPlace).forEach { it.letGo(sent) }
+        // What was changed here since without being another text (a space) goes too, also when this form was closed by then.
+        if (!atPlace.holdsAnother(sent)) drafts.delete()
+        if (atPlace !in staying) clear()
+        staying.forEach { it.stayOpen(sent, result.entryId) }
+        if (staying.isNotEmpty()) return onSavedMeanwhile(result)
+        sent.olderEdit?.let { older ->
+            _state.update { it.copy(olderDraft = null) }
+            drafts.discard(older)
+        }
+        onSuccess(result)
+    }
+
+    /** The text was sent, so it leaves the box. An edit keeps it: it is the entry's now. */
+    private fun clear() {
+        recordingSettings.leave()
+        _state.update { it.copy(hasDraft = false, offerProblem = null) }
+        if (config.isEdit) return
+        holdRecording(null)
+        _state.update { it.copy(content = "") }
+        forgetSettings()
+    }
+
+    /** This form, as the others at its place ask it ([UnsavedDrafts]). */
+    private val atPlace = object : OpenForm {
+        override val drafts: DraftAutosaver get() = this@NodeFormModel.drafts
+
+        override val isIdle: Boolean
+            get() = !loading && !isRecordingBusy && content == (drafts.text ?: base) && (drafts.text != null || chosen.isEmpty)
+
+        override fun follow() {
+            val draft = drafts.writing.asDraft()
+            chosen = ChosenSettings()
+            if (draft != null) return show(draft)
+            forgetSendKey()
+            holdRecording(null)
+            _state.update { it.copy(content = base, hasDraft = false, offerProblem = null) }
+            forgetSettings()
+        }
+
+        override fun holdsAnother(sent: Sent): Boolean {
+            if (isRecordingBusy) return true
+            if (changedAt < sent.at) return false
+            val isAnotherText = JsText.trim(content) != JsText.trim(sent.content)
+            return content.isNotBlank() && (isAnotherText || chosen.after(sent.settings) != sent.settings)
+        }
+
+        override fun stayOpen(sent: Sent, entryId: Int?) {
+            // Not the key of a Send of its own that is on the way.
+            if (!loading) ownKeyIsSpent()
+            // The sound belongs to the entry: what is in the box is a typed text from now on.
+            if (streamingSessionId == sent.sessionId) holdRecording(null)
+            if (config.isEdit) {
+                drafts.base = sent.content
+                openedPrivacy = sent.settings.privacy
+                openedAIUsage = sent.settings.aiUsage
+                chosen = ChosenSettings(
+                    chosen.privacy.takeIf { it != openedPrivacy }, chosen.aiUsage.takeIf { it != openedAIUsage },
+                )
+                _state.update { it.copy(base = sent.content, newerVersion = false) }
+                showSettings()
+            }
+            _state.update { it.copy(error = null, savedMeanwhile = SavedMeanwhile(entryId)) }
+            if (loading || isRecordingBusy || content.isBlank()) return
+            _state.update { it.copy(hasDraft = true) }
+            saveDraft()
+            // After the deletion: a server from before would take this one, too.
+            scope.launch {
+                unsavedDrafts.arrived(drafts.place)
+                drafts.flush()
+            }
+        }
+
+        override fun letGo(sent: Sent) {
+            if (JsText.trim(content) != JsText.trim(sent.content)) return
+            ownKeyIsSpent()
+            drafts.delete()
+            clear()
+        }
+    }
+
+    private fun failed(sent: Sent, e: Exception) {
         val refusal = QuotesNotPublic.from(e)
         val apiError = e as? ApiError
         // The recording of this text is no longer open (#1008), or no longer there, or an older server never ended it
         // (400). This press saved nothing, and the server's words say so: the next Send saves the text as a typed one.
         val isGone = apiError != null && (apiError.code == RECORDING_CLOSED_CODE || apiError.isNotFound ||
             (apiError.status == 400 && apiError.code == null))
-        if (isGone) _state.update { it.copy(streamingSessionId = null, recordingNote = null) }
+        if (isGone && streamingSessionId == sent.sessionId) holdRecording(null)
         when {
             // Nothing was saved: the form keeps its text and settings.
             refusal != null -> _state.update { it.copy(dialog = Dialog.QuotesRefused(refusal)) }
             config.isEdit && apiError?.isContentChanged == true -> {
                 // The entry changed since the form was opened (#799): the text stays here and in a draft.
                 _state.update { it.copy(newerVersion = true, error = NEWER_ENTRY_EDIT_MESSAGE) }
-                if (content != base) {
-                    saveDraft()
-                    drafts.flush()
+                val typed = content.ifBlank { sent.content }
+                if (typed != base) {
+                    saveDraft(typed, atOnce = true)
                     _state.update { it.copy(hasDraft = true) }
                 }
             }
@@ -966,7 +1137,12 @@ class NodeFormModel(
      * a lost answer gets the entry that is there (#1008, `docs/SEND-ONCE.md`). The server compares the text and
      * the settings, the form nothing.
      */
-    private fun sendKey(): String = SendKeys.of(config.parentId, ownSendKey, prefs).also { ownSendKey = it }
+    private fun sendKey(): String =
+        SendKeys.of(config.parentId, ownSendKey ?: placeKey() ?: UUID.randomUUID().toString(), prefs).also { ownSendKey = it }
+
+    /** The phone's copy, unless an entry was saved with it and only its draft is still to be deleted. */
+    private fun placeKey(): String? =
+        if (config.isEdit) null else SendKeys.copy(config.parentId, prefs)?.takeIf { it !in unsavedDrafts.spentKeys }
 
     /**
      * This form's key: since its first press, or since it took the draft as its text. Another form at the same place
@@ -983,15 +1159,38 @@ class NodeFormModel(
         if (ownSendKey == null) ownSendKey = keyAtOpening
     }
 
-    /** The entry is saved, the box was emptied or the draft discarded: what is written next is new. An edit has no key. */
-    private fun forgetSendKey() {
-        if (config.isEdit) return
+    /** What this form sends next is another entry. */
+    private fun ownKeyIsSpent() {
         ownSendKey = null
         keyAtOpening = null
-        SendKeys.forget(config.parentId, prefs)
     }
 
-    private suspend fun send(regenerateTts: Boolean?, applyToReplies: Boolean?): NodeFormResult {
+    /** The box was emptied or the draft discarded: what is written next is new. An edit has no key. */
+    private fun forgetSendKey() {
+        if (config.isEdit) return
+        ownKeyIsSpent()
+        // Another form's Send that is on its way may need the phone's copy.
+        if (!unsavedDrafts.othersSend(drafts.place, atPlace)) SendKeys.forget(config.parentId, prefs)
+    }
+
+    /**
+     * What was [sent] is an entry: its draft goes, and with it the key. After the draft, never before it: ended in
+     * between, the app finds the draft with its key, or none and then forgets the key ([arrived]).
+     */
+    private fun entryIsSaved(sent: Sent) {
+        val deletion = drafts.delete(sent)
+        val key = ownSendKey ?: return
+        ownKeyIsSpent()
+        unsavedDrafts.spentKeys += key
+        scope.launch {
+            deletion?.join()
+            val isTheirs = unsavedDrafts.othersSend(drafts.place, atPlace)
+            if (!isTheirs && SendKeys.copy(config.parentId, prefs) == key) SendKeys.forget(config.parentId, prefs)
+            unsavedDrafts.spentKeys -= key
+        }
+    }
+
+    private suspend fun send(sent: Sent, regenerateTts: Boolean?, applyToReplies: Boolean?): NodeFormResult {
         val api = app.api
         val privacyLevel = effectivePrivacy
         val s = _state.value
@@ -1000,10 +1199,11 @@ class NodeFormModel(
         val override = config.submitOverride
         if (override != null && !config.isEdit) {
             val result = override(
-                NodeFormSubmission(s.content, config.parentId, privacyLevel, s.aiUsage, sendKey(), s.streamingSessionId),
+                NodeFormSubmission(
+                    s.content, config.parentId, privacyLevel, s.aiUsage, sendKey(), s.streamingSessionId, sent.formKey, sent.revision,
+                ),
             )
-            clearAfterSend()
-            streamingSessionId = null
+            entryIsSaved(sent)
             if (result.spendCapped) {
                 app.notifySpendBlocked(result.spendCapLiftsWithPayment, result.spendCapLiftsOn, result.spendCapFreePeriodMessage)
             }
@@ -1026,7 +1226,7 @@ class NodeFormModel(
                 put("send_key", sendKey())
             }
             val answer = api.post(ApiPath.TEXTMODE_START, body, TextmodeStartResponse::from)
-            clearAfterSend()
+            entryIsSaved(sent)
             if (answer.spendCapped) {
                 app.notifySpendBlocked(answer.spendCapLiftsWithPayment, answer.spendCapLiftsOn, answer.freePeriodCapMessage)
             }
@@ -1055,10 +1255,11 @@ class NodeFormModel(
                 put("send_key", key)
                 // Read together with the key only; the entry goes where the recording was made.
                 config.parentId?.let { put("parent_id", it) }
+                put("form_key", sent.formKey)
+                put("revision", sent.revision)
             }
             val answer = api.post(ApiPath.streamingSaveAsNode(sid), body, SaveAsNodeResponse::from)
-            clearAfterSend()
-            streamingSessionId = null
+            entryIsSaved(sent)
             if (answer.spendCapped) {
                 app.notifySpendBlocked(answer.spendCapLiftsWithPayment, answer.spendCapLiftsOn, answer.freePeriodCapMessage)
             }
@@ -1088,7 +1289,7 @@ class NodeFormModel(
                 if (applyToReplies == true) put("apply_to_descendants", true)
             }
             val answer = api.put(ApiPath.node(edit.nodeId), body, NodeUpdateResponse::from)
-            clearAfterSend()
+            entryIsSaved(sent)
             return NodeFormResult(
                 id = answer.node.id, editedNode = answer.node, descendantsUpdated = answer.descendantsUpdated,
                 keptFromTrain = answer.keptFromTrain, privacy = answer.node.privacyLevel,
@@ -1104,7 +1305,7 @@ class NodeFormModel(
             put("send_key", key)
         }
         val created = api.post(ApiPath.NODES, body, NodeCreateResponse::from)
-        clearAfterSend()
+        entryIsSaved(sent)
         app.signals.postNodeCreated(created.id)
 
         // Auto-generate without Agentic Reply (Write New Entry only). A long entry is a chain of parts: the
@@ -1123,29 +1324,15 @@ class NodeFormModel(
                     }
                     api.post(ApiPath.nodeLLM(tip), request, LLMRequestResponse::from).nodeId
                 }
-                return NodeFormResult(id = replyId, awaitLLM = replyId, tipId = created.tipId, privacy = entryPrivacy)
+                return NodeFormResult(
+                    id = replyId, awaitLLM = replyId, userNodeId = created.id, tipId = created.tipId, privacy = entryPrivacy,
+                )
             } catch (e: ApiError) {
                 // No subscription (#438): the banner says it, with no toast beside it.
                 if (e !is ApiError.SubscriptionRequired) LLMRequestError.toastMessage(e)?.let { app.toasts.show(it, 8.0) }
             }
         }
         return NodeFormResult(id = created.id, tipId = created.tipId, privacy = entryPrivacy, sendKey = key)
-    }
-
-    /** A successful send deletes the place's drafts, an older edit on offer included (#761). */
-    private suspend fun clearAfterSend() {
-        if (config.isEdit) {
-            // Only the rows this form showed: another device's unsaved edit stays (#799 review).
-            drafts.deleteShown(olderDraft?.id)
-        } else {
-            drafts.delete()
-            // After the draft, never before it: ended in between, the app finds the draft with its key, or none and
-            // then forgets the key ([start]).
-            forgetSendKey()
-        }
-        draftText = null
-        recordingSettings.leave()
-        _state.update { it.copy(hasDraft = false, olderDraft = null, recordingNote = null, offerProblem = null) }
     }
 
     // A recording on offer (#389, A.247)
@@ -1171,11 +1358,15 @@ class NodeFormModel(
                     // Its settings come with it. Not before: what is typed has its own until then.
                     takeRecorded()
                     recordingSettings.leave()
-                    _state.update { it.copy(streamingSessionId = recording.sessionId, recordingNote = recording.note) }
+                    changedAt = unsavedDrafts.moment()
+                    holdRecording(recording.sessionId, recording.note)
                     if (outcome.text.isEmpty()) _state.update { it.copy(offerProblem = LeftRecording.NO_WORDS) } else put(outcome.text)
                     // Also without words: its sound can be discarded.
                     _state.update { it.copy(hasDraft = true) }
-                    if (content.isNotBlank()) saveDraft()
+                    if (content.isNotBlank()) {
+                        saveDraft()
+                        drafts.flush()
+                    }
                     // Another one is offered once this one is sent or discarded.
                     lookAgain()
                 }
@@ -1200,7 +1391,7 @@ class NodeFormModel(
      */
     private suspend fun taken(recording: InterruptedDraft) {
         // Maybe chosen where it was held, since it was offered here.
-        val now = drafts.ask().recording?.takeIf { it.sessionId == recording.sessionId }
+        val now = drafts.ask()?.recording?.takeIf { it.sessionId == recording.sessionId }
         if (now != null) recordingSettings.hasNow(now.offeredHere().chosen)
         recordingSettings.beside(chosen)
     }
@@ -1229,22 +1420,10 @@ class NodeFormModel(
     }
 
     /**
-     * The recording is not on offer here any more: what else waits in this place, another recording, or the draft of
-     * a typed text, which the next letter would be saved over. Text in the box stays.
+     * The recording is not on offer here any more: what else waits in this place, another recording, or the draft of a
+     * typed text.
      */
-    private suspend fun lookAgain() {
-        val before = content
-        val found = drafts.ask()
-        if (!found.came) return
-        val recording = found.recording?.takeIf { it.sessionId !in leftThere && it.sessionId != streamingSessionId }
-        _state.update { it.copy(recordingOnOffer = recording?.offeredHere()) }
-        // An empty box: not one whose text was sent or discarded meanwhile, nor that of a recording without words.
-        val draft = found.draft
-        if (before.isBlank() && content.isBlank() && streamingSessionId == null && draft != null && draft.content.isNotEmpty()) {
-            drafts.hold(draft)
-            show(draft)
-        }
-    }
+    private suspend fun lookAgain() = drafts.askUntilAnswered(::arrived)
 
     // Dictation (the iPhone's `StreamingMicButton` and the form's dictation hooks)
 
@@ -1308,7 +1487,8 @@ class NodeFormModel(
         takeRecorded()
         withoutItsWords = null
         put(transcript)
-        streamingSessionId = sessionId
+        holdRecording(sessionId, _state.value.recordingNote)
+        changedAt = unsavedDrafts.moment()
         recordingSettings.leave()
         saveDraft()
         _state.update { it.copy(hasDraft = true) }
@@ -1355,6 +1535,16 @@ class NodeFormModel(
         }
     }
 
+    /** This opening of the form is over: another one at the place is another form. What isn't saved stays ([UnsavedDrafts]). */
+    fun close() {
+        isClosed = true
+        leave()
+        unsavedDrafts.closed(atPlace)
+        drafts.close()
+    }
+
+    private var isClosed = false
+
     /** Sign-out: the dictation stops; a recording is left with its last segment kept (review 4, finding 4). */
     fun cancelDictation() {
         dictation?.signedOut()
@@ -1394,17 +1584,29 @@ class NodeFormModel(
         /** The split dialog's count: N = max(2, ⌈length / 100,000⌉). */
         fun splitParts(count: Int): Int = maxOf(2, (count + NODE_CHAR_CAP - 1) / NODE_CHAR_CAP)
 
-        /** The words above the older edit's text. */
+        /** The form stays open after a Send because its text was changed since (#1014); the first two are around the entry's link. */
+        const val SAVED_AS = "What you sent is saved as "
+        const val AN_ENTRY = "an entry"
+        const val SENDS_A_NEW_ONE = ". Send saves this text as a new one."
+        const val EDIT_SAVED = "What you sent is saved. Send saves this change too."
+
+        const val DRAFT_NOT_CHECKED =
+            "Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile."
+
+        /** The words above the text of a draft on offer. An edit written on an older version of the entry is told apart. */
         fun olderDraftNotice(
             older: Draft.OlderEdit,
             entryChangedAt: Instant?,
+            isEdit: Boolean,
             formShowsNewerText: Boolean,
             zone: ZoneId = ZoneId.systemDefault(),
         ): String {
             val saved = LooreDateFormat.dateTime(older.updatedAt, zone = zone)
+            val from = if (saved.isEmpty()) "" else " from $saved"
+            if (!isEdit) return "An older draft$from, not sent. Copy what you need into the form."
+            if (!older.olderThanEntry) return "Another unsaved edit$from. Copy what you need into the form."
             val changed = entryChangedAt?.let { " (${LooreDateFormat.dateTime(it, zone = zone)})" } ?: ""
-            return (if (saved.isEmpty()) "Your unsaved edit." else "Your unsaved edit from $saved.") +
-                " The entry changed after it$changed, so the form shows " +
+            return "Your unsaved edit$from. The entry changed after it$changed, so the form shows " +
                 (if (formShowsNewerText) "what you typed since." else "the entry as it is now.")
         }
     }

@@ -1,8 +1,11 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -103,8 +106,21 @@ class SendOnceTest : StubbedAppTest() {
         return json(status, """{"id":${entry.id},"user_node_id":${entry.id},"tip_id":${entry.id},"privacy_level":"private"}""")
     }
 
+    /** The running app: its forms share what they have on the way to the server. */
+    private var session = newSession()
+    private var unsaved = UnsavedDrafts(app.api, session)
+
+    private fun newSession() = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+
+    /** The app ends, and starts again with what the phone has in its preferences. */
+    private fun appEnds() {
+        session.cancel()
+        session = newSession()
+        unsaved = UnsavedDrafts(app.api, session)
+    }
+
     private fun form(config: NodeFormConfig, recorded: Boolean = false): NodeFormModel =
-        NodeFormModel(config, app, scope).also { model ->
+        NodeFormModel(config, app, session, unsavedDrafts = unsaved).also { model ->
             model.onSuccess = { opened += it }
             if (recorded) model.streamingSessionId = "s1"
         }
@@ -158,8 +174,9 @@ class SendOnceTest : StubbedAppTest() {
             assertNull(f.name, model.error)
             assertTrue("${f.name}: the key is on the phone before the entry leaves", heldAtSend.all { it == listOf(keys()[0]) })
             // Ended before the draft is deleted, the app finds both again; then the key is forgotten.
+            assertTrue(f.name, eventually { heldAtDelete.isNotEmpty() })
             assertEquals("${f.name}: the draft goes first", listOf(listOf(keys()[0])), heldAtDelete.toList())
-            assertEquals("${f.name}: the key is forgotten", emptyList<Any>(), storedKeys())
+            assertTrue("${f.name}: the key is forgotten", eventually { storedKeys().isEmpty() })
 
             // The same words sent again afterwards are an entry of their own.
             form(f.config, f.recorded).also { again ->
@@ -168,6 +185,7 @@ class SendOnceTest : StubbedAppTest() {
                 again.submit()
             }
             assertEquals("${f.name}: a new entry", 2, saved.size)
+            assertTrue(eventually { heldAtDelete.size == 2 && storedKeys().isEmpty() })
         }
     }
 
@@ -204,6 +222,7 @@ class SendOnceTest : StubbedAppTest() {
             listOf(saved, sends).forEach { it.clear() }
             next += lost
             form(config).also { it.write("Yes.") }.submit()
+            appEnds()
             draft = "Yes."
             val again = form(config)
             again.start()
@@ -211,6 +230,7 @@ class SendOnceTest : StubbedAppTest() {
             again.submit()
             assertEquals("${config.parentId}", 1, saved.size)
             assertEquals(keys()[0], keys()[1])
+            allIsGone()
         }
     }
 
@@ -230,10 +250,9 @@ class SendOnceTest : StubbedAppTest() {
                     json(200, "{}").setHeadersDelay(5, TimeUnit.SECONDS)
                 }
                 val ended = form(config).also { it.write("Good morning.") }
-                val sending = scope.launch { ended.submit() }
+                session.launch { ended.submit() }
                 assertTrue(eventually { heldAtDelete.isNotEmpty() })
-                sending.cancelAndJoin()
-                ended.drafts.close()
+                appEnds()
                 deleteAnswer = null
                 assertEquals("the key is still on the phone", 1, storedKeys().size)
 
@@ -245,6 +264,7 @@ class SendOnceTest : StubbedAppTest() {
                 again.submit()
                 assertNull(again.error)
                 assertEquals("${config.parentId}, deleted $deleted", if (deleted) 2 else 1, saved.size)
+                allIsGone()
             }
         }
     }
@@ -257,12 +277,14 @@ class SendOnceTest : StubbedAppTest() {
             saved.clear()
             next += lost
             form(writeNewEntry).also { it.write("Yes.") }.submit()
+            appEnds()
             draftAnswer = unread
             val again = form(writeNewEntry)
             again.start()
             again.write("Yes.")
             again.submit()
             assertEquals(1, saved.size)
+            allIsGone()
         }
     }
 
@@ -284,14 +306,15 @@ class SendOnceTest : StubbedAppTest() {
     }
 
     /**
-     * Text mode keeps its text and error while Write New Entry is opened with the same draft and sent, or the draft
-     * discarded there. Back in Text mode, Send still gets the entry that is there. The same for a reply open in two tabs.
+     * The key belongs to the form that has the text: another one at the place that is sent, or discards the draft, takes
+     * only the phone's copy away.
      */
     @Test
     fun aSecondFormAtTheSamePlaceLeavesTheFirstItsKey() = test {
         serve()
         for ((first, second) in listOf(TextMode.config(craftMode = false, glean = false, app) to writeNewEntry, reply to reply)) {
             for (discarded in listOf(false, true)) {
+                appEnds()
                 listOf(saved, sends, heldAtSend).forEach { it.clear() }
                 next += lost
                 val waiting = form(first).also { it.write("Yes.") }
@@ -301,7 +324,7 @@ class SendOnceTest : StubbedAppTest() {
                 other.start()
                 if (discarded) other.discardDraft() else other.submit()
                 assertTrue(eventually { draft == null })
-                assertEquals("the phone's copy is gone", emptyList<Any>(), storedKeys())
+                assertTrue("the phone's copy is gone", eventually { storedKeys().isEmpty() })
 
                 waiting.submit()
                 assertEquals("${first.parentId}, discarded $discarded", 1, saved.size)
@@ -311,59 +334,124 @@ class SendOnceTest : StubbedAppTest() {
                 other.write("Yes.")
                 other.submit()
                 assertEquals(2, saved.size)
+                allIsGone()
             }
         }
     }
 
-    /**
-     * Send on a slow connection, the page left (or the sheet closed) and opened again while the first press is still
-     * under way: the new form shows the draft, then the first answer deletes the draft and the phone's key. The text
-     * in the new form is the saved entry's, so Send there gets that entry. The answer can also come while the reply's
-     * form still reads the entry it is under.
-     */
+    // Send on a slow connection, the page left (or the sheet closed) and opened again while the press is still under way.
+
+    /** A press of Send that is saved; its answer waits. */
+    private class Press(val job: Job, private val answer: CountDownLatch) {
+        suspend fun answered() {
+            answer.countDown()
+            job.join()
+        }
+    }
+
+    private suspend fun press(model: NodeFormModel): Press {
+        val answer = CountDownLatch(1)
+        val before = sends.size
+        next += { held ->
+            answer.await(10, TimeUnit.SECONDS)
+            held
+        }
+        val job = session.launch { model.submit() }
+        assertTrue(eventually { sends.size > before })
+        return Press(job, answer)
+    }
+
+    private suspend fun allIsGone() =
+        assertTrue("its draft is gone, and the phone's key", eventually { draft == null && storedKeys().isEmpty() })
+
+    /** The answer also empties the form opened since, while a reply's still reads the entry it is under too. */
     @Test
-    fun aFormOpenedDuringAPressTakesTheKeyWithTheDraft() = test {
+    fun aFormOpenedDuringAPressIsEmptyOnceTheEntryIsThere() = test {
         serve()
-        for ((config, answerFirst) in listOf(writeNewEntry to false, reply to false, reply to true)) {
+        for ((config, readsParent) in listOf(writeNewEntry to false, reply to false, reply to true)) {
+            appEnds()
             listOf(saved, sends).forEach { it.clear() }
-            opened.clear()
-            val answer = CountDownLatch(1)
-            val parent = CountDownLatch(if (answerFirst) 1 else 0)
-            next += { held ->
-                answer.await(10, TimeUnit.SECONDS)
-                held
-            }
+            val parent = CountDownLatch(if (readsParent) 1 else 0)
             parentAnswer = {
                 parent.await(10, TimeUnit.SECONDS)
                 json(404, "{}")
             }
-            val left = form(config).also { it.write("Yes.") }
-            val sending = scope.launch { left.submit() }
-            assertTrue(eventually { saved.size == 1 })
+            val first = press(form(config).also { it.write("Yes.") })
             draft = "Yes."
-
             val again = form(config)
-            val starting = scope.launch { again.start() }
-            if (answerFirst) assertTrue(eventually { again.drafts.draft != null }) else starting.join()
-            answer.countDown()
-            sending.join()
-            assertEquals("the first press ends as always", listOf(30), opened.map { it.id })
-            assertNull("its draft is gone", draft)
-            assertEquals("and the phone's key", emptyList<Any>(), storedKeys())
+            val starting = session.launch { again.start() }
+            assertTrue(eventually { again.content == "Yes." })
+            if (!readsParent) starting.join()
+            first.answered()
+            assertEquals("", again.content)
+            allIsGone()
             parent.countDown()
             starting.join()
-
-            assertEquals("Yes.", again.content)
+            assertEquals("", again.content)
+            again.write("Yes.")
             again.submit()
-            assertEquals("${config.parentId}, answer first $answerFirst", 1, saved.size)
-            assertEquals(listOf(30, 30), opened.map { it.id })
-            // Emptied by hand, the next text is new here too.
-            val third = form(config)
-            third.write("Yes.")
-            third.submit()
-            assertEquals(2, saved.size)
+            assertEquals("what is written then is new", 2, saved.size)
+            allIsGone()
         }
         parentAnswer = null
+    }
+
+    /** The form opened since has the draft from before the entry was there: Send there gets that entry. */
+    @Test
+    fun aDraftReadDuringAPressBringsItsKeyAlong() = test {
+        serve()
+        for (config in listOf(writeNewEntry, reply)) {
+            appEnds()
+            listOf(saved, sends).forEach { it.clear() }
+            opened.clear()
+            val first = press(form(config).also { it.write("Yes.") })
+            val asked = calls.size
+            val read = CountDownLatch(1)
+            draftAnswer = {
+                read.await(10, TimeUnit.SECONDS)
+                json(200, """{"id":3,"content":"Yes.","updated_at":"2026-12-24T06:00:00Z"}""")
+            }
+            val again = form(config)
+            val starting = session.launch { again.start() }
+            assertTrue(eventually { "GET /api/drafts/" in calls.drop(asked) })
+            first.answered()
+            allIsGone()
+            read.countDown()
+            starting.join()
+            draftAnswer = null
+            assertEquals("Yes.", again.content)
+            again.submit()
+            assertEquals("${config.parentId}", 1, saved.size)
+            assertEquals(listOf(30, 30), opened.map { it.id })
+            allIsGone()
+        }
+    }
+
+    /** Send pressed there too, before the first answer. */
+    @Test
+    fun sentInBothFormsItIsOneEntry() = test {
+        serve()
+        for (config in listOf(writeNewEntry, reply)) {
+            for (inOrder in listOf(true, false)) {
+                appEnds()
+                listOf(saved, sends).forEach { it.clear() }
+                opened.clear()
+                val first = press(form(config).also { it.write("Yes.") })
+                draft = "Yes."
+                val again = form(config)
+                again.start()
+                val second = press(again)
+                listOf(first, second).let { if (inOrder) it else it.reversed() }.forEach { it.answered() }
+                assertEquals("${config.parentId}, in order $inOrder", 1, saved.size)
+                assertEquals(listOf(30, 30), opened.map { it.id })
+                assertEquals("", again.content)
+                allIsGone()
+                again.write("Yes.")
+                again.submit()
+                assertEquals("what is written then is new", 2, saved.size)
+                allIsGone()
+            }
+        }
     }
 
     /** Changed in the form opened again, the text is an entry of its own; an emptied box forgets the taken key. */
@@ -377,7 +465,7 @@ class SendOnceTest : StubbedAppTest() {
             draft = "Yes."
             val again = form(writeNewEntry)
             again.start()
-            again.change()
+            again.run(change)
             again.submit()
             assertEquals(2, saved.size)
         }
@@ -404,27 +492,27 @@ class SendOnceTest : StubbedAppTest() {
                 wentOn.incrementAndGet()
             }
         }
+        model.onSavedMeanwhile = { result ->
+            scope.launch {
+                page?.load()
+                page?.inlineReplySavedMeanwhile(result)
+                wentOn.incrementAndGet()
+            }
+        }
     }
 
     /** Send pressed in one form, and a second one opened with the draft before the entry's answer is there. */
-    private suspend fun openedAgainDuringAPress(config: NodeFormConfig): Pair<Job, NodeFormModel> {
+    private suspend fun openedAgainDuringAPress(config: NodeFormConfig): Pair<Press, NodeFormModel> {
+        appEnds()
         saved.clear()
         wentOn.set(0)
         app.router.popToRoot()
-        val answer = CountDownLatch(1)
-        next += { held ->
-            answer.await(10, TimeUnit.SECONDS)
-            held
-        }
-        val left = formThatAsks(config).also { it.write("Yes.") }
-        val sending = scope.launch { left.submit() }
-        assertTrue(eventually { saved.size == 1 })
+        val first = press(formThatAsks(config).also { it.write("Yes.") })
         draft = "Yes."
         val again = formThatAsks(config)
         again.start()
         assertEquals("Yes.", again.content)
-        answer.countDown()
-        return sending to again
+        return first to again
     }
 
     private fun serveForAReplyAskedFor() {
@@ -437,7 +525,7 @@ class SendOnceTest : StubbedAppTest() {
         }
     }
 
-    /** Two forms with the entry of one press: the second asks while the first one's request is under way, or later. */
+    /** Two forms with the same entry: the second asks while the first one's request is under way, or later. */
     @Test
     fun twoFormsWithTheSameEntryAskForItsReplyOnce() = test {
         serveForAReplyAskedFor()
@@ -450,14 +538,16 @@ class SendOnceTest : StubbedAppTest() {
                     answer.await(10, TimeUnit.SECONDS)
                     json(202, """{"node_id":99,"status":"pending"}""")
                 }
-                val (sending, again) = openedAgainDuringAPress(config)
-                assertTrue(case, eventually { calls.count { it.endsWith("/llm") } == asked + 1 })
-                if (!underWay) assertTrue(case, eventually { wentOn.get() == 1 })
-                val second = scope.launch { again.submit() }
-                if (underWay) delay(300)
+                val (first, again) = openedAgainDuringAPress(config)
+                val second = press(again)
+                val both = listOf(session.launch { first.answered() }, session.launch {
+                    assertTrue(case, eventually { calls.count { it.endsWith("/llm") } == asked + 1 })
+                    if (!underWay) assertTrue(case, eventually { wentOn.get() == 1 })
+                    second.answered()
+                })
+                if (underWay) delay(500)
                 answer.countDown()
-                sending.join()
-                second.join()
+                both.joinAll()
                 assertTrue(case, eventually { wentOn.get() == 2 })
                 assertEquals("$case: one entry", 1, saved.size)
                 assertEquals("$case: one reply asked for", asked + 1, calls.count { it.endsWith("/llm") })
@@ -465,11 +555,12 @@ class SendOnceTest : StubbedAppTest() {
                 val thread = AppRoute.Thread(if (config.parentId == null) 99 else 30, 99)
                 assertTrue(case, eventually { app.router.path(app.router.selectedTab.value).lastOrNull() == thread })
                 assertTrue(case, app.router.path(app.router.selectedTab.value).all { it == thread })
+                allIsGone()
             }
         }
     }
 
-    /** A request that failed is made again, and a changed text, which has the same key, is an entry with its own reply. */
+    /** A request that failed is made again, and a text changed meanwhile is an entry with its own reply. */
     @Test
     fun aReplyNotStartedOrToAnotherEntryIsAskedFor() = test {
         serveForAReplyAskedFor()
@@ -479,17 +570,18 @@ class SendOnceTest : StubbedAppTest() {
                 val before = calls.size
                 val answers = CopyOnWriteArrayList(listOf(if (changed) 202 else 500, 202))
                 replyAnswer = { json(answers.removeAt(0), """{"node_id":99,"status":"pending"}""") }
-                val (sending, again) = openedAgainDuringAPress(config)
-                sending.join()
-                assertTrue(case, eventually { wentOn.get() == 1 })
+                val (first, again) = openedAgainDuringAPress(config)
                 if (changed) again.write("Yes, twice.")
-                again.submit()
+                val second = if (changed) null else press(again)
+                first.answered()
+                assertTrue(case, eventually { wentOn.get() == 1 })
+                second?.answered() ?: again.submit()
                 assertTrue(case, eventually { wentOn.get() == 2 })
-                val second = if (changed) 31 else 30
                 assertEquals(
-                    case, listOf("POST /api/nodes/30/llm", "POST /api/nodes/$second/llm"),
+                    case, listOf("POST /api/nodes/30/llm", "POST /api/nodes/${if (changed) 31 else 30}/llm"),
                     calls.drop(before).filter { it.endsWith("/llm") },
                 )
+                allIsGone()
             }
         }
     }
@@ -562,7 +654,7 @@ class SendOnceTest : StubbedAppTest() {
         serve()
         for (emptied in listOf<NodeFormModel.() -> Unit>({ write("") }, { write("  \n") }, { discardDraft() })) {
             val (first, second) = keysAfterALostAnswerAnd {
-                emptied()
+                run(emptied)
                 write("Yes.")
             }
             assertNotEquals(first, second)

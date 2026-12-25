@@ -8,7 +8,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import kotlinx.coroutines.CoroutineScope
 import org.loore.core.audio.DictationPermissions
 import androidx.compose.foundation.layout.WindowInsets
@@ -101,7 +106,7 @@ import org.loore.core.state.AppState
 import org.loore.core.text.JsText
 
 /**
- * The writing form (port of `NodeFormView.swift`): the editor, an older edit
+ * The writing form (port of `NodeFormView.swift`): the editor, an older draft
  * on offer, the privacy and AI usage selectors
  * ([NodeFormModel.showsSelectors]), Write New
  * Entry's toggles, the status lines, Send and Discard draft, the dictation
@@ -118,6 +123,8 @@ fun NodeForm(
     models: SessionModels,
     onSuccess: (NodeFormResult) -> Unit,
     modifier: Modifier = Modifier,
+    /** The entry is saved, and a form at the place stays open with what was changed since (#1014): the page stays, too. */
+    onSavedMeanwhile: (NodeFormResult) -> Unit = {},
 ) {
     val model = models.form(key) {
         NodeFormModel(
@@ -125,13 +132,16 @@ fun NodeForm(
             unsavedDrafts = models.unsavedDrafts,
         )
     }
-    SideEffect { model.onSuccess = onSuccess }
+    SideEffect {
+        model.onSuccess = onSuccess
+        model.onSavedMeanwhile = onSavedMeanwhile
+    }
     DisposableEffect(model) {
         // Not tied to the composition: leaving the screen must not cancel the draft load.
         models.scope.launch { model.start() }
         model.formAppeared()
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) model.drafts.flushInBackground(models.scope)
+            if (event == Lifecycle.Event.ON_STOP) model.drafts.saveSoon()
         }
         val process = ProcessLifecycleOwner.get().lifecycle
         process.addObserver(observer)
@@ -214,14 +224,16 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
             )
         }
         Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
+        s.savedMeanwhile?.let { FormLine(savedMeanwhile(it, model), "nodeForm.savedMeanwhile") }
+        if (drafts.notChecked) FormLine(AnnotatedString(NodeFormModel.DRAFT_NOT_CHECKED), "nodeForm.notChecked")
         s.olderDraft?.let { older ->
             Column(
                 Modifier.padding(top = 10.dp).fillMaxWidth()
                     .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)).padding(12.dp)
-                    .semantics { contentDescription = "Your unsaved edit" },
+                    .semantics { contentDescription = if (config.isEdit) "Your unsaved edit" else "Older draft" },
             ) {
                 Text(
-                    NodeFormModel.olderDraftNotice(older, s.entryChangedAt, formShowsNewerText = s.content != s.base),
+                    NodeFormModel.olderDraftNotice(older, s.entryChangedAt, config.isEdit, formShowsNewerText = s.content != s.base),
                     style = LooreType.sans(13f), color = c.textMuted,
                 )
                 Text(older.content, style = LooreType.sans(14f), color = c.textSecondary, maxLines = 8, modifier = Modifier.padding(top = 6.dp))
@@ -301,6 +313,27 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (!pinned) actions()
     }
     FormDialogs(model, s)
+}
+
+/** A line below the text about its draft or about what was sent. */
+@Composable
+private fun FormLine(text: AnnotatedString, tag: String) {
+    Text(
+        text, style = LooreType.sans(13.6f), color = Loore.colors.textPrimary,
+        modifier = Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag(tag),
+    )
+}
+
+/** What was sent is saved, and the form stays open with what was changed since. "an entry" leads to it. */
+@Composable
+private fun savedMeanwhile(saved: NodeFormModel.SavedMeanwhile, model: NodeFormModel): AnnotatedString {
+    if (model.config.isEdit) return AnnotatedString(NodeFormModel.EDIT_SAVED)
+    val link = TextLinkStyles(SpanStyle(color = Loore.colors.accent))
+    return buildAnnotatedString {
+        append(NodeFormModel.SAVED_AS)
+        withLink(LinkAnnotation.Clickable("entry", link) { saved.entryId?.let(model::open) }) { append(NodeFormModel.AN_ENTRY) }
+        append(NodeFormModel.SENDS_A_NEW_ONE)
+    }
 }
 
 /** A box of its own among the form's status lines. */

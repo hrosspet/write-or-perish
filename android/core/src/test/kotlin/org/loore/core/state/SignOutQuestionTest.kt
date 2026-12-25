@@ -10,6 +10,7 @@ import org.loore.core.StubbedAppTest
 import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordedChunk
 import org.loore.core.auth.StoredCookie
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.DeletedAccount
 import java.io.IOException
 import java.nio.file.Files
@@ -94,6 +95,41 @@ class SignOutQuestionTest : StubbedAppTest() {
 
         assertEquals(listOf("left", "deleted"), order)
         assertEquals(Phase.SignedOut, app.phase.value)
+    }
+
+    /** Text written in a form (A.246): the same question, which names what there is. */
+    @Test
+    fun unsentTextAsksTooAndGoesWithTheirOwnSignOutOnly() = test {
+        app.recordingHooks = hooks
+        val texts = UnsentTexts(Files.createTempDirectory("texts").toFile(), scope)
+        app.unsentTexts = texts
+        suspend fun write() {
+            texts.signedIn(5)
+            texts.keep(
+                UnsentText(5, null, null, "k", 1, "Text.", ChosenSettings(), null, null, null, null, null, java.time.Instant.now()),
+            )
+            texts.of(5)
+        }
+        write()
+        assertEquals(SignOutQuestion.signOut(UnsentHere.TEXT), app.signOutQuestion())
+        assertEquals(
+            "Some text you wrote hasn't reached Loore yet. Logging out deletes it from this phone. " +
+                "If you stay logged in, it is saved when you're back online.",
+            app.signOutQuestion(SignOutQuestion.LOG_OUT)?.message,
+        )
+        queue(5, "s5")
+        assertEquals(SignOutQuestion.logOut(UnsentHere.BOTH), app.signOutQuestion(SignOutQuestion.LOG_OUT))
+        app.useForTesting(null)
+        assertEquals(SignOutQuestion.everyAccount(UnsentHere.BOTH), app.signOutQuestion())
+
+        app.useForTesting(USER)
+        app.signOutLocally()
+        assertTrue("the sign-in ended by itself", texts.holds(5))
+        app.useForTesting(USER)
+        write()
+        app.signOut()
+        assertFalse(texts.holds(null))
+        assertFalse(uploader.holdsUnsentAudio(null))
     }
 
     @Test

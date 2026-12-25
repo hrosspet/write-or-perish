@@ -20,27 +20,31 @@ import org.loore.core.state.SignOutQuestion
 
 /**
  * A sign-out button's state (#763, the iPhone's `requestSignOut`): it signs
- * out at once, or, when this phone holds recorded audio the sign-out would
- * delete, holds the question until the person answers. The open question
+ * out at once, or, when this phone holds recorded audio or text the sign-out
+ * would delete, holds the question until the person answers. The open question
  * survives a rotation.
  */
 class SignOutRequest internal constructor(
     private val app: AppState,
     private val scope: CoroutineScope,
-    private val shown: MutableState<String?>,
+    /** The question's place among all of them; null: none is shown. */
+    private val shown: MutableState<Int?>,
 ) {
-    /** The question shown now; null: none. */
-    val question: SignOutQuestion? get() = shown.value?.let(KEYS::get)
+    val question: SignOutQuestion? get() = shown.value?.let(SignOutQuestion.ALL::getOrNull)
 
-    /** A sign-out button with no question of its own: asks only when audio would go. */
+    /** A sign-out button with no question of its own: asks only when something would go. */
     fun request(words: SignOutQuestion = SignOutQuestion.SIGN_OUT) {
         val ask = app.signOutQuestion(words)
-        if (ask == null) scope.launch { app.signOut() } else shown.value = keyOf(ask)
+        if (ask == null) scope.launch { app.signOut() } else show(ask)
     }
 
-    /** A Logout that always asks (More): its plain question, or the audio question in its words. */
+    /** A Logout that always asks (More): its plain question, or the question about what would go, in its words. */
     fun ask(words: SignOutQuestion = SignOutQuestion.LOG_OUT, plain: SignOutQuestion = SignOutQuestion.PLAIN_LOG_OUT) {
-        shown.value = keyOf(app.signOutQuestion(words) ?: plain)
+        show(app.signOutQuestion(words) ?: plain)
+    }
+
+    private fun show(question: SignOutQuestion) {
+        shown.value = SignOutQuestion.ALL.indexOf(question)
     }
 
     fun confirm() {
@@ -51,24 +55,12 @@ class SignOutRequest internal constructor(
     fun dismiss() {
         shown.value = null
     }
-
-    private companion object {
-        val KEYS = mapOf(
-            "signOut" to SignOutQuestion.SIGN_OUT,
-            "everyAccount" to SignOutQuestion.EVERY_ACCOUNT,
-            "logOut" to SignOutQuestion.LOG_OUT,
-            "whileRecording" to SignOutQuestion.WHILE_RECORDING,
-            "plainLogOut" to SignOutQuestion.PLAIN_LOG_OUT,
-        )
-
-        fun keyOf(q: SignOutQuestion): String = KEYS.entries.first { it.value == q }.key
-    }
 }
 
 @Composable
 fun rememberSignOutRequest(app: AppState): SignOutRequest {
     val scope = rememberCoroutineScope()
-    val shown = rememberSaveable { mutableStateOf<String?>(null) }
+    val shown = rememberSaveable { mutableStateOf<Int?>(null) }
     return remember(app, shown) { SignOutRequest(app, scope, shown) }
 }
 
