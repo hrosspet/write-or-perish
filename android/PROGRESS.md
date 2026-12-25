@@ -1876,6 +1876,34 @@ change.
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
 
+## A form opened again keeps the settings chosen with its draft (2026-12-25)
+
+- The privacy and AI usage chosen by hand belong to the draft (A.245), as on
+  the web. Every save of the draft (`POST /api/drafts/`) carries the chosen
+  ones (`privacy_level`, `ai_usage`); one not chosen is left out.
+- A choice is saved at once with the draft's text, also when no letter
+  follows it, and also over an emptied form, whose draft still has its text
+  (`NodeFormModel.saveChoice`). A save that fails is tried again every 3 s,
+  when the form leaves the screen and at `ON_STOP`, as for the text. While
+  there is no draft (no text yet, or an edit whose text is still the entry's)
+  nothing is saved: the first text takes the choice along. While a recording
+  runs, a choice is saved with the text typed before it, and at the
+  recording's end with the transcript.
+- Opened again, the form takes over what the server answers with the draft
+  (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
+  the form's own start. What is chosen in the form before the draft arrives
+  stays and is saved with the draft's text. An older edit brings its settings
+  when it is used ("Use my edit").
+- Discard draft returns both selectors to the form's start. After Send the
+  next entry starts from the account's defaults.
+- Without craft mode the form shows its two selectors for a draft that brings
+  one of the two, until Discard draft or Send, so that the person sees what
+  will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic,
+  the same on the web and the iPhone). For any other draft it shows none.
+- **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
+  sheet with its two selectors and Discard draft, with and without craft
+  mode).
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
