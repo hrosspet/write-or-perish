@@ -1017,6 +1017,37 @@ class DraftSettingsTest : StubbedAppTest() {
         leave(model)
     }
 
+    /** The same for one that was left behind, however its recovery ends without a text. */
+    @Test
+    fun aRecordingThatCouldNotBeRecoveredTakesAStricterChoiceOnly() = test {
+        instead["GET /api/drafts/"] = { json(200, draft(Row(5, "", "private", "none"), """"session_id":"s1","has_stored_chunks":true""")) }
+        instead[SETTINGS] = { json(200, "{}") }
+        val transcribe = "POST /api/drafts/streaming/s1/transcribe-remaining"
+        val status = "GET /api/drafts/streaming/s1/status"
+        val endings = listOf<Pair<String, () -> Unit>>(
+            "refused" to { instead[transcribe] = { json(503, "{}") } },
+            "not answered" to { instead[transcribe] = { noAnswer() } },
+            "no status" to { instead[status] = { noAnswer() } },
+            "no text" to { instead[status] = { json(200, """{"streaming_status":"failed","content":""}""") } },
+        )
+        for ((name, ending) in endings) {
+            backend.seen.clear()
+            instead[transcribe] = { json(202, "{}") }
+            ending()
+            val model = open(newEntry)
+            assertFalse(name, model.isRecoveringAudio)
+            assertEquals(name, PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
+            model.type("Another text.")
+            model.choosePrivacy(PrivacyLevel.PUBLIC)
+            model.chooseAIUsage(AIUsage.TRAIN)
+            assertTrue(name, eventually { saves.lastOrNull()?.settings() == "public" to "train" })
+            assertTrue("$name: $told", eventually { told.lastOrNull() == "private" to "none" })
+            delay(100)
+            assertTrue("$name: $told", told.none { it.first == "public" || it.second == "train" })
+            leave(model)
+        }
+    }
+
     /** The text came before a choice had reached the recording: it still does, and is not the last there when another follows. */
     @Test
     fun aChoiceStillOnItsWayWhenTheTextArrivesReachesTheRecording() = test {

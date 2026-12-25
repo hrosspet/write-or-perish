@@ -988,8 +988,8 @@ class NodeFormModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // 409: another device is recording it. What is chosen here from now on is not for it.
-                if ((e as? ApiError)?.status == 409) recordingSettings.leave()
+                // 409: another device is recording it; 404: it is gone. What is chosen here from now on is not for it.
+                if ((e as? ApiError)?.status in listOf(404, 409)) recordingSettings.leave() else recordingSettings.failed(effectivePrivacy, aiUsage)
                 return
             }
             val outcome = Poller.run(
@@ -998,7 +998,10 @@ class NodeFormModel(
                 isTerminal = { it.streamingStatus == StreamingStatus.COMPLETED || it.streamingStatus == StreamingStatus.FAILED },
                 onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
             )
-            if (outcome !is Poller.Outcome.Finished || outcome.value.content.isEmpty()) return
+            if (outcome !is Poller.Outcome.Finished || outcome.value.content.isEmpty()) {
+                recordingSettings.failed(effectivePrivacy, aiUsage)
+                return
+            }
             recordingSettings.end()
             saveDraft(outcome.value.content)
             _state.update { it.copy(hasDraft = true) }
