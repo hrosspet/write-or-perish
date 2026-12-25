@@ -876,35 +876,38 @@ def _as_left(user, version, texts=None):
     when it has none of them. ``texts``: as in ``_diff_text``, for several
     calls."""
     from backend.utils.profile_edit_diff import (
-        changed_sentences, without_sentences)
+        changed_sentences, headings_in_place, without_sentences)
     missing, undone = profile_edits.missing_and_undone(user, version.id)
-    texts, gone = {} if texts is None else texts, set()
-    for saves, which in ((missing, 1), (undone, 0)):
-        for before, save in saves:
-            gone.update(changed_sentences(
-                _diff_text(user.id, before, texts),
-                _diff_text(user.id, save, texts))[which])
+    texts, gone, headings = {} if texts is None else texts, set(), {}
+    for saves, from_to in ((missing, 1), (undone, -1)):
+        for save in saves:
+            before, after = (_diff_text(user.id, i, texts)
+                             for i in save[::from_to])
+            gone.update(changed_sentences(before, after)[1])
+            headings.update(headings_in_place(before, after))
     if gone:
-        gone -= _last_written(user, [version.id], texts)
+        gone -= _last_word(user, [version.id], texts)[0]
     if not gone:
         return version
     content = version.get_content()
-    left = without_sentences(content, gone)
+    left = without_sentences(content, gone, headings)
     return version if left == content else ReducedUserVersion(version, left)
 
 
-def _last_written(user, version_ids, texts):
-    """The sentences the user wrote and did not remove after that, in the
+def _last_word(user, version_ids, texts):
+    """The user's last word on each sentence they wrote or removed, in the
     saves that count now and in those the versions ``version_ids``
-    contain."""
+    contain: (those they wrote and did not remove after that, those they
+    removed and did not write again)."""
     from backend.utils.profile_edit_diff import changed_sentences
-    found = set()
+    stands, gone = set(), set()
     for before, save in profile_edits.saves_that_count(user, version_ids):
         written, removed = changed_sentences(
             _diff_text(user.id, before, texts),
             _diff_text(user.id, save, texts))
-        found = found.difference(removed).union(written)
-    return found
+        stands = stands.difference(removed).union(written)
+        gone = gone.difference(written).union(removed)
+    return stands, gone
 
 
 def _changes_alone(user, saves, later):
@@ -913,11 +916,12 @@ def _changes_alone(user, saves, later):
     that; those in ``later`` only by what they removed there."""
     from backend.utils.profile_edit_diff import only_changes
     texts, found = {}, []
-    stands = _last_written(user, [save for _before, save in saves], texts)
+    stands, gone = _last_word(
+        user, [save for _before, save in saves], texts)
     for before, save in saves:
         changes = only_changes(
             _diff_text(user.id, before, texts),
-            _diff_text(user.id, save, texts), stands,
+            _diff_text(user.id, save, texts), stands, gone,
             only_removed=save in later)
         if changes is not None:
             found.append(ReducedUserVersion(

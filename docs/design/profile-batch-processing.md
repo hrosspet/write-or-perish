@@ -474,7 +474,12 @@ first, each at the day they saved it, below everything they count more than
 (`profile_edits.apart`, `exports.edits_to_read`,
 `profile_edit_diff.only_changes`). By sentences, not by lines: a line of a
 profile is often a whole paragraph, and the two edits may have changed
-different sentences of it. The list also says what the user removed in edits
+different sentences of it. Where nobody could tell without knowing the words
+whether a point ends the sentence ("Mjr. Novak"), the sentence is on the list
+with its neighbour, unless they removed that one. A heading is a sentence too,
+and a line they changed in any other way (a number in front, the order) is on
+the list whole: only an edit whose changed lines have nothing left is recorded
+without a request. The list also says what the user removed in edits
 that wait still: a chain merges the older edit first, in the words it had,
 and a model may have put its sentence in other words before they removed it.
 And it has the edits that were merged while a later one waited that was made on

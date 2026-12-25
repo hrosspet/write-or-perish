@@ -101,6 +101,15 @@ STORIES = {
     "two sentences of one paragraph":
         [edit("river", "rewrite"), edit("cello", "rewrite", of=1), REST,
          writing_from(60), REST],
+    # They write something into a heading's line and take it out again; the
+    # profile an import goes back to has it still.
+    "words in a heading, taken out again":
+        [edit("novel", "heading"), ("write", {"units": 90_000}), REST,
+         edit("novel", "heading"), edit("river"), writing_from(14), REST,
+         writing_from(60), REST],
+    "words in a heading, and an edit of a form without them":
+        [edit("novel", "heading"), edit("river", of=1),
+         edit("cello", "heading", of=1), writing_from(60), REST],
     # Two sentences of one paragraph, the second corrected in a text with
     # the first. The merge of the first leaves the paragraph to the second,
     # and while that one waits they edit the rebuild's unfinished step.
@@ -345,6 +354,50 @@ def test_an_edit_is_not_merged_into_a_window(world):
             ("import_writing", {
                 "months_ago": 6, "months": 1, "units": 120_000}), REST]:
         world.do(*step)
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("before, after", [
+    # A line that begins with "#" and is no heading, and a heading's line.
+    ("", "#1 thing to know: I am in recovery since May.\n"),
+    ("### LIGHT MAP\n", "### LIGHT MAP (I am a father of two, not three)\n"),
+    # A point inside a sentence.
+    ("Sees Dr. Brown every week.\n", "Sees Dr. Black every week.\n"),
+    ("Born on 15. March 1980 in Brno.\n", "Born on 16. March 1980 in Brno.\n"),
+    ("Vst\u00e1v\u00e1 ve 4 hod. r\u00e1no.\n",
+     "Vst\u00e1v\u00e1 v 5 hod. r\u00e1no.\n"),
+])
+def test_a_line_they_wrote_reaches_the_merge_as_they_wrote_it(
+        world, way, before, after):
+    """Two edits of one text in two forms, the second is on the page, then
+    a rebuild: one of them is read by what changed there."""
+    pw.tell(world, 1, way, FINISHED)
+    with world.process():
+        shown, text = world.profile().id, world.profile().get_content()
+
+    def saved(content):
+        world.later(1)
+        return world._request("PUT", f"/profile/{shown}",
+                              {"content": content})
+    if before not in text:
+        text = text.replace("### SHADOW MAP\n", "### SHADOW MAP\n" + before)
+        shown = saved(text)
+    saved(text.replace("### SURFACE MAP\n",
+                       "### SURFACE MAP\nBakes for the whole street.\n"))
+    saved(text.replace(before, after) if before else text.replace(
+        "### SHADOW MAP\n", "### SHADOW MAP\n" + after))
+    asked, answer = [], world.model.answer
+
+    def recorded(messages):
+        asked.extend(m["content"][0]["text"] for m in messages[:-1])
+        return answer(messages)
+    world.model.answer = recorded
+    world.do(*writing_from(60))
+    world.do(*REST)
+    assert any(after.strip() in text for text in asked)
+    changes = [text for text in asked if pw.ONLY_CHANGES in text]
+    assert changes and all("Bakes" in text or after.strip() in text
+                           for text in changes)
 
 
 def test_what_the_person_changed_stands_after_all_older_writing(world):

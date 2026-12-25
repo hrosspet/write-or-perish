@@ -21,7 +21,8 @@ contained in the profile in use (it descends from it, or a merge read it
 and recorded that) or still waits to be merged, unless they went back to a
 version from before it; every sentence they wrote, and did not change again
 themselves, is in the text of the one or the other; and none that they
-removed comes back (``_may_be_there``: when it may).
+removed comes back (``_may_be_there``: when it may). A sentence of
+theirs is there whole, also with a point inside it ("Dr. Amber").
 """
 import ast
 import contextlib
@@ -38,7 +39,7 @@ REAL_DATETIME = datetime_module.datetime
 START = REAL_DATETIME(2026, 3, 1, 12)
 MARK = re.compile(r"\{u\d+\}")          # of the person's sentences
 ANY_MARK = re.compile(r"\{[um]\d+\}")   # and of the model's
-SENTENCE = re.compile(r"[^.]*[^.\s][^.]*\.")
+HEADING = re.compile(r"#+ ")
 UNITS = re.compile(r"\((\d+) units\)")
 # What the labels of a merge's inputs say (exports._integration_messages).
 WRITTEN = re.compile(r"- Written by the user on (\S+)")
@@ -105,6 +106,12 @@ WORDS = (
     "ribbon rocket saddle salmon shadow shovel silver spider sponge summit "
     "tailor temple thistle thunder timber turnip valley velvet violin walnut "
     "willow window winter zipper").split()
+# A point that does not end the sentence, and what comes after it.
+_NAMES = "|".join(["lately", *(word.title() for word in WORDS)])
+_INSIDE = (rf"\b(?:(?:Dr|Mjr)\.(?= (?:{_NAMES})\b)|(?:hod|e\.g)\. |15\. )")
+INSIDE = ("Dr. ", "Mjr. ", "4 hod. ", "e.g. ", "15. March ",
+          "15. b\u0159ezna ")
+SENTENCE = re.compile(rf"(?=\s*[^.\s])(?:{_INSIDE}|[^.])+\.")
 
 
 class Failure(AssertionError):
@@ -182,7 +189,7 @@ def _parts(text):
     window's events), and a heading itself, has the section None."""
     out, section = [], None
     for line in (text or "").splitlines():
-        if line.startswith("#"):
+        if HEADING.match(line):
             section = next((s for s in SECTIONS if s in line.upper()), None)
             out.append((None, [line]))
         elif section and line.strip():
@@ -193,17 +200,25 @@ def _parts(text):
 
 
 def read_lines(text):
-    """[(section, sentence)] of a profile text."""
-    return [(section, sentence) for section, found in _parts(text)
-            if section for sentence in found]
+    """[(section, sentence)] of a profile text. A heading in which the
+    person wrote something is a sentence of its section."""
+    out = []
+    for section, found in _parts(text):
+        if section is None and HEADING.match(found[0]) and marks(found[0]):
+            section = next(s for s in SECTIONS if s in found[0])
+        out += [(section, sentence) for sentence in found if section]
+    return out
 
 
 def write_text(lines, events=False, paragraphs=False):
     """A profile text of the sentences ``lines``."""
     parts = []
     for section in SECTIONS:
-        parts.append(f"### {section}\n" + (" " if paragraphs else "\n").join(
-            line for s, line in lines if s == section))
+        there = [line for s, line in lines if s == section]
+        heading = [line for line in there if HEADING.match(line)]
+        parts.append("\n".join(heading or [f"### {section}"]) + "\n" + (
+            " " if paragraphs else "\n").join(
+                line for line in there if line not in heading))
     if events:
         parts.append("### EVENTS IN THIS WINDOW\n- 2025-01: a synthetic day")
     return "\n\n".join(parts) + "\n"
@@ -221,9 +236,14 @@ def _place(line):
     return subject_of(line) or (found[0] if found else line)
 
 
+def _words(sentence):
+    """A sentence without its marks and the full stop."""
+    return re.sub(r"[\s.]+$", "", ANY_MARK.sub("", sentence)).strip()
+
+
 def _marked(words, own):
     """A sentence with the marks ``own``."""
-    return " ".join([words.replace(".", "").strip(), *own]) + "."
+    return " ".join([re.sub(r"[\s.]+$", "", words).strip(), *own]) + "."
 
 
 class Model:
@@ -309,10 +329,10 @@ class Model:
             label = text.split("\n\n", 1)[0]
             wrote, merges = WRITTEN.search(label), MERGES.search(label)
             text, _, removed = text.partition(REMOVED)
-            for line in removed.splitlines():
-                there = best.get(_place(line))
-                if there and all_marks(there[1][1]) == all_marks(line):
-                    del best[_place(line)]
+            for line in filter(all_marks, removed.splitlines()):
+                for place, (_rank, (_section, there)) in list(best.items()):
+                    if all_marks(there) == all_marks(line):
+                        del best[place]
             now = {}
             for section, line in read_lines(text):
                 place = _place(line)
@@ -868,7 +888,13 @@ class World:
 
     def _own_words(self, count=6):
         rng = random.Random(f"{self.seed}/words/{self.n_marks}")
-        return " ".join(rng.sample(WORDS, count))
+        words = rng.sample(WORDS, count)
+        if rng.random() < 0.4:
+            inside = rng.choice(INSIDE)
+            if inside in INSIDE[:2]:
+                words[3] = words[3].title()
+            words[3] = inside + words[3]
+        return " ".join(words)
 
     def _removed_from(self, text):
         """The sentences of the person's own that they have removed and
@@ -876,6 +902,7 @@ class World:
         return [sentence for mark, (_version, sentence)
                 in self.said.deleted.items()
                 if MARK.match(mark) and mark in self.said.gone
+                and not HEADING.match(sentence)
                 and not marks(sentence) & marks(text)]
 
     def _inserted(self, parts, section, words):
@@ -903,7 +930,7 @@ class World:
         own = [(found, i) for found, i in places if MARK.search(found[i])]
         if change == "reword" and at is not None:
             found, i = at
-            words = ANY_MARK.sub("", found[i]).replace(".", "").split()[:-1]
+            words = _words(found[i]).split()[:-1]
             found[i] = _marked(" ".join([*words, "lately"]),
                                [self._mark(subject)])
         elif change == "rewrite" and at is not None:
@@ -912,8 +939,19 @@ class World:
                                [self._mark(subject)])
         elif change == "add":
             words = _marked(self._own_words(), [self._mark(None)])
+            if self.n_marks % 5 == 0:
+                words = f"#1 {words}"
             if not self._inserted(parts, SUBJECTS[subject][0], words):
                 return None
+        elif change == "heading":
+            found = next((found for _section, found in parts
+                          if HEADING.match(found[0])
+                          and SUBJECTS[subject][0] in found[0]), None)
+            if found is None:
+                return None
+            found[0] = f"### {SUBJECTS[subject][0]}" + (
+                "" if marks(found[0]) else ": " + _marked(
+                    self._own_words(), [self._mark(None)]))
         elif change == "again" and self._removed_from(text):
             words = self._removed_from(text)[-1]
             about = subject_of(words)
@@ -1098,6 +1136,13 @@ class World:
             lost = self.said.kept - there - (frozenset() if at_rest else then)
             if lost:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
+            for _section, sentence in read_lines(text):
+                for mark in marks(sentence) & self.said.kept:
+                    if (_words(self.said.wrote[mark]) not in sentence
+                            and "one could say:" not in sentence):
+                        self._fail(f"cut: {mark}, they wrote: "
+                                   f"{self.said.wrote[mark]}", profile,
+                                   waiting)
             rows = self._rows()
             back = {m for m in self.said.gone & there
                     if not self._may_be_there(rows, profile, waiting, m)}
@@ -1245,7 +1290,7 @@ def open_world(monkeypatch, path):
 # "again": the person writes a sentence of theirs again, word for word, that
 # they had removed.
 CHANGES = ("rewrite", "rewrite", "reword", "add", "add", "drop", "trim",
-           "again")
+           "again", "heading")
 
 
 def _a_person_step(rng):
