@@ -202,19 +202,30 @@ const NodeForm = forwardRef(
     // account's. Every control that would start a request follows it.
     const aiOn = aiUsage !== 'none' && !accountOff;
 
-    // Has the user changed the privacy / AI usage selector themselves? From
-    // then on the parent's settings arriving later (the form's request for
-    // the parent, an edit of the parent above) leave that choice alone.
-    const privacyChosenRef = useRef(false);
-    const aiUsageChosenRef = useRef(false);
-    const choosePrivacy = (level) => {
-      privacyChosenRef.current = true;
-      setPrivacyLevel(level);
-    };
-    const chooseAiUsage = (usage) => {
-      aiUsageChosenRef.current = true;
-      setAiUsage(usage);
-    };
+    // What the form starts with, above: the entry's settings, the parent's
+    // once they are in, or the account's defaults.
+    const startRef = useRef({ privacy_level: privacyLevel, ai_usage: aiUsage });
+    // What the user chose in the privacy / AI usage selector themselves,
+    // each only once chosen: it wins over the start, also over the parent's
+    // settings arriving later (the form's request for the parent, an edit of
+    // the parent above). It belongs to the draft (A.245): saved with it, it
+    // comes back when the form is opened again, and goes with it on Send and
+    // "Discard draft".
+    const chosenRef = useRef({});
+    // Track streaming session ID when transcription completes (for "review before save" flow)
+    // With draft-based streaming, no node exists until user explicitly saves
+    const [streamingSessionId, setStreamingSessionId] = useState(null);
+    const sessionRef = useRef(null);
+    sessionRef.current = streamingSessionId;
+    const showSettings = useCallback(() => {
+      const settings = { ...startRef.current, ...chosenRef.current };
+      setPrivacyLevel(settings.privacy_level);
+      setAiUsage(settings.ai_usage);
+    }, []);
+    // The simplified form has no selectors, except for a draft that brought
+    // a setting: the person sees what will be used and can change it.
+    const [draftHasSettings, setDraftHasSettings] = useState(false);
+    const showSelectors = !hidePowerFeatures || draftHasSettings;
 
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
@@ -254,6 +265,11 @@ const NodeForm = forwardRef(
       isLoaded: isDraftLoaded,
       saveDraft,
       saveDraftNow,
+      saveChosen,
+      beginRecording,
+      nameRecording,
+      endRecording,
+      holdDraft,
       deleteDraft,
       lastSaved,
       isSaving: isDraftSaving
@@ -263,6 +279,8 @@ const NodeForm = forwardRef(
       // The entry's text the form was opened on: the draft records it, so
       // a draft written on an older version is offered, not loaded (#799).
       baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
+      chosenRef,
+      sessionRef,
     });
 
     // This form's own key (utils/sendKey): the one it pressed Send with, or
@@ -270,26 +288,9 @@ const NodeForm = forwardRef(
     // the entry is saved or the text discarded.
     const sendKeyRef = useRef(null);
     const [keyAtOpening] = useState(() => (editMode ? null : placeKey(parentId)));
-    // With the key come the people the draft is to be shared with, where
-    // the form shows the choice and the person hasn't made another one.
-    const [readersAtOpening] = useState(() => (
-      circlesOn && !editMode && !hidePowerFeatures && !initialPrivacyLevel
-        ? keptReaders(parentId, myId) : null));
     const takeKey = useCallback(() => {
       sendKeyRef.current = sendKeyRef.current || keyAtOpening;
-      if (!readersAtOpening || privacyChosenRef.current) return;
-      const { circleIds, namesText, aiUsage: usage } = readersAtOpening;
-      privacyChosenRef.current = true;
-      setPrivacyLevel("circles");
-      setAudience({ circleIds, namesText });
-      setThreadOnly(!!readersAtOpening.threadOnly);
-      setSharePath(!!readersAtOpening.sharePath);
-      setPickerKey((k) => k + 1);
-      if (usage && !aiUsageChosenRef.current) {
-        aiUsageChosenRef.current = true;
-        setAiUsage(usage);
-      }
-    }, [keyAtOpening, readersAtOpening]);
+    }, [keyAtOpening]);
     const forgetKey = useCallback(() => {
       sendKeyRef.current = null;
       if (editMode) return;
@@ -302,13 +303,75 @@ const NodeForm = forwardRef(
       if (noDraft && !sendKeyRef.current) forgetKey();
     }, [noDraft, forgetKey]);
 
+    // The people a draft is to be shared with, chosen in this browser
+    // (utils/draftReaders): the server keeps only the level with the draft.
+    const [readersAtOpening] = useState(() => (
+      circlesOn && !editMode && !initialPrivacyLevel
+        ? keptReaders(parentId, myId) : null));
+    // Whom the picker names while nothing was chosen here: nobody, or the
+    // people an edited entry is shared with (GET /audience).
+    const readersAtStartRef = useRef({ circleIds: [], namesText: '' });
+    const showReaders = useCallback((shown) => {
+      setAudience({ circleIds: shown.circleIds, namesText: shown.namesText });
+      setThreadOnly(!!shown.threadOnly);
+      setSharePath(!!shown.sharePath);
+      setPickerKey((k) => k + 1);
+    }, []);
+
+    const choose = (setting) => {
+      chosenRef.current = { ...chosenRef.current, ...setting };
+      showSettings();
+      saveChosen();
+    };
+
+    // A draft's own choice (null: none was made), as the server answers it:
+    // already the stricter one where the entry, the thread or the account
+    // became stricter since (utils/draft_settings). What the user has chosen
+    // in this form meanwhile wins, and is saved with the draft.
+    // Circles comes with the people chosen in this browser, else with nobody
+    // yet: then Send asks for them. For a recording the server answers no
+    // level more open than the form's start, so the people say what it was.
+    const takeSettings = useCallback(({ privacy_level, ai_usage, session_id }) => {
+      const here = chosenRef.current;
+      const level = privacy_level
+        || (session_id && readersAtOpening && !hidePowerFeatures ? "circles" : null);
+      const draftsOwn = {
+        ...(level && {
+          privacy_level: level === "circles" && !circlesOn ? "private" : level }),
+        ...(ai_usage && { ai_usage }),
+      };
+      if (level === "circles" && readersAtOpening && !here.privacy_level) {
+        showReaders(readersAtOpening);
+      }
+      chosenRef.current = { ...draftsOwn, ...here };
+      showSettings();
+      setDraftHasSettings(Object.keys(draftsOwn).length > 0);
+      if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) {
+        saveChosen();
+      }
+    }, [showSettings, saveChosen, showReaders, readersAtOpening, hidePowerFeatures, circlesOn]);
+
+    // The form takes this draft as its text: its row, its key and the
+    // settings chosen for it come along.
+    const showDraft = useCallback((loaded) => {
+      takeKey();
+      setContent(loaded.content);
+      setHasDraft(true);
+      holdDraft(loaded);
+      takeSettings(loaded);
+    }, [takeKey, holdDraft, takeSettings]);
+
+    const forgetChosen = useCallback(() => {
+      chosenRef.current = {};
+      showSettings();
+      showReaders(readersAtStartRef.current);
+      setDraftHasSettings(false);
+    }, [showSettings, showReaders]);
+
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
     const fileInputRef = React.useRef(null);
 
-    // Track streaming session ID when transcription completes (for "review before save" flow)
-    // With draft-based streaming, no node exists until user explicitly saves
-    const [streamingSessionId, setStreamingSessionId] = useState(null);
     // Recovery: transcribing stored chunks from a recovered draft
     const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
     // Track content that existed before streaming started (to append new transcript to it)
@@ -368,12 +431,11 @@ const NodeForm = forwardRef(
               // already changed keeps their choice (the user's edit wins):
               // a Private picked before this answer arrives must not turn
               // Public, nor a None turn Chat.
-              if (!privacyChosenRef.current) {
-                setPrivacyLevel(parent.privacy_level || "private");
-              }
-              if (!aiUsageChosenRef.current) {
-                setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
-              }
+              startRef.current = {
+                privacy_level: parent.privacy_level || "private",
+                ai_usage: parent.reply_ai_usage || parent.ai_usage || "none",
+              };
+              showSettings();
             }
           })
           .catch((err) => {
@@ -381,7 +443,7 @@ const NodeForm = forwardRef(
             // If we can't fetch parent, keep the defaults
           });
       }
-    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, myId, myUsername]);
+    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings, myId, myUsername]);
 
     // The parent's privacy as the page holds it now: an edit of the parent
     // while this form is open (made public, or private again) moves the
@@ -394,8 +456,9 @@ const NodeForm = forwardRef(
       if (seenParentPrivacyProp.current === parentPrivacyLevel) return;
       seenParentPrivacyProp.current = parentPrivacyLevel;
       setParentPrivacy(parentPrivacyLevel);
-      if (!privacyChosenRef.current) setPrivacyLevel(parentPrivacyLevel);
-    }, [parentPrivacyLevel, parentId, editMode]);
+      startRef.current = { ...startRef.current, privacy_level: parentPrivacyLevel };
+      showSettings();
+    }, [parentPrivacyLevel, parentId, editMode, showSettings]);
 
     // Replies under someone else's public node are public (#228): pin the
     // STATE, not just the display — a 'private' from the account's
@@ -438,6 +501,7 @@ const NodeForm = forwardRef(
           const path = res.data.thread_path || null;
           setThreadPath(path);
           setSharePath(!!path?.shared);
+          readersAtStartRef.current.sharePath = !!path?.shared;
           setEditHasRecording(!!res.data.has_recording);
           setWrittenWith(res.data.written_with || null);
           const own = res.data.audience;
@@ -452,6 +516,8 @@ const NodeForm = forwardRef(
             setSavedThreadOnly(!!own.reads_only_thread);
             setStartedNames(own.usernames || []);
             setPickerKey((k) => k + 1);
+            Object.assign(readersAtStartRef.current, seeded, {
+              threadOnly: !!own.reads_only_thread });
           } else {
             setThreadAudience(res.data.thread_audience || (own && !own.is_entry ? own : null));
           }
@@ -494,9 +560,7 @@ const NodeForm = forwardRef(
           return;
         }
         // Auto-populate the form with draft content
-        takeKey();
-        setContent(draft.content);
-        setHasDraft(true);
+        showDraft(draft);
         // Typed on the entry's text while such an edit was offered, which
         // is still kept (#766).
         if (editMode && draft.older_draft && draft.older_draft.content !== draft.content) {
@@ -538,9 +602,12 @@ const NodeForm = forwardRef(
       const letGo = () => {
         setIsRecoveringAudio(false);
         setStreamingSessionId(null);
+        endRecording();
       };
 
       takeKey();
+      beginRecording(draft.session_id);
+
       const triggerRecovery = async () => {
         try {
           try {
@@ -553,6 +620,8 @@ const NodeForm = forwardRef(
             }
             throw err;
           }
+          // The recovered text comes with the settings it was recorded with.
+          takeSettings(draft);
 
           // Poll for completion
           const pollInterval = setInterval(async () => {
@@ -574,6 +643,7 @@ const NodeForm = forwardRef(
                 clearInterval(pollInterval);
                 setIsRecoveringAudio(false);
                 if (content) {
+                  endRecording();
                   saveDraft(withTyped(content));
                   setHasDraft(true);
                 }
@@ -618,24 +688,22 @@ const NodeForm = forwardRef(
         if (!editMode && parentId) params.append('parent_id', parentId);
         const res = await api.get(`/drafts/?${params.toString()}`);
         if (res.data && res.data.content && !res.data.session_id) {
-          if (!contentRef.current.trim()) {
-            takeKey();
-            setContent(res.data.content);
-            setHasDraft(true);
-          }
+          if (!contentRef.current.trim()) showDraft(res.data);
         }
       } catch (_) { /* no typed draft */ }
-    }, [draft, editMode, nodeId, parentId, takeKey]);
+    }, [draft, editMode, nodeId, parentId, showDraft]);
 
     // Handle discard draft
     const handleDiscardDraft = useCallback(() => {
       // Only the text typed here; an older edit on offer stays (#766).
       deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
+      setStreamingSessionId(null);
       forgetKey();
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
-    }, [deleteDraft, initialContent, olderDraft, forgetKey]);
+      forgetChosen();
+    }, [deleteDraft, initialContent, olderDraft, forgetKey, forgetChosen]);
 
     // "Discard" on the older edit: only its row goes; the form's text stays.
     const handleDiscardOlderDraft = useCallback(() => {
@@ -655,11 +723,12 @@ const NodeForm = forwardRef(
       if (!editMode) {
         setContent("");
         setUploadedFile(null);
+        forgetChosen();
       }
       // The key of the press, where the page asks for the reply (askOnce).
       if (sendKey) onSuccess(data, sendKey);
       else onSuccess(data);
-    }, [editMode, onSuccess]);
+    }, [editMode, onSuccess, forgetChosen]);
     // For the transcription effect below, which must not re-run when only
     // the caller's `onSuccess` changes: a page that re-renders while the
     // entry's node loads (WritePage's spinner) would otherwise handle the
@@ -737,12 +806,11 @@ const NodeForm = forwardRef(
     const hasDraftOfItsOwn = !!content.trim() || isStreamingRecording
       || !!streamingSessionId;
     useEffect(() => {
-      if (editMode || !privacyChosenRef.current) return;
+      if (editMode || !chosenRef.current.privacy_level) return;
       keepReaders(parentId, myId, sharesEntry && hasDraftOfItsOwn
-        ? { ...audience, threadOnly, sharePath,
-          ...(aiUsageChosenRef.current && { aiUsage }) } : null);
+        ? { ...audience, threadOnly, sharePath } : null);
     }, [editMode, parentId, myId, sharesEntry, hasDraftOfItsOwn, audience,
-      threadOnly, sharePath, aiUsage, content]);
+      threadOnly, sharePath, content]);
     // share_path goes along when the box is ticked (true), or when a
     // path that was shared is unticked (false: the server takes it back
     // to only the author). Otherwise it is left out.
@@ -1318,7 +1386,7 @@ const NodeForm = forwardRef(
     // matters, also in the full form (choosing Chat here would not help).
     const audioDisabledReason = accountOff
       ? AUDIO_NEEDS_AI_ACCOUNT
-      : aiUsage === 'none' && hidePowerFeatures && newEntry
+      : aiUsage === 'none' && !showSelectors && newEntry
         ? AUDIO_NEEDS_AI_ACCOUNT
         : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
@@ -1427,12 +1495,12 @@ const NodeForm = forwardRef(
         )}
 
         {/* Privacy Settings */}
-        {!hidePowerFeatures && (
+        {showSelectors && (
           <PrivacySelector
             privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
-            onPrivacyChange={choosePrivacy}
-            onAIUsageChange={chooseAiUsage}
+            onPrivacyChange={(level) => choose({ privacy_level: level })}
+            onAIUsageChange={(usage) => choose({ ai_usage: usage })}
             disabled={loading}
             lockPrivacy={publicParentLock || (!!threadAudience && !editMode)}
             audience={audience}
@@ -1721,7 +1789,7 @@ const NodeForm = forwardRef(
         {/* Without the privacy control (no craft mode), a new entry that
             will be public says so above Send (Peter, 2026-12-11). Read
             from the form's state, so it follows any change while open. */}
-        {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
+        {!showSelectors && !editMode && !parentId && privacyLevel === "public" && (
           <p data-testid="entry-privacy-line" style={privacyLineStyle}>
             {ENTRY_WILL_BE_PUBLIC}
           </p>
@@ -1767,7 +1835,9 @@ const NodeForm = forwardRef(
                     // Capture content before streaming starts so we can append to it
                     preStreamingContentRef.current = content;
                     setIsStreamingRecording(true);
+                    beginRecording();
                   }}
+                  onSession={nameRecording}
                   onTranscriptUpdate={(transcript) => {
                     // Append new transcript to pre-existing content
                     const prefix = preStreamingContentRef.current;
@@ -1786,10 +1856,14 @@ const NodeForm = forwardRef(
                     setContent(combinedContent);
                     setStreamingSessionId(data.sessionId);
                     // Save combined content to the regular draft so it persists on reopen
+                    endRecording();
                     saveDraft(combinedContent);
                     setHasDraft(true);
                   }}
                   onError={(err) => {
+                    // Continued elsewhere, or ended: what is chosen from now
+                    // on is for the form's next text.
+                    if (err?.sessionEnded) endRecording();
                     // A start refused by the monthly spend cap is not a
                     // failure; the recorder already showed a toast (#341).
                     // Nor is one refused without a subscription (#438):

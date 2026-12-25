@@ -99,6 +99,7 @@ from backend.models import (
     YearReview,
 )
 from backend.utils import tool_record
+from backend.utils.draft_settings import settings_without_place
 from backend.utils.hidden_rows import (
     hidden_ids, including_hidden_rows, item_read_at,
 )
@@ -1367,9 +1368,9 @@ def _delete_node_rows_dependents(ids, counts):
 def _clear_references_to(ids, plan, counts):
     """Before the nodes *ids* are deleted: set to null every column that
     points at them. Only that column changes on another user's row (or a
-    row of the user's the purge keeps), and its updated_at is kept (a
-    bumped timestamp would look like an edit, and would send a reply back
-    through the embedding sweep)."""
+    row of the user's the purge keeps), and on a draft what belonged to its
+    place; its updated_at is kept (a bumped timestamp would look like an
+    edit, and would send a reply back through the embedding sweep)."""
     scope = plan.scope
     for model, col, key in _REF_COLUMNS:
         values = {col: None, model.updated_at: model.updated_at}
@@ -1377,6 +1378,15 @@ def _clear_references_to(ids, plan, counts):
             # An edit draft's copy of the entry's text (#799) goes with
             # the entry.
             values[Draft.base_content] = None
+        if col is Draft.node_id or col is Draft.parent_id:
+            for draft in Draft.query.filter(
+                    col.in_(ids), scope.other_rows(Draft)):
+                place = {"node" if col is Draft.node_id else "parent":
+                         Node.query.get(getattr(draft, col.key))}
+                Draft.query.filter_by(id=draft.id).update({
+                    Draft.updated_at: Draft.updated_at,
+                    **settings_without_place(draft, **place),
+                }, synchronize_session=False)
         counts[key] += model.query.filter(
             col.in_(ids), scope.other_rows(model),
         ).update(values, synchronize_session=False)

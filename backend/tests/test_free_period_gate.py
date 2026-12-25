@@ -220,6 +220,7 @@ def test_the_first_reflections_own_calls_are_open(real_app):
         ("DELETE", f"/api/drafts/?parent_id={opening.id}"),
         ("POST", f"/api/drafts/streaming/{draft.session_id}/audio-chunk"),
         ("POST", f"/api/drafts/streaming/{draft.session_id}/finalize"),
+        ("POST", f"/api/drafts/streaming/{draft.session_id}/settings"),
         ("GET", f"/api/drafts/streaming/{draft.session_id}/status"),
         ("GET", f"/api/sse/drafts/{draft.session_id}/transcription-stream"),
         ("GET", f"/media/user/{uid}/node/{opening.id}/tts.mp3"),
@@ -251,6 +252,11 @@ def test_the_first_reflections_own_calls_are_open(real_app):
     for body in ({"parent_id": 1, "content": "x"}, {"content": "a new thread"}):
         assert _gate(real_app, mara, "POST", "/api/nodes/", json=body)[
             "error"] == "free_period_not_started"
+    # A dictation's text stays private there, as an entry (A.245).
+    assert _gate(real_app, mara, "POST",
+                 f"/api/drafts/streaming/{draft.session_id}/settings",
+                 json={"privacy_level": "public"})["code"] == \
+        "first_reflection_private"
     # An audio file is craft mode's, also in the thread.
     assert _gate(real_app, mara, "POST", "/api/nodes/",
                  data={"parent_id": str(opening.id)}) is not None

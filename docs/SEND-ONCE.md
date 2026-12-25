@@ -60,17 +60,22 @@ same press. Text that is changed, emptied or discarded is a new entry as always.
 
 **And with its readers.** If the draft is to be shared with circles or people,
 the form keeps that choice on the device beside the key: the circles, the names,
-"Loore reads only this thread", the discussion above it, and the AI usage if it
-was chosen by hand
-(`frontend/src/utils/draftReaders.js`, `DraftReaders` in `SendKeys.swift`; the
-Android app has no Circles in its form). It is forgotten with the key, when the
-person chooses Only me or Everyone, and when another account signs in. A form
-that takes the draft as its text shows the same readers again. With the text
-alone it would show "Only me", and Send would save the text a second time,
-beside the entry that the first press shared. The readers are looked up again
-and named before Send, as always. They are not taken where the form hides the
-choice, where the thread decides who reads, and by a form in which the person
-has already chosen.
+"Loore reads only this thread" and the discussion above it
+(`frontend/src/utils/draftReaders.js`; `DraftReaders` in `SendKeys.swift`, with
+the AI usage if it was chosen by hand; the Android app has no Circles in its
+form). It is forgotten with the key, when the person chooses Only me or
+Everyone, and when another account signs in. A form that takes the draft as its
+text shows the same readers again. With the text alone Send would save the text
+a second time, beside the entry that the first press shared. The readers are
+looked up again and named before Send, as always. They are not taken where the
+form hides the choice, where the thread decides who reads, and by a form in
+which the person has already chosen.
+
+On the web the level and the AI usage come with the server's draft (#1016,
+`utils/draft_settings.py`). The readers are taken only if that level is Circles.
+For a recording's draft the server answers no level that is more open than the
+form's start: there the readers say that it was Circles. A device that doesn't
+know the readers shows Circles with nobody chosen, and Send asks for them.
 
 **Share it once.** Two forms can get the entry of one press before it is shared,
 and each would share it. `if_unset: true` in `PUT /api/nodes/<id>/audience`
@@ -161,9 +166,8 @@ A request without a key is handled as before.
 - An uploaded file above 10 MB (`/nodes/upload/...`): a lost answer to
   `finalize` still leads to a second upload.
 - The same draft sent from two devices, or from a browser that keeps no
-  storage and was reloaded: they have no key in common. The other device shows
-  the draft without its readers, with the account's default.
-- "Only me" and "Everyone", and the AI usage of an entry that isn't for circles,
+  storage and was reloaded: they have no key in common.
+- On the iPhone: "Only me" and "Everyone", and the AI usage of an entry that isn't for circles,
   when they were chosen by hand and differ from the default: a form opened again starts from the default, as it
   did before. If that is not what the first press sent, Send saves an entry of
   its own.

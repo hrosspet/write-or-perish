@@ -321,9 +321,10 @@ def refuse_not_let_in(user):
 # transcribed (transcription is cheap). Just further AI use should be
 # blocked." An account that falls into state "none" while it records (a
 # trial whose first payment fails, say) keeps the calls of that recording
-# only: its remaining chunks, its finalize, and the status and stream that
-# report its transcript; for an upload, its chunks, its finalize and its
-# transcription status. Nothing else opens: no new session or upload (every
+# only: its remaining chunks, its finalize, the settings chosen for its text
+# (A.245), and the status and stream that report its transcript; for an
+# upload, its chunks, its finalize and its transcription status. Nothing
+# else opens: no new session or upload (every
 # init is refused in this state, so each session or upload these calls
 # name was started while the account was let in, or before payments were
 # on), no claim of a session from another device, no reply (the account
@@ -346,7 +347,8 @@ def refuse_not_let_in(user):
 RECORDING_IN_PROGRESS_MAX_AGE = timedelta(hours=3)
 
 _DRAFT_SESSION_CALL = re.compile(
-    r"^/api/drafts/streaming/([^/]+)/(audio-chunk|finalize|release|status)$")
+    r"^/api/drafts/streaming/([^/]+)/(audio-chunk|finalize|release|settings|"
+    r"status)$")
 _DRAFT_SESSION_STREAM = re.compile(
     r"^/api/sse/drafts/([^/]+)/transcription-stream$")
 _UPLOAD_CALLS = ("/api/nodes/upload/chunk", "/api/nodes/upload/finalize")

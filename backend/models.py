@@ -1957,9 +1957,17 @@ class Draft(db.Model):
     streaming_mime_type = db.Column(db.String(64), nullable=True, default='audio/webm')
     # Workflow label: 'Reflect', 'Orient', etc. Set on init for recovery UI.
     label = db.Column(db.String(20), nullable=True)
-    # Privacy settings for when this draft becomes a node
+    # The settings for when this draft becomes a node. A recording's: the ones
+    # it was started with, or chosen since. A typed draft's (A.245): each only
+    # once the person chose it by hand in the form, else NULL; read them
+    # through utils/draft_settings.
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
+    # A recording for whose text an AI usage was chosen since it began (A.245),
+    # also the same one: the one it was started with, by which its audio is
+    # turned into text (utils/recording_ai_usage). NULL: none was chosen, and
+    # ``ai_usage`` is the one it was started with.
+    started_ai_usage = db.Column(db.String(20), nullable=True)
 
     # Server-side LLM generation: stores the LLM node ID when the finalize
     # task kicks off LLM + TTS server-side (lock-screen workflow).

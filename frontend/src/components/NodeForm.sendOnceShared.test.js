@@ -44,12 +44,14 @@ const readersKept = () => Object.keys(localStorage)
   .filter((name) => name.startsWith('loore_draft_readers'));
 
 let draft;
+let settings; // what the form saved with the draft (A.245)
 let sent;
 let toSend;
 let readers;
 beforeEach(() => {
   localStorage.clear();
   draft = null;
+  settings = { privacy_level: null, ai_usage: null };
   sent = [];
   [mockGet, mockPost, mockPut, mockToast].forEach((m) => m.mockReset());
   readers = () => Promise.resolve({ data: { thread_path: null, audience: {
@@ -64,12 +66,17 @@ beforeEach(() => {
     }
     if (url === '/circles') return Promise.resolve({ data: CIRCLES });
     if (draft && url.startsWith('/drafts/?')) {
-      return Promise.resolve({ data: { id: 3, content: draft, updated_at: '2026-12-25T00:20:00' } });
+      return Promise.resolve({ data: {
+        id: 3, content: draft, updated_at: '2026-12-25T00:20:00', ...settings } });
     }
     return Promise.reject({ response: { status: 404 } });
   });
   mockPost.mockImplementation((url, body) => {
     if (url === '/circles/audience-preview') return Promise.resolve({ data: { readers: ['ben'] } });
+    if (url === '/drafts/') {
+      Object.keys(settings).forEach((name) => { if (name in body) settings[name] = body[name]; });
+      return Promise.resolve({ data: { id: 3, updated_at: '2026-12-25T00:20:00' } });
+    }
     if (!/^\/(nodes\/$|textmode\/)/.test(url)) return Promise.resolve({ data: {} });
     sent.push({ url, body });
     return toSend.shift()();
@@ -278,26 +285,76 @@ describe('a form opened again with the draft', () => {
     expect(screen.getByLabelText('Or name people for this entry only')).toHaveValue('@ben, ');
   });
 
+  const keep = (user, circleIds) => localStorage.setItem('loore_draft_readers:new',
+    JSON.stringify({ user, circleIds, namesText: '' }));
+
   test('a circle deleted since is no longer chosen', async () => {
-    localStorage.setItem('loore_draft_readers:new', JSON.stringify({ user: 1, circleIds: [1, 9], namesText: '' }));
+    keep(1, [1, 9]);
+    settings.privacy_level = 'circles';
     await again({});
     await waitFor(() => expect(JSON.parse(localStorage.getItem('loore_draft_readers:new')).circleIds).toEqual([1]));
   });
 
+  // The server says the level (A.245): the people come only with Circles.
   test.each([
-    ['another account\'s', { user: 2 }, {}, false],
-    ['where the form hides the choice', { user: 1 }, { hidePowerFeatures: true }, null],
-    ['without a draft', { user: 1 }, { noDraft: true }, false],
-  ])('readers aren\'t taken: %s', async (_, { user }, { noDraft, ...props }, left) => {
-    localStorage.setItem('loore_draft_readers:new', JSON.stringify({ user, circleIds: [1], namesText: '' }));
+    ['without a draft', { level: 'circles' }, { noDraft: true }],
+    ['a typed draft for which no level was chosen', { level: null }, {}],
+    ['Only me, where the thread became stricter', { level: 'private' }, {}],
+    ['a form that hides the choice', { level: null, session_id: 's' }, { hidePowerFeatures: true }],
+  ])('people aren\'t taken: %s', async (_, { level, ...more }, { noDraft, ...props }) => {
+    keep(1, [1]);
+    settings = { ...settings, ...more, privacy_level: level };
     if (noDraft) {
       show(props);
       await heard();
     } else {
       await again(props);
     }
-    if (!props.hidePowerFeatures) expect(chosen()).toBe(false);
-    if (left === false) expect(readersKept()).toEqual([]);
+    if (props.hidePowerFeatures) expect(screen.queryByRole('button', { name: 'Circles' })).toBeNull();
+    else expect(chosen()).toBe(false);
+    if (noDraft || level) expect(readersKept()).toEqual([]);
+  });
+
+  test.each([
+    ['chosen on another device', null],
+    ['kept by another account in this browser', 2],
+  ])('Circles without its people (%s): Send asks for them', async (_, user) => {
+    if (user) keep(user, [1]);
+    settings.privacy_level = 'circles';
+    mockPost.mockImplementation((url) => (url === '/circles/audience-preview'
+      ? Promise.resolve({ data: { readers: [] } }) : Promise.reject(new Error(`sent to ${url}`))));
+    toSend = [];
+    cleanup();
+    draft = 'A new entry.';
+    const { ref, onSuccess } = show({});
+    await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue(draft));
+    await screen.findByRole('button', { name: 'Close friends' });
+    expect(screen.queryByText(SENTENCE)).toBeNull();
+    await act(async () => { ref.current.submit(); });
+    expect(await screen.findByText(/^No other user could read this entry yet/)).toBeInTheDocument();
+    expect(sent).toEqual([]);
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  test('a recording\'s draft: its people say that it was for Circles', async () => {
+    // The server answers a recording's level only when it is stricter than
+    // the form's start.
+    keep(1, [1]);
+    settings.session_id = 's';
+    await again({});
+    await screen.findByText(SENTENCE);
+  });
+
+  test('"Discard draft" forgets the people too', async () => {
+    await open({});
+    fireEvent.click(screen.getByText('Discard draft'));
+    await heard();
+    expect(chosen()).toBe(false);
+    expect([...keysKept(), ...readersKept()]).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Circles' }));
+    await screen.findByRole('button', { name: 'Close friends' });
+    await heard();
+    expect(screen.queryByText(SENTENCE)).toBeNull();
   });
 
   test.each([

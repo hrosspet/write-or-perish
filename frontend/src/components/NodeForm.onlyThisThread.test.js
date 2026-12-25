@@ -94,6 +94,21 @@ test('the tick is off, says what it does, and is sent when set', async () => {
   });
 });
 
+test('"Discard draft" returns the people and the tick the entry has', async () => {
+  const ref = renderEdit();
+  fireEvent.click(await tick());
+  const names = () => screen.getByLabelText('Or name people for this entry only');
+  fireEvent.change(names(), { target: { value: '@ben, @chidi' } });
+  fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'Another text.' } });
+  fireEvent.click(await screen.findByText('Discard draft'));
+  await waitFor(() => expect(names()).toHaveValue('@ben'));
+  expect(screen.getByLabelText(TICK)).not.toBeChecked();
+  await screen.findByText(/^@ben can read this/);
+  const body = await save(ref);
+  expect(body).toMatchObject({ content: 'An entry.', circle_usernames: ['ben'] });
+  expect(body).not.toHaveProperty('circle_reads_only_thread');
+});
+
 // The tick is the thread's: it asks nothing about the replies.
 test('setting it on an entry with replies does not ask about them', async () => {
   const ref = renderEdit({ hasChildren: true });
