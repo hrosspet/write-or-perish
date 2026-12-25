@@ -295,17 +295,29 @@ function App() {
 
   // The Terms and the Privacy Policy (#440): public pages for everyone,
   // with no acceptance dialog over them (the dialog's links open them in a
-  // new tab, to be read before agreeing).
+  // new tab, to be read before agreeing). As on a letter's page, an
+  // arrival here is forgotten here: kept, it sent every later load of the
+  // start page or of Account in this tab back to the terms, where the
+  // acceptance dialog does not show.
   if (LEGAL_PATHS.includes(pathname)) {
     return publicPage((underNavBar) => (
-      <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} underNavBar={underNavBar} />
+      <>
+        <ForgetArrivalHere />
+        <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} underNavBar={underNavBar} />
+      </>
     ));
   }
 
   // The Loore Clipper's privacy page (its Chrome Web Store listing links
-  // here): public as the terms are, in their frame.
+  // here): public as the terms are, in their frame; an arrival here is
+  // forgotten here too.
   if (pathname === CLIPPER_PRIVACY_PATH || pathname === `${CLIPPER_PRIVACY_PATH}/`) {
-    return <ClipperPrivacyPage />;
+    return (
+      <>
+        <ForgetArrivalHere />
+        <ClipperPrivacyPage />
+      </>
+    );
   }
 
   // The prices: a public page for everyone, as the terms are (the free
