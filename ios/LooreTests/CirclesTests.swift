@@ -1255,7 +1255,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertTrue(model.audience.offersSharePath)
         XCTAssertFalse(model.audience.sharePath)
         model.content = "the one I share"
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         model.audience.toggle(3)
         model.audience.sharePath = true
         // The entry above gets another AI usage meanwhile, so the form reads it again: the tick stays.
