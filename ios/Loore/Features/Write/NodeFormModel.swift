@@ -436,17 +436,19 @@ final class NodeFormModel {
         var isNotNow = false
         /// What this form had when it asked.
         var asked: Writing.State
+        /// How often the connection had come back by then.
+        var online: Int
     }
 
     /// What the server has here, once what is on its way there has arrived.
     private func question() async -> Answer {
         await app.writings.arrived(at: writing.place)
         let writing = writing
-        let asked = writing.state
+        let (asked, online) = (writing.state, WakeSignal.online.count)
         do {
-            return Answer(found: try await writing.find(), asked: asked)
+            return Answer(found: try await writing.find(), asked: asked, online: online)
         } catch {
-            return Answer(isNotNow: (error as? APIError)?.isNotReached == true, asked: asked)
+            return Answer(isNotNow: (error as? APIError)?.isNotReached == true, asked: asked, online: online)
         }
     }
 
@@ -458,7 +460,7 @@ final class NodeFormModel {
             guard answer.isNotNow else { return }
             // Without an answer the text of another form that is open here is the newest there is.
             if isUntouched, let other = app.writings.other(than: writing, where: { $0.text != nil }) { join(other) }
-            askAgain()
+            askAgain(after: answer)
             return
         }
         // On offer in the text that the form goes on with (below).
@@ -473,7 +475,10 @@ final class NodeFormModel {
             // The key of a text that is no longer there (the app was ended while a saved entry's draft
             // was being deleted) must not meet the same words written anew. After a press here the key
             // is this text's own.
-            if found.isNone, writing.sendKey == nil, !app.writings.isSending(at: writing.place) { forgetSendKey() }
+            if found.isNone, writing.sendKey == nil,
+               !app.writings.isOnTheWay(SendKeys.copy(parentId: config.parentId, defaults: defaults), at: writing.place) {
+                forgetSendKey()
+            }
             return
         }
         if writing.goesOn(with: draft, asked: answer.asked) {
@@ -508,15 +513,17 @@ final class NodeFormModel {
     /// Nothing is in the box yet either.
     private var isUntouched: Bool { !writing.isWritten && !hasBegun }
 
-    private func askAgain() {
+    /// After a pause, or at once when the connection is back, also if it came back during the last question.
+    private func askAgain(after first: Answer) {
         guard asking == nil else { return }
         asking = Task { [weak self, firstRetry] in
-            var wait = firstRetry
+            var (last, wait) = (first, firstRetry)
             repeat {
-                await Poller.sleep(wait, wake: .online)
+                if WakeSignal.online.count == last.online { await Poller.sleep(wait, wake: .online) }
                 wait = min(wait * 2, Self.longestRetry)
                 guard !Task.isCancelled, let self else { return }
-                self.answered(await self.question())
+                last = await self.question()
+                self.answered(last)
             } while self?.draftNotChecked == true
             self?.asking = nil
         }
@@ -957,12 +964,14 @@ final class NodeFormModel {
                             state: writing.state, older: writing.older,
                             sendKey: config.isEdit ? nil : sendKey())
         writing.sending += 1
+        writing.keysOnTheWay[sent.at] = sent.sendKey
         let result: NodeFormResult?
         do {
             result = try await send(sent, regenerateTts: regenerateTts, applyToReplies: applyToReplies)
             writing.sending -= 1
         } catch {
             writing.sending -= 1
+            writing.keysOnTheWay[sent.at] = nil
             await notSaved(sent, error)
             return
         }
@@ -1012,12 +1021,13 @@ final class NodeFormModel {
     /// - Parameter entry: the entry it was saved as; nil for an edit.
     private func draftIsSent(_ sent: SentText, as entry: Int?) {
         let deleting = writing.delete(sent.state, sentAs: entry)
+        writing.keysOnTheWay[sent.at] = nil
         guard let key = sent.sendKey else { return }
         // The key after the draft, never before it: ended in between, the app finds the draft with its
         // key, or no draft and then forgets the key (`answered`).
         Task { [app, defaults, config, place = writing.place] in
             await deleting?.value
-            if SendKeys.copy(parentId: config.parentId, defaults: defaults) == key, !app.writings.isSending(at: place) {
+            if SendKeys.copy(parentId: config.parentId, defaults: defaults) == key, !app.writings.isOnTheWay(key, at: place) {
                 SendKeys.forget(parentId: config.parentId, defaults: defaults)
             }
         }
@@ -1033,16 +1043,19 @@ final class NodeFormModel {
         let forms = app.writings.forms(at: own.place)
         let staying = forms.filter { $0.holdsAnother(than: sent) }
         let entry = result.entryId ?? result.userNodeId ?? result.id
+        // An edited entry's text now: the server doesn't store a change of the spaces around it, and
+        // the next Save has to name the text that is there.
+        let stored = result.editedNode.map(\.content).flatMap { $0.isEmpty ? nil : $0 } ?? sent.content
         var seen: [Writing] = []
         for writing in [own] + forms.map(\.writing) where !seen.contains(where: { $0 === writing }) {
             seen.append(writing)
             if writing.holdsAnother(than: sent) {
-                writing.stayOpen(after: sent, entry: entry)
+                writing.stayOpen(after: sent, entry: entry, stored: stored)
             } else if sent.file == nil,
                       // Also one that shows the sent text's draft and has emptied the box.
                       writing === own || (writing.text ?? writing.content).jsTrimmed == sent.content.jsTrimmed {
                 forgetKey(of: writing, after: sent)
-                writing.letGo(after: sent)
+                writing.letGo(after: sent, stored: stored)
             }
         }
         staying.forEach { $0.stays(after: sent, entry: entry) }
@@ -1093,9 +1106,9 @@ final class NodeFormModel {
 
     /// Another form lets go of its text, because the same one was sent from here. The key it was once
     /// pressed with goes too, else the same words written there again would be taken for that press.
-    /// Not while a Send here is on its way; and the sent text's own key goes after its draft (`draftIsSent`).
+    /// Not while a Send with it is on its way; and the sent text's own key goes after its draft (`draftIsSent`).
     private func forgetKey(of other: Writing, after sent: SentText) {
-        guard !config.isEdit, let key = other.sendKey, key != sent.sendKey, !app.writings.isSending(at: other.place),
+        guard !config.isEdit, let key = other.sendKey, key != sent.sendKey, !app.writings.isOnTheWay(key, at: other.place),
               SendKeys.copy(parentId: config.parentId, defaults: defaults) == key else { return }
         SendKeys.forget(parentId: config.parentId, defaults: defaults)
     }
@@ -1206,6 +1219,7 @@ final class NodeFormModel {
         if let file = sent.file {
             let nodeId = try await upload(file, sent, privacy: privacyLevel)
             // Saved: the same file sent again after a failed transcription is a new entry (as on the web).
+            writing.keysOnTheWay[sent.at] = nil
             forgetSendKey()
             return try await transcribed(nodeId, privacy: privacyLevel)
         }

@@ -83,8 +83,10 @@ final class Writings {
         unsaved.values.contains { $0.place == place && $0.account == account }
     }
 
-    /// Whether a Send from the place waits for its answer.
-    func isSending(at place: WritingPlace) -> Bool { forms(at: place).contains { $0.writing.sending > 0 } }
+    /// Whether an entry sent with this key from the place isn't saved yet, as far as the app knows.
+    func isOnTheWay(_ key: String?, at place: WritingPlace) -> Bool {
+        forms(at: place).contains { form in form.writing.keysOnTheWay.values.contains { $0 == key } }
+    }
 
     // MARK: What isn't saved
 

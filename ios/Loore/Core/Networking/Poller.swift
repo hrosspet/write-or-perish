@@ -117,6 +117,7 @@ enum Poller {
 final class WakeSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var _count = 0
     private var observer: NSObjectProtocol?
 
     init() {}
@@ -153,9 +154,17 @@ final class WakeSignal: @unchecked Sendable {
         }
     }
 
+    /// How often it has fired, for one who couldn't wait for it meanwhile.
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _count
+    }
+
     /// Wakes every current waiter.
     func fire() {
         lock.lock()
+        _count += 1
         let pending = waiters
         waiters.removeAll()
         lock.unlock()

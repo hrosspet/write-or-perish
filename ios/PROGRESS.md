@@ -2130,7 +2130,10 @@ The iPhone's half of #1014, #1024 and #1029. `docs/DRAFTS.md` has the rules, the
   deleted. What was changed meanwhile stays in the form and as a draft: "What you sent is saved as an entry. Send saves
   this text as a new one." The host then stays where it is (`onSavedMeanwhile`), and a reply to the entry is asked for all
   the same. The same for a recording begun or a file chosen meanwhile. Otherwise the host goes to the entry as always;
-  the sent text stays visible, closed for writing, until the host has replaced the form.
+  the sent text stays visible, closed for writing, until the host has replaced the form. An edit that stays goes on from
+  the text in the answer: a change of the spaces around a text isn't stored.
+- **The phone's copy of a key** (`SendKeys`) goes with the last answer to a Send with that key, though the automatic
+  reply may still be asked for (`Writing.keysOnTheWay`).
 - **A draft that comes in after something was begun** (a text, Record, a file, Send) is offered below the box, and so is a
   second draft of the place in a new entry and a reply, as in an edit before. "Use my edit" is there only for an edit from
   before the entry changed; only such a one goes with a Save. A text copied from a draft on offer gets the form's
@@ -2138,7 +2141,7 @@ The iPhone's half of #1014, #1024 and #1029. `docs/DRAFTS.md` has the rules, the
 - After a Send the deletion names the entry (`entry_id`), and the server also deletes an earlier state of its text. After
   "Discard draft" that one stays: its words may be nowhere else.
 - **When Loore can't say whether there is a draft** (no answer, or a 5xx), the form says so, can be written in, and asks
-  again after 3, 6, 12, 24 and then every 30 s, and at once when the connection is back (`askAgain`).
+  again after 3, 6, 12, 24 and then every 30 s, and at once when the connection is back, or right after the question that was on its way then (`askAgain`).
 - **What isn't saved stays** (`Writings`, `UnsavedText`): it is saved when its form closes, tried again every 3 s and when
   the connection is back, and the next form at the place goes on with it at once. The phone's storage has it before each
   try and when the app leaves the screen, so an app that has ended has it at the next start: one file each in Application

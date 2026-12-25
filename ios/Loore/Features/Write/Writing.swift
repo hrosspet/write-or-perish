@@ -97,6 +97,9 @@ final class Writing {
     @ObservationIgnored var sendKey: String?
     /// Presses of Send with this text that wait for their answer.
     @ObservationIgnored var sending = 0
+    /// Their keys, by the moment of the press, until the entry is saved: the automatic reply that is asked
+    /// for afterwards needs none.
+    @ObservationIgnored var keysOnTheWay: [Date: String] = [:]
 
     // MARK: For the server
 
@@ -725,7 +728,8 @@ final class Writing {
     }
 
     /// They do, and what was sent is saved: this stays, for an entry (or an edit) of its own.
-    func stayOpen(after sent: SentText, entry: Int?) {
+    /// - Parameter stored: an edit: the entry's text now.
+    func stayOpen(after sent: SentText, entry: Int?, stored: String) {
         // Not the key of a Send of its own that is on its way.
         if sending == 0 { sendKey = nil }
         // The sound belongs to the entry.
@@ -734,7 +738,7 @@ final class Writing {
             recordingNote = nil
         }
         if place.isEdit {
-            base = sent.content
+            base = stored
             start = sent.settings
             chosen = chosen.without(sent.settings)
         }
@@ -745,13 +749,13 @@ final class Writing {
 
     /// They don't, and what was sent is saved: the box is empty again. What was changed since
     /// without being another text (a space, a setting chosen and taken back) goes too.
-    func letGo(after sent: SentText) {
+    func letGo(after sent: SentText, stored: String) {
         delete(state)
         if sending == 0 { sendKey = nil }
         sessionId = nil
         recordingNote = nil
         letGoOfRecording()
-        if place.isEdit { (base, start) = (sent.content, sent.settings) }
+        if place.isEdit { (base, start) = (stored, sent.settings) }
         content = base ?? ""
         forgetChoice()
     }

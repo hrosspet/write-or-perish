@@ -269,6 +269,23 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         XCTAssertTrue(model.isGone)
     }
 
+    /// The server doesn't store a change of the spaces around the text. The next Save names the text it
+    /// has, else it would be refused as if the entry had been changed somewhere else.
+    func testAnEditThatStaysGoesOnFromTheTextThatWasStored() async {
+        let model = await open(Self.edit), other = await open(Self.edit)
+        write("An entry. ", in: other)
+        write("An entry. ", in: model)
+        XCTAssertFalse(other.writing === model.writing)
+        await send(model, Self.edit) { write("An entry. And more.", in: model) }
+        XCTAssertEqual(sentTexts(Self.edit), ["An entry. "])
+        XCTAssertEqual([goesOn.count, stays.count], [0, 1])
+        XCTAssertEqual(other.content, "An entry.", "the other form let go of the same text")
+        XCTAssertEqual(other.writing.base, "An entry.")
+        await send(model, Self.edit)
+        XCTAssertEqual(sentTexts(Self.edit).last, "An entry. And more.")
+        XCTAssertEqual(bodies(Self.edit.send).map { $0["base_content"] as? String }, ["An entry.", "An entry."])
+    }
+
     /// Sent from the form that was opened after it, before the first answer: each has its own entry.
     func testTheChangedTextIsSentBeforeTheFirstAnswer() async {
         let first = await open(Self.newEntry)
@@ -528,6 +545,42 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         XCTAssertNil(other.writing.sendKey)
         XCTAssertNil(SendKeys.copy(parentId: nil, defaults: defaults))
     }
+
+    /// The same text sent from both, one shortly after the other: the phone's copy of the key goes with the
+    /// last answer that needs it, though the automatic replies are still being asked for.
+    func testTwoFormsSendTheSameTextAndNoKeyIsLeft() async {
+        defaults.set(true, forKey: DefaultsKey.autoGenerate)
+        for entry in 20...23 {
+            server.answer("POST /api/nodes/\(entry)/llm", 202, #"{"node_id":\#(entry + 100),"status":"pending"}"#)
+            server.delay("POST /api/nodes/\(entry)/llm", 2)
+        }
+        let cases: [(what: String, first: TimeInterval, second: TimeInterval, own: String?)] = [
+            ("the first answer comes first, one key", 0.3, 0.6, nil),
+            ("the second answer comes first, a key for each", 0.8, 0.1, "pressed there before"),
+        ]
+        for (what, slow, quick, own) in cases {
+            let before = calls.filter { $0 == Self.newEntry.send }.count
+            let first = await open(Self.newEntry), second = await open(Self.newEntry)
+            for model in [first, second] {
+                write("The same.", in: model)
+                model.choosePrivacy(.private)
+            }
+            second.writing.sendKey = own
+            server.delay(Self.newEntry.send, slow)
+            let one = Task { await first.submit() }
+            await eventually("the first is sent") { calls.filter { $0 == Self.newEntry.send }.count == before + 1 }
+            server.delay(Self.newEntry.send, quick)
+            let two = Task { await second.submit() }
+            await eventually("the second is sent") { calls.filter { $0 == Self.newEntry.send }.count == before + 2 }
+            await eventually("no key is left: \(what)") { SendKeys.copy(parentId: nil, defaults: defaults) == nil }
+            XCTAssertTrue(first.loading && second.loading, "the replies are still being asked for: \(what)")
+            await one.value
+            await two.value
+            XCTAssertNil(SendKeys.copy(parentId: nil, defaults: defaults), what)
+            await close(first)
+            await close(second)
+        }
+    }
 }
 
 /// The question for the place's draft gets no answer, or a late one (#1024).
@@ -632,6 +685,24 @@ final class DraftNotLoadedTests: WritingFormTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
         NotificationCenter.default.post(name: NetworkStatus.cameBack, object: nil)
         await eventually("asked again") { !model.draftNotChecked }
+    }
+
+    /// The question that was on its way then still fails. The next one follows at once, not after the pause.
+    func testItAsksAtOnceWhenTheConnectionCameBackWhileItAsked() async {
+        server[""] = Row(content: "Yesterday.")
+        server.answer("GET /api/drafts/", 503)
+        server.delay("GET /api/drafts/", 0.2)
+        let model = form(Self.newEntry)
+        let opening = Task { await model.start() }
+        for asked in 1...2 {
+            await eventually("asked \(asked)") { calls.filter { $0 == "GET /api/drafts/" }.count == asked }
+            if asked == 2 { server.answersAgain("GET /api/drafts/") }
+            NotificationCenter.default.post(name: NetworkStatus.cameBack, object: nil)
+        }
+        await eventually("asked again") { model.content == "Yesterday." }
+        await opening.value
+        XCTAssertFalse(model.draftNotChecked)
+        await close(model)
     }
 
     /// The last letters of a closed form are there before the next form asks.

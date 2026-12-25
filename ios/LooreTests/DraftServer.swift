@@ -35,6 +35,8 @@ final class DraftServer: @unchecked Sendable {
     private var lastEntry = 19
     /// The texts of the entries made here.
     private var entries: [Int: String] = [:]
+    /// The entry's text after the edits saved here. The entry that is read keeps the one it was given.
+    private var edited = "An entry."
     private var answers: [String: StubResponse] = [:]
     private var delays: [String: TimeInterval] = [:]
     private var nodes: [Int: [String: Any]] = [
@@ -145,7 +147,12 @@ final class DraftServer: @unchecked Sendable {
             return json(200, [:])
         case "GET /api/nodes/7": return json(200, locked { nodes[7]! })
         case "GET /api/nodes/9": return json(200, locked { nodes[9]! })
-        case "PUT /api/nodes/9": return json(200, ["node": ["id": 9, "content": sent["content"] ?? ""], "descendants_updated": 0])
+        case "PUT /api/nodes/9":
+            return json(200, ["node": ["id": 9, "content": locked { () -> String in
+                // A change of the spaces around the text isn't stored.
+                if let text = sent["content"] as? String, text.jsTrimmed != edited.jsTrimmed { edited = text }
+                return edited
+            }], "descendants_updated": 0])
         case "POST /api/nodes/":
             return json(201, ["id": locked { () -> Int in
                 lastEntry += 1
