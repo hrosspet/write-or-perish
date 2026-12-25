@@ -1,6 +1,7 @@
 import React from 'react';
 import { useToast } from '../contexts/ToastContext';
 import { formatDateTime } from '../utils/date';
+import { stricterThan } from '../utils/recordingSettings';
 
 const buttonStyle = {
   padding: '6px 14px',
@@ -99,17 +100,31 @@ const olderDraftText = (draft, edit, formShowsNewerText) => {
   } Copy what you need into it.`;
 };
 
+const SETTINGS = {
+  private: 'Private', circles: 'Circles', none: 'AI usage None', chat: 'AI usage Chat',
+};
+// What was chosen for the draft, where that is stricter than what the form
+// shows: a copied text gets the form's settings. A recording's text has what
+// the recording has.
+const olderDraftSettings = ({ privacy_level, ai_usage, recorded }, formSettings) => {
+  const stricter = Object.values(stricterThan(formSettings, recorded || {
+    ...(privacy_level && { privacy_level }), ...(ai_usage && { ai_usage }),
+  })).map((value) => SETTINGS[value]);
+  return stricter.length ? ` It was set to ${stricter.join(' and ')}.` : '';
+};
+
 /**
  * A draft that is not the form's text: shown below the box, to copy from or
  * discard. It is never loaded into the box, so Send can't put it over what
  * is there.
  */
-export function OlderDraftBox({ draft, edit, formShowsNewerText, onDiscard }) {
+export function OlderDraftBox({ draft, edit, formShowsNewerText, formSettings, onDiscard }) {
   const copy = useCopy();
   return (
     <div style={{ marginTop: '12px' }} data-testid="older-draft">
       <p style={{ ...noteStyle, color: 'var(--text-muted)', fontSize: '0.8rem' }}>
         {olderDraftText(draft, edit, formShowsNewerText)}
+        {olderDraftSettings(draft, formSettings)}
       </p>
       <textarea
         readOnly

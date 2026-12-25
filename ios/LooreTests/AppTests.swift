@@ -387,8 +387,19 @@ final class TermsAcceptTests: StubbedAppTestCase {
             XCTAssertTrue(TermsAcceptance.isOutdated(error))
         }
         XCTAssertEqual(app.user?.termsUpToDate, false)
-        XCTAssertTrue(TermsAcceptance.outdatedMessage.contains("Update Loore"))
-        XCTAssertTrue(TermsAcceptance.outdatedMessage.contains("sign out"))
+        XCTAssertTrue(TermsAcceptance.outdatedMessage(approved: true).contains("Update Loore"))
+        XCTAssertTrue(TermsAcceptance.outdatedMessage(approved: true)
+            .hasSuffix("Until then you can still export your data, delete your account or sign out below."))
+    }
+
+    /// An account on the waiting list has no export (the server answers 403), so nothing promises it one.
+    func testAWaitingAccountIsNotToldThatItCanExport() {
+        XCTAssertEqual(TermsAcceptance.notReadyText(approved: true),
+                       "Not ready to agree? You can take your writing with you, delete your account, or sign out, without agreeing.")
+        XCTAssertEqual(TermsAcceptance.notReadyText(approved: false),
+                       "Not ready to agree? You can delete your account or sign out, without agreeing.")
+        XCTAssertTrue(TermsAcceptance.outdatedMessage(approved: false)
+            .hasSuffix("Until then you can still delete your account or sign out below."))
     }
 
     func testOtherFailuresAreNotMistakenForOutdatedTerms() {

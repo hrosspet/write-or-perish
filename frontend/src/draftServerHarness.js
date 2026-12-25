@@ -102,8 +102,10 @@ const deleteDrafts = (query) => {
   const upTo = query.has('revision') ? Number(query.get('revision')) : -1;
   const gone = there.filter((row) => (row.form === query.get('form_key') && upTo >= 0
     ? row.revision <= upTo : query.getAll('shown').includes(version(row))));
-  const earlier = (row) => place !== 'edit 7'
-    && gone.some((other) => other.content.startsWith(row.content));
+  // An earlier state of what was sent.
+  const sent = server.entries.find(({ id }) => String(id) === query.get('entry_id'));
+  const earlier = (row) => gone.length && sent && !row.session_id
+    && sent.content.startsWith(row.content);
   server.drafts = server.drafts.filter((row) => !there.includes(row)
     || !(gone.includes(row) || earlier(row)));
   return gone.length ? answer({}) : refuse(404);
@@ -165,9 +167,10 @@ export const api = {
   put: (url, body) => {
     if (body.base_content !== server.text) return refuse(409, { code: 'content_changed' });
     server.edits.push(body);
-    server.text = body.content;
-    const { content, privacy_level, ai_usage } = body;
-    return later({ node: { content, privacy_level, ai_usage } });
+    // Only a space around it: not stored.
+    if (body.content.trim() !== server.text.trim()) server.text = body.content;
+    const { privacy_level, ai_usage } = body;
+    return later({ node: { content: server.text, privacy_level, ai_usage } });
   },
   delete: (url) => (url.startsWith('/drafts/?')
     ? deleteDrafts(new URLSearchParams(url.split('?')[1])) : answer({})),

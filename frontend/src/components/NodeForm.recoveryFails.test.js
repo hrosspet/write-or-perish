@@ -165,7 +165,7 @@ test('discarded as soon as its text is in, before that is saved: the recording g
   await answers(state('completed', 'Said aloud.'));
   fireEvent.click(screen.getByText('Discard draft'));
   await settle();
-  expect(mockServer.deleted).toEqual([expect.stringMatching(/&revision=2&shown=2-b&session_id=s$/)]);
+  expect(mockServer.deleted).toEqual([expect.stringMatching(/&revision=2&shown=2-b&draft_id=2&session_id=s$/)]);
 });
 
 test('recovered while Send waits for its answer: the recording stays with its text', async () => {

@@ -987,6 +987,30 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
             raise
 
 
+def _still_to_do(draft, chunk_indices):
+    """Those of a batch's chunks that it has to turn into text; not the ones
+    another run of them has done. Where that run failed, this one tries
+    again, and the finalize waits for it. Once the recording is closed its
+    text says that they have no words, so they are left as they are: words
+    that come now would stand nowhere."""
+    batch = NodeTranscriptChunk.query.filter(
+        NodeTranscriptChunk.session_id == draft.session_id,
+        NodeTranscriptChunk.chunk_index.in_(chunk_indices))
+    failed = batch.filter(NodeTranscriptChunk.status == 'failed')
+    done = 'completed',
+    if failed.count():
+        locked = recording_pieces.locked_draft(draft.id)
+        if locked is None or locked.streaming_closed_at is not None:
+            done = 'completed', 'failed'
+        else:
+            failed.update({NodeTranscriptChunk.status: 'processing'},
+                          synchronize_session=False)
+        db.session.commit()
+    left_out = {row.chunk_index for row in batch.filter(
+        NodeTranscriptChunk.status.in_(done))}
+    return [i for i in chunk_indices if i not in left_out]
+
+
 def _known_header(draft, number):
     """What was written down with the chunk that opened the stream chunk
     *number* belongs to (recording_pieces.header_for), or None."""
@@ -1121,8 +1145,8 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
     6. Encrypts the merged audio and deletes individual chunk files
 
     A run whose chunks were queued twice (the finalize queues again what a
-    restarted worker lost) leaves out the ones that are done, and takes a
-    part's merged file when the run before it got that far.
+    restarted worker lost) leaves out the ones that are done (_still_to_do),
+    and takes a part's merged file when the run before it got that far.
     """
     logger.info(
         f"Starting batch transcription for session {session_id}, "
@@ -1150,12 +1174,7 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                 'status': 'draft_deleted',
             }
 
-        done = {n for (n,) in NodeTranscriptChunk.query.with_entities(
-            NodeTranscriptChunk.chunk_index).filter(
-            NodeTranscriptChunk.session_id == session_id,
-            NodeTranscriptChunk.chunk_index.in_(chunk_indices),
-            NodeTranscriptChunk.status == 'completed')}
-        chunk_indices = [i for i in chunk_indices if i not in done]
+        chunk_indices = _still_to_do(draft, chunk_indices)
         if not chunk_indices:
             return {
                 'session_id': session_id,
