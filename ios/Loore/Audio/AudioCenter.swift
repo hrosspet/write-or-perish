@@ -352,18 +352,21 @@ final class AudioCenter {
     /// The person logs out while a recording runs (#768): it stops as when its
     /// screen goes away (#753), and its last piece goes to the server while the
     /// sign-in still works. What waits on this phone is tried at once too
-    /// (`ChunkUploader.sendNow`). What is not there after `signOutWait` is
-    /// deleted with the queue, as the question said.
+    /// (`ChunkUploader.sendNow`), and a recording finished with Stop just before
+    /// is still told to be complete (#1002). What is not there after
+    /// `signOutWait` is deleted with the queue, as the question said.
     func leaveRecordingBeforeSignOut() async {
         let left = [voiceController?.state == .recording ? voiceController?.tearDown() : nil,
                     activeDictation?.leave()].compactMap { $0 }
         guard !left.isEmpty else { return }
         let waiting = uploader.sendNow()
+        let voice = voiceController
         let (done, end) = AsyncStream<Void>.makeStream()
         let wait = signOutWait
         Task {
             for task in left { _ = await task.value }
             for task in waiting { await task.value }
+            await voice?.sendingEnded()
             end.finish()
         }
         Task {

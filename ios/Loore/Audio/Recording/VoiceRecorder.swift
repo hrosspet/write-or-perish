@@ -132,8 +132,10 @@ final class VoiceRecorder: VoiceRecording {
             self.onLimit?(message)
         }
         uploader.onRefusedRecording = { [weak self] sid in
-            guard let self, sid == self.sessionId, self.ownerToken != nil else { return false }
-            if self.isRecording { self.onRefused?() }
+            // After Stop, `stop()` answers with it, also while the next recording runs.
+            if Self.finishing.contains(sid) { return true }
+            guard let self, sid == self.sessionId, self.isRecording else { return false }
+            self.onRefused?()
             return true
         }
         if !holdChunks {

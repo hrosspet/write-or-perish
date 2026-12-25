@@ -837,6 +837,23 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(finalized.last, "finalize total=2 parent=60 model=claude-opus-5-6")
     }
 
+    /// The server refused the first one's audio (#755) while the second is being recorded:
+    /// its words stand until dismissed, with the notification and without a sound.
+    func testTheServersRefusalIsSaidWhileTheNextOneIsRecorded() async throws {
+        recorder.outcome = .init(produced: 2, stored: 0, failed: [0, 1], fatalMessage: nil, refusal: "No more this month.")
+        await stopHereAndRecordElsewhere()
+        await wait("said") { !notices.lasting.isEmpty }
+        XCTAssertEqual(notices.lasting, ["No more this month."])
+        XCTAssertEqual(notices.notified, [.recordingStopped])
+        XCTAssertEqual(notices.notifiedBodies, ["No more this month."])
+        XCTAssertEqual(notices.toasts, [], "nothing about the connection")
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertFalse(turn.hasError)
+        XCTAssertFalse(audio.events.contains("sound.error"))
+        XCTAssertEqual(finalized, [])
+        XCTAssertEqual(recorder.forgotten, [], "the audio stays on the phone")
+    }
+
     /// Its limit was found while it was sent, after its page was left.
     func testTheLimitIsSaidAfterVoiceWasLeft() async {
         recorder.stopDelay = 0.1
