@@ -70,6 +70,11 @@ MAX_NUMBER = 100_000 * STRETCH_STEP
 MEMORY_KEPT_FOR = timedelta(days=45)
 # Recordings forgotten in one run of the daily clean-up.
 FORGOTTEN_PER_RUN = 1000
+# INTRODUCED HEURISTIC: how long the technical headers of its audio streams
+# are kept (StreamingPiece.header: about 1 KB each, no sound). Without them
+# what still comes of the recording is stored, but nobody can read it. More
+# than a year: a phone that is only taken along on holidays.
+HEADER_KEPT_FOR = timedelta(days=400)
 
 # How a recording ended (StreamingRecording.ended_how).
 SAVED = "saved"            # its text became an entry, or waits as a draft
@@ -822,11 +827,12 @@ def install():
     event.listen(Draft, "before_delete", _remember_draft)
 
 
-def forget_recordings(*conditions):
+def forget_recordings(*conditions, keep_headers=False):
     """Delete what is remembered of the recordings that match, their pieces
-    first. A recording of its own that still follows one of them gets its
-    settings written down before (settle). The caller commits. Returns how
-    many recordings."""
+    first; *keep_headers*: all but the headers of their streams
+    (HEADER_KEPT_FOR). A recording of its own that still follows one of them
+    gets its settings written down before (settle). The caller commits.
+    Returns how many recordings."""
     from backend.models import Draft, StreamingPiece, StreamingRecording
     rows = db.session.query(
         StreamingRecording.id, StreamingRecording.user_id,
@@ -839,9 +845,11 @@ def forget_recordings(*conditions):
                     [r.session_id for r in rows])).all():
             settle(own)
     for _id, user_id, session_id in rows:
-        StreamingPiece.query.filter_by(
-            user_id=user_id, session_id=session_id,
-        ).delete(synchronize_session=False)
+        pieces = StreamingPiece.query.filter_by(
+            user_id=user_id, session_id=session_id)
+        if keep_headers:
+            pieces = pieces.filter(StreamingPiece.header.is_(None))
+        pieces.delete(synchronize_session=False)
     if rows:
         StreamingRecording.query.filter(
             StreamingRecording.id.in_([r.id for r in rows]),
@@ -851,18 +859,31 @@ def forget_recordings(*conditions):
 
 def forget_entry(node_id):
     """An entry is deleted for good: what is remembered of its recording
-    goes with it. The caller commits."""
-    from backend.models import StreamingRecording
+    goes with it, also what is left of a forgotten one, which is found by
+    the entry's chunk rows. So it is called before those are deleted. The
+    caller commits."""
+    from backend.models import (
+        NodeTranscriptChunk, StreamingPiece, StreamingRecording,
+    )
+    sessions = [s for (s,) in db.session.query(
+        NodeTranscriptChunk.session_id).filter(
+        NodeTranscriptChunk.node_id == node_id,
+        NodeTranscriptChunk.session_id.isnot(None)).distinct()]
+    if sessions:
+        StreamingPiece.query.filter(
+            StreamingPiece.session_id.in_(sessions),
+        ).delete(synchronize_session=False)
     return forget_recordings(StreamingRecording.node_id == node_id)
 
 
 def forget_ended(now=None, limit=None):
     """The daily clean-up (tasks/recording_cleanup): forget the recordings
-    that ended more than MEMORY_KEPT_FOR ago. One whose draft went in a bulk
-    deletion, with no end written down, ends now. A recording whose draft is
-    there is never forgotten, however old it is: its pieces may still come.
-    Returns how many were forgotten."""
-    from backend.models import Draft, StreamingRecording
+    that ended more than MEMORY_KEPT_FOR ago, and the headers of those
+    forgotten before that are older than HEADER_KEPT_FOR. One whose draft
+    went in a bulk deletion, with no end written down, ends now. A recording
+    whose draft is there is never forgotten, however old it is: its pieces
+    may still come. Returns how many were forgotten."""
+    from backend.models import Draft, StreamingPiece, StreamingRecording
     from backend.utils.hidden_rows import including_hidden_rows
     now = now or datetime.utcnow()
     limit = limit or FORGOTTEN_PER_RUN
@@ -877,7 +898,14 @@ def forget_ended(now=None, limit=None):
         old = [i for (i,) in db.session.query(StreamingRecording.id).filter(
             StreamingRecording.ended_at < now - MEMORY_KEPT_FOR, ~has_draft,
         ).order_by(StreamingRecording.id).limit(limit)]
-    forgotten = (forget_recordings(StreamingRecording.id.in_(old))
+    forgotten = (forget_recordings(StreamingRecording.id.in_(old),
+                                   keep_headers=True)
                  if old else 0)
+    remembered = db.exists().where(db.and_(
+        StreamingRecording.session_id == StreamingPiece.session_id,
+        StreamingRecording.user_id == StreamingPiece.user_id))
+    StreamingPiece.query.filter(
+        StreamingPiece.created_at < now - HEADER_KEPT_FOR, ~remembered,
+    ).delete(synchronize_session=False)
     db.session.commit()
     return forgotten

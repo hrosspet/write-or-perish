@@ -439,13 +439,18 @@ def plan_nodes(user_id, scope=None):
 
 def _session_ids(user_id, plan):
     """Streaming sessions of the user: their drafts' sessions, their
-    nodes' sessions and the session folders under ``drafts/<id>/`` (left
-    by abandoned recordings whose draft is gone). Draft session ids are
-    server uuids, so none can be another user's."""
+    nodes' sessions, the ones without a draft that are remembered
+    (StreamingRecording) and the session folders under ``drafts/<id>/``
+    (left by abandoned recordings whose draft is gone). Draft session ids
+    are server uuids, so none can be another user's."""
     from backend.utils.audio_storage import is_storage_id
     scope = plan._scope(user_id)
     sessions = {s for (s,) in db.session.query(Draft.session_id).filter(
         scope.rows(Draft), Draft.session_id.isnot(None))}
+    sessions.update(s for (s,) in db.session.query(
+        StreamingRecording.session_id).filter(
+        scope.rows(StreamingRecording), ~select(Draft.id).where(
+            Draft.session_id == StreamingRecording.session_id).exists()))
     for chunk in _chunks(plan.parents):
         sessions.update(s for (s,) in db.session.query(
             Node.streaming_session_id).filter(

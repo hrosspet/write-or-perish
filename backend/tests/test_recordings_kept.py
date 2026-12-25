@@ -801,7 +801,6 @@ class TestGone:
         world.clean_up()
         with world.app.app_context():
             assert StreamingRecording.query.count() == 0
-            assert StreamingPiece.query.count() == 0
         # An app that says who recorded it has a place for it.
         assert phone.send_one().status_code == 202
         own, = world.drafts()
@@ -814,6 +813,27 @@ class TestGone:
         assert answer.get_json()["code"] == "session_unknown"
         assert [p.word for p in old_phone.queue] == ["w2"]
         assert old_phone.lost == []
+
+    def test_what_comes_after_that_can_still_be_read(self, world, phone):
+        # Its stream's header came with the first piece, which the entry
+        # has. Only the headers are kept, for more than a year.
+        session = _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        world.pass_time(days=46)
+        world.clean_up()
+        assert world.memory(session) is None
+        with world.app.app_context():
+            piece, = StreamingPiece.query.all()
+            assert (piece.session_id, piece.header) == (session, head(1))
+        own = phone.send_one().get_json()["session_id"]
+        phone.claim(own)
+        phone.stop()
+        assert _words(_finished(world, own)) == ["w2"]
+        world.pass_time(days=360)
+        world.clean_up()
+        with world.app.app_context():
+            assert StreamingPiece.query.filter_by(
+                session_id=session).count() == 0
 
     def test_a_piece_after_its_own_stop(self, world, old_phone):
         # An installed app that stops although a piece did not get through.
@@ -1403,12 +1423,19 @@ class TestSettings:
         assert (shown["session_id"], len(shown["content"].split())) == (
             own, 21)
 
-    def test_an_entry_deleted_for_good_leaves_nothing(self, world, phone):
+    @pytest.mark.parametrize("days", [0, 46])
+    def test_an_entry_deleted_for_good_leaves_nothing(self, world, phone,
+                                                      days):
+        """Also when the recording was forgotten before."""
         session = _left_with_one_unsent(world, phone)
         entry = _saved_by_a_form(world)
         assert world.memory(session).node_id == entry
+        world.pass_time(days=days)
+        world.clean_up()
+        assert (world.memory(session) is None) == (days > 0)
         from backend.utils.recording_pieces import forget_entry
         with world.app.app_context():
+            assert StreamingPiece.query.count() == 1
             forget_entry(entry)
             db.session.commit()
             assert StreamingPiece.query.count() == 0

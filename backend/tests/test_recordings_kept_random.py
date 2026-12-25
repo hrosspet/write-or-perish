@@ -35,7 +35,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = []
+FOUND = [1045, 1160, 1411, 1480]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -303,17 +303,16 @@ class Run:
         self.sent[answer.get_json()["id"]] = (text, audio)
 
     def typed_instead(self):
-        """The form's own Discard, or a send of the text as typed: the draft
-        goes, whatever recording it was."""
+        """The form's own Discard, or a send of the text as typed: the
+        drafts of the place go, whatever recordings they were."""
         body = self.world.client.get("/api/drafts/").get_json()
-        session = body.get("session_id")
-        if session is None:
+        if body.get("session_id") is None:
             return False
-        there = set(self.world.folder(session))
+        there = {s: set(self.world.folder(s)) for s in self.world.drafts()}
         self.world.client.delete("/api/drafts/")
-        if self.world.draft(session) is None:
+        for session in set(there) - set(self.world.drafts()):
             self.unwanted.add(session)
-            self.thrown_away |= there
+            self.thrown_away |= there[session]
 
     def work(self):
         if not self.world.queue:

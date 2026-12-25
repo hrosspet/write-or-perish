@@ -96,8 +96,8 @@ def _full_purge(node):
     """
     audio = _delete_audio(node)
     NodeVersion.query.filter_by(node_id=node.id).delete()
-    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     forget_entry(node.id)
+    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
 
     # The draft keeps the person's unsaved text; the entry's own text it was
@@ -186,8 +186,8 @@ def _wipe_content_and_versions(node):
     for name in _KEPT_TEXT_COLUMNS:
         setattr(node, name, None)
     NodeVersion.query.filter_by(node_id=node.id).delete()
-    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     forget_entry(node.id)
+    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
     # Edit drafts' copies of the entry's text (#799); their own text stays.
     Draft.query.filter_by(node_id=node.id).update(
