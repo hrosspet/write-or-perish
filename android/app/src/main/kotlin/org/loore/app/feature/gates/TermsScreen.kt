@@ -3,11 +3,10 @@ package org.loore.app.feature.gates
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,15 +18,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -42,7 +43,12 @@ import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.account.DeleteAccountSection
+import org.loore.app.feature.account.SignOutDialog
+import org.loore.app.feature.account.rememberSignOutRequest
+import org.loore.app.feature.more.rememberExport
 import org.loore.app.markdown.InlineMarkdown
+import org.loore.app.state.rememberSessionScope
 import org.loore.core.net.ApiError
 import org.loore.core.state.AppState
 import org.loore.core.text.TermsAcceptance
@@ -53,12 +59,15 @@ import org.loore.core.text.TermsText
  * The blocking Terms screen (`TermsView.swift`; web `TermsModal`): over
  * everything while the accepted terms are out of date. No close; Back does
  * nothing here. "I Agree" → `POST /api/terms/accept` with the version shown
- * (#440); the text is generated from `frontend/src/legal/terms.json`.
+ * (#440); the text is generated from `frontend/src/legal/terms.json`. Below
+ * it, what a person can do without accepting ([WithoutAgreeing]).
  */
 @Composable
 fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
+    // The session's scope: once the Terms are accepted this screen is gone, and only then is the user read
+    // again (someone without an invitation is offered the free period only after accepting).
+    val scope = rememberSessionScope()
     var accepting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     BackHandler { }
@@ -66,8 +75,10 @@ fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
         Modifier
             .fillMaxSize()
             .background(c.dialogBackdrop)
-            // Taps on the backdrop do nothing (the card has no close).
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+            // Taps on the backdrop do nothing and reach nothing behind it (the card has no close). TalkBack
+            // reads the card part by part: a `clickable` here would make one element of all its text.
+            .pointerInput(Unit) { }
+            .semantics { paneTitle = "Terms of Service" }
             .safeDrawingPadding()
             .padding(horizontal = LooreSpacing.sm, vertical = LooreSpacing.md)
             .testTag("terms"),
@@ -106,8 +117,39 @@ fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
                     }
                 },
             )
+            WithoutAgreeing(app)
         }
     }
+}
+
+/**
+ * A person who doesn't accept can export their data, sign out or delete their
+ * account (Terms §13; A.250), each as everywhere else in the app: the export
+ * of More, the sign-out with its question about unsent audio, the Account
+ * page's "Delete my account".
+ */
+@Composable
+private fun WithoutAgreeing(app: AppState) {
+    val c = Loore.colors
+    val user by app.user.collectAsState()
+    val signOut = rememberSignOutRequest(app)
+    HairlineDivider(Modifier.padding(top = 32.dp, bottom = 20.dp))
+    Text(TermsAcceptance.NOT_READY, style = LooreType.sans(13.6f).copy(lineHeight = 21.sp), color = c.textSecondary)
+    FlowRow(
+        Modifier.padding(top = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // A waitlisted account can't export (the server answers 403).
+        if (user?.approved == true) {
+            val export = rememberExport(app)
+            LooreButton(if (export.running) "Exporting…" else "Export my data", export.start, enabled = !export.running,
+                modifier = Modifier.testTag("terms.export"))
+        }
+        LooreButton("Sign out", { signOut.request() }, modifier = Modifier.testTag("terms.signOut"))
+    }
+    DeleteAccountSection(app)
+    SignOutDialog(signOut)
 }
 
 @Composable

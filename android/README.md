@@ -182,8 +182,9 @@ the emulator"). The list for the first device run (the iPhone's list in
   the scroll to the focal node, links in the text, selecting and copying text.
 - Light and dark: Light mode in More, and the system setting before any
   choice; the status bar icons readable in both.
-- Each gate: Terms (`state terms_old`), the waiting page (`state unapproved`),
-  the Updates sheet (`state add_notification`).
+- Each gate: Terms (`state terms_old`; below "I Agree" the export, Sign out
+  and the account's deletion), the waiting page (`state unapproved`), the
+  Updates sheet (`state add_notification`).
 - The largest font size and TalkBack on Sign in, the Log, a thread and More.
 - Writing (user 5 on the local backend): a reply from the inline form opens
   its page with the reply pending and the text streaming in; type, leave the
