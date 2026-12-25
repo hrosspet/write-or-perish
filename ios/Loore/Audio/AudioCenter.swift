@@ -335,6 +335,43 @@ final class AudioCenter {
         case delete(account: Int?)
     }
 
+    /// A Voice recording or a dictation is running, paused included: what was
+    /// said since its last cut piece (up to 15 s) is on no disk and no server
+    /// yet, so a Logout asks first (#768).
+    var isRecording: Bool {
+        voiceController?.state == .recording || activeDictation?.state == .recording
+    }
+
+    /// INTRODUCED HEURISTIC (#768): the seconds a Logout waits for a running
+    /// recording's last pieces, and for what earlier recordings left on this
+    /// phone, to reach the server. A 15 s piece is about
+    /// 120 KB. The app shows nothing while it waits, so it is short.
+    var signOutWait: Double = 5
+
+    /// The person logs out while a recording runs (#768): it stops as when its
+    /// screen goes away (#753), and its last piece goes to the server while the
+    /// sign-in still works. What waits on this phone is tried at once too
+    /// (`ChunkUploader.sendNow`). What is not there after `signOutWait` is
+    /// deleted with the queue, as the question said.
+    func leaveRecordingBeforeSignOut() async {
+        let left = [voiceController?.state == .recording ? voiceController?.tearDown() : nil,
+                    activeDictation?.leave()].compactMap { $0 }
+        guard !left.isEmpty else { return }
+        let waiting = uploader.sendNow()
+        let (done, end) = AsyncStream<Void>.makeStream()
+        let wait = signOutWait
+        Task {
+            for task in left { _ = await task.value }
+            for task in waiting { await task.value }
+            end.finish()
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            end.finish()
+        }
+        for await _ in done {}
+    }
+
     /// Sign-out: stop everything, forget the conversation, and delete this user's
     /// temporary files (dictation, exports, downloads; M2). Recorded audio not
     /// yet on the server is kept or deleted as `unsentAudio` says (#763).
@@ -343,6 +380,9 @@ final class AudioCenter {
         voiceController = nil
         voiceApprovals = nil
         queuedAnnouncementValue = nil
+        // As Voice's: the piece not yet cut joins the queue, so after a
+        // sign-out the person did not ask for it is sent at the next sign-in.
+        activeDictation?.leave()
         activeDictation?.cancel()
         switch unsentAudio {
         case .keep: uploader.hold()

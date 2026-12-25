@@ -3,6 +3,7 @@ package org.loore.core.voice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.loore.core.audio.RecordingDevice
+import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.ToneSynth
 import org.loore.core.audio.VoiceRecorder
 import org.loore.core.feature.ToolApproval
@@ -511,6 +513,7 @@ class VoiceTurnController(
         recorder.onSourceEnded = { stop() }
         recorder.onFatal = { uploadFailedFatally(it) }
         recorder.onLimit = { reachedLimit(it) }
+        recorder.onRefused = { stop() }
         recorder.onSourceFailed = { microphoneFailed() }
     }
 
@@ -949,7 +952,16 @@ class VoiceTurnController(
             if (outcome.failed.isNotEmpty()) {
                 // Finalizing now would leave those chunks out of the transcript
                 // (B1). They stay queued on the phone; the draft stays on the server.
-                endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
+                val refusal = outcome.refusal
+                if (refusal != null) {
+                    // The server refused them (#755): in its words, which stay until
+                    // dismissed, with a notification, as at the recording's limit (#736).
+                    notices.lastingToast(refusal)
+                    notices.notify(LocalNotice.RECORDING_STOPPED, refusal)
+                    endTurnWithError(null, sound = true)
+                } else {
+                    endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
+                }
                 return@launch
             }
             val finalized = attempt {
@@ -2066,7 +2078,7 @@ class VoiceTurnController(
     }
 
     /** Leaving the Voice screen (the web's unmount cleanup). */
-    fun tearDown() {
+    fun tearDown(): Deferred<RecordingLeft>? {
         timing.endTurn()
         // Left mid-recording (#753): the recorder queues the unfinished segment
         // with the others, so the recovery banner has everything said, and is
@@ -2078,9 +2090,12 @@ class VoiceTurnController(
         // phone continued meanwhile. In `STARTING` the recorder runs only for a
         // continued session waiting for its claim, which sends nothing (#388);
         // `sessionId` may still name the last turn's session, and a new session
-        // created meanwhile is discarded by the start flow.
-        if (state == State.RECORDING || state == State.STARTING) {
+        // created meanwhile is discarded by the start flow. Returned: the left
+        // recording, which a Logout waits for (#768).
+        val left = if (state == State.RECORDING || state == State.STARTING) {
             recorder.leave(release = { backend.release(it) }, discard = { backend.discard(it) })
+        } else {
+            null
         }
         resetTurn(keepQueue = false)
         state = State.IDLE
@@ -2096,6 +2111,7 @@ class VoiceTurnController(
         audio.deactivate()
         audio.voiceConversationEnded()
         audio.refreshNowPlaying()
+        return left
     }
 
     private fun resetTurn(keepQueue: Boolean) {
