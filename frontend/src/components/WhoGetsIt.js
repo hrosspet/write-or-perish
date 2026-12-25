@@ -9,9 +9,8 @@ import {
 import {
   CHAT_ONLY, TAKE_BACK_LATER, UNKNOWN_READERS, errorOf, whoCanReadIt,
 } from '../utils/shareSuggestions';
+import isOut from '../utils/shareIsOut';
 import './shareSuggestions.css';
-
-export const isOut = (share) => ['published', 'circles'].includes(share?.status);
 
 /**
  * The second step of giving a text: who gets it. A draft is only its

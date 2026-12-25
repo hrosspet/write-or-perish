@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../api';
-import { INTRODUCTION_PAGE_PREFIX } from '../utils/introductions';
+import { INTRODUCTION_PAGE_PREFIX } from '../utils/introductionsPlace';
 import { openedFromChangelog } from '../utils/fromChangelog';
 import { noteUpdates } from '../utils/homeLine';
 

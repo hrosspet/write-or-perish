@@ -3,8 +3,9 @@
 import { countWord, joinPlain } from './circles';
 import { formatLongDate } from './date';
 
+export { errorOf } from './shareSuggestionsPlace';
+
 export const LOOK_LABEL = 'Look through my writing for something to give';
-export const ENTRY_LABEL = 'Is there something in this to give?';
 export const ACTIVE_LOOK = ['queued', 'reading', 'choosing', 'writing'];
 export const isLooking = (look) => !!look && ACTIVE_LOOK.includes(look.state);
 
@@ -167,6 +168,3 @@ export function whoCanReadIt(share, joinNames) {
   }
 }
 export const CHAT_ONLY = 'Its AI usage is Chat, because not every entry it was made from allows Train.';
-
-export const errorOf = (err, fallback = 'This did not work. Please try again.') =>
-  err?.response?.data?.error || fallback;

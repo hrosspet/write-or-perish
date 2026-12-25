@@ -1,7 +1,7 @@
 import React from 'react';
 import api from '../../api';
 import { useUser } from '../../contexts/UserContext';
-import { TEXT, introductionPath } from '../../utils/introductions';
+import { ELSEWHERE as TEXT, introductionPath } from '../../utils/introductionsPlace';
 import HomeLine from '../HomeLine';
 
 const load = () => api.get('/introductions/line-on-home');

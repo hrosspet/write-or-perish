@@ -3,9 +3,6 @@ import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 're
 import LandingPage from "./components/LandingPage";
 import Log from "./components/Log";
 import NavBar from "./components/NavBar";
-import RequestsPage from "./pages/RequestsPage";
-import RequestPage from "./pages/RequestPage";
-import TryCopyPage from "./pages/TryCopyPage";
 import NodeFormModal from "./components/NodeFormModal";
 import SpendCapBanner from "./components/SpendCapBanner";
 import SubscriptionBanner from "./components/SubscriptionBanner";
@@ -39,7 +36,6 @@ import WelcomePage from "./pages/WelcomePage";
 import FirstReflectionPage from "./pages/FirstReflectionPage";
 import HomePage from "./pages/HomePage";
 import VoicePage from "./pages/VoicePage";
-import CallPage from "./pages/CallPage";
 import WritePage from "./pages/WritePage";
 import ProfilePage from "./pages/ProfilePage";
 import TodoPage from "./pages/TodoPage";
@@ -54,20 +50,13 @@ import AccountDeletedPage from "./pages/AccountDeletedPage";
 import AccountRestorePage from "./pages/AccountRestorePage";
 import PreparedAccountPage from "./pages/PreparedAccountPage";
 import ArtifactsPage from "./pages/ArtifactsPage";
-import ErrandPage from "./pages/ErrandPage";
 import SharePage from "./pages/SharePage";
-import ShareSuggestionPage from "./pages/ShareSuggestionPage";
-import YearPage, { YearRedirect } from "./pages/YearPage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
-import IntroductionsPage from "./pages/IntroductionsPage";
-import IntroductionLetterPage from "./pages/IntroductionLetterPage";
-import { INTRODUCTIONS_PATH, INTRODUCTION_PAGE_PREFIX } from "./utils/introductions";
+import { INTRODUCTIONS_PATH, INTRODUCTION_PAGE_PREFIX } from "./utils/introductionsPlace";
 import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
-import CirclesPage from "./pages/CirclesPage";
-import SharedWithYouPage from "./pages/SharedWithYouPage";
 import InvitationPage from "./pages/InvitationPage";
 import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
 import FreePeriodDialog from "./components/FreePeriodDialog";
@@ -85,6 +74,22 @@ import { useUser } from "./contexts/UserContext";
 import { AudioProvider } from "./contexts/AudioContext";
 import { useSessionUpdates } from "./hooks/useSessionUpdates";
 import { useBothProvidersQuestion } from "./hooks/useBothProvidersQuestion";
+import whenOpened from "./utils/whenOpened";
+import loadCallPage from "./call/page";
+
+// Fetched when they are opened: pages of features that have a switch.
+const CallPage = whenOpened(loadCallPage);
+const RequestsPage = whenOpened(() => import("./pages/RequestsPage"));
+const RequestPage = whenOpened(() => import("./pages/RequestPage"));
+const TryCopyPage = whenOpened(() => import("./pages/TryCopyPage"));
+const ErrandPage = whenOpened(() => import("./pages/ErrandPage"));
+const ShareSuggestionPage = whenOpened(() => import("./pages/ShareSuggestionPage"));
+const YearPage = whenOpened(() => import("./pages/YearPage"));
+const YearRedirect = whenOpened(() => import("./pages/YearPage").then((m) => ({ default: m.YearRedirect })));
+const IntroductionsPage = whenOpened(() => import("./pages/IntroductionsPage"));
+const IntroductionLetterPage = whenOpened(() => import("./pages/IntroductionLetterPage"));
+const CirclesPage = whenOpened(() => import("./pages/CirclesPage"));
+const SharedWithYouPage = whenOpened(() => import("./pages/SharedWithYouPage"));
 
 // /u/:username/:slug — human-readable permalink (#228). Resolves the slug
 // to a node id; logged-out visitors keep the pretty URL and get the public

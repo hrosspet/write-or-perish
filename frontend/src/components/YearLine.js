@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import api from "../api";
 import { useUser } from "../contexts/UserContext";
 import { useToast } from "../contexts/ToastContext";
-import "../year.css";
+import "../yearLine.css";
 
 /**
  * Home's one quiet line about the person's year (YEAR_V1, A.232). The

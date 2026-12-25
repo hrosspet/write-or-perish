@@ -34,7 +34,7 @@ import React from 'react';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import NodeDetailWrapper from './NodeDetailWrapper';
-import { ENTRY_LABEL } from '../utils/shareSuggestions';
+import { ENTRY_LABEL } from '../utils/shareSuggestionsPlace';
 
 const entry = (overrides = {}) => ({
   id: 30, node_type: 'user', username: 'ines', user: { id: 1, username: 'ines' }, user_id: 1,

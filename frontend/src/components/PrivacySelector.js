@@ -1,8 +1,10 @@
 import React from 'react';
 import { useUser } from '../contexts/UserContext';
-import CircleAudiencePicker from './CircleAudiencePicker';
 import { joinNames } from '../utils/circles';
 import { ACCOUNT_AI_OFF_TEXT, TRAIN_REFUSED_MESSAGE } from '../utils/aiUsage';
+import { whenShown } from '../utils/whenOpened';
+
+const CircleAudiencePicker = whenShown(() => import('./CircleAudiencePicker'));
 
 /**
  * PrivacySelector component for selecting privacy level and AI usage permissions.

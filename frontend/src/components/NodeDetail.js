@@ -6,8 +6,6 @@ import SpeakerIcon from "./SpeakerIcon";
 import DownloadAudioIcon from "./DownloadAudioIcon";
 import ModelSelector from "./ModelSelector";
 import NodeForm from "./NodeForm";
-import ErrandOffer from "./ErrandOffer";
-import ErrandUnderResult from "./ErrandJudgement";
 import { errandOffer, errandOfResult, errandResultParts, splitErrandOffer } from "../utils/errands";
 import ProposalInline, { hasProposalSections, hasShareBlocks, splitProposalText } from "./ProposalInline";
 import { useUser } from "../contexts/UserContext";
@@ -67,7 +65,11 @@ import FirstReflectionClosed, {
 } from "./FirstReflectionClosed";
 import { freePeriodEnded } from "../utils/freePeriod";
 import { notLetIn } from "../utils/subscription";
-import { ENTRY_LABEL, errorOf } from "../utils/shareSuggestions";
+import { ENTRY_LABEL, errorOf } from "../utils/shareSuggestionsPlace";
+import { whenShown } from "../utils/whenOpened";
+
+const ErrandOffer = whenShown(() => import("./ErrandOffer"));
+const ErrandUnderResult = whenShown(() => import("./ErrandJudgement"));
 
 // First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
 // a failed opening under its prompt sends the person back to their letter,

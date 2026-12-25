@@ -8,9 +8,12 @@ import { useUser } from '../contexts/UserContext';
 import { formatDate } from '../utils/date';
 import QuotesNotPublicDialog from '../components/QuotesNotPublicDialog';
 import { quotesNotPublicError } from '../utils/sharedThread';
-import ShareLook from '../components/ShareLook';
-import WhoGetsIt, { isOut } from '../components/WhoGetsIt';
+import isOut from '../utils/shareIsOut';
+import { whenShown } from '../utils/whenOpened';
 import { onPageReturn } from '../utils/pageReturn';
+
+const ShareLook = whenShown(() => import('../components/ShareLook'));
+const WhoGetsIt = whenShown(() => import('../components/WhoGetsIt'));
 
 const SHARE_TYPES = ['need', 'offering', 'insight', 'exploration', 'intention', 'other'];
 

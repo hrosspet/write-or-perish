@@ -14,7 +14,7 @@ import { useHomeLine } from '../utils/homeLine';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
-import OwnHome from '../ownHome/OwnHome';
+import { whenShown } from '../utils/whenOpened';
 
 function useOnScreen(ref, threshold = 0.1) {
   const [isVisible, setIsVisible] = useState(false);
@@ -435,6 +435,8 @@ function ModeCard({ card, delay, sources = [], source = null, onSourceChange, on
     </div>
   );
 }
+
+const OwnHome = whenShown(() => import('../ownHome/OwnHome'));
 
 // Loore's own Home. *foot*: a line below the cards (a person's own Home
 // page, OWN_HOME_V1). *still*: a copy that is only looked at, beside

@@ -12,7 +12,7 @@ import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport"
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import { freePeriodNotStarted } from "../utils/freePeriod";
 import { forgetUnsaved } from "../hooks/useAutosave";
-import { INTRODUCTIONS_PATH, TEXT as INTRODUCTIONS_TEXT } from "../utils/introductions";
+import { ELSEWHERE as INTRODUCTIONS_TEXT, INTRODUCTIONS_PATH } from "../utils/introductionsPlace";
 import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;

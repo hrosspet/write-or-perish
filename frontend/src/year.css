@@ -1,4 +1,4 @@
-/* Your year (YEAR_V1, A.232): the page at /year/<year> and Home's line.
+/* Your year (YEAR_V1, A.232): the page at /year/<year>. Home's line: yearLine.css.
    Left column: when, and what came of it. Right column: the words. */
 
 .year-page {
@@ -162,8 +162,7 @@
 }
 .year-button:hover:not(:disabled) { background: var(--accent-subtle); }
 .year-button:disabled,
-.year-link:disabled,
-.year-line button:disabled { opacity: 0.5; cursor: default; }
+.year-link:disabled { opacity: 0.5; cursor: default; }
 .year-button-quiet { color: var(--text-secondary); border-color: var(--border-hover); }
 .year-page :is(button, a, summary):focus-visible {
   outline: 2px solid var(--accent);
@@ -228,42 +227,4 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .year-steps li[aria-current="step"]::after { animation: none; }
-}
-
-/* Home's line. It comes after the cards above it, not before them. */
-@keyframes year-line-in { from { opacity: 0; } }
-.year-line {
-  animation: year-line-in 0.8s ease 0.8s backwards;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0.2rem 0.6rem;
-  margin: 2.4rem 0 0;
-  font-family: var(--serif);
-  font-size: 1.15rem;
-  color: var(--text-muted);
-}
-.year-line a {
-  color: var(--text-secondary);
-  text-decoration: underline;
-  text-decoration-color: var(--border-hover);
-  text-underline-offset: 5px;
-}
-.year-line a:hover { color: var(--accent); }
-.year-line button {
-  background: none;
-  border: 0;
-  min-width: 32px;
-  min-height: 32px;
-  font-family: var(--sans);
-  font-weight: 300;
-  font-size: 0.88rem;
-  color: var(--accent);
-  cursor: pointer;
-}
-.year-line .year-line-close { color: var(--text-muted); }
-.year-line .year-line-close:hover { color: var(--text-primary); }
-@media (prefers-reduced-motion: reduce) {
-  .year-line { animation: none; }
 }

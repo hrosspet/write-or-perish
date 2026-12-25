@@ -2,8 +2,6 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import MarkdownBody from '../components/MarkdownBody';
 import IntentionsView from '../components/IntentionsView';
-import MatchingSwitch from '../components/intentions/MatchingSwitch';
-import YourIntentions from '../components/intentions/YourIntentions';
 import IntroductionsLink from '../components/introductions/IntroductionsLink';
 import api from '../api';
 import ArtifactsNav from '../components/ArtifactsNav';
@@ -21,6 +19,10 @@ import {
 } from '../utils/markdown';
 import { NewerVersionNotice } from '../components/NewerVersionNotice';
 import { formatDate } from '../utils/date';
+import { whenShown } from '../utils/whenOpened';
+
+const MatchingSwitch = whenShown(() => import('../components/intentions/MatchingSwitch'));
+const YourIntentions = whenShown(() => import('../components/intentions/YourIntentions'));
 
 const KIND_BLURBS = {
   memory: "Durable facts the AI remembers about you across sessions. It updates this on its own as you talk.",

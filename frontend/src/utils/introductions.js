@@ -5,21 +5,12 @@
 // order it is read. OWN holds the few sentences the approved copy did not
 // have: errors, and the short feedback of a button.
 import { errorSentence } from './cohort';
-import { formatLongDate, formatMonthDay } from './date';
+import { formatLongDate } from './date';
+import {
+  ELSEWHERE, INTRODUCTIONS_PATH, INTRODUCTION_PAGE_PREFIX, count, introductionPath,
+} from './introductionsPlace';
 
-export const INTRODUCTIONS_PATH = '/introductions';
-// The page of the person written to. Not a prefix of /introductions.
-export const INTRODUCTION_PAGE_PREFIX = '/introduction/';
-
-/** 1204 -> "1,204". */
-export function count(n) {
-  return Number(n || 0).toLocaleString('en-US');
-}
-
-/** The address of one introduction (its notice leads there). */
-export function introductionPath(id) {
-  return `${INTRODUCTIONS_PATH}/${id}`;
-}
+export { INTRODUCTIONS_PATH, INTRODUCTION_PAGE_PREFIX, count, introductionPath };
 
 /** Where a new private entry with an introduction attached is written. */
 export function thinkPath(id) {
@@ -53,8 +44,7 @@ export const named = (texts, name) => Object.fromEntries(Object.entries(texts).m
 ));
 
 export const TEXT = {
-  menu: 'Introductions',
-  fromIntentions: 'Look for somebody whose intention meets yours',
+  ...ELSEWHERE,
 
   // Before the first search
   title: 'Introductions',
@@ -142,10 +132,6 @@ export const TEXT = {
   requests: 'Somebody would like to meet you',
   requestsMet: 'You said yes',
   answerBy: (iso) => `You can answer until ${formatLongDate(iso)}.`,
-  // The line on Home, while somebody waits for the answer.
-  waits: (name, iso) => `${name || 'Somebody'} waits for your answer until ${formatMonthDay(iso)}.`,
-  peopleWait: (people) => `${count(people)} people wait for your answer.`,
-  openRequest: 'Open',
   requestLead: 'Somebody asked Loore to introduce the two of you.',
   yes: 'Yes, introduce us',
   no: 'No',
@@ -203,13 +189,8 @@ export const TEXT = {
   theyLeft: 'Somebody you wrote to asked to be left out. Loore deleted this introduction and what it kept about them.',
 
   // Thinking about it: a new private entry
-  thinkTitle: 'What do you think about it?',
-  thinkNote: 'A private entry. The introduction below goes with it as a reference, so Loore knows what you mean. The other person never learns of it.',
-  thinkNoteAiOff: 'A private entry. The introduction below goes with it as a reference. The other person never learns of it.',
   thinkAttached: 'The introduction',
   thinkBack: 'Back to the introduction',
-  thinkPlaceholder: 'What you like about it, what you doubt, what you would ask first…',
-  thinkGone: "This introduction isn't here any more. You can still save what you wrote.",
   thinkLoadFailed: "The introduction couldn't be loaded. Reload the page to try again.",
 
   // Writing

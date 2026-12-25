@@ -13,7 +13,6 @@ import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import EcgAnimation from '../components/EcgAnimation';
 import OfflineBanner from '../components/OfflineBanner';
-import ErrandOffer from "../components/ErrandOffer";
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
 import { useToolApprovals } from '../hooks/useToolApprovals';
@@ -33,7 +32,12 @@ import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryProm
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 import { isExplained, keepPress } from '../call/press';
-import '../call/call.css';
+import loadCallPage from '../call/page';
+import '../call/startACall.css';
+import { errandOffer } from '../utils/errands';
+import { whenShown } from '../utils/whenOpened';
+
+const ErrandOffer = whenShown(() => import('../components/ErrandOffer'));
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -526,6 +530,11 @@ function VoiceSession({
   const lastLlmNodeIdRef = useRef(null);
 
   const { user, setUser, markHasOwnEntries } = useUser();
+  // The call's page is a file of its own: here before "Start a call" is pressed.
+  const offersCall = !!user?.live_call;
+  useEffect(() => {
+    if (offersCall) loadCallPage().catch(() => {});
+  }, [offersCall]);
   const selectedModel = user?.preferred_model || null;
   // First letters (#849): the first reflection's limit, asked when the
   // screen opens on a thread and again after each reply (useFirstReflectionLimit).
@@ -924,7 +933,7 @@ function VoiceSession({
   const canRecord = isOnline && !gleaning && !recordBlocked;
   // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
   // one. This press starts it, once a call has been explained.
-  const callButton = user?.live_call ? (
+  const callButton = offersCall ? (
     <button
       type="button"
       className="start-a-call"
@@ -1442,12 +1451,14 @@ function VoiceSession({
         onContentChange={setLlmContent}
         onError={(msg, ms) => addToast(msg, ms)}
       />
-      <ErrandOffer
-        nodeId={lastLlmNodeIdRef.current}
-        content={llmContent}
-        toolCallsMeta={toolCallsMeta}
-        stay
-      />
+      {errandOffer(toolCallsMeta) && (
+        <ErrandOffer
+          nodeId={lastLlmNodeIdRef.current}
+          content={llmContent}
+          toolCallsMeta={toolCallsMeta}
+          stay
+        />
+      )}
 
       <div style={{ height: '32px' }} />
 

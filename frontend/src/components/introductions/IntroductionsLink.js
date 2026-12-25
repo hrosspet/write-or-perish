@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { useUser } from '../../contexts/UserContext';
-import { INTRODUCTIONS_PATH, TEXT } from '../../utils/introductions';
+import { ELSEWHERE as TEXT, INTRODUCTIONS_PATH } from '../../utils/introductionsPlace';
 
 /** At the end of the Intentions page, for an account that has Introductions. */
 export default function IntroductionsLink() {

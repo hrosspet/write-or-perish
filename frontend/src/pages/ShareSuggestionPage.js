@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../api';
 import MarkdownBody from '../components/MarkdownBody';
-import WhoGetsIt, { isOut } from '../components/WhoGetsIt';
+import WhoGetsIt from '../components/WhoGetsIt';
+import isOut from '../utils/shareIsOut';
 import { formatLongDate } from '../utils/date';
 import { onPageReturn } from '../utils/pageReturn';
 import {

@@ -25,8 +25,10 @@ import {
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
 import Switch from "../components/Switch";
-import MatchingSwitch from "../components/intentions/MatchingSwitch";
+import { whenShown } from "../utils/whenOpened";
 import { isReviewAccount, REVIEW_ACCOUNT_TEXT } from "../utils/reviewAccount";
+
+const MatchingSwitch = whenShown(() => import("../components/intentions/MatchingSwitch"));
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 

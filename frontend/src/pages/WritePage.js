@@ -9,9 +9,11 @@ import { ACCOUNT_AI_OFF_TEXT, accountAiOff, isAiAllowed } from '../utils/aiUsage
 import api from '../api';
 import { isSharedPrivacy } from "../utils/sharedThread";
 import { entryQuestion } from '../utils/entryPrompt';
-import { TEXT as INTRODUCTIONS } from '../utils/introductions';
-import AttachedIntroduction from '../components/introductions/AttachedIntroduction';
+import { ELSEWHERE as INTRODUCTIONS } from '../utils/introductionsPlace';
+import { whenShown } from '../utils/whenOpened';
 import { GLEAN_QUESTION, chosenSource, gleanLine } from '../utils/gleanSources';
+
+const AttachedIntroduction = whenShown(() => import('../components/introductions/AttachedIntroduction'));
 
 export default function WritePage() {
   const navigate = useNavigate();

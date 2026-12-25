@@ -5,7 +5,7 @@ import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
-import { INTRODUCTION_PAGE_PREFIX } from "../utils/introductions";
+import { INTRODUCTION_PAGE_PREFIX } from "../utils/introductionsPlace";
 
 // The page of somebody a Loore user wrote to (docs/INTRODUCTIONS.md). It
 // asks the server for its letter alone: no account is read there and no
