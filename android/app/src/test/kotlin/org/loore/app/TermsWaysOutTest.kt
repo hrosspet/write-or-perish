@@ -3,6 +3,7 @@ package org.loore.app
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -10,10 +11,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -21,9 +24,11 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -43,6 +48,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.gates.TermsScreen
@@ -256,15 +262,23 @@ class TermsWaysOutTest {
     /** A waiting account can't export (the server refuses it); its waiting page, with a delete block of its own, lies under the Terms. */
     @Test
     fun aWaitingAccountSignsOutOrDeletesItself() {
-        val app = show(waiting = true)
-        // A tap goes to the Terms, not to the page behind them.
-        compose.onNodeWithText("Logout").performScrollTo().performClick()
-        assertEquals(Phase.SignedIn, app.phase.value)
+        show(waiting = true)
         compose.onNodeWithTag("terms.export").assertDoesNotExist()
         compose.onNodeWithTag("terms.signOut").assertExists()
         compose.onAllNodesWithTag("deleteAccount.open").assertCountEquals(2).onLast().performScrollTo().performClick()
         askForTheDeletion()
         compose.onAllNodesWithTag("deleteAccount.linkSent").assertCountEquals(2)
+    }
+
+    /** The card takes every touch by itself; around it the screen behind must not get any either. */
+    @Test
+    fun aTapBesideTheCardDoesNotReachThePageBehind() {
+        var behind = 0
+        show(behind = { Box(Modifier.fillMaxSize().clickable { behind++ }) })
+        compose.onRoot().performTouchInput { click(Offset(LooreSpacing.sm.toPx() / 2, centerY)) }
+        compose.waitForIdle()
+        assertEquals(0, behind)
+        compose.onNodeWithTag("terms.agree").assertExists()
     }
 
     /**

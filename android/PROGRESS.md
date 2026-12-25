@@ -1874,7 +1874,7 @@ An app whose Terms are older than the server's says that the three still
 work. TalkBack reads the screen part by part, and nothing of the page behind
 it. After "I Agree" the user is read again although the screen has gone (the
 session's scope): someone without an invitation is offered the free period
-only once the Terms are accepted. Tests: `TermsWaysOutTest` (8),
+only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
 `TermsTextTest`.
 
 ## A link to /pricing opens in the phone's browser (2026-12-22)
