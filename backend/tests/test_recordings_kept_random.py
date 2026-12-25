@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1045, 1160, 1411, 1480, 2027, 2191, 2606]
+FOUND = [1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763]
 
 _WORD = re.compile(r"\bw\d+\b")
 

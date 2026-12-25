@@ -418,9 +418,10 @@ def put_transcript(draft, text=None, encrypted=None):
 def end_recording(session_id, user_id, form, sent=None):
     """The draft of a recording whose sound belongs to an entry now, or is
     deleted. It goes too, unless it holds a text that another form has made
-    of it, or this one since: that one stays, as a typed draft. *form*: who
-    saved or discarded the recording (None: a client that doesn't name it);
-    *sent*: the text it was saved with. The caller commits."""
+    of it, or this one since: that one stays, as a typed draft, unless it is
+    empty. *form*: who saved or discarded the recording (None: a client that
+    doesn't name it); *sent*: the text it was saved with. The caller
+    commits."""
     row = Draft.query.populate_existing().filter_by(
         session_id=session_id, user_id=user_id)
     for _ in range(_TRIES):
@@ -430,8 +431,9 @@ def end_recording(session_id, user_id, form, sent=None):
         state = seen(draft)
         own = draft.form_key == form.key and draft.form_revision <= (
             form.revision or 0) if form else draft.form_key in (None, APART)
-        over = own or draft.form_revision is None or (
-            sent is not None and _holds(sent, draft.get_content()))
+        text = draft.get_content().strip()
+        over = own or draft.form_revision is None or not text or (
+            sent is not None and _holds(sent, text))
         done = remove(state) if over else recording_pieces.ending(
             state.id, lambda: write(state, {
                 "session_id": None, "streaming_status": None,

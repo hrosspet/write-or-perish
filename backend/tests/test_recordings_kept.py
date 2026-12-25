@@ -1269,6 +1269,34 @@ class TestTheWorker:
         assert "could not be turned into text. Its audio is saved" in text
         assert world.folder(session) == ["w1"]
 
+    @pytest.mark.parametrize("closed", [False, True])
+    def test_queued_twice_and_the_first_run_fails(
+            self, world, phone, monkeypatch, closed):
+        # The queue stood still for so long that the finalize queued the
+        # batch once more, and the provider answers only the second one. Its
+        # words are in the text, or, where that was put together in between,
+        # its audio counts as not turned into text, as the text says.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        world.work()                        # queues the batch
+        world.pass_time(minutes=16)
+        world.work(self._waiting(world).index("finalize_draft_streaming"))
+        assert self._waiting(world).count("transcribe_chunk_batch") == 2
+        with monkeypatch.context() as patch:
+            patch.setattr(world.tasks, "OpenAI", lambda **kwargs: None)
+            world.work(self._waiting(world).index("transcribe_chunk_batch"))
+        if closed:
+            world.work(self._waiting(world).index("finalize_draft_streaming"))
+        text = _finished(world, session)
+        assert _words(text) == ([] if closed else ["w1", "w2"])
+        assert ("could not be turned into text" in text) == closed
+        assert set(world.rows(session).values()) == {
+            "failed" if closed else "completed"}
+        assert world.folder(session) == ["w1", "w2"]
+
     def test_killed_between_its_files_and_its_text(self, world, phone,
                                                    monkeypatch):
         # The pieces are joined and their own files gone, and the worker

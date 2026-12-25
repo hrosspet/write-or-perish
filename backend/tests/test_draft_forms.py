@@ -987,6 +987,16 @@ def test_discarding_a_recording_leaves_a_text_a_form_has_made_of_it(
     assert _texts() == []
 
 
+def test_discarding_a_recording_leaves_no_empty_draft(client, ines):
+    # The form's words were taken out, and its last save came after the
+    # recording was offered to another form, which discards it.
+    _recording(ines)
+    Form(client, "form").save("", session_id="s1")
+    client.delete("/drafts/streaming/s1/discard", query_string={
+        "form_key": "another", "revision": 0})
+    assert Draft.query.count() == 0
+
+
 # ── Installed apps, which send none of it ────────────────────────────────
 
 class OldForm:
