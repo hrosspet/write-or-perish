@@ -115,7 +115,10 @@ fun NodeForm(
     modifier: Modifier = Modifier,
 ) {
     val model = models.form(key) {
-        NodeFormModel(config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation)
+        NodeFormModel(
+            config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation,
+            unsavedDrafts = models.unsavedDrafts,
+        )
     }
     SideEffect { model.onSuccess = onSuccess }
     DisposableEffect(model) {

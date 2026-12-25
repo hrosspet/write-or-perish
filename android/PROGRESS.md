@@ -1900,6 +1900,12 @@ change.
   dictation has its own draft, which takes the choice too. None chosen
   meanwhile is for the text: the recording goes on to its end. AI usage None
   locks only the start: Stop, Resume, "Stop & save" and Retry always work.
+- What a form could not save when it left the screen, without a connection, is
+  kept for the session (`UnsavedDrafts`): it is tried again every 3 s, as in
+  an open form, until it is saved or refused (4xx), and the next form at the
+  same place goes on with it. Not when the draft was written on or removed on
+  another device meanwhile, nor when the entry being edited was changed: then
+  what the server has stands.
 - Opened again, the form takes over what the server answers with the draft
   (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
   the form's own start. What is chosen in the form before the draft arrives
@@ -1913,7 +1919,7 @@ change.
   the same on the web and the iPhone). For any other draft it shows none.
 - **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
   sheet with its two selectors and Discard draft, with and without craft
-  mode), `DictationButtonTest` (the buttons with
+  mode, and without a connection), `DictationButtonTest` (the buttons with
   None chosen while it records).
 
 ## The thread's heading on a narrow screen (2026-12-25)

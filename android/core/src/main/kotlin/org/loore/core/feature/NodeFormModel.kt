@@ -1,6 +1,7 @@
 package org.loore.core.feature
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -152,6 +153,8 @@ class NodeFormModel(
     /** Recovered audio: `/status` every 3 s for up to 5 minutes (tests shorten them). */
     private val recoveryPoll: Poller.Options =
         Poller.Options(intervalMs = 3_000, maxDurationMs = 5L * 60 * 1000, maxConsecutiveErrors = 1),
+    /** What closed forms could not save, kept for the session. */
+    unsavedDrafts: UnsavedDrafts = UnsavedDrafts(scope),
 ) {
     sealed interface Dialog {
         data object Tts : Dialog
@@ -195,7 +198,7 @@ class NodeFormModel(
 
     val drafts = DraftAutosaver(
         app.api, config.edit?.nodeId, if (config.isEdit) null else config.parentId,
-        config.edit?.initialContent, scope, debounceMs, intervalMs,
+        config.edit?.initialContent, scope, debounceMs, intervalMs, unsavedDrafts,
     )
 
     /** The dictation, or the recovered recording, whose text is still to come. */
@@ -347,8 +350,10 @@ class NodeFormModel(
         if (started) return
         started = true
         coroutineScope {
-            val draftLoad = async { drafts.load() }
+            val entryRead = CompletableDeferred<Unit>()
+            val draftLoad = async { drafts.load(entryRead) }
             config.edit?.let { readCurrentEntry(it) }
+            entryRead.complete(Unit)
             val parentId = config.parentId
             if (parentId != null && !config.isEdit) {
                 config.parentPrivacy?.let { parentPrivacyChanged(it) }

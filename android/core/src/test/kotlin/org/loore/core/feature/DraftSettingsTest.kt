@@ -54,6 +54,13 @@ class DraftSettingsTest : StubbedAppTest() {
     /** Each save of a draft is a second later than the one before. */
     private val seconds = AtomicInteger(0)
 
+    /** No request gets an answer, as without a connection. */
+    @Volatile
+    private var offline = false
+
+    /** What closed forms could not save, as the app keeps it for the session. */
+    private var unsaved = UnsavedDrafts(scope, intervalMs = 60_000)
+
     /** The entry replied to (7) and the entry edited (9), as the server has them now. */
     private var parent = """{"id":7,"content":"p",$MINE,"privacy_level":"public","ai_usage":"train"}"""
     private var entry = """{"id":9,"content":"An entry.",$MINE,"privacy_level":"public","ai_usage":"chat"}"""
@@ -81,6 +88,7 @@ class DraftSettingsTest : StubbedAppTest() {
     }
 
     private fun answer(r: Seen): MockResponse {
+        if (offline) return noAnswer()
         instead[r.call]?.let { return it(r) }
         return when (r.call) {
             "GET /api/drafts/" ->
@@ -129,6 +137,7 @@ class DraftSettingsTest : StubbedAppTest() {
     private fun form(config: NodeFormConfig) = NodeFormModel(
         config, app, scope, debounceMs = 60_000, intervalMs = 60_000,
         recoveryPoll = Poller.Options(intervalMs = 20, maxDurationMs = 5_000, maxConsecutiveErrors = 1),
+        unsavedDrafts = unsaved,
     )
 
     private suspend fun open(config: NodeFormConfig): NodeFormModel = form(config).also {
@@ -141,7 +150,7 @@ class DraftSettingsTest : StubbedAppTest() {
         model.formDisappeared()
         yield() // its own save starts first
         model.drafts.suspend()
-        model.drafts.close()
+        model.drafts.close(sending = model.loading)
     }
 
     private fun NodeFormModel.type(text: String) = contentChanged(content, text)
@@ -317,6 +326,234 @@ class DraftSettingsTest : StubbedAppTest() {
         model.type("An entry, changed.")
         model.drafts.flush()
         assertEquals(null to "none", saves.single().settings())
+    }
+
+    // Without a connection
+
+    /** Written and saved; then, without a connection, more words, Private and None. */
+    private suspend fun writtenOffline(config: NodeFormConfig): NodeFormModel {
+        offline = false
+        val model = open(config)
+        model.type("Written.")
+        model.drafts.flush()
+        offline = true
+        model.type("Written. And more.")
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        model.chooseAIUsage(AIUsage.OFF)
+        return model
+    }
+
+    private fun assertAllSaved() = rows.values.single().let {
+        assertEquals("Written. And more.", it.content)
+        assertEquals("private" to "none", it.privacy to it.aiUsage)
+    }
+
+    /** The connection is back when the form is opened again, or it is still away. */
+    @Test
+    fun whatCouldNotBeSavedIsThereWhenTheFormIsOpenedAgain() = test {
+        val textMode = TextMode.config(craftMode = true, glean = false, app)
+        for (config in listOf(newEntry, textMode, reply, edit)) for (back in listOf(true, false)) {
+            leave(writtenOffline(config))
+            assertEquals("Written.", rows.values.single().content)
+            offline = !back
+            val again = open(config)
+            assertEquals("Written. And more.", again.content)
+            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, again.shown)
+            assertTrue(again.hasDraft)
+            offline = false
+            again.drafts.flush()
+            assertAllSaved()
+            leave(again)
+            rows.clear()
+        }
+    }
+
+    /** A form that is gone, and one that only left the screen (Text mode's): tried again by itself, until it is saved. */
+    @Test
+    fun whatCouldNotBeSavedIsSavedOnceTheConnectionIsBack() = test {
+        unsaved = UnsavedDrafts(scope, intervalMs = 20)
+        for (gone in listOf(true, false)) {
+            val model = writtenOffline(newEntry)
+            if (gone) leave(model) else model.drafts.suspend()
+            val tries = backend.seen.size
+            assertTrue(eventually { backend.seen.size > tries + 2 })
+            assertEquals("Written.", rows[""]?.content)
+            offline = false
+            assertTrue(eventually { !model.drafts.hasPendingChanges })
+            assertAllSaved()
+            val sofar = backend.seen.size
+            delay(100)
+            assertEquals("no request more", sofar, backend.seen.size)
+            model.drafts.close()
+            rows.clear()
+        }
+    }
+
+    /** Refused (the entry replied to is gone, say): not tried again, and there for the next form. */
+    @Test
+    fun whatTheServerRefusesIsNotTriedAgain() = test {
+        unsaved = UnsavedDrafts(scope, intervalMs = 20)
+        for (call in listOf("GET /api/drafts/", "POST /api/drafts/")) {
+            leave(writtenOffline(reply))
+            val refused = AtomicInteger(0)
+            instead[call] = {
+                refused.incrementAndGet()
+                json(410, "{}")
+            }
+            offline = false
+            assertTrue(eventually { refused.get() > 0 })
+            delay(100)
+            assertEquals(call, 1, refused.get())
+            instead.clear()
+            val again = open(reply)
+            assertEquals("Written. And more.", again.content)
+            assertAllSaved()
+            leave(again)
+            rows.clear()
+        }
+    }
+
+    /** The account allows no AI any more: the choice is saved as it was made, and the form shows what stands. */
+    @Test
+    fun theServerSaysWhatStandsOfWhatWasLeft() = test {
+        val first = open(newEntry)
+        first.type("Written.")
+        first.drafts.flush()
+        offline = true
+        first.chooseAIUsage(AIUsage.TRAIN)
+        leave(first)
+        offline = false
+        defaults(PrivacyLevel.PUBLIC, AIUsage.OFF)
+        instead["GET /api/drafts/"] = {
+            json(200, draft(rows[""]!!.let { Row(it.id, it.content, it.privacy, it.aiUsage?.let { "none" }, it.savedAt) }))
+        }
+        assertEquals(AIUsage.OFF, open(newEntry).aiUsage)
+        assertEquals("train", rows[""]?.aiUsage)
+    }
+
+    @Test
+    fun aSaveStillOnItsWayLandsBeforeTheFormOpenedAgainReadsTheDraft() = test {
+        val first = open(newEntry)
+        first.type("A first line.")
+        first.drafts.flush()
+        instead["POST /api/drafts/"] = { r ->
+            Thread.sleep(300)
+            instead.clear()
+            answer(r)
+        }
+        first.choosePrivacy(PrivacyLevel.PRIVATE)
+        // In the order in which the app closes a form.
+        first.drafts.close()
+        first.formDisappeared()
+        assertEquals(PrivacyLevel.PRIVATE, open(newEntry).privacy)
+    }
+
+    /** The request reached the server, its answer was lost with the connection: the draft there is this form's. */
+    @Test
+    fun aSaveWhoseAnswerWasLostIsNotTakenForAnotherDevices() = test {
+        val first = open(newEntry)
+        first.type("Written.")
+        first.drafts.flush()
+        instead["POST /api/drafts/"] = { r ->
+            store(r.json!!)
+            offline = true
+            noAnswer()
+        }
+        first.type("Written. And")
+        first.drafts.flush()
+        assertEquals("Written. And", rows[""]?.content)
+        first.type("Written. And more.")
+        first.choosePrivacy(PrivacyLevel.PRIVATE)
+        first.chooseAIUsage(AIUsage.OFF)
+        leave(first)
+        instead.clear()
+        offline = false
+        val again = open(newEntry)
+        assertEquals("Written. And more.", again.content)
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, again.shown)
+        again.drafts.flush()
+        assertAllSaved()
+    }
+
+    /** The draft was written on, or sent, on another device meanwhile: that stands, as if the form had not been there. */
+    @Test
+    fun whatHappenedElsewhereMeanwhileStands() = test {
+        for (sentThere in listOf(false, true)) {
+            leave(writtenOffline(newEntry))
+            if (sentThere) rows.clear() else rows[""] = Row(6, "Written on the web.", null, "train", seconds.incrementAndGet())
+            offline = false
+            unsaved.saveAll()
+            assertEquals(if (sentThere) null else "Written on the web.", rows[""]?.content)
+            val again = open(newEntry)
+            assertEquals(if (sentThere) "" else "Written on the web.", again.content)
+            assertEquals(PrivacyLevel.PUBLIC to (if (sentThere) AIUsage.CHAT else AIUsage.TRAIN), again.shown)
+            leave(again)
+            rows.clear()
+        }
+    }
+
+    /** The entry was changed meanwhile: an edit of its earlier text is offered as before, not laid over the newer one. */
+    @Test
+    fun anEditOfAnEarlierTextIsNotLaidOverANewerOne() = test {
+        leave(writtenOffline(edit))
+        entry = entry.replace("An entry.", "An entry, newer.")
+        offline = false
+        instead["GET /api/drafts/"] = { json(200, draft(rows["node_id=9"]!!, """"older_than_entry":true""")) }
+        val again = open(edit)
+        assertEquals("An entry, newer.", again.content)
+        assertEquals("Written.", again.olderDraft?.content)
+        leave(again)
+
+        // Never saved at all: the entry as it is now, too.
+        instead.clear()
+        rows.clear()
+        entry = entry.replace("An entry, newer.", "An entry.")
+        val first = open(edit)
+        offline = true
+        first.type("An entry, changed.")
+        leave(first)
+        entry = entry.replace("An entry.", "An entry, newer.")
+        offline = false
+        assertEquals("An entry, newer.", open(edit).content)
+    }
+
+    @Test
+    fun onceSentOrDiscardedItDoesNotComeBack() = test {
+        for (send in listOf(true, false)) {
+            leave(writtenOffline(newEntry))
+            offline = false
+            val again = open(newEntry)
+            if (send) again.submit() else again.discardDraft()
+            leave(again)
+            assertTrue(eventually { rows.isEmpty() })
+            unsaved.saveAll()
+            assertTrue(rows.isEmpty())
+            assertEquals("", open(newEntry).content)
+        }
+        assertEquals("private" to "none", sent("POST /api/nodes/"))
+    }
+
+    /** Closed while its entry is on the way: the next form does not start with the same words. */
+    @Test
+    fun aFormClosedWhileItsEntryIsBeingSentLeavesNothingToTheNext() = test {
+        val first = open(newEntry)
+        instead["POST /api/textmode/start"] = { r -> answerSlowly(r) }
+        instead["POST /api/drafts/"] = { noAnswer() }
+        first.type("A first line.")
+        val sending = launch { first.submit() }
+        assertTrue(eventually { calls.contains("POST /api/textmode/start") })
+        leave(first)
+        val next = open(newEntry)
+        assertEquals("", next.content)
+        sending.join()
+        instead.clear()
+        unsaved.saveAll()
+        assertTrue(rows.isEmpty())
+    }
+
+    private fun answerSlowly(r: Seen): MockResponse {
+        instead.remove(r.call)
+        return answer(r).setHeadersDelay(400, TimeUnit.MILLISECONDS)
     }
 
     // Only what was chosen by hand
@@ -589,6 +826,7 @@ class DraftSettingsTest : StubbedAppTest() {
                     DictationController.Timings(tick = 0.01, statusPoll = 0.02, statusGiveUp = 5.0),
                 )
             },
+            unsavedDrafts = unsaved,
         ).also { it.start() }
     }
 
