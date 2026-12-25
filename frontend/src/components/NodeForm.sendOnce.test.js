@@ -252,8 +252,11 @@ describe('the form opened again after a lost answer', () => {
     expect(keys()[1]).toBe(keys()[0]);
   });
 
-  test.each(['opens and finds no draft', 'saves the same entry'])(
-    'another form at the place %s: the first one keeps its key', async (what) => {
+  test.each([
+    ['opens and finds no draft: the first one keeps its key', false],
+    ['saves the same entry: the first one lets go of the text', true],
+  ])(
+    'another form at the place %s', async (_what, savesIt) => {
       answers = [lost, arrives];
       const first = createRef();
       const other = createRef();
@@ -267,12 +270,12 @@ describe('the form opened again after a lost answer', () => {
       await act(async () => { view = render(forms(false)); });
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Good morning.' } });
       await act(async () => { await first.current.submit(); });
-      if (what === 'saves the same entry') draftIs(thereIs('Good morning.'));
+      if (savesIt) draftIs(thereIs('Good morning.'));
       await act(async () => { view.rerender(forms(true)); });
-      if (what === 'saves the same entry') await act(async () => { await other.current.submit(); });
+      if (savesIt) await act(async () => { await other.current.submit(); });
       await act(async () => { await first.current.submit(); });
       expect(new Set(keys()).size).toBe(1);
-      expect(sent).toHaveLength(what === 'saves the same entry' ? 3 : 2);
+      expect(sent).toHaveLength(2);
     });
 });
 

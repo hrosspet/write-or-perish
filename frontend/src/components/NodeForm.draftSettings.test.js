@@ -706,10 +706,16 @@ describe('a dictation', () => {
     test.each([
       ['with craft mode', {}],
       ['without craft mode', { hidePowerFeatures: true }],
-    ])('the settings of one that is turned into text stay, %s', async (_mode, form) => {
+    ])('one that is turned into text brings its settings with the text, %s', async (_mode, form) => {
+      await openForm(form);
+      const before = screen.queryAllByRole('combobox').map(({ value }) => value);
+      leave();
       await recover(form);
-      await discard();
-      expect(pickers()).toEqual(['private', 'none']);
+      await later();
+      // The text typed before has its own until then.
+      expect(screen.queryAllByRole('combobox').map(({ value }) => value)).toEqual(before);
+      expect(draft()).toMatchObject({ content: 'Typed before.' });
+      expect(mockServer.saves.some((save) => save.privacy_level || save.ai_usage)).toBe(false);
       mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
       await later();
       expect(box().value).toContain('Said aloud.');

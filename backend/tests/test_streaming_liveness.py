@@ -480,7 +480,8 @@ class TestSecondTabTextDraft:
         client, alice = _setup(app)
         done = _make_session(alice, heartbeat_age=STALE, status="completed")
 
-        saved = client.post("/api/drafts/", json={"content": "edited"})
+        saved = client.post("/api/drafts/",
+                            json={"content": "words so far, edited"})
         assert saved.get_json()["id"] == done.id
         assert client.delete("/api/drafts/").status_code == 200
         _db.session.expire_all()
@@ -552,7 +553,9 @@ class TestFinishedVoiceTurnIsNotTheInputDraft:
         restored = client.get("/api/drafts/").get_json()
         assert restored["session_id"] == stale.session_id
 
-    def test_delete_removes_every_input_draft_of_the_context(self, app):
+    @pytest.mark.parametrize("opened", [True, False])
+    def test_delete_removes_what_the_app_was_given(self, app, opened):
+        """Without a GET it can't be told which draft it had: every one."""
         client, alice = _setup(app)
         older = Draft(user_id=alice.id,
                       updated_at=datetime.utcnow() - timedelta(hours=1))
@@ -564,7 +567,11 @@ class TestFinishedVoiceTurnIsNotTheInputDraft:
         _db.session.add_all([older, newer, elsewhere])
         _db.session.commit()
 
-        assert client.get("/api/drafts/").get_json()["id"] == newer.id
+        if opened:
+            assert client.get("/api/drafts/").get_json()["id"] == newer.id
+            assert client.delete("/api/drafts/").status_code == 200
+            # Nobody has seen the older one: it is given next (A.246).
+            assert client.get("/api/drafts/").get_json()["id"] == older.id
         assert client.delete("/api/drafts/").status_code == 200
         assert client.get("/api/drafts/").status_code == 404
         _db.session.expire_all()

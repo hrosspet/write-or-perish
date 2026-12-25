@@ -3,6 +3,7 @@
 // the draft, the first answer then takes the draft and the stored key away,
 // and Send in the new form still is the same press. The real pages with a
 // small stand-in for the server, which saves by key as the real one does.
+// The same with the text changed meanwhile: changedAfterSend.test.js.
 import React from 'react';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -122,28 +123,29 @@ const send = () => act(async () => { fireEvent.submit(box().closest('form')); })
 const arrives = () => act(async () => { mockServer.waiting.shift()(); });
 
 const plus = () => click(screen.getByRole('button', { name: 'Write new entry' }));
+// `after`: what the first answer makes of the form opened again.
 const newEntry = {
-  start: '/log', place: 'new', open: plus, closedByAnswer: true,
+  start: '/log', place: 'new', open: plus, after: 'closed',
   reopen: async () => { await click(screen.getByRole('button', { name: 'Close' })); await plus(); },
 };
 const PLACES = {
   'Write New Entry': newEntry,
   // Open until the reply it asks for is answered.
   'Write New Entry without Agentic Reply': {
-    ...newEntry, closedByAnswer: false, agentic: false, asksItself: true,
+    ...newEntry, after: 'open', agentic: false, asksItself: true,
   },
   'the reply form of a thread': {
-    start: '/node/7', place: '7', open: () => {}, asksItself: true,
+    start: '/node/7', place: '7', open: () => {}, after: 'emptied', asksItself: true,
     reopen: async () => { await go('/log'); await go('/node/7'); },
   },
   'Text mode': {
-    start: '/textmode', place: 'new', open: () => {},
+    start: '/textmode', place: 'new', open: () => {}, after: 'emptied',
     reopen: async () => { await go('/log'); await go('/textmode'); },
   },
 };
 
 describe.each(Object.keys(PLACES))('%s', (name) => {
-  const { start, place, open, reopen, closedByAnswer, asksItself, agentic } = PLACES[name];
+  const { start, place, open, reopen, after, asksItself, agentic } = PLACES[name];
   const sentAndReopened = async () => {
     if (agentic === false) localStorage.setItem('loore_agentic_reply', 'false');
     await act(async () => {
@@ -163,9 +165,12 @@ describe.each(Object.keys(PLACES))('%s', (name) => {
     await arrives();
     expect(mockServer.drafts).toEqual({});
     expect(localStorage.getItem(`loore_send_key:${place}`)).toBeNull();
-    if (closedByAnswer) {
+    if (after === 'closed') {
       // The page is the same one: the answer closes its dialog.
       expect(box()).toBeNull();
+    } else if (after === 'emptied') {
+      // The entry is there: the form lets go of the same text.
+      expect(box()).toHaveValue('');
     } else {
       expect(box()).toHaveValue('Good morning.');
       await send();

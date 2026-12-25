@@ -27,6 +27,13 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: changed-after-send -->
+## 2026-12-25 — Write on while Loore saves what you sent
+
+You can change your text on the web while Loore is still saving what you sent. The changed text stays in the form as a draft, and Send saves it as a new entry. If Loore can't load an earlier draft, it tells you and tries again. What you write in the meantime is kept beside it.
+
+If the connection drops, you can go on writing, close the form and open it again: your text is still there, and Loore saves it when you are back online. Keep the tab open until then.
+
 <!-- id: send-once -->
 ## 2026-12-24 — Send is safe to press again
 
