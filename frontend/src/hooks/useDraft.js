@@ -241,7 +241,10 @@ export function useDraft(options = {}) {
     const held = sessionRef?.current;
     if (recording) {
       recording.chosen = { ...recording.chosen, ...chosen };
-      saveForIt(recording.chosen);
+      // Only this one: what was chosen before is there or on its way, and may
+      // have been followed by something stricter on another device. Without a
+      // session nameRecording sends them all.
+      saveForIt(chosen);
     // Once the text is in, only an earlier choice that is still on its way
     // there is followed by this one: it must not be the last to arrive.
     } else if (choiceOnTheWay(held)) saveForRecording(held, chosen);
