@@ -254,7 +254,7 @@ class ThreadModel(
             return (node.ancestors.firstOrNull()?.privacyLevel ?: node.privacyLevel) == PrivacyLevel.PUBLIC
         }
 
-    /** "Only you see this reply": a private AI reply of the viewer's under a node others can read. */
+    /** "No other user sees this reply": a private AI reply of the viewer's under a node others can read. */
     fun showsPrivateReplyNote(n: TreeNode, parentPrivacy: PrivacyLevel?): Boolean = SharedThread.showsPrivateReplyNote(
         isAIReply = n.nodeType == NodeType.LLM || n.llmModel != null,
         owned = ownedByMe(n.userId, n.parentUserId, n.nodeType),
@@ -720,8 +720,11 @@ class ThreadModel(
      * otherwise turns auto-generate off with the web's toast. A public or
      * circles entry gets no automatic reply, nor does one the server refuses
      * as shared (null). Any other refusal is thrown, the thread's length included.
+     * [sendKey]: the press that saved a new entry; its reply is asked for once (`AskOnce`).
      */
-    suspend fun tryAutoGenerate(parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null): Int? {
+    suspend fun tryAutoGenerate(
+        parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null, sendKey: String? = null,
+    ): Int? {
         if (!autoGenerateActive(_autoGenerate.value)) return null
         if (entryPrivacy.isSharedWithOthers) return null
         if (atThreadLimit) return null
@@ -737,7 +740,7 @@ class ThreadModel(
             return null
         }
         return try {
-            requestLLM(parentId, automatic = true)
+            app.askOnce.ask(sendKey, parentId) { requestLLM(parentId, automatic = true) }
         } catch (e: ApiError) {
             if (e.isAutoGenerateOff) null else throw e
         }
@@ -750,7 +753,7 @@ class ThreadModel(
     suspend fun inlineReplySent(result: NodeFormResult) {
         val newId = result.tipId ?: result.id ?: return
         try {
-            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy)
+            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy, result.sendKey)
             openThread(newId, llmId)
         } catch (e: CancellationException) {
             throw e
@@ -797,8 +800,13 @@ class ThreadModel(
     val gleanRequestModel: String?
         get() = pickedReadModel?.takeIf { it == readModel.value }
 
-    /** A source chosen in the list beside Glean on this page. */
-    private var pickedSource: String? = null
+    /**
+     * A source chosen in the list beside Glean on this page. The screen watches
+     * it: choosing the source the person already has changes nothing else.
+     */
+    val pickedGleanSource: StateFlow<String?> get() = _pickedGleanSource.asStateFlow()
+    private val _pickedGleanSource = MutableStateFlow<String?>(null)
+    private val pickedSource: String? get() = _pickedGleanSource.value
 
     val gleanEnabled: Boolean get() = app.capabilities.gleanEnabled
     val gleanThread: Boolean get() = node?.gleanThread ?: false
@@ -835,7 +843,7 @@ class ThreadModel(
     /** A source chosen beside Glean: Glean here gleans it, and it is remembered for the user. */
     fun chooseGleanSource(key: String) {
         if (key !in gleanKeys || key == groupSource) return
-        pickedSource = key
+        _pickedGleanSource.value = key
         app.setGleanSource(key)
     }
 
@@ -1107,17 +1115,20 @@ class ThreadModel(
             return
         }
         val edited = result.editedNode
-        if (result.descendantsUpdated > 0) {
-            load()
-        } else if (edited != null) {
+        val usageChanged = edited != null && edited.aiUsage != node.aiUsage
+        if (edited != null) {
             patchNode {
                 it.copy(
                     content = edited.content, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
                     updatedAt = edited.updatedAt, pinnedAt = edited.pinnedAt, hasTTS = edited.hasTTS,
                     permalink = edited.permalink, systemPrompt = edited.systemPrompt,
+                    // What a reply here starts with now: the form below follows it.
+                    replyAIUsage = edited.replyAIUsage ?: if (usageChanged) edited.aiUsage else it.replyAIUsage,
                 )
             }
         }
+        // An older server's answer does not name that value (under a gleaning it is the thread's): the page asks.
+        if (result.descendantsUpdated > 0 || (usageChanged && edited?.replyAIUsage == null)) load()
         refreshQuotesIfNeeded()
         val updated = this.node ?: return
         if (updated.isLLM || updated.llmModel != null) return

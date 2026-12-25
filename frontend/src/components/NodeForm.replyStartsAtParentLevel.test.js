@@ -78,3 +78,31 @@ describe.each([
     expect(screen.getByText('This reply will be public')).toBeTruthy();
   });
 });
+
+test('made public here: an answer from before that does not take the question away', async () => {
+  let answer;
+  mockGet.mockImplementation((url) => (String(url).startsWith('/nodes/10')
+    ? new Promise((resolve) => { answer = resolve; })
+    : Promise.reject({ response: { status: 404 } })));
+  const ref = createRef();
+  const override = jest.fn(() => Promise.resolve({ user_node_id: 5 }));
+  const form = (level) => (
+    <MemoryRouter>
+      <NodeForm ref={ref} parentId={10} parentPrivacyLevel={level}
+        hidePowerFeatures hideAudioUpload compact
+        onSubmitOverride={override} onSuccess={jest.fn()} />
+    </MemoryRouter>
+  );
+  const { rerender } = render(form('private'));
+  await act(async () => {});
+  rerender(form('public'));
+  await act(async () => {
+    answer({ data: {
+      id: 10, node_type: 'user', user: { id: 1 }, privacy_level: 'private', ai_usage: 'chat',
+    } });
+  });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } });
+  await act(async () => { await ref.current.submit(); });
+  expect(override).not.toHaveBeenCalled();
+  expect(screen.getByText('This reply will be public')).toBeTruthy();
+});

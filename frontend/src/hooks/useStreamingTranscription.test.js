@@ -78,7 +78,7 @@ jest.mock('../api', () => ({
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
 import { audio } from '../testing/fakeRecordingServer';
-import { forgetRecording } from '../utils/unsentAudio';
+import { AUDIO_ARRIVED, forgetRecording, isRecordedHere } from '../utils/unsentAudio';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const callsTo = (what) => mockPost.mock.calls.filter(([url]) => url.includes(what));
@@ -274,6 +274,27 @@ describe('releasing the session when the tab leaves (#320)', () => {
     await wait(1500);
     expect(callsTo('/release')).toEqual([]);
     expect(navigator.sendBeacon).not.toHaveBeenCalled();
+  });
+
+  test('left after Stop: a form opened again at the place hears when all of it is there', async () => {
+    const arrived = jest.fn();
+    window.addEventListener(AUDIO_ARRIVED, arrived);
+    const hook = await startRecording();
+    let finalized;
+    mockPost.mockImplementation((url) => (url.endsWith('/finalize')
+      ? new Promise((resolve) => { finalized = () => resolve({ data: {} }); })
+      : Promise.resolve({ data: {} })));
+    let stopped;
+    act(() => { stopped = hook.result.current.stopStreaming(); });
+    await waitFor(() => expect(callsTo('/finalize')).toHaveLength(1));
+    hook.unmount();
+    expect(isRecordedHere('s1')).toBe(true);
+    expect(arrived).not.toHaveBeenCalled();
+    finalized();
+    await stopped;
+    expect(isRecordedHere('s1')).toBe(false);
+    expect(arrived).toHaveBeenCalledTimes(1);
+    window.removeEventListener(AUDIO_ARRIVED, arrived);
   });
 
   test('left while the browser asks for the microphone: the empty recording goes, nothing is said', async () => {

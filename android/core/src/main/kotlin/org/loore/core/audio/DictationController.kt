@@ -160,6 +160,8 @@ class DictationController(
     class Callbacks(
         /** Before recording starts (the form keeps its current text). */
         var started: () -> Unit = {},
+        /** The server has made the recording's draft: its session id. */
+        var session: (String) -> Unit = {},
         /** The whole transcript so far. */
         var transcript: (String) -> Unit = {},
         /** Transcription finished: the session id (for `save-as-node`) and the transcript. */
@@ -285,6 +287,7 @@ class DictationController(
             return
         }
         sessionId = sid
+        callbacks.session(sid)
         val started = try {
             platform.activateRecording()
             platform.makeRecorder(::keep).also { r ->

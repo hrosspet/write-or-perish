@@ -182,8 +182,9 @@ the emulator"). The list for the first device run (the iPhone's list in
   the scroll to the focal node, links in the text, selecting and copying text.
 - Light and dark: Light mode in More, and the system setting before any
   choice; the status bar icons readable in both.
-- Each gate: Terms (`state terms_old`), the waiting page (`state unapproved`),
-  the Updates sheet (`state add_notification`).
+- Each gate: Terms (`state terms_old`; below "I Agree" the export, Sign out
+  and the account's deletion), the waiting page (`state unapproved`), the
+  Updates sheet (`state add_notification`).
 - The largest font size and TalkBack on Sign in, the Log, a thread and More.
 - Writing (user 5 on the local backend): a reply from the inline form opens
   its page with the reply pending and the text streaming in; type, leave the
@@ -193,13 +194,21 @@ the emulator"). The list for the first device run (the iPhone's list in
   entry with replies after changing its AI usage (the question); a public
   reply (the question, then public); an entry over 100,000 characters (Long
   entry).
+- Send and airplane mode at once; the form says that it did not work. Airplane
+  mode off, Send again: the Log has the entry once, with one reply. The same
+  with a dictated entry and a reply.
 - Craft mode: the privacy and AI usage selectors on a new entry and a reply,
   their choices sent as shown (check the entry's settings on the web
-  afterwards); Write New Entry from the Log's plus with Agentic Reply and
+  afterwards); type, then choose Private and None, close the form and open it
+  again (the text and both choices are there; Discard draft brings the
+  defaults back); choose None while dictating, then Stop (the text comes, None
+  stays); Write New Entry from the Log's plus with Agentic Reply and
   Auto-generate; LLM Response with a model picked in the picker.
 - Without craft mode: the Log's plus opens Write New Entry with no privacy,
-  AI usage, Agentic Reply or Auto-generate controls; the entry's settings
-  on the web afterwards are the ones the craft-mode form would have shown.
+  AI usage, Agentic Reply or Auto-generate controls (the first two show for a
+  draft that a setting was chosen for with craft mode on, until Discard
+  draft); the entry's settings on the web afterwards are the ones the
+  craft-mode form would have shown.
   With Public remembered (picked in the craft-mode form), "This entry will
   be public." above Send, there and in Text mode, read by TalkBack. The
   plus with TalkBack ("Write new entry") and at the largest font.
@@ -294,11 +303,13 @@ the emulator"). The list for the first device run (the iPhone's list in
   after the end without a Subscription link, each dismissed on its own;
   Account's "Subscriptions are not open yet."
 - Signing up without an invitation (`UNINVITED_FREE_PERIOD` on): the terms,
-  the dialog in its words without a letter, Start, then the first question's
-  page; Listen (once its audio exists), Answer by voice (Voice shows the
-  question), Answer in text, Not now, a refusal with the account set to
-  None, Account and Back. With tweets Loore knows: the question about them
-  first, Yes (the wait, then the line above the question) and Not now;
+  the dialog in its words without a letter, "Not now" and Start on the screen
+  (one press), then Home with the question's first sentence; Voice (Loore
+  says the question, then the record button, nothing of it written), back
+  without an answer and Voice again (the same thread), Text and an answer
+  (Home asks "What's on your mind?" again); with the account set to None the
+  cards open as always. With tweets Loore knows: the question about them
+  first, Yes (the wait, then the line on Home) and Not now;
   "Looking for your public tweets…" while the server looks. The empty
   account's notice on Home, once, Import and ×.
 - An account set to None: stored speech and a recording play and download,
@@ -335,6 +346,11 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Account: Disconnect X, then Connect X, twice in one run (X asks for the
   login each time and the connect finishes); References' X bookmarks connect
   twice in one run, once cancelled half-way.
+- Airplane mode in Voice, in Text mode and during a dictation: "You're
+  offline" within a second or two, Record and Send off (a recording goes on),
+  everything on again with the connection. The same between Wi-Fi and mobile
+  data (no "You're offline" in between), and on a Wi-Fi with a sign-in page
+  (Record stays on; the press fails with a message until you signed in).
 - Sign out with a recording kept on the phone (airplane mode at Stop): every
   sign-out button asks first; "Stay signed in" keeps it and it uploads when
   the phone is back online.

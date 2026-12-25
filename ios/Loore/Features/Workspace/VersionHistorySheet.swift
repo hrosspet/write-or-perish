@@ -4,6 +4,9 @@ import SwiftUI
 struct VersionHistorySource {
     /// "Todo History", "Profile History", "{title} History".
     var title: String
+    /// What the versions are of, in the person's words ("todo list"), for the
+    /// question before a revert.
+    var documentName: String
     var loadVersions: () async throws -> [VersionSummary]
     var loadContent: (VersionSummary) async throws -> String
     /// nil hides "Revert to this version".
@@ -134,7 +137,7 @@ private struct VersionDetailView: View {
     @State private var content: String?
     @State private var previous: String?
     @State private var mode: Mode = .diff
-    @State private var reverting = false
+    @State private var flow = RevertFlow()
     /// Computed once when both sides have loaded (an LCS over up to 1500 lines).
     @State private var diff: VersionDiff?
 
@@ -168,6 +171,11 @@ private struct VersionDetailView: View {
         .navigationTitle("v\(version.versionNumber)")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .looreDialog(isPresented: Binding(get: { flow.asking }, set: { if !$0 { flow.cancel() } })) {
+            RevertDialog(question: RevertQuestion(version: version, documentName: source.documentName,
+                                                  historyTitle: source.title),
+                         onConfirm: revert, onCancel: { flow.cancel() })
+        }
     }
 
     @ViewBuilder private var controls: some View {
@@ -186,14 +194,14 @@ private struct VersionDetailView: View {
                 }
                 Spacer(minLength: 0)
                 if revertable {
-                    Button(reverting ? "Reverting…" : "Revert to this version") { revert() }
+                    Button(flow.reverting ? "Reverting…" : "Revert to this version") { flow.ask() }
                         .font(LooreFont.sans(11.5, .regular))
                         .foregroundStyle(LooreColor.textMuted)
                         .padding(.vertical, 4)
                         .padding(.horizontal, 10)
                         .overlay(RoundedRectangle(cornerRadius: LooreRadius.control).strokeBorder(LooreColor.border))
                         .buttonStyle(.plain)
-                        .disabled(reverting)
+                        .disabled(flow.reverting)
                         .accessibilityIdentifier("history.revert")
                 }
             }
@@ -231,18 +239,87 @@ private struct VersionDetailView: View {
         }
     }
 
+    /// The yes in the question.
     private func revert() {
-        guard let revert = source.revert, !reverting else { return }
-        reverting = true
+        guard let revert = source.revert else { return }
         Task {
-            defer { reverting = false }
             do {
-                try await revert(version)
+                guard try await flow.confirm({ try await revert(version) }) else { return }
                 onReverted()
             } catch let error as APIError {
                 app.toasts.show(error.userMessage(fallback: "Couldn't revert."))
             } catch {
                 app.toasts.show("Couldn't revert.")
+            }
+        }
+    }
+}
+
+/// The words asked before "Revert to this version" replaces a text (web
+/// `RevertDialog`, #893). The version's number and date are in the question:
+/// the list behind it is covered. Loore's default text has no date.
+struct RevertQuestion: Equatable {
+    static let confirm = "Revert"
+    static let cancel = "Cancel"
+
+    let title: String
+    let message: String
+
+    init(version: VersionSummary, documentName: String, historyTitle: String,
+         now: Date = Date(), timeZone: TimeZone = .current) {
+        let which = version.createdAt.map {
+            "v\(version.versionNumber) from \(LooreDateFormat.date($0, now: now, timeZone: timeZone))"
+        } ?? "Loore's default text"
+        title = "Revert to \(which)?"
+        message = "It replaces your current \(documentName). The current text stays in the \(historyTitle)."
+    }
+}
+
+/// Between the button and the revert: nothing runs before the yes, and one
+/// yes runs it once.
+@MainActor
+@Observable
+final class RevertFlow {
+    private(set) var asking = false
+    private(set) var reverting = false
+
+    /// "Revert to this version": asks.
+    func ask() {
+        if !reverting { asking = true }
+    }
+
+    /// Cancel, Escape, a tap outside.
+    func cancel() {
+        asking = false
+    }
+
+    /// The yes. False, and `revert` is not run, unless the question was open.
+    func confirm(_ revert: () async throws -> Void) async throws -> Bool {
+        guard asking, !reverting else { return false }
+        asking = false
+        reverting = true
+        defer { reverting = false }
+        try await revert()
+        return true
+    }
+}
+
+/// The question itself, a dialog card with its two choices.
+struct RevertDialog: View {
+    let question: RevertQuestion
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        // Lining figures: the serif's old figures make "v1" read as "vi".
+        LooreDialogCard(title: question.title, titleFont: LooreFont.dialogTitleLiningFigures) {
+            DialogBodyText(text: question.message)
+            VStack(spacing: 8) {
+                ChoiceButton(title: RevertQuestion.confirm, tone: .accent, action: onConfirm)
+                    .accessibilityIdentifier("revert.confirm")
+                ChoiceButton(title: RevertQuestion.cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("revert.cancel")
             }
         }
     }

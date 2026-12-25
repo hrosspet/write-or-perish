@@ -41,7 +41,7 @@ beforeEach(() => {
   mockGet.mockReset();
   mockPost.mockReset();
   mockDelete.mockReset();
-  mockPost.mockResolvedValue({ data: {} });
+  mockPost.mockResolvedValue({ data: { updated_at: '2026-10-01T10:00:00' } });
   mockDelete.mockResolvedValue({ data: {} });
   mockGet.mockImplementation((url) => {
     if (url.startsWith('/drafts/streaming/')) {
@@ -150,6 +150,84 @@ test('Discard shows the typed draft the recording was hiding', async () => {
   await waitFor(() => expect(screen.getByRole('textbox').value).toBe('older typed words'));
 });
 
+// #1027: a text and a recording that nobody ended, at the same place.
+const TYPED = { id: 3, content: 'typed words', version: '3-a', updated_at: '2026-10-01T09:00:00' };
+const { id: _id, content: _content, ...INTERRUPTED } = draftResponse;
+
+test.each([
+  ['before', { ...draftResponse, older_draft: TYPED }],
+  ['after', { ...TYPED, interrupted: { ...INTERRUPTED, chunk_count: 2 } }],
+])('a text typed %s the recording is in the box, and Recover adds to it', async (_when, found) => {
+  answerDrafts([found, null]);
+  mockPost.mockImplementation((url) => Promise.resolve({
+    data: url === '/drafts/' ? { id: 7, version: '7-b', updated_at: '2026-10-01T10:00:00' } : {},
+  }));
+  renderForm();
+  expect(await screen.findByText('Unfinished Voice recording')).toBeTruthy();
+  expect(box().value).toBe('typed words');
+  expect(screen.queryByTestId('older-draft')).toBeNull();
+  fireEvent.click(screen.getByText('Recover'));
+  await waitFor(() => expect(box().value).toBe('typed words\n\nrecovered words'));
+  // Saved at once, in the recording's draft; the typed one goes with it.
+  await waitFor(() => expect(mockPost).toHaveBeenLastCalledWith('/drafts/',
+    expect.objectContaining({
+      content: 'typed words\n\nrecovered words', session_id: 'sess-1', continues: '3-a',
+    })));
+});
+
+test('typed words stay when the recording beside them is discarded', async () => {
+  answerDrafts([{ ...draftResponse, older_draft: TYPED }, TYPED]);
+  renderForm();
+  fireEvent.click(await screen.findByText('Discard'));
+  await waitFor(() => expect(screen.queryByText('Unfinished Voice recording')).toBeNull());
+  await waitFor(() => expect(mockGet.mock.calls.filter(([url]) => url.startsWith('/drafts/?')))
+    .toHaveLength(2));
+  expect(box().value).toBe('typed words');
+  expect(screen.queryByTestId('older-draft')).toBeNull();
+});
+
+test('a dictation that was finished before is sent first, with its audio', async () => {
+  answerDrafts([{ ...draftResponse, older_draft: { ...TYPED, session_id: 'sess-0' } }]);
+  const onSubmitOverride = jest.fn().mockResolvedValue({ id: 3 });
+  render(<MemoryRouter>
+    <NodeForm onSubmitOverride={onSubmitOverride} onSuccess={jest.fn()} />
+  </MemoryRouter>);
+  await waitFor(() => expect(box().value).toBe('typed words'));
+  // An entry has the audio of one recording: the other one is offered after.
+  expect(screen.queryByText('Unfinished Voice recording')).toBeNull();
+  fireEvent.click(screen.getByText('Send'));
+  await waitFor(() => expect(onSubmitOverride).toHaveBeenCalledWith(
+    expect.objectContaining({ content: 'typed words', streaming_session_id: 'sess-0' })));
+  expect(await screen.findByText('Unfinished Voice recording')).toBeTruthy();
+  expect(box().value).toBe('');
+});
+
+test('after Recover the next recording is offered once this one is out of the box', async () => {
+  answerDrafts([draftResponse, { ...draftResponse, session_id: 'sess-2', label: 'Reflect' }]);
+  renderForm();
+  fireEvent.click(await screen.findByText('Recover'));
+  await waitFor(() => expect(box().value).toBe('recovered words'));
+  expect(screen.queryByText('Unfinished Reflect recording')).toBeNull();
+  fireEvent.click(screen.getByText('Discard draft'));
+  expect(await screen.findByText('Unfinished Reflect recording')).toBeTruthy();
+});
+
+test('until its text is in, what was typed is not saved as the recording\'s', async () => {
+  answerDrafts([{ ...draftResponse, older_draft: TYPED }], {
+    status: { streaming_status: 'recording', content: 'half of it' },
+  });
+  mockPost.mockResolvedValue({ data: { id: 3, updated_at: '2026-10-01T10:00:00' } });
+  renderForm();
+  fireEvent.change(await screen.findByDisplayValue('typed words'),
+    { target: { value: 'typed words, and more' } });
+  fireEvent.click(screen.getByText('Recover'));
+  await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/drafts/', expect.anything()),
+    { timeout: 3000 });
+  const [, body] = mockPost.mock.calls.find(([url]) => url === '/drafts/');
+  expect(body).toMatchObject({ content: 'typed words, and more', continues: '3-a' });
+  expect(body).not.toHaveProperty('session_id');
+});
+
 test('the box is read-only while the recovered audio is transcribing', async () => {
   renderForm();
   fireEvent.click(await screen.findByText('Recover'));
@@ -206,7 +284,9 @@ test('a recording that another device holds can be left there', async () => {
   expect(screen.getByText('Continue it here, and it stops there. '
     + 'The recording is turned into text in this box.')).toBeTruthy();
   expect(screen.queryByText('Discard')).toBeNull();
-  expect(mockGet).toHaveBeenCalledWith(`/drafts/?device_key=${RECORDING_DEVICE_KEY}`);
+  const asked = mockGet.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/drafts/?'));
+  expect(asked).toEqual([expect.stringMatching(
+    new RegExp(`^/drafts/[?]form_key=[^&]+&device_key=${RECORDING_DEVICE_KEY}$`))]);
   fireEvent.click(screen.getByText('Leave it there'));
   expect(screen.queryByText(ELSEWHERE_TITLE)).toBeNull();
   expect(mockPost).not.toHaveBeenCalled();
@@ -309,14 +389,15 @@ test('"Discard draft" lets go of the recording: what is typed next is typed text
 test('sent or discarded in another tab meanwhile: the next Send saves it as typed', async () => {
   answerDrafts([FINISHED]);
   const onSubmitOverride = jest.fn()
-    .mockImplementationOnce(refuse(404, { error: 'Streaming session not found' }))
+    .mockImplementationOnce(refuse(409, { code: 'recording_closed', error: 'It is an entry.' }))
     .mockResolvedValue({ id: 3 });
   render(<MemoryRouter>
     <NodeForm onSubmitOverride={onSubmitOverride} onSuccess={jest.fn()} />
   </MemoryRouter>);
   await screen.findByText(FINISHED.note);
   fireEvent.click(screen.getByText('Send'));
-  expect(await screen.findByText('Streaming session not found')).toBeTruthy();
+  expect(await screen.findByText('It is an entry.')).toBeTruthy();
+  expect(screen.queryByText(FINISHED.note)).toBeNull();
   fireEvent.click(screen.getByText('Send'));
   await waitFor(() => expect(onSubmitOverride).toHaveBeenLastCalledWith(
     expect.objectContaining({ streaming_session_id: undefined })));
@@ -351,4 +432,17 @@ test('a recording without words says so; its audio goes with what is written', a
   fireEvent.click(screen.getByText('Send'));
   await waitFor(() => expect(onSubmitOverride).toHaveBeenCalledWith(
     expect.objectContaining({ streaming_session_id: 'sess-1' })));
+});
+
+test('and can be discarded at once', async () => {
+  // Asked again, the server names it still: nothing was written yet.
+  answerDrafts([draftResponse], { status: { streaming_status: 'completed', content: '' } });
+  renderForm();
+  fireEvent.click(await screen.findByText('Recover'));
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByText('Discard draft'));
+  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith(
+    expect.stringContaining('session_id=sess-1')));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('Recover')).toBeNull();
 });

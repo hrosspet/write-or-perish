@@ -2,6 +2,29 @@ import Foundation
 
 // Drafts, recording sessions, voice and text-mode starts (map B §2.3).
 
+/// The privacy level and AI usage a person chose by hand for a draft (A.245), nil for one
+/// they didn't. The server's answer is final: where the entry, the thread or the account
+/// became stricter since, it holds the stricter one.
+struct ChosenSettings: Equatable, Sendable {
+    var privacy: PrivacyLevel?
+    var aiUsage: AIUsage?
+
+    /// These, and where nothing was chosen what was chosen before.
+    func after(_ before: ChosenSettings?) -> ChosenSettings {
+        ChosenSettings(privacy: privacy ?? before?.privacy, aiUsage: aiUsage ?? before?.aiUsage)
+    }
+
+    /// Those of these that are stricter than what a text has, nil for the others.
+    func stricter(than has: ChosenSettings) -> ChosenSettings {
+        func kept<Level>(_ own: Level?, _ has: Level?, _ openness: (Level) -> Int) -> Level? {
+            guard let own, let has else { return own }
+            return openness(own) < openness(has) ? own : nil
+        }
+        return ChosenSettings(privacy: kept(privacy, has.privacy, \.openness),
+                              aiUsage: kept(aiUsage, has.aiUsage, \.openness))
+    }
+}
+
 /// `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
 /// recording also carries `sessionId` + `hasStoredChunks` (run recovery).
 struct Draft: Decodable, Identifiable, Sendable {
@@ -15,6 +38,8 @@ struct Draft: Decodable, Identifiable, Sendable {
     var warning: String?
     var sessionId: String?
     var hasStoredChunks: Bool
+    /// Chosen for this text: of an older edit they belong to the offered text.
+    var chosen: ChosenSettings
     /// An edit draft last saved before its entry changed (#761): not loaded in
     /// place of the entry's text.
     var olderThanEntry: Bool
@@ -29,16 +54,20 @@ struct Draft: Decodable, Identifiable, Sendable {
         var id: Int
         var content: String
         var updatedAt: Date?
+        var chosen: ChosenSettings
 
         enum CodingKeys: String, CodingKey {
             case id, content
             case updatedAt = "updated_at"
+            case privacyLevel = "privacy_level"
+            case aiUsage = "ai_usage"
         }
 
-        init(id: Int, content: String, updatedAt: Date?) {
+        init(id: Int, content: String, updatedAt: Date?, chosen: ChosenSettings = ChosenSettings()) {
             self.id = id
             self.content = content
             self.updatedAt = updatedAt
+            self.chosen = chosen
         }
 
         init(from decoder: Decoder) throws {
@@ -46,6 +75,7 @@ struct Draft: Decodable, Identifiable, Sendable {
             id = try c.decode(Int.self, forKey: .id)
             content = c.tolerant(.content, default: "")
             updatedAt = c.tolerant(.updatedAt)
+            chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
         }
     }
 
@@ -58,6 +88,8 @@ struct Draft: Decodable, Identifiable, Sendable {
         case parentDeleted = "parent_deleted"
         case sessionId = "session_id"
         case hasStoredChunks = "has_stored_chunks"
+        case privacyLevel = "privacy_level"
+        case aiUsage = "ai_usage"
         case olderThanEntry = "older_than_entry"
         case entryUpdatedAt = "entry_updated_at"
         case olderDraft = "older_draft"
@@ -75,6 +107,7 @@ struct Draft: Decodable, Identifiable, Sendable {
         warning = c.tolerant(.warning)
         sessionId = c.tolerant(.sessionId)
         hasStoredChunks = c.tolerant(.hasStoredChunks, default: false)
+        chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
         olderThanEntry = c.tolerant(.olderThanEntry, default: false)
         entryUpdatedAt = c.tolerant(.entryUpdatedAt)
         olderDraft = c.tolerant(.olderDraft)
@@ -215,9 +248,11 @@ struct StreamingSessionStatus: Decodable, Sendable {
     /// The skipped reply's reason as a code the app acts on: `thread_too_long`
     /// (#648), which Voice mode says aloud.
     var warningCode: String?
+    /// A device is recording it right now.
+    var live: Bool
 
     enum CodingKeys: String, CodingKey {
-        case chunks, content, warning
+        case chunks, content, warning, live
         case warningCode = "warning_code"
         case sessionId = "session_id"
         case draftId = "draft_id"
@@ -245,6 +280,7 @@ struct StreamingSessionStatus: Decodable, Sendable {
         userNodeId = c.tolerant(.userNodeId)
         warning = c.tolerant(.warning)
         warningCode = c.tolerant(.warningCode)
+        live = c.tolerant(.live, default: false)
     }
 
     /// Next chunk index to use when resuming (map B R3).

@@ -10,8 +10,8 @@ import { isAiUsageRefusedError, aiUsageRefusalScope } from '../utils/aiUsage';
 import { isThreadTooLong } from '../utils/threadLength';
 import { isApprovalPendingError } from '../utils/toolApprovals';
 import {
-  continueRefusalMessage, isStartRefusal, LONGEST_RECORDING_MESSAGE,
-  TOO_MANY_RECORDINGS_MESSAGE, untranscribedMessage,
+  continueRefusalMessage, isNotReached, LONGEST_RECORDING_MESSAGE, startFailureMessage,
+  untranscribedMessage,
 } from '../utils/recordingLimits';
 import { onPageReturn } from '../utils/pageReturn';
 import { playErrorSound, playInterruptionAlert } from '../utils/errorSound';
@@ -19,6 +19,7 @@ import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
 import { NO_ANSWER, REFUSED, SIGNED_OUT } from '../utils/recordingPiece';
 import { createSender, unsentMessage } from '../utils/recordingSender';
 import { setRecordingActive } from '../utils/recordingActivity';
+import { AUDIO_ARRIVED } from '../utils/unsentAudio';
 
 // #245: why a recording is held paused although nobody pressed Pause. The
 // toast stays until the recording goes on, so somebody who looks at the
@@ -718,19 +719,18 @@ export function useStreamingTranscription(options = {}) {
         if (onError) onError(err);
         throw err;
       }
-      if (isStartRefusal(err)) {
-        // The account holds several open recordings (the server's limit,
-        // utils/recordingLimits):
-        // refused before any draft existed and before the mic opened. Shown
-        // in the server's words, by the parent as a start that failed.
-        try {
-          err.message = err.response.data.error || TOO_MANY_RECORDINGS_MESSAGE;
-          err.fatal = true;
-        } catch (_) { /* sealed error object */ }
-      }
+      // No answer, a server that can't answer now, or another refusal (the
+      // account holds several open recordings, utils/recordingLimits): no
+      // draft exists that this page knows of, and the mic was never opened.
+      // Shown by the parent as a start that failed, in these words.
+      try {
+        err.notReached = isNotReached(err);
+        err.message = startFailureMessage(err);
+        err.fatal = true;
+        err.startup = true;
+      } catch (_) { /* sealed error object */ }
       setSessionState('error');
       setErrorMessage(err.message);
-      try { err.startup = true; } catch (_) { /* sealed error object */ }
       if (onError) {
         onError(err);
       }
@@ -890,6 +890,9 @@ export function useStreamingTranscription(options = {}) {
         // A fresh Voice thread started from the Glean card (#435).
         if (extraParams?.entry) payload.entry = extraParams.entry;
         await sender.finish(payload);
+        // The screen was left meanwhile: a form opened again at the place
+        // was not offered what this page still sent.
+        if (goneRef.current) window.dispatchEvent(new Event(AUDIO_ARRIVED));
         // SSE will notify when the transcript is complete; the state stays
         // 'finalizing' until then.
         setFinalized(true);

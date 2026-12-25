@@ -13,7 +13,7 @@ jest.mock('../api', () => ({
 }));
 
 import { fakeIndexedDB } from '../testing/fakeBrowserStore';
-import { discardRecording, recordingOnOffer, recordingText } from './leftRecording';
+import { discardRecording, draftAndRecording, recordingText } from './leftRecording';
 import { holdRecording, keepChunk } from './unsentAudio';
 
 const refusal = (status, data) => () => Promise.reject({ response: { status, data } });
@@ -21,10 +21,14 @@ const offline = () => Promise.reject(new Error('Network Error'));
 const recording = { session_id: 's1' };
 const seen = (status) => Promise.resolve({ data: { streaming_status: 'recording', ...status } });
 
+let begun;
 let texts;
 let gone;
 const take = (what = recording) => recordingText(what, {
-  userId: 7, onText: (text) => texts.push(text), isOver: () => gone,
+  userId: 7,
+  onStart: () => { begun += 1; },
+  onText: (text) => texts.push(text),
+  isOver: () => gone,
 });
 // The time until the form looks again, and what it does then.
 const nextLook = async () => {
@@ -45,6 +49,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   [mockGet, mockPost, mockDelete].forEach((mock) => mock.mockReset());
   mockPost.mockResolvedValue({ data: {} });
+  begun = 0;
   texts = [];
   gone = false;
 });
@@ -58,6 +63,7 @@ test('the text comes as it is made, then whole', async () => {
   const taken = take();
   await minutesUntil(taken);
   expect(await taken).toEqual({ text: 'one two', problem: null });
+  expect(begun).toBe(1);
   expect(texts).toEqual(['one']);
 });
 
@@ -109,6 +115,7 @@ test.each([
     text: null, problem, stays,
   });
   expect(mockPost).toHaveBeenCalledTimes(1);
+  expect(begun).toBe(0);
   expect(mockGet).not.toHaveBeenCalled();
 });
 
@@ -183,17 +190,28 @@ describe('audio of it that this browser still has', () => {
   });
 });
 
-test('which recording a form offers', () => {
-  const left = { session_id: 's1', has_stored_chunks: true };
-  const held = { session_id: 's2', live_elsewhere: true };
-  expect(recordingOnOffer({ draft: left, elsewhere: held })).toBe(left);
-  expect(recordingOnOffer({ draft: { content: 'typed' }, elsewhere: held })).toBe(held);
-  expect(recordingOnOffer({ draft: { ...left, has_stored_chunks: false }, elsewhere: null }))
-    .toBeNull();
-  expect(recordingOnOffer({ draft: null, elsewhere: null })).toBeNull();
+test('which text a form gets, and which recording it offers', () => {
+  const left = { content: '', session_id: 's1', has_stored_chunks: true };
+  const held = { session_id: 's2', chunk_count: 3 };
+  expect(draftAndRecording({ ...left, live_elsewhere: held }))
+    .toEqual({ draft: null, recording: left });
+  // A text typed before the one left behind, and one typed after it (#1027).
+  const typed = { content: 'typed' };
+  const over = { ...left, older_draft: typed };
+  expect(draftAndRecording(over)).toEqual({ draft: typed, recording: over });
+  expect(draftAndRecording({ ...typed, interrupted: left, live_elsewhere: held }))
+    .toEqual({ draft: typed, recording: left });
+  expect(draftAndRecording({ ...typed, live_elsewhere: held }))
+    .toEqual({ draft: typed, recording: { ...held, live_elsewhere: true } });
+  const ended = { ...left, content: 'said', has_stored_chunks: false };
+  expect(draftAndRecording(ended)).toEqual({ draft: ended, recording: null });
+  // The body of a 404.
+  expect(draftAndRecording({ error: 'No draft found', live_elsewhere: held }))
+    .toEqual({ draft: null, recording: { ...held, live_elsewhere: true } });
+  expect(draftAndRecording()).toEqual({ draft: null, recording: null });
   // This page still sends it.
   const letGo = holdRecording('s1');
-  expect(recordingOnOffer({ draft: left, elsewhere: null })).toBeNull();
+  expect(draftAndRecording(over)).toEqual({ draft: typed, recording: null });
   letGo();
-  expect(recordingOnOffer({ draft: left, elsewhere: null })).toBe(left);
+  expect(draftAndRecording(over)).toEqual({ draft: typed, recording: over });
 });

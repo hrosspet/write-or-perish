@@ -1074,7 +1074,7 @@ public node never quotes a node that isn't public; publishing one shows a dialog
 - Simulator-check fixes: a reply form follows its parent's current privacy (`NodeFormConfig.parentPrivacy`,
   `NodeFormModel.parentPrivacyChanged`): made public above an open form, the reply is pinned to public and the
   public-reply question comes back; made private, the form returns to private; the typed text stays. A private
-  AI reply under a public or circles node shows its owner a lock and "Only you see this reply" under its
+  AI reply under a public or circles node shows its owner a lock and "No other user sees this reply" under its
   footer (focal, ancestors, replies; `SharedThread.showsPrivateReplyNote`, `PrivateReplyNote`). The locked
   switch's words are "Auto-generate is off in public and shared threads." and, in a circles thread, show as a
   caption under the dimmed switch.
@@ -1998,3 +1998,145 @@ first of two Voice pages went on in the second one's conversation.
 - Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
   tone file as the microphone; the entry each recording is sent under). `VoiceThreadUITests` walks it with taps against
   `scripts/voice_server.py`. Not tried on a phone.
+
+## A thread's rows stand in a plain stack (2026-12-24)
+
+- The app hung with VoiceOver on: a thread whose reply is still being written, another thread opened over it, the reply
+  arrives, Back. Seen on an iPhone SE's screen (simulator), at an entry of 4 lines and not at a shorter one. A UI test
+  that reads the screen brings it about too; without either the same walk is fine, at 1 to 14 lines. SwiftUI laid the
+  thread's `LazyVStack` out without end. It takes the reply's row and the reply form under the entry: with either one
+  left out it did not hang, nor did a small list with nothing of the app's in it. The part that does it was not found.
+- So the page of a thread with up to 30 entries above is a plain `VStack` (`ThreadRows`). The replies below are a
+  `LazyVStack` of their own, however few: with two or more side by side drawn at once, a letter typed in the reply form
+  took 47 to 280 ms on the SE with some texts, and 4 to 11 ms this way (review of #1012).
+- The lazy stack's guess of the page's height above the open entry is gone with it: at the end of a long entry the page
+  jumped back to the entry's beginning.
+- A thread with more than 30 entries above is laid out as before, one lazy stack, and scrolls as before: the entries
+  above in a lazy stack of their own moved the page by 140 to 410 points on the first scroll up. So the hang and the
+  jump are still possible there. How many were above when the page was opened decides (`ThreadModel.isLong`), for as long
+  as it is open. The number is a heuristic.
+- In a plain stack the reply form with a long draft stopped a line or two below the caret in 6 of 25 openings: the text
+  view's own guess of its height was too low when it scrolled to the caret. `NodeFormBody.showCaretAgain` lays the text
+  out in full 0.3 s (heuristic) after the focus and shows the caret again; then 0 of 25. This is in every writing form
+  but the reply form of a thread with more than 30 above.
+- Known and left: a thread that was covered can still say "[LLM response generation pending...]" after Back although the
+  reply is there, until it is opened anew (`onAppear` comes as the page is covered, not every time on Back).
+- Tests: `ThreadHangTests` (reads the screen as a UI test does; hangs without the change on an iPhone SE),
+  `ThreadOpensTests`, `ComposerLayoutTests/testAThreadsReplyForm`.
+
+## Home asks the first question of a person without an invitation (2026-12-22)
+
+For an account that signed up without an invitation (`free_period.source` "signup"), as on the web:
+
+- **One press starts the free days.** The start screen's "Start the 14 days" sends `POST /api/free-period/start` itself
+  ("Starting…" and disabled meanwhile; a failure is said under it), without the dialog again. The dialog stays where it
+  opens by itself (`FreePeriodView`). Under the button: "Started today, they end on January 5. Nothing is charged
+  unless you choose it then." (`FreePeriodText.startNote`, web `accountStartNote`).
+- **After the start the usual Home shows.** While the person has written nothing (`has_own_entries` false) its heading
+  is the question's first sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and Voice and Text, or
+  the Reflect card in the chosen way, open the thread that holds the question (`CurrentUser.firstQuestionWaits`,
+  `AppState.openFirstQuestion`: `POST /api/free-period/reflection`, then the server's `open` path). The same when that
+  thread was made and left unanswered; not with the account's AI usage at None. Glean and Share stay as they are. A
+  failure is said under the cards. An entry sent from any form, or a Voice turn, ends it without reading the user again
+  (`AppState.markHasOwnEntries`). `FirstQuestionView`, its Listen button and "Not now" are gone.
+- **The step about the person's public tweets** and its wait stay before Home (`StepBeforeHomeView`,
+  `CurrentUser.stepBeforeHome`), not for a person who has already written something. What the wait left to say stands
+  above Home's greeting. The empty-account notice does not open over the Home right after the start, but at the next
+  visit (`EmptyAccountNotice.decide`).
+- **Voice says the question aloud**, as any completed reply (`/voice?resume=<id>&parent=<id>`; its speech is
+  `/api/free-period/question.mp3`, which the player asks for with the session's cookie), then waits at the record
+  button. Nothing of the question is written there; without its audio, or on a route that does not play it, the text
+  shows (`VoiceView.prompt`).
+- **Continue asks for the microphone as Record does** (`AudioCenter.startTurnFromScreen`), since on this route the
+  first recording starts with Continue. Refused, the same toast says so and the question stays.
+- **An unfinished recording is offered here too**, on every `/voice?resume=` route, as on the web: the reply starts only
+  once `GET /api/drafts/interrupted` found nothing or the banner was answered (`VoiceRouteParameters.playReplyOnce`).
+  A page that begins anew (see "Voice begins in the thread it was opened from") asks again first.
+- Tests: `FreePeriodTests`, `StartingPointTests`, `VoiceTurnTests`, `VoiceOpeningTests`.
+
+## Glean asks its own question (2026-12-22)
+
+A fresh Text or Voice screen opened from Home's Glean card asks "What are you up to today?", also of a person whose first
+question still waits, with a quiet line under it: "Loore looks through today's tweets for what could help. After Loore
+replies, press Glean." ("today's news" for News, "the latest world risks" for World risks; `GleanSources.question`,
+`GleanSources.line`, `GleanLine`). In Voice both stand until the thread has a message. Reflect and Home are unchanged.
+Tests: `VoiceOpeningTests`.
+
+Voice's Glean button chooses its source (the same day; web `GleanSourceCell` on the Voice page): with more than one
+source an arrow at the button's right end opens the thread screen's list (`GleanSourceList`, with what is waiting in
+each). A choice is saved with `AppState.setGleanSource` and starts nothing; the name gleans. The two parts are off
+together while Loore's reply is awaited, a glean runs or the phone is offline. With one source: "Glean", no arrow.
+
+## Send pressed again after a lost answer (2026-12-24, #1008, A.244)
+
+`docs/SEND-ONCE.md` says what a client sends and gets. In the iPhone app:
+
+- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`; a form that opens
+  with the draft takes the draft's key, because another form may be sending both at that moment), and
+  `UserDefaults` has a copy per place (`loore_send_key:new`, `loore_send_key:<parent id>`), so it is there again when the
+  app was ended and the draft comes back.
+- It goes along with every request of the form that makes an entry: Write New Entry, Text mode, a reply, a reply under a
+  gleaning (`ThreadModel.submitReadReply`), a dictated entry of each (with `parent_id`, the entry it was recorded under)
+  and a file up to 10 MB. The form compares nothing. An edit has no key, nor has a file above 10 MB.
+- Forgotten when the entry is saved (after its draft is deleted, not before), when the box is emptied or the draft
+  discarded, and when a form opens and the server says that there is no draft (`DraftAutosaver.hasNone`: only a 404).
+  An uploaded file's key goes as soon as the server has the file.
+- Where the app itself asks for the automatic reply after the save (Write New Entry with Agentic Reply off, a reply in a
+  thread), it asks once for each press (`ReplyOnce`): two forms can get the entry of the same press.
+- 409 `recording_closed`: the form lets go of the recording, so the next Send saves the text as a typed entry. 503
+  `still_saving`: the server's words, and the key stays.
+- Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
+- Tests: `SendOnceTests`.
+
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
+words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
+Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
+uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
+
+## A form opened again keeps the settings chosen with its draft (2026-12-25, A.245)
+
+The privacy level and the AI usage a person chose by hand for a new entry, a reply or an edit belong to the draft, as on
+the web. `DraftAutosaver.chosen` (`ChosenSettings`) holds them, nil for one not chosen, and every save carries the chosen
+ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is left out.
+
+- A choice counts at once: it is saved with the draft's text, also after the last letter, during a save on its way (then
+  after it) and over an emptied box, whose draft still has its text (`DraftAutosaver.choose`). A save that fails is tried
+  again as for the text. Without a draft there is nothing to keep: the first text takes the choice along.
+- Opened again, the form takes over what `GET /api/drafts/` answers, as if it had been chosen in it
+  (`NodeFormModel.takeChoice`); null leaves the form's own start (`startsAt`: the account's defaults, the thread's or the
+  entry's settings, as they are now). The server has already taken the stricter one where the entry, the thread or the
+  account changed since. A choice made in the form before its draft arrives stays, and is saved with the draft's text. An
+  older edit brings its settings when it is used ("Use my edit"), a recording with its recovered text.
+- While a dictation runs, or a recording's text is still to come (also one being recovered), a choice goes to the
+  recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen so far;
+  `DraftAutosaver.recordingStarts`, `recordingStarted`, `recordingEnds`), so it is there when the form is left before the
+  text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. The request is made
+  again every 3 s until the server has the choice or refuses it (any 4xx; 404 is an entry already, a discarded one or an
+  older server), also when the form has let go of the recording by then or was closed: it is the app's
+  (`RecordingSettings`, as the web's `recordingSettings.js`), and ends with a sign-out. A recording left behind is offered
+  once it is there (`DictationController.Callbacks.left`).
+- A recording that ends for the form (its text is in, it goes on on another device, holds nothing, was left behind, sent or
+  discarded) takes no later choice, which is for the form's text. Only while an earlier one is still on its way there and
+  the recording's text is in the box does a later one follow it, so that the newest arrives last.
+- A recording that ended without its text (it failed, or could not be recovered) is still there, and its text may come
+  later. What is chosen in the form from then on may be for another text, so the recording takes a stricter choice and
+  never a more open one (`recordingFailed`, `ChosenSettings.stricter`). A recovered one's settings stand in the form also
+  when its text can't be made then: Send would send it.
+- The first part of a recording's text, shown while the rest is still turned into text, is no draft of its own: a choice
+  made then goes to the recording only.
+- Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
+  chosen while it runs (`StreamingMicButton`). What is said is still turned into text; the entry is None from then on.
+- "Discard draft" and Send forget the choice with the draft (`DraftAutosaver.forget`); after "Discard draft" the form
+  shows its start again. From then on the form's saves say null for what is not chosen, so nothing of the discarded draft
+  stays, also where its DELETE did not get through; the same in a form that could not read its draft. While a recording's
+  text is still to come, "Discard draft" takes only what is typed: the recording goes on with what was chosen.
+- Without craft mode the form shows its two selectors for a draft that brings a setting, until "Discard draft" or Send, so
+  the person sees what will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic, the same on the web
+  and Android). For any other draft it shows none.
+- A new entry is never sent as Circles: where a draft brings it (a reply's, whose thread is gone), Private stands.
+- A reply form follows its entry's AI usage when that is changed on the page, as it follows its privacy: at once as the
+  page shows it, then as the server names it for a reply (`reply_ai_usage`). One chosen in the form stays. An edit of the
+  text alone changes nothing there.
+- Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).

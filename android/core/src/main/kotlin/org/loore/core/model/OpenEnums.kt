@@ -9,6 +9,9 @@ package org.loore.core.model
 value class PrivacyLevel(val raw: String) {
     val isKnown: Boolean get() = raw in KNOWN
 
+    /** 0: the strictest, and one this version does not know. */
+    val openness: Int get() = if (this == PUBLIC) 2 else if (this == CIRCLES) 1 else 0
+
     companion object {
         val PRIVATE = PrivacyLevel("private")
         val CIRCLES = PrivacyLevel("circles")
@@ -26,6 +29,9 @@ value class AIUsage(val raw: String) {
     /** Whether the AI may read content with this setting (web `utils/aiUsage.js`). */
     val allowsAI: Boolean get() = this == CHAT || this == TRAIN
     val isKnown: Boolean get() = raw in KNOWN
+
+    /** As [PrivacyLevel.openness]. */
+    val openness: Int get() = if (this == TRAIN) 2 else if (this == CHAT) 1 else 0
 
     companion object {
         val OFF = AIUsage("none")

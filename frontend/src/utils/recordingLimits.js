@@ -80,3 +80,27 @@ export const TOO_MANY_RECORDINGS_MESSAGE =
 export function isStartRefusal(err) {
   return START_REFUSAL_CODES.has(err?.response?.data?.code);
 }
+
+// The start request got no answer, or the server can't answer now.
+export function isNotReached(err) {
+  return !err?.response || (err.response.status >= 500 && !isStartRefusal(err));
+}
+
+// Why a recording didn't start, in words for the person: Loore wasn't
+// reached, or a refusal, in the server's own words.
+export function startFailureMessage(err) {
+  if (isStartRefusal(err)) {
+    return err.response.data.error || TOO_MANY_RECORDINGS_MESSAGE;
+  }
+  if (isNotReached(err)) {
+    return err?.response
+      ? "Recording didn't start: Loore can't be reached right now. Try again "
+        + 'in a moment.'
+      : "Recording didn't start: Loore can't be reached. Check your "
+        + 'connection and try again.';
+  }
+  // Not a bare code ("no_subscription", whose sentence is the message).
+  const { message, error } = err.response.data || {};
+  return [message, error].find((text) => /\s/.test(text || ''))
+    || "Recording didn't start. Reload the page and try again.";
+}

@@ -1700,7 +1700,8 @@ place to buy; dates in words are month first.
   and `question`. The start dialog and its screen in words without a letter
   ("Your account is ready. Loore opens when you start your free period: …",
   "Your free period has not started."); the user is read again after the
-  terms are accepted (the server offers the period only then). Once the
+  terms are accepted (the server offers the period only then). (Replaced on
+  2026-12-22 by Home, "Home asks the first question" below:) Once the
   period runs and the server says the question is pending, the root screen
   is the first question's page (`RootScreen.FIRST_QUESTION`,
   `FirstQuestionScreen`, `FirstQuestionModel`): the server's question,
@@ -1862,6 +1863,21 @@ change.
   Android's UI (the phone has no Create token, #899); its place is unit
   tested only through the model.
 
+## The Terms screen's ways out (A.250, 2026-12-25)
+
+Below "I Agree" stands what a person can do without accepting the Terms
+(their section 13), in the web's and the iPhone's words: "Export my data"
+(More's export, whose file goes to the share sheet; a waitlisted account has
+no such button, since the server refuses its export), "Sign out" (which asks
+first when audio still waits on the phone, as everywhere) and the Account
+page's "Delete my account", where the link of the email can be pasted too.
+An app whose Terms are older than the server's says that the three still
+work. TalkBack reads the screen part by part, and nothing of the page behind
+it. After "I Agree" the user is read again although the screen has gone (the
+session's scope): someone without an invitation is offered the free period
+only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
+`TermsTextTest`.
+
 ## A link to /pricing opens in the phone's browser (2026-12-22)
 
 - `/pricing` was an unknown address, so its links (the Beta announcement, the
@@ -1875,6 +1891,221 @@ change.
   as the sheet closes.
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
+
+## Home asks the first question of a person without an invitation (2026-12-22)
+
+For an account that signed up without an invitation (`free_period.source`
+"signup"), as on the web and the iPhone:
+
+- **One press starts the free days.** The start screen's "Start the 14 days"
+  sends `POST /api/free-period/start` itself ("Starting…" and disabled
+  meanwhile; a failure is said under it), without the dialog again. The
+  dialog stays where it opens by itself. Under the button: "Started today,
+  they end on January 5. Nothing is charged unless you choose it then."
+  (`FreePeriodText.startNote`, web `accountStartNote`).
+- **After the start the usual Home shows.** While the person has written
+  nothing (`has_own_entries` false) its heading is the question's first
+  sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and
+  Voice and Text, or the Reflect card in the chosen way, open the thread that
+  holds the question (`CurrentUser.firstQuestionWaits`,
+  `FirstQuestionModel.reflect`, `AppState.openFirstQuestion`: `POST
+  /api/free-period/reflection`, then the server's `open` path). The same when
+  that thread was made and left unanswered; not with the account's AI usage
+  at None. Glean and Share stay as they are. A failure is said under the
+  cards. An entry sent from any form, or a Voice turn, ends it without reading
+  the user again (`AppState.markHasOwnEntries`). `FirstQuestionScreen`, its
+  Listen button and "Not now" are gone.
+- **The step about the person's public tweets** and its wait stay before Home
+  (`RootScreen.STEP_BEFORE_HOME`, `StepBeforeHomeScreen`), not for a person
+  who has already written something. What the wait left to say stands above
+  Home's greeting. The empty-account notice does not open over the Home right
+  after the start, but at the next visit (`EmptyAccountNotice.decide`).
+- **Voice says the question aloud**, as any completed reply
+  (`/voice?resume=<id>&parent=<id>`; its speech is
+  `/api/free-period/question.mp3`, which the player asks for through the app's
+  own HTTP client, with the session's cookie), then waits at the record
+  button. Nothing of the question is written there; without its audio, or on
+  a route that does not play it, the text shows (`VoiceScreenModel.prompt`).
+- **Continue asks for the microphone as Record does**
+  (`VoiceScreenModel.afterMicrophone`), since on this route the first
+  recording starts with Continue. Refused, the same toast says so and the
+  question stays.
+- **An unfinished recording is offered here too**, on every `/voice?resume=`
+  route, as on the web: the reply starts only once `GET
+  /api/drafts/interrupted` found nothing or the banner was answered
+  (`VoiceRouteParameters.playReplyOnce`).
+- Tests: core `FirstQuestionTest`, `FreePeriodStartTest`, `OnboardingTest`,
+  `VoiceTurnTest`, `VoiceScreenModelTest`; app `FirstVisitScreensTest`,
+  `BetaWalkScreensTest`.
+
+## Glean asks its own question (2026-12-22)
+
+A fresh Text or Voice screen opened from Home's Glean card asks "What are you
+up to today?", also of a person whose first question still waits, with a quiet
+line under it: "Loore looks through today's tweets for what could help. After
+Loore replies, press Glean." ("today's news" for News, "the latest world
+risks" for World risks; `GleanSources.QUESTION`, `GleanSources.line`,
+`GleanLine`). In Voice both stand until the thread has a message. Reflect and
+Home are unchanged. Tests: core `VoiceScreenModelTest`.
+
+Voice's Glean button chooses its source (the same day; web `GleanSourceCell`
+on the Voice page): with more than one source an arrow at the button's right
+end opens the list of them with what is waiting in each (`GleanSourceArrow`,
+`AppState.gleanWaiting`). A choice is saved with `AppState.setGleanSource` and
+starts nothing; the name gleans. The two parts are off together while Loore's
+reply is awaited, a glean runs or the phone is offline. With one source:
+"Glean", no arrow. The Glean button of a thread has the same arrow
+(`ThreadGleanButton`): it starts on the thread's own source, and a choice goes
+through `ThreadModel.chooseGleanSource`. Tests: core `VoiceScreenModelTest`,
+app `VoiceScreenTest`, `ThreadGleanSourceTest`.
+
+## A weak or lost connection (2026-12-24, #1000, #1004)
+
+- **A connection that breaks in the middle of an answer no longer ends the
+  app.** `ApiClient` turned an `IOException` into an `ApiError` only until the
+  headers were in; the body was read outside the `try`, no `catch (e:
+  ApiError)` stopped the exception, and the app closed. `Call.answer` now
+  sends the call and reads its body, and every reader goes through it:
+  `execute`, `download` (the file and a refusal's words), the chunk upload
+  (still an `IOException`, which the uploader answers with another try) and
+  Voice's two sound files. The event stream (`SseClient`) already did. There
+  is no handler for all exceptions: the error reaches the place where the
+  person pressed something.
+- A connection closed before the answer's end counts as "offline" in the
+  messages, as on the iPhone (`NSURLErrorNetworkConnectionLost`).
+- Cancelling in the middle of a body ends the request at once with a
+  cancellation. It used to wait for the rest of the body, up to a minute on a
+  silent connection, so the time limits of Voice's sound files did not hold.
+- **The app knows when it is offline.** Nothing set `AppState.online`, so
+  "You're offline" never showed and Record, Continue, Glean and Send stayed
+  on. `NetworkStatus` follows the system's default network from
+  `AppContainer.start`.
+- **Decided: a network without validation counts as online** (a sign-in page,
+  a network that blocks Google's check, a router without a line). Android
+  repeats a failed check after 1 s, 2 s, 4 s … up to ten minutes, and a found
+  sign-in page only every ten minutes, so "validated" would keep Record and
+  Send off for minutes after Loore can be reached, and for ever where only
+  the check is blocked. The iPhone's `NWPathMonitor` does not ask for it
+  either. What this costs: behind a sign-in page the app does not say
+  "You're offline"; the request fails with its message.
+- Send of an edit follows the connection too (without a microphone in the row
+  nothing redrew it, so it stayed off after the connection came back).
+- As on the iPhone: Voice opened without a connection does not look again for
+  an unfinished recording when the connection is back (the next visit does),
+  and the start screen "Couldn't reach Loore" waits for "Try again".
+- Tests: `LostConnectionTest`, `NetworkStatusTest`, `DictationButtonTest`.
+- On the emulator, against a played server (nothing paid), airplane mode
+  switched by `adb`: the start without a connection; Voice between two turns,
+  while recording, at Stop and beside a reply; Record in the notification;
+  Text mode; a dictation. Then a server that closes the connection in the
+  middle of an answer: opening the Log ended the app as it was before this
+  change, and says "Error loading log." with it. Then a network the system
+  marked as having a sign-in page while the server could be reached: Record
+  stays on and records.
+
+## Send pressed again after a lost answer (2026-12-24, #1008, `docs/SEND-ONCE.md`)
+
+- On a weak connection an entry can be saved while its answer is lost. Send
+  pressed again now gets the entry that is there, with its thread and its one
+  reply; before, it was saved a second time. (A recorded entry was not: its
+  second press said "Streaming session not found", at every press.)
+- `SendKeys` (core) makes a random key at the first press. The form keeps it;
+  the phone's preferences keep a copy per place, as for drafts, because the
+  draft comes back too when the app was ended. `NodeFormModel` sends it with
+  every new entry: Write New Entry, Text mode (also from Glean), a reply, and
+  a recorded entry of each (`save-as-node`, for a recorded reply with
+  `parent_id`). It is forgotten when the entry is saved, when the box is
+  emptied by hand and when the draft is discarded.
+- After a saved entry the draft is deleted first and the key forgotten after
+  it. An app that is ended before the server has deleted the draft finds both
+  again. Ended after that, it finds no draft, and a form that opens where the
+  server has none (404) forgets the key, so the same words written later are a
+  new entry. A draft that could not be read keeps the key.
+- Another form at the same place (Write New Entry beside Text mode, a reply
+  open in two tabs) that is sent or discarded takes only the phone's copy
+  away: a text still waiting for its second press keeps its key.
+- A form that opens with the server's draft takes the phone's key with it (not
+  an edit). Without that, Send on a slow connection, the thread page left (or
+  Write New Entry closed) and opened again during the press saved the entry
+  twice: the answer took the draft and the key away, and the new form kept the
+  text.
+- Two forms can get the same entry this way. Where the app asks for the
+  automatic reply itself (Write New Entry with Auto-generate on and Agentic
+  Reply off, and a thread page's inline reply), both asked, and two replies
+  were requested. `AskOnce` (core) asks once per press: the second form waits
+  for the first one's reply. A request that failed can be made again.
+- What is left: the app ended after the server deleted the draft and before
+  the key was forgotten, and the draft can't be read at the next opening
+  either. Then the same words and settings at that place open the earlier
+  entry.
+- 503 `still_saving` shows the server's words and keeps text and key. 409
+  `recording_closed` shows its words and lets go of the recording; the next
+  Send saves the text as a typed entry.
+- As on the web, the key is not bound to an account: the server looks keys up
+  among the account's own entries only.
+- No key: an edit (the same body again), and Voice's turns.
+- A recorded entry's draft goes with the entry on the server: an app ended
+  after the lost answer opens with an empty form, and the entry is in the Log.
+- Tests: `SendOnceTest`, with a server that saves an entry and cuts its answer.
+  On the emulator the same against this branch's server, for each form, with
+  the app ended and opened again (Text mode) and the screen turned (a reply)
+  between the two presses.
+
+## A form opened again keeps the settings chosen with its draft (2026-12-25)
+
+- The privacy and AI usage chosen by hand belong to the draft (A.245), as on
+  the web. Every save of the draft (`POST /api/drafts/`) carries the chosen
+  ones (`privacy_level`, `ai_usage`); one not chosen is left out.
+- A choice is saved at once with the draft's text, also when no letter
+  follows it, and also over an emptied form, whose draft still has its text
+  (`NodeFormModel.saveChoice`). A save that fails is tried again every 3 s,
+  when the form leaves the screen and at `ON_STOP`, as for the text. While
+  there is no draft (no text yet, or an edit whose text is still the entry's)
+  nothing is saved: the first text takes the choice along.
+- While the form dictates, and until the text is in it, a choice is also saved
+  at once with the recording's own draft (`RecordingSettings`, `POST
+  …/streaming/<id>/settings`): everything chosen so far, one request at a
+  time, as soon as the recording has its id. Without an answer or with a 5xx
+  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  entry already, or discarded) is final, and the choice stays in the form. The
+  same while a recording left behind is turned into text. After a failure the
+  recording waits in this place, so a later choice still reaches it, but never
+  makes it more open: the form may hold another text by then. Once it
+  continues on another device, or was discarded or sent, the next choice is
+  for the next text. What was chosen before still goes to the recording, also
+  when the form was closed meanwhile. "Discard draft" while its text is still
+  to come takes the typed text alone. Text typed before the
+  dictation has its own draft, which takes the choice too. None chosen
+  meanwhile is for the text: the recording goes on to its end. AI usage None
+  locks only the start: Stop, Resume, "Stop & save" and Retry always work.
+- Opened again, the form takes over what the server answers with the draft
+  (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
+  the form's own start. What is chosen in the form before the draft arrives
+  stays and is saved with the draft's text. An older edit brings its settings
+  when it is used ("Use my edit").
+- Discard draft returns both selectors to the form's start. After Send the
+  next entry starts from the account's defaults.
+- Without craft mode the form shows its two selectors for a draft that brings
+  one of the two, until Discard draft or Send, so that the person sees what
+  will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic,
+  the same on the web and the iPhone). For any other draft it shows none.
+- A reply's AI usage follows the entry above it, as its privacy does: the
+  page gives the form what replies there start with (`reply_ai_usage`), when
+  it is opened and after an edit on the same page. A value chosen by hand for
+  the reply stays. When the answer to a saved edit does not name it (an older
+  server), the page is loaded again, and until that has answered the entry's
+  own value counts. Tests: core `NodeFormModelTest`, `ThreadPageTest`; app
+  `ReplyFollowsEntryTest`.
+- **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
+  sheet with its two selectors and Discard draft, with and without craft
+  mode), `DictationButtonTest` (the buttons with
+  None chosen while it records).
+
+## The thread's heading on a narrow screen (2026-12-25)
+
+- On a thread's page the title keeps its line; where Voice Mode or
+  Auto-generate has no room beside it (a phone 360 dp wide, large text), it
+  stands below, at the right. Test: `ThreadHeaderTest`.
 
 ## Differences from the iPhone app
 
@@ -1992,6 +2223,13 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   saved state brings the stacks back as web paths (`RouterSnapshot`, §4 row
   6), for the same account only, without Voice, Glean screens, the confirm
   pages or web pages.
+
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web and the iPhone: `VersionHistorySheet` asks in a `LooreDialog` with two `ChoiceButton`s and the
+same words (`RevertQuestion` in `:core`) before any revert. "Cancel", Back and a tap outside leave the history
+as it was. `LooreDialog` takes a title style: this title uses lining figures. Tests: `RevertQuestionTest`,
+`RevertQuestionScreenTest`.
 
 ## Known gaps (later milestones)
 

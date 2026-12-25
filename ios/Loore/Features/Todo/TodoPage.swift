@@ -298,6 +298,7 @@ struct TodoPage: View {
         let api = app.api
         return VersionHistorySource(
             title: "Todo History",
+            documentName: "todo list",
             loadVersions: { try await (api.get(APIPath.todoVersions) as VersionList).versions },
             loadContent: { version in
                 guard let id = version.id.rowId else { return "" }

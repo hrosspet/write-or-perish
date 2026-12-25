@@ -79,8 +79,8 @@ const renderPage = (user) => render(
 );
 
 const home = () => screen.queryByTestId('home');
-const BODY_FULL = 'Loore can start from them. Your tweets come into your account as private entries that only you can read, together with a profile and a list of intentions Loore has drafted from them. Should Loore fill your account with them?';
-const BODY_TWEETS = 'Loore can start from them. Your tweets come into your account as private entries that only you can read, and Loore drafts your profile from them. Should Loore fill your account with them?';
+const BODY_FULL = 'Loore can start from them. Your tweets come into your account as private entries that no other user can read, together with a profile and a list of intentions Loore has drafted from them. Should Loore fill your account with them?';
+const BODY_TWEETS = 'Loore can start from them. Your tweets come into your account as private entries that no other user can read, and Loore drafts your profile from them. Should Loore fill your account with them?';
 
 beforeEach(() => {
   mockGet.mockReset();

@@ -19,6 +19,7 @@ import org.loore.core.state.PrefKey
  * (a dictated entry: `save-as-node` with the form's settings). Otherwise
  * `POST /api/textmode/start` (dictated: `save-as-node` with `agentic`) with
  * the stored auto-generate preference, off for an entry others can read.
+ * Each of them carries the form's `send_key` (#1008).
  */
 object TextMode {
     const val TITLE = "What's on your mind?"
@@ -45,6 +46,7 @@ object TextMode {
                     put("content", s.content)
                     put("privacy_level", s.privacy.raw)
                     put("ai_usage", s.aiUsage.raw)
+                    put("send_key", s.sendKey)
                 }, SaveAsNodeResponse::from)
                 app.signals.postNodeCreated(saved.id)
                 return NodeFormResult(id = saved.id)
@@ -53,6 +55,7 @@ object TextMode {
                 put("content", s.content)
                 put("privacy_level", s.privacy.raw)
                 put("ai_usage", s.aiUsage.raw)
+                put("send_key", s.sendKey)
             }, NodeCreateResponse::from)
             app.signals.postNodeCreated(created.id)
             return NodeFormResult(id = created.id)
@@ -67,6 +70,7 @@ object TextMode {
                 put("agentic", true)
                 put("auto_generate", autoGenerate)
                 if (gleanEntry) put("entry", "glean")
+                put("send_key", s.sendKey)
             }, SaveAsNodeResponse::from)
             app.signals.postNodeCreated(saved.userNodeId ?: saved.id)
             return NodeFormResult(
@@ -82,6 +86,7 @@ object TextMode {
             put("ai_usage", s.aiUsage.raw)
             put("auto_generate", autoGenerate)
             if (gleanEntry) put("entry", "glean")
+            put("send_key", s.sendKey)
         }, TextmodeStartResponse::from)
         app.signals.postNodeCreated(answer.userNodeId)
         return NodeFormResult(

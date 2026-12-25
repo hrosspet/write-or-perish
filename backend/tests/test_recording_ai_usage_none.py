@@ -392,6 +392,28 @@ class TestDictation:
         assert resp.status_code == 202
         streaming.transcribe_chunk_batch.delay.assert_called_once()
 
+    def test_none_chosen_while_it_runs_does_not_stop_the_dictation(
+            self, client, alice, stub_tasks):
+        # The person pressed Record: what was said is turned into text, and
+        # the text is None from then on (A.245).
+        _, streaming = stub_tasks
+        self._session(alice, "chat", stored=19)
+        chosen = client.post("/drafts/streaming/sess-1/settings",
+                             json={"ai_usage": "none"})
+        assert chosen.status_code == 200, chosen.get_data(as_text=True)
+
+        assert self._twentieth_chunk(client).status_code == 202
+        streaming.transcribe_chunk_batch.delay.assert_called_once()
+
+        # What was left when the page was closed: "Recover".
+        _db.session.add(NodeTranscriptChunk(
+            session_id="sess-1", chunk_index=20, status="stored"))
+        _db.session.commit()
+        resp = client.post("/drafts/streaming/sess-1/transcribe-remaining")
+        assert resp.status_code == 202, resp.get_data(as_text=True)
+        assert streaming.transcribe_chunk_batch.delay.call_count == 2
+        assert Draft.query.one().ai_usage == "none"
+
 
 # ── Task bodies: the last check before the provider call ─────────────────
 
@@ -555,6 +577,35 @@ class TestBatchTask:
 
         tasks.transcribe.assert_called_once()
 
+    @pytest.mark.parametrize("started, chosen, sent", [
+        ("chat", "none", True),     # chosen while the dictation ran
+        ("none", "chat", True),
+        ("none", "none", False),
+    ])
+    def test_a_dictation_is_sent_by_what_it_was_started_with(
+            self, tasks, started, chosen, sent):
+        draft = _recording(tasks.user, "s-chosen", chosen, [0], tasks.root)
+        draft.started_ai_usage = started
+        _db.session.commit()
+
+        tasks.st.transcribe_chunk_batch(MagicMock(), "s-chosen", [0])
+
+        assert tasks.transcribe.called is sent
+
+    def test_what_it_was_started_with_opens_no_thread_or_account(self, tasks):
+        # A Voice turn asks its thread, every recording its account.
+        parent = self._thread(tasks.user, "none")
+        _recording(tasks.user, "s-turn", "none", [0], tasks.root,
+                   label="Voice", parent_id=parent.id).started_ai_usage = "chat"
+        tasks.st.transcribe_chunk_batch(MagicMock(), "s-turn", [0])
+        _recording(tasks.user, "s-acct", "none", [0],
+                   tasks.root).started_ai_usage = "chat"
+        tasks.user.default_ai_usage = "none"
+        _db.session.commit()
+        tasks.st.transcribe_chunk_batch(MagicMock(), "s-acct", [0])
+
+        tasks.transcribe.assert_not_called()
+
     def _thread(self, user, ai_usage):
         parent = Node(user_id=user.id, human_owner_id=user.id,
                       node_type="user", ai_usage=ai_usage)
@@ -659,6 +710,28 @@ class TestDictationFinalize:
         assert (entry.ai_usage, entry.privacy_level) == ("none", "private")
         assert NOT_TRANSCRIBED_NOTE in entry.get_content()
         assert Node.query.filter_by(parent_id=entry.id).count() == 0
+
+    def test_none_chosen_while_it_ran_queues_the_rest(self, tasks, monkeypatch):
+        def transcribed(session_id, chunk_indices, *args, **kwargs):
+            for chunk in NodeTranscriptChunk.query.filter_by(
+                    session_id=session_id):
+                chunk.status = "completed"
+                chunk.set_text("spoken words")
+            _db.session.commit()
+            return MagicMock(id="batch")
+        delay = MagicMock(side_effect=transcribed)
+        monkeypatch.setattr(tasks.st.transcribe_chunk_batch, "delay", delay,
+                            raising=False)
+        _recording(tasks.user, "s-fin", "none", [0, 1],
+                   tasks.root).started_ai_usage = "chat"
+        _db.session.commit()
+
+        tasks.st.finalize_draft_streaming(MagicMock(), "s-fin", 2)
+
+        delay.assert_called_once()
+        draft = Draft.query.filter_by(session_id="s-fin").one()
+        assert (draft.streaming_status, draft.ai_usage) == ("completed", "none")
+        assert "spoken words" in draft.get_content()
 
 
 class TestLegacyStreaming:

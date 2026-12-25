@@ -61,8 +61,8 @@ const Bubble = ({
   footer = null,
   tag = null,
   // The viewer's own private AI reply under a node others can read
-  // (utils/sharedThread onlyYouSeeReply): a small "Only you see this
-  // reply" tag.
+  // (utils/sharedThread onlyYouSeeReply): a small "No other user sees
+  // this reply" tag.
   privateNote = false,
 }) => {
   // The People glean's tag names its source only for a viewer who has
@@ -178,6 +178,9 @@ const Bubble = ({
 
   const handleCardClick = (e) => {
     if (isPlaceholder) return; // Tombstones and inaccessible are non-navigable.
+    // A link or a button on the card does its own thing; everywhere else,
+    // the lower row included, opens the card (A.241).
+    if (e.target.closest('a, button, input, select, textarea, label')) return;
     if (onClick) onClick(node.id, e);
   };
 
@@ -257,7 +260,7 @@ const Bubble = ({
           omit the footer entirely — the whole point is to not leak
           username/timestamp to viewers without pre-deletion access. */}
       {!isInaccessible && (
-        <div onClick={(e) => e.stopPropagation()} style={{
+        <div style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",

@@ -96,6 +96,18 @@ def test_no_answer_at_all_ends_with_a_word_about_it(world):
     assert _counted(world) == 0
 
 
+def _answer_only(world, monkeypatch, numbers):
+    """The provider answers the requests with these numbers, no others."""
+    real, asked = world._transcribe, []
+
+    def create(**kwargs):
+        asked.append(1)
+        world.silent = 0 if len(asked) in numbers else 1
+        return real(**kwargs)
+    monkeypatch.setattr(
+        world.tasks.OpenAI.return_value.audio.transcriptions, "create", create)
+
+
 @pytest.fixture
 def two_parts(world, monkeypatch):
     """A stopped recording that was continued elsewhere: it has two streams,
@@ -107,16 +119,9 @@ def two_parts(world, monkeypatch):
     assert other.claim(session).status_code == 200
     other.say("x0", "x1")
     other.stop()
-    real, asked = world._transcribe, []
 
     def answered(numbers):
-        def create(**kwargs):
-            asked.append(1)
-            world.silent = 0 if len(asked) in numbers else 1
-            return real(**kwargs)
-        monkeypatch.setattr(
-            world.tasks.OpenAI.return_value.audio.transcriptions, "create",
-            create)
+        _answer_only(world, monkeypatch, numbers)
         return session
     return answered
 
@@ -144,3 +149,37 @@ def test_the_parts_answered_before_keep_their_text(world, two_parts):
     assert draft.text.endswith("w0 w1\n\nx0 x1")
     assert world.heard == ["w0", "w1", "x0", "x1"]
     assert _counted(world) == 60
+
+
+def test_a_part_that_can_be_read_after_the_last_try_is_read(
+        world, monkeypatch):
+    # Three streams. The first piece of the second one, with what its others
+    # need to be read, comes only while the last try is at work.
+    phone, session = _speak(world, 2)
+    phone.release(session)
+    tablet = Device(world, "tablet")
+    assert tablet.claim(session).status_code == 200
+    tablet.say("x0", "x1", "x2")
+    first = tablet.queue.pop(0)
+    tablet.send()
+    tablet.release(session)
+    laptop = Device(world, "laptop")
+    assert laptop.claim(session, take_over=True).status_code == 200
+    laptop.say("y0")
+    laptop.stop()
+    _answer_only(world, monkeypatch, {5, 7, 8, 9})
+    join, came = world.tasks.concat_fragmented_media, []
+
+    def join_and_send(*args, **kwargs):
+        if world.heard and not came:
+            came.append(tablet.post(first).status_code)
+        return join(*args, **kwargs)
+    monkeypatch.setattr(world.tasks, "concat_fragmented_media", join_and_send)
+    _minutes(world, 30)
+    assert came == [202]
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert sorted(world.heard) == ["w0", "w1", "x0", "x1", "x2"]
+    said = draft.text
+    assert said.index("w0") < said.index("x0") < said.index("x2")
+    assert recording_limits.NOTE_FAILED in said

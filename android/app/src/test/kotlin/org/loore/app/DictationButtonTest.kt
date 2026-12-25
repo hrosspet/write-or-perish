@@ -6,12 +6,19 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -42,6 +49,7 @@ import org.loore.core.state.InMemoryPrefs
 import org.loore.core.voice.LocalNotice
 import org.loore.core.voice.VoiceRecording
 import org.robolectric.shadows.ShadowLooper
+import java.lang.reflect.Proxy
 
 /**
  * The writing form's microphone under Robolectric: where it shows and when
@@ -73,6 +81,20 @@ class DictationButtonTest {
         override fun dictationInProgress(dictation: DictationController, inProgress: Boolean) = Unit
     }
 
+    /** A device whose recorder takes no sound and says only that its recording is lost ([fatal]). */
+    private class Device : DictationPlatform by NoDevice {
+        override val usesDebugAudioFile = true
+        var fatal: (String) -> Unit = {}
+
+        @Suppress("UNCHECKED_CAST")
+        override fun makeRecorder(observer: (RecordedChunk) -> Unit): VoiceRecording = Proxy.newProxyInstance(
+            VoiceRecording::class.java.classLoader, arrayOf(VoiceRecording::class.java),
+        ) { _, method, args ->
+            if (method.name == "setOnFatal") fatal = args[0] as (String) -> Unit
+            if (method.name == "getElapsed") 3.0 else null
+        } as VoiceRecording
+    }
+
     /** The microphone question stays open: the dictation waits in its start. */
     private class OpenQuestion : DictationPermissions {
         val answer = CompletableDeferred<Boolean>()
@@ -80,10 +102,16 @@ class DictationButtonTest {
         override suspend fun notifications() = Unit
     }
 
+    /** Pointed at a closed port, and answered inside the client: nothing here reaches a server. A recording gets its draft. */
+    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val recording = chain.request().url.encodedPath == "/api/drafts/streaming/init"
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (recording) 201 else 404).message("stand-in")
+            .body((if (recording) """{"session_id":"s1"}""" else "{}").toResponseBody("application/json".toMediaType())).build()
+    }.build()
+
     private fun app(): AppState {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        // Pointed at a closed port: nothing here reaches a server.
-        val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
+        val api = ApiClient(AppEnvironment.PRODUCTION, baseClient = client, originOverride = "http://127.0.0.1:9")
         return AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
             useForTesting(CurrentUser(id = 5, approved = true, termsUpToDate = true, craftMode = true, defaultAIUsage = AIUsage.CHAT))
         }
@@ -119,12 +147,53 @@ class DictationButtonTest {
         models.close()
     }
 
+    /** AI usage None locks only the start: one that runs can be stopped, a paused one resumed and a failed one cleared. */
+    @Test
+    fun noneChosenWhileItRecordsLocksNoButton() {
+        val app = app()
+        val device = Device()
+        val models = SessionModels(app) { device }
+        show(app, models)
+        val model = models.form("test") { error("made by the form") }
+        val button = compose.onNodeWithTag("nodeForm.record")
+        button.performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            model.dictation!!.state == DictationController.State.RECORDING
+        }
+        model.chooseAIUsage(AIUsage.OFF)
+        button.assertIsEnabled().assert(label("Stop recording"))
+        model.dictation!!.systemInterruptionBegan()
+        button.assertIsEnabled().assert(label("Resume recording"))
+        compose.onNodeWithTag("nodeForm.stopSave").assertIsEnabled()
+        device.fatal("This recording could not be saved.")
+        button.assertIsEnabled().assert(label("Error. Retry recording"))
+        button.performSemanticsAction(SemanticsActions.OnClick)
+        button.assertIsNotEnabled().assert(label("Record"))
+        models.close()
+    }
+
     @Test
     fun anEditFormAndAFormWithoutTheAppsAudioHaveNoMicrophone() {
         val app = app()
         val models = SessionModels(app) { NoDevice }
         show(app, models, NodeFormConfig(edit = NodeFormConfig.Edit(9, "text")))
         compose.onNodeWithTag("nodeForm.record").assertDoesNotExist()
+        models.close()
+    }
+
+    /** Without a microphone nothing else on the row follows the connection: Send must do so itself. */
+    @Test
+    fun sendOfAnEditFormGoesOffWithTheConnectionAndComesBackWithIt() {
+        val app = app()
+        val models = SessionModels(app) { NoDevice }
+        show(app, models, NodeFormConfig(edit = NodeFormConfig.Edit(9, "text")))
+        compose.waitUntil { models.form("test") { error("made by the form") }.state.value.ready }
+        compose.onNodeWithTag("nodeForm.send.edit").assertIsEnabled()
+        app.online.value = false
+        compose.onNodeWithTag("nodeForm.send.edit").assertIsNotEnabled()
+        app.online.value = true
+        compose.onNodeWithTag("nodeForm.send.edit").assertIsEnabled()
         models.close()
     }
 

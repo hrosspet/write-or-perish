@@ -38,12 +38,24 @@ const wordsOf = (err) => {
   return status < 500 || data?.code ? data?.error : null;
 };
 
-/** The recording a form offers, of what useDraft found for its place: one
- * left behind there, before one that is held elsewhere; or null. None that
- * this page still sends: the form asks again when it has arrived. */
-export function recordingOnOffer({ draft, elsewhere }) {
-  const recording = draft?.session_id && draft.has_stored_chunks ? draft : elsewhere;
-  return recording && !isRecordedHere(recording.session_id) ? recording : null;
+/** What the server has for a writing form (GET /drafts/, or the body of its
+ * 404), taken apart: { draft, recording }, each null when there is none.
+ *
+ * *recording* is the one the form offers: one that was left behind, else the
+ * one that is held elsewhere. The answer names that one in `live_elsewhere`;
+ * in Voice's list the same field marks it. *draft* is the text for the box. A
+ * recording left behind isn't: the newest text beside it is, whether it was
+ * typed before (`older_draft`) or after (then it is the draft, and the
+ * recording is in `interrupted`; #1027). None that this page still sends:
+ * the form asks again when it has arrived. */
+export function draftAndRecording({ live_elsewhere: held, interrupted, ...found } = {}) {
+  const newest = 'content' in found ? found : null;
+  const left = newest?.session_id && newest.has_stored_chunks ? newest : null;
+  const offered = left || interrupted || (held ? { ...held, live_elsewhere: true } : null);
+  return {
+    draft: left ? left.older_draft || null : newest,
+    recording: offered && !isRecordedHere(offered.session_id) ? offered : null,
+  };
 }
 
 /** Discard the recording. Resolves to null once it is gone, else to a
@@ -73,14 +85,15 @@ async function takeFromElsewhere(sessionId) {
 /**
  * The text of a recording for the form that takes it over, which ends it.
  * *userId*: whose it is; what this browser still has of it goes first.
- * *onText*: called with the text so far. *isOver*: the form is gone; the
- * recording then stays where it is, and is offered again.
+ * *onStart*: called when the server begins to make it. *onText*: called with
+ * the text so far. *isOver*: the form is gone; the recording then stays where
+ * it is, and is offered again.
  *
  * Resolves to { text, problem, stays }. *text*: null when the form doesn't
  * get the recording; *stays*: it can still be offered here. *problem*: a
  * sentence for the person, or null.
  */
-export async function recordingText(recording, { userId, onText, isOver }) {
+export async function recordingText(recording, { userId, onStart, onText, isOver }) {
   const { session_id: sessionId } = recording;
   const notHere = (problem) => ({ text: null, problem, stays: false });
   const waits = await sendRestOf(sessionId, userId);
@@ -98,12 +111,18 @@ export async function recordingText(recording, { userId, onText, isOver }) {
     if (why) return notHere(why);
     return { text: null, problem: wordsOf(err) || TEXT_FAILED, stays: true };
   }
+  onStart();
   let seen = null;
   let newAt = Date.now();
   while (!isOver() && Date.now() - newAt < NOTHING_NEW_MS) {
     let status = null;
     try {
-      status = (await api.get(`${pathOf(sessionId)}/status`)).data;
+      // One that never gets an answer isn't waited for any longer than that.
+      const answer = await Promise.race([
+        api.get(`${pathOf(sessionId)}/status`),
+        wait(newAt + NOTHING_NEW_MS - Date.now()),
+      ]);
+      status = answer?.data;
     } catch (err) {
       if (err.response?.status === 404) return notHere(ENDED);
       // No answer: look again.

@@ -64,9 +64,13 @@ class AccountRotationTest {
 
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
-        val body = if (request.method == "DELETE" && request.url.encodedPath == "/api/account/data") {
+        if (request.method == "DELETE" && request.url.encodedPath == "/api/account/data") {
             deletes += request.url.encodedPath
             arrived.countDown()
+        }
+        // The screen made again asks for the state once more: asked after the deletion, it is answered after it
+        // and as the server would then. An answer from before it, taken late, put the old state back here.
+        val body = if (arrived.count == 0L) {
             released.await(10, TimeUnit.SECONDS)
             """{"status":"scheduled","purge_at":"2999-01-12T10:00:00Z","restorable":true,"grace_days":30}"""
         } else {

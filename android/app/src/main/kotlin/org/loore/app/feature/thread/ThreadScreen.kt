@@ -232,6 +232,7 @@ private fun ThreadContent(
                             key = key,
                             config = NodeFormConfig(
                                 parentId = node.id, parentPrivacy = node.privacyLevel, parentOwned = model.isOwner,
+                                replyAIUsage = node.replyAIUsage ?: node.aiUsage,
                                 hidePowerFeatures = !craftMode, compact = true, placeholder = "Type what's on your mind…",
                             ),
                             app = app,
@@ -253,11 +254,19 @@ private fun ThreadContent(
 
 private fun rows(state: ThreadModel.State): List<ChildRow> = state.rows
 
-/** "Thread", and the Auto-generate switch in craft mode (locked off in shared threads). */
+/**
+ * "Thread", Voice Mode, and the Auto-generate switch in craft mode (locked off
+ * in shared threads). What has no room beside the title stands below it.
+ */
 @Composable
 private fun Header(model: ThreadModel, node: NodeDetail, craftMode: Boolean, autoGenerate: Boolean) {
     val c = Loore.colors
-    Row(Modifier.padding(start = 8.dp, bottom = 12.dp).widthIn(max = 760.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    FlowRow(
+        Modifier.padding(start = 8.dp, bottom = 12.dp).widthIn(max = 760.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             "Thread", style = LooreType.serif(28.8f), color = c.textPrimary,
             modifier = Modifier.weight(1f).semantics { heading() },
@@ -497,10 +506,7 @@ private fun ReplyActions(
         val readModel by model.readModel.collectAsState()
         val user by models.app.user.collectAsState()
         Row(Modifier.padding(start = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            LooreButton(
-                model.readLabel, model::gleanHere, kind = ButtonKind.PRIMARY, enabled = !readLoading,
-                modifier = Modifier.semantics { contentDescription = model.readTitle }.testTag("thread.glean"),
-            )
+            ThreadGleanButton(model, models.app, enabled = !readLoading)
             ModelPickerButton(
                 catalog = models.modelCatalog,
                 nodeId = model.gleanTarget,
@@ -606,7 +612,10 @@ private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModel
         NodeFormSheet(
             title = "Reply",
             key = "sheet/reply/${target.id}",
-            config = NodeFormConfig(parentId = target.id, parentPrivacy = target.privacy, hidePowerFeatures = !craftMode),
+            config = NodeFormConfig(
+                parentId = target.id, parentPrivacy = target.privacy, replyAIUsage = target.aiUsage,
+                hidePowerFeatures = !craftMode,
+            ),
             app = app,
             models = models,
             onSuccess = model::replySent,

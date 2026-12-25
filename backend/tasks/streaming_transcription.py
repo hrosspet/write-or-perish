@@ -38,7 +38,7 @@ from backend.utils.audio_processing import (
     decoded_audio_seconds, split_audio_for_transcription,
 )
 from backend.utils import (
-    recording_finish, recording_limits, recording_pieces,
+    draft_forms, recording_finish, recording_limits, recording_pieces,
 )
 from backend.utils.audio_storage import (
     claim_and_queue_chunks, move_session_audio_to_node, storage_path,
@@ -428,8 +428,20 @@ def _voice_reply_refusal(user_id, parent_id, draft):
     if user is None:
         return None
     parent = Node.query.get(parent_id) if parent_id else None
-    return voice_turn_refusal(
-        user, parent, None if parent else (draft.ai_usage or "none"))
+    return voice_turn_refusal(user, parent,
+                              _voice_entry_ai_usage(draft, parent, user))
+
+
+def _voice_entry_ai_usage(draft, parent, user):
+    """The ai_usage of the entry a finished Voice recording becomes: the
+    recording's own, or when it continues a thread (*parent*) the thread's,
+    looking through a read (#362), and never more open than one chosen for
+    the recording (draft_settings.voice_turn_ai_usage)."""
+    if parent is None:
+        return draft.ai_usage or "none"
+    from backend.utils.draft_settings import voice_turn_ai_usage
+    from backend.utils.llm_nodes import reply_ai_usage
+    return voice_turn_ai_usage(draft, reply_ai_usage(parent, user) or "none")
 
 
 def _voice_thread_too_long(user_id, parent_id, model):
@@ -973,7 +985,7 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
 
                 # Reassemble content from all completed chunks
                 transcripts = [c.get_text() for c in completed_chunks if c.get_text()]
-                draft.set_content("\n\n".join(transcripts))
+                draft_forms.put_transcript(draft, "\n\n".join(transcripts))
                 draft.streaming_completed_chunks = len(completed_chunks)
                 db.session.commit()
 
@@ -998,17 +1010,23 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
             raise
 
 
-def _header_written_down(draft, number, chunk_dir):
-    """The header of the stream chunk *number* belongs to, from what was
-    written down with the chunk that opened it (recording_pieces), as a
-    temp file; None when none was. Needed when that chunk lies in another
-    recording: in the first one, or in a recording of its own."""
+def _known_header(draft, number):
+    """What was written down with the chunk that opened the stream chunk
+    *number* belongs to (recording_pieces.header_for), or None."""
     memory = recording_pieces.memory_of(draft.user_id, draft.session_id)
     source = draft.session_id
     if (memory is not None and memory.recovered_from is not None
             and recording_pieces.stretch_of(number) < memory.own_from):
         source = memory.recovered_from
-    known = recording_pieces.header_for(draft.user_id, source, number)
+    return recording_pieces.header_for(draft.user_id, source, number)
+
+
+def _header_written_down(draft, number, chunk_dir):
+    """The header of the stream chunk *number* belongs to, from what was
+    written down with the chunk that opened it, as a temp file; None when
+    none was. Needed when that chunk lies in another recording: in the first
+    one, or in a recording of its own."""
+    known = _known_header(draft, number)
     if known is None:
         return None
     _start, content, ext = known
@@ -1061,7 +1079,7 @@ def _reassemble_content(session_id):
         if NodeTranscriptChunk.query.filter_by(
                 session_id=session_id, status='completed').count() == count:
             if draft.streaming_closed_at is None:
-                draft.content = content
+                draft_forms.put_transcript(draft, encrypted=content)
                 draft.streaming_completed_chunks = count
             db.session.commit()
             return
@@ -1323,6 +1341,9 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             # are, still waiting.
             later = []
             no_answer = False
+            # Parts that could not be read because the chunk that opened
+            # their stream, with its header, hasn't come.
+            without_header = []
             budget = _LocalBudget()
             transcribed_before = recording_limits.transcribed_seconds(
                 session_id=session_id)
@@ -1335,6 +1356,7 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                     later.extend(sub_indices)
                     continue
                 merge_report = {}
+                init_path = None
                 before = merged_before.get(tuple(sub_indices))
                 deadline_token = audio_work_deadline.set(budget.deadline())
                 try:
@@ -1342,9 +1364,10 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                         if before is not None:
                             merged_path = _copy_of(before)
                         else:
+                            init_path = _resolve_init(sub_indices)
                             merged_path = concat_fragmented_media(
                                 [paths_by_idx[i] for i in sub_indices],
-                                init_segment_path=_resolve_init(sub_indices),
+                                init_segment_path=init_path,
                                 output_suffix=ext,
                                 report=merge_report,
                             )
@@ -1358,6 +1381,14 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                     else:
                         untranscribed.update(
                             {idx: reason for idx in sub_indices})
+                    continue
+                except Exception:
+                    if (before is not None or init_path is not None
+                            or sub_indices[0] == 0):
+                        raise
+                    # The batch's other parts don't fail with it.
+                    without_header.append(sub_indices)
+                    budget.parts_done += 1
                     continue
                 finally:
                     audio_work_deadline.reset(deadline_token)
@@ -1428,7 +1459,7 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                     f"Session {session_id}: no answer from the provider for "
                     f"chunks {later} in {unanswered + 1} runs; kept without "
                     "their text")
-                given_up, later = later, []
+                given_up, later, no_answer = later, [], False
             elif (later and not no_answer
                     and follow_up >= MAX_FOLLOW_UP_RUNS):
                 logger.warning(
@@ -1442,8 +1473,9 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             # chunks as completed, and the ones kept without their text as
             # failed with the reason (the finalize then waits for them no
             # longer and notes them).
+            unread = {idx for part in without_header for idx in part}
             for idx in chunk_indices:
-                if idx in later:
+                if idx in later or idx in unread:
                     continue
                 chunk_record = NodeTranscriptChunk.query.filter_by(
                     session_id=session_id,
@@ -1518,6 +1550,23 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                                 logger.warning(
                                     f"Failed to remove {p}: {e}"
                                 )
+
+            # A header that came while this run was at work: a follow-up run
+            # reads its part. Else the audio is kept without its text, until
+            # the header comes (recording_pieces.header_has_come). Asked
+            # last, so that little time passes before the commit.
+            for part in without_header:
+                if (follow_up < MAX_FOLLOW_UP_RUNS
+                        and _known_header(draft, part[0]) is not None):
+                    later.extend(part)
+                    continue
+                untranscribed.update({idx: recording_limits.UNREADABLE
+                                      for idx in part})
+                recording_limits.mark_untranscribed(
+                    NodeTranscriptChunk.query.filter(
+                        NodeTranscriptChunk.session_id == session_id,
+                        NodeTranscriptChunk.chunk_index.in_(part)).all(),
+                    recording_limits.UNREADABLE)
 
             db.session.commit()
             cost_recorded = True
@@ -2255,9 +2304,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     from backend.utils.prompts import get_user_prompt_record
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
-        create_llm_placeholder, enqueue_reply_job, reply_ai_usage,
+        create_llm_placeholder, enqueue_reply_job,
     )
-    from backend.utils.recording_ai_usage import draft_entry_ai_usage
     from backend.utils.context_artifacts import attach_context_artifacts
     from backend.tasks.llm_completion import generate_llm_response
 
@@ -2273,24 +2321,17 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
         # recording is saved on its own, like a refused one.
         refused = skip_message
 
+    ai_usage = _voice_entry_ai_usage(
+        draft, Node.query.get(parent_id) if parent_id else None,
+        User.query.get(user_id))
     if parent_id:
-        # Inherit ai_usage from the thread, looking through a read (#362)
-        parent_node = Node.query.get(parent_id)
-        ai_usage = (reply_ai_usage(parent_node, User.query.get(user_id))
-                    if parent_node else draft.ai_usage) or "none"
-        if draft_entry_ai_usage(draft) == "none":
-            # A late part of an entry set to None, continued in Voice
-            # (recording_pieces.settle).
-            ai_usage = "none"
         user_parent_id = parent_id
     elif refused is not None:
         # No reply will come, so no Voice prompt either: an entry of its own.
-        ai_usage = draft.ai_usage or "none"
         user_parent_id = None
     else:
         # New thread — create system node with workflow prompt
         prompt_record = get_user_prompt_record(user_id, prompt_key)
-        ai_usage = draft.ai_usage or "none"
         system_node = Node(
             user_id=user_id,
             human_owner_id=user_id,

@@ -86,7 +86,7 @@ test('a 402 subscription_required from init never opens the mic', async () => {
   expect(onError.mock.calls[0][0].subscriptionRequired).toBe(true);
 });
 
-test('any other init failure still ends in the error state', async () => {
+test('any other init failure still ends in the error state, as a start that failed', async () => {
   mockPost.mockRejectedValue(new Error('Network Error'));
   const onError = jest.fn();
   const { result } = renderHook(() => useStreamingTranscription({ onError }));
@@ -96,7 +96,11 @@ test('any other init failure still ends in the error state', async () => {
   expect(mockStartRecording).not.toHaveBeenCalled();
   expect(result.current.sessionState).toBe('error');
   expect(mockAddToast).not.toHaveBeenCalled();
-  expect(onError.mock.calls[0][0].spendCapped).toBeUndefined();
+  expect(onError).toHaveBeenCalledTimes(1);
+  const err = onError.mock.calls[0][0];
+  expect(err.spendCapped).toBeUndefined();
+  expect(err).toMatchObject({ startup: true, fatal: true });
+  expect(err.message).toMatch(/^Recording didn't start: Loore can't be reached\./);
 });
 
 // 2026-10-01: a Voice recording where AI may not read (AI usage 'none' on

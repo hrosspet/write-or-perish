@@ -18,7 +18,7 @@ import {
 } from '../utils/threadLength';
 import { isApprovalPendingError } from '../utils/toolApprovals';
 import {
-  AI_USAGE_REFUSAL, APPROVAL_REFUSAL, LENGTH_REFUSAL, REFUSAL_SENTENCES,
+  AI_USAGE_REFUSAL, APPROVAL_REFUSAL, LENGTH_REFUSAL, NOT_REACHED, REFUSAL_SENTENCES,
   SPEND_CAP_REFUSAL, isAccessEndedRefusal,
 } from '../utils/spokenRefusal';
 import { isSpendCapError } from '../utils/spendCap';
@@ -416,6 +416,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     if (err?.spendCapped) return SPEND_CAP_REFUSAL;
     if (err?.aiUsageRefused) return AI_USAGE_REFUSAL;
     if (err?.approvalPending) return APPROVAL_REFUSAL;
+    if (err?.notReached) return NOT_REACHED;
     return null;
   };
   // The refusal an answer of the server stands for: its `code`, or the
