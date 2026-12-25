@@ -4,8 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.loore.core.model.AIUsage
 import org.loore.core.model.ChosenSettings
 import org.loore.core.model.PrivacyLevel
@@ -23,18 +25,34 @@ import org.loore.core.net.ApiRequest
  * ([UnsavedDrafts]; [scope] is the session's).
  */
 internal class RecordingChoices(private val scope: CoroutineScope) {
+    /** What was chosen for the recording itself, and what for a text beside it: that counts only where it is stricter. */
+    private data class Choice(val forIt: ChosenSettings, val ifStricter: ChosenSettings) {
+        fun after(settings: ChosenSettings): ChosenSettings = forIt.after(ifStricter.strictestWith(settings))
+    }
+
     /** By recording (its session), until the server has it or refuses it. */
-    private val onTheWay = mutableMapOf<String, ChosenSettings>()
+    private val onTheWay = mutableMapOf<String, Choice>()
 
     fun isOnTheWay(sessionId: String): Boolean = sessionId in onTheWay
 
     /** What was chosen for a recording whose draft had [settings] when the server was asked. */
     fun newest(sessionId: String, settings: ChosenSettings): ChosenSettings = onTheWay[sessionId]?.after(settings) ?: settings
 
-    /** [againMs]: the pause before a request that got no answer is made again. */
-    fun save(api: ApiClient, sessionId: String, chosen: ChosenSettings, againMs: Long) {
+    /**
+     * [onlyStricter]: it wasn't chosen for the recording itself, for which something stricter can have been chosen
+     * elsewhere in the meantime. [againMs]: the pause before a request that got no answer is made again.
+     */
+    fun save(api: ApiClient, sessionId: String, chosen: ChosenSettings, againMs: Long, onlyStricter: Boolean = false) {
         val before = onTheWay[sessionId]
-        onTheWay[sessionId] = if (before == null) chosen else chosen.after(before)
+        val forIt = before?.forIt ?: ChosenSettings()
+        val ifStricter = before?.ifStricter ?: ChosenSettings()
+        onTheWay[sessionId] = if (onlyStricter) {
+            // Beside one for the recording itself that hasn't arrived yet, the stricter of the two is that one now.
+            val both = forIt.strictestWith(chosen)
+            Choice(both.whereIn(forIt), chosen.strictestWith(ifStricter).whereNotIn(forIt))
+        } else {
+            Choice(chosen.after(forIt), ifStricter.whereNotIn(chosen))
+        }
         // This choice follows the one that is on its way.
         if (before != null) return
         scope.launch {
@@ -46,10 +64,18 @@ internal class RecordingChoices(private val scope: CoroutineScope) {
     }
 
     /** Whether the server has it now, or refused it (4xx, as an entry already or as discarded): then the choice stays in the form. */
-    private suspend fun answered(api: ApiClient, sessionId: String, chosen: ChosenSettings): Boolean {
+    private suspend fun answered(api: ApiClient, sessionId: String, choice: Choice): Boolean {
+        val all = choice.forIt.after(choice.ifStricter)
         val body = buildJsonObject {
-            chosen.privacy?.let { put("privacy_level", it.raw) }
-            chosen.aiUsage?.let { put("ai_usage", it.raw) }
+            all.privacy?.let { put("privacy_level", it.raw) }
+            all.aiUsage?.let { put("ai_usage", it.raw) }
+            // A server from before doesn't know this and takes both as they are.
+            if (!choice.ifStricter.isEmpty) {
+                putJsonArray("only_stricter") {
+                    if (choice.ifStricter.privacy != null) add("privacy_level")
+                    if (choice.ifStricter.aiUsage != null) add("ai_usage")
+                }
+            }
         }
         return try {
             api.send(ApiRequest.json("POST", ApiPath.streamingSettings(sessionId), body))
@@ -130,7 +156,7 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
 
     /** [chosen] was chosen in the form for something else: for the recording it counts only where it is stricter. */
     fun beside(chosen: ChosenSettings) {
-        recording?.let { save(it, chosen.stricterThan(it.has)) }
+        recording?.let { save(it, chosen.stricterThan(it.has), onlyStricter = true) }
     }
 
     /**
@@ -153,11 +179,11 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
         recording = null
     }
 
-    private fun save(r: Recording, settings: ChosenSettings) {
+    private fun save(r: Recording, settings: ChosenSettings, onlyStricter: Boolean = r.failed) {
         val forIt = if (r.failed) settings.stricterThan(r.has) else settings
         if (forIt.isEmpty) return
         r.has = forIt.after(r.has)
         // Without its id yet: it goes there with that ([named]).
-        r.sessionId?.let { choices.save(api, it, forIt, intervalMs) }
+        r.sessionId?.let { choices.save(api, it, forIt, intervalMs, onlyStricter) }
     }
 }

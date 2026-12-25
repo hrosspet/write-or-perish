@@ -5,6 +5,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import org.junit.Assert.assertEquals
@@ -129,6 +130,9 @@ class LeftRecordingTest : StubbedAppTest() {
     private val NodeFormModel.note get() = state.value.recordingNote
 
     private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
+
+    /** The settings that the last request names as not chosen for the recording itself. */
+    private fun onlyStricter(): List<String>? = body(SETTINGS)!!["only_stricter"]?.jsonArray?.map { it.jsonPrimitive.content }
 
     // The offer
 
@@ -446,6 +450,7 @@ class LeftRecordingTest : StubbedAppTest() {
             assertEquals("the stricter of the two", "private none", model.shown)
             assertTrue(eventually { calls.contains(SETTINGS) })
             assertEquals("it is private already", null to "none", body(SETTINGS)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+            assertEquals("chosen for what was typed", listOf("ai_usage"), onlyStricter())
         }
     }
 
@@ -594,7 +599,51 @@ class LeftRecordingTest : StubbedAppTest() {
         model.chooseAIUsage(AIUsage.OFF)
         assertTrue(eventually { calls.contains(SETTINGS) })
         assertEquals(null to "none", body(SETTINGS)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        assertEquals(listOf("ai_usage"), onlyStricter())
         assertEquals("circles none", model.shown)
+    }
+
+    /** What was chosen in the form before is for something else: None chosen elsewhere since the offer stays. */
+    @Test
+    fun aStricterOneChosenElsewhereMeanwhileStays() = test {
+        for (arrives in listOf(true, false)) {
+            backend.seen.clear()
+            place(draft("", unfinished(), nothingChosen, recorded("public", "train")))
+            status("completed", "Spoken.", more = """,${recorded("public", "none")}""")
+            answer(SETTINGS, if (arrives) 200 else 503)
+            val model = open()
+            model.chooseAIUsage(AIUsage.CHAT)
+            answer(PLACE, 503)
+            recover(model)
+            assertEquals("Spoken.", model.content)
+            assertEquals("public none", model.shown)
+            assertTrue(eventually { calls.contains(SETTINGS) })
+            assertEquals(null to "chat", body(SETTINGS)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+            assertEquals(listOf("ai_usage"), onlyStricter())
+        }
+    }
+
+    /** Chosen after "Recover", it is for the recording itself, also where the one from before has not arrived yet. */
+    @Test
+    fun aChoiceSinceIsForTheRecordingItself() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("public", "train")))
+        status("finalizing", "Spo", more = """,${recorded("public", "train")}""")
+        answer(SETTINGS, 503)
+        val model = open()
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        model.chooseAIUsage(AIUsage.CHAT)
+        model.takeRecording()
+        assertTrue(eventually { calls.contains(SETTINGS) && model.content == "Spo" })
+        assertEquals(listOf("privacy_level", "ai_usage"), onlyStricter())
+        model.chooseAIUsage(AIUsage.TRAIN)
+        backend.seen.clear()
+        answer(SETTINGS)
+        assertTrue(eventually { body(SETTINGS)?.str("ai_usage") == "train" })
+        assertEquals("private", body(SETTINGS)!!.str("privacy_level"))
+        assertEquals(listOf("privacy_level"), onlyStricter())
+        status("completed", "Spoken.", more = """,${recorded("private", "train")}""")
+        model.offerJob!!.join()
+        assertEquals("private train", model.shown)
     }
 
     /** Also when the form had another dictation in between, and the second question gets no answer. */

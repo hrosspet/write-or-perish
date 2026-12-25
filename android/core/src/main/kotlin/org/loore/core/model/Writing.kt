@@ -38,6 +38,12 @@ data class ChosenSettings(val privacy: PrivacyLevel? = null, val aiUsage: AIUsag
         aiUsage?.takeIf { usage -> has.aiUsage?.let { usage.openness < it.openness } ?: true },
     )
 
+    /** Of these only the settings that [other] has, too. */
+    fun whereIn(other: ChosenSettings) = ChosenSettings(privacy.takeIf { other.privacy != null }, aiUsage.takeIf { other.aiUsage != null })
+
+    /** Of these only the settings that [other] doesn't have. */
+    fun whereNotIn(other: ChosenSettings) = ChosenSettings(privacy.takeIf { other.privacy == null }, aiUsage.takeIf { other.aiUsage == null })
+
     companion object {
         fun from(o: JsonObject) = ChosenSettings(o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage))
     }
