@@ -15,7 +15,8 @@ Code: `backend/utils/draft_forms.py` (which draft a request means),
 `utils/openForms.js`, `components/NodeForm.js`. Tests: `test_draft_forms.py`,
 `test_draft_forms_postgres.py` (needs a throwaway PostgreSQL),
 `changedAfterSend.test.js`, `NodeForm.changedAfterSend.test.js`,
-`NodeForm.draftNotLoaded.test.js`, `NodeForm.leaving.test.js`.
+`NodeForm.draftNotLoaded.test.js`, `NodeForm.leaving.test.js`,
+`NodeForm.lateWords.test.js`.
 
 A *place* is a new entry, the reply to one entry, or the edit of one entry. A
 *form* is one opening of a writing form. A place can have several forms at
@@ -129,6 +130,25 @@ is empty, the recording's settings come with it, and what was chosen in this
 form wins. Then the form asks for the draft once more, also after a recording
 was discarded there: another one can be at the place.
 
+**A dictation becomes text while the person writes.** Its words come into the box
+while they speak and after Stop, until all of the sound is text. That can take
+minutes, and the box can be changed all the time. What the person changed stays,
+and only they take words out of the box. Each time the form gets the whole text
+of the recording and adds the paragraphs that are new in it:
+
+- What comes after all earlier words goes to the end of the box.
+- What comes before the first words goes right after the text that was in the box
+  when the dictation began. A finished text's heading ("# (date) Voice note")
+  goes there too.
+- What belongs between two paragraphs goes there if the place can be told: the 40
+  characters before it, or the 40 after it, stand in the box as they came, once,
+  with the empty line.
+- Else it goes to the end, and the form says so until the next dictation, Send or
+  "Discard draft". The heading is left out then, as it is when nothing follows it.
+
+The cursor stays at its letter. When the last words are in, the form saves the box
+as it is, with the `session_id` of the recording (`utils/lateWords.js`).
+
 **An uploaded file** deletes no draft: a text typed before it isn't in it.
 
 ## What the server doesn't have yet
@@ -188,6 +208,7 @@ gets.
 | Typed, then dictated, and closed before Stop | The next form has the typed text and offers the recording. Taken, its text goes after the typed one, in one draft. Discarded, the typed text stays. |
 | Dictated, closed before Stop, then typed | The same |
 | Dictated, Stop, and the page reloaded before all of it is text | The recording is offered until then. Loaded as it is, half of the text would look like all of it. |
+| Dictated, and a word corrected while the rest becomes text | The correction stays. The rest comes to its place, or to the end where the person changed that place. |
 | Dictated and not sent, then dictated again and closed before Stop | The next form has the text of the first one, for an entry with its audio. The second one is offered once the first is sent or discarded. |
 | Closed right after the last letter | It is saved. The next form at the place waits for that. |
 | Closed without a connection, opened again | The form goes on with text and settings, and they are saved when the connection is back |
@@ -203,6 +224,7 @@ gets.
 | A new entry or a reply stays open | What you sent is saved as an entry. Send saves this text as a new one. ("an entry" leads to it) |
 | An edit stays open | What you sent is saved. Send saves this change too. |
 | The draft could not be asked for | Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile. |
+| Words of a dictation came to the end that belong elsewhere | Some of what you said became text later. It is at the end, because you had changed the text where it belongs. |
 | An older draft of a new entry or a reply | An older draft from (date), not sent. Copy what you need into the form. |
 | Another edit, on the entry's present text | Another unsaved edit from (date). Copy what you need into the form. |
 

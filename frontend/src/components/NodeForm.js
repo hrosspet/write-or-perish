@@ -1,4 +1,5 @@
 import React, { useState, useRef, forwardRef, useImperativeHandle, useEffect, useCallback } from "react";
+import { flushSync } from "react-dom";
 import { useAsyncTaskPolling } from "../hooks/useAsyncTaskPolling";
 import { useDraft } from "../hooks/useDraft";
 import usePersistedToggle from "../hooks/usePersistedToggle";
@@ -30,6 +31,7 @@ import {
   DraftNotCheckedNotice, NewerVersionNotice, OlderDraftBox, SavedMeanwhileNotice,
 } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { WORDS_AT_THE_END, withLateWords } from "../utils/lateWords";
 import { discardRecording, recordingText } from "../utils/leftRecording";
 import { chosenForBoth } from "../utils/recordingSettings";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
@@ -186,8 +188,8 @@ const NodeForm = forwardRef(
     // Until it is in, the form's text is the one typed before, which is not
     // saved as the recording's.
     sessionRef.current = isRecoveringAudio ? null : streamingSessionId;
-    // What the server says about that recording (a part that reached Loore
-    // late); stands above the text.
+    // What is said about that recording (by the server: a part that reached
+    // Loore late); stands above the text.
     const [recordingNote, setRecordingNote] = useState(null);
     // The form's text is this recording's; null: no recording's any more.
     const holdRecording = useCallback((held) => {
@@ -335,12 +337,18 @@ const NodeForm = forwardRef(
       }
     }, [showSettings, saveChosen]);
 
+    // The dictation that runs or is being finished: the text that was in the
+    // box before it, its own text as it came last, and whether some of it is
+    // at the end that belongs elsewhere.
+    const dictationRef = useRef({ typed: "", had: "", moved: false });
+
     // The form takes this draft as its text: its row, its key and the
     // settings chosen for it come along. The text of an ended recording keeps
     // its session, so that Send makes the entry of it, with its audio.
     const showDraft = useCallback((loaded) => {
       takeKey();
       setContent(loaded.content);
+      dictationRef.current.typed = loaded.content;
       holdRecording(loaded);
       setHasDraft(true);
       holdDraft(loaded);
@@ -359,8 +367,6 @@ const NodeForm = forwardRef(
     // The text that was in the box when a file was chosen instead.
     const textBesideFileRef = useRef("");
 
-    // Track content that existed before streaming started (to append new transcript to it)
-    const preStreamingContentRef = React.useRef("");
     const textareaRef = React.useRef(null);
 
     // Track if streaming is in progress (set by StreamingMicButton callbacks)
@@ -499,6 +505,26 @@ const NodeForm = forwardRef(
         setOlderDraft(draft.older_draft || null);
       }
     }, [isDraftLoaded, draft]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // The dictation's text goes into the box as the person has it by now, and
+    // they can go on typing there (utils/lateWords). Returns the box's text.
+    const addWords = (has) => {
+      const dictation = dictationRef.current;
+      const { text, moved, shift } = withLateWords(contentRef.current, { ...dictation, has });
+      dictationRef.current = { ...dictation, had: has, moved: dictation.moved || moved };
+      const box = textareaRef.current;
+      const caret = document.activeElement === box
+        && [box.selectionStart, box.selectionEnd, box.scrollTop];
+      // Now, and not with the next frame: a key pressed in between would put
+      // the box's older text back.
+      flushSync(() => setContent(text));
+      if (caret) {
+        box.setSelectionRange(shift(caret[0]), shift(caret[1]));
+        box.scrollTop = caret[2];
+      }
+      if (moved) setRecordingNote(WORDS_AT_THE_END);
+      return text;
+    };
 
     const handleRecoverRecording = useCallback(async () => {
       const left = offer;
@@ -1205,7 +1231,7 @@ const NodeForm = forwardRef(
     return (
       <>
       <form onSubmit={handleSubmit}>
-        {recordingNote && <p style={recordingNoteStyle}>{recordingNote}</p>}
+        {recordingNote && <p role="status" style={recordingNoteStyle}>{recordingNote}</p>}
         {/* Text entry */}
         <textarea
           ref={textareaRef}
@@ -1606,34 +1632,28 @@ const NodeForm = forwardRef(
                   aiUsage={aiUsage}
                   disabledReason={audioDisabledReason}
                   onRecordingStart={() => {
-                    // Capture content before streaming starts so we can append to it
-                    preStreamingContentRef.current = content;
+                    dictationRef.current = { typed: content, had: "", moved: false };
+                    setRecordingNote((note) => (note === WORDS_AT_THE_END ? null : note));
                     setIsStreamingRecording(true);
                     setOfferProblem(null);
                     beginRecording();
                   }}
                   onSession={nameRecording}
-                  onTranscriptUpdate={(transcript) => {
-                    // Append new transcript to pre-existing content
-                    const prefix = preStreamingContentRef.current;
-                    const separator = prefix && transcript ? '\n\n' : '';
-                    setContent(prefix + separator + transcript);
-                  }}
+                  onTranscriptUpdate={addWords}
                   onComplete={(data) => {
                     // Don't navigate immediately - let user review/edit the transcript first
                     // With draft-based streaming, no node exists yet - just a draft
                     setLoading(false);
                     setIsStreamingRecording(false);
-                    // Append final transcript to pre-existing content
-                    const prefix = preStreamingContentRef.current;
-                    const separator = prefix && data.content ? '\n\n' : '';
-                    const combinedContent = prefix + separator + data.content;
+                    const whole = addWords(data.content || "");
                     changedRef.current = moment();
-                    setContent(combinedContent);
-                    holdRecording({ session_id: data.sessionId });
-                    // Save combined content to the regular draft so it persists on reopen
+                    holdRecording({
+                      session_id: data.sessionId,
+                      note: dictationRef.current.moved ? WORDS_AT_THE_END : null,
+                    });
+                    // All of it in the recording's draft, so it persists on reopen
                     endRecording();
-                    saveDraft(combinedContent);
+                    saveDraft(whole);
                     setHasDraft(true);
                   }}
                   onError={(err) => {
