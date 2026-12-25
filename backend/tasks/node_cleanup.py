@@ -5,7 +5,8 @@ Runs once per day. Two distinct actions per soft-deleted candidate:
 
 1. **Full purge** when the row has zero children in DB. Deletes the
    node's audio files, then NodeVersion / NodeTranscriptChunk / TTSChunk /
-   Draft references and the row itself. Same body as the legacy
+   Draft references, what is remembered of its recording
+   (utils/recording_pieces) and the row itself. Same body as the legacy
    `delete_node()` cleanup minus the orphan-children step (which is
    unnecessary by the predicate).
 
@@ -61,6 +62,7 @@ from backend.models import (
     ReferenceAction, ShareDraft, Thread,
 )
 from backend.utils.draft_settings import settings_without_place
+from backend.utils.recording_pieces import forget_entry
 
 logger = get_task_logger(__name__)
 
@@ -95,6 +97,7 @@ def _full_purge(node):
     """
     audio = _delete_audio(node)
     NodeVersion.query.filter_by(node_id=node.id).delete()
+    forget_entry(node.id)
     NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
 
@@ -188,6 +191,7 @@ def _wipe_content_and_versions(node):
     for name in _KEPT_TEXT_COLUMNS:
         setattr(node, name, None)
     NodeVersion.query.filter_by(node_id=node.id).delete()
+    forget_entry(node.id)
     NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
     # Edit drafts' copies of the entry's text (#799); their own text stays.

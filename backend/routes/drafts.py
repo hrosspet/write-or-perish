@@ -2,6 +2,7 @@ from flask import Blueprint, jsonify, request, current_app
 from flask_login import login_required, current_user
 from backend.utils.error_privacy import describe_exception
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import ObjectDeletedError
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.extensions import db
 from backend.utils import draft_forms, send_once
@@ -9,28 +10,33 @@ from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
 from backend.utils.proposals import PROPOSAL_TOOLS
+import io
 import uuid
 import pathlib
 import os
-import shutil
 from datetime import datetime
+from typing import NamedTuple
+from backend.utils import recording_pieces
 from backend.utils.audio_storage import (
     is_storage_id, move_session_audio_to_node, storage_path,
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
 from backend.utils.draft_settings import (
-    chosen_settings, settings_for_form, store_settings,
+    chosen_settings, settings_for_form, settings_of_recording,
+    store_settings,
+)
+from backend.utils.recording_files import piece_name
+from backend.utils.recording_finish import (
+    announced_and_missing, text_left_behind,
 )
 from backend.utils.recording_limits import (
-    FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
-    NOT_ANNOUNCED_TEXT,
+    FORM_OVERHEAD_BYTES, MAX_STREAMING_CHUNK_BYTES,
 )
 from backend.utils.request_size import LONG_TEXT_MAX_BODY_BYTES, body_limit
 from backend.utils.recording_device import (
-    SessionBusy, claim_session, is_taken_over, is_taken_over_locked,
-    lock_writer_key, request_device_key, session_busy_response,
-    taken_over_response, valid_device_key,
+    SessionBusy, claim_session, is_taken_over, request_device_key,
+    session_busy_response, taken_over_response, valid_device_key,
 )
 from backend.utils.llm_nodes import (
     ai_usage_refused_response, pick_model_for_generation, voice_turn_model,
@@ -38,11 +44,12 @@ from backend.utils.llm_nodes import (
 )
 from backend.utils.spend import require_spend_headroom
 from backend.utils.webm_utils import (
-    chunk_is_init_bearing, persist_init_segment,
+    chunk_is_init_bearing, init_segment_name, persist_init_segment,
 )
 from backend.utils.streaming_session import (
-    draft_user_node_id, not_live_clause, release_session, session_is_live,
-    stamp_session_alive,
+    ALIVE_AGAIN_IN_SEC, draft_user_node_id, keep_alive,
+    not_live_clause, quiet_clause, release_session, session_is_live,
+    session_is_quiet, stamp_session_alive,
 )
 
 drafts_bp = Blueprint("drafts_bp", __name__)
@@ -252,12 +259,26 @@ def _offered(draft, form, node=None, parent=None):
         "content": draft.get_content(),
         "updated_at": draft.updated_at.isoformat() + "Z",
         **settings_for_form(draft, current_user, node=node, parent=parent),
+        **_as_recording(draft),
     }
     if form is not None:
         older["version"] = draft_forms.version(draft)
         if node is not None:
             older["older_than_entry"] = _older_than_entry(draft, node)
     return older
+
+
+def _as_recording(draft):
+    """Which recording the text of *draft* is of, its settings (``recorded``),
+    and the sentence shown with one made for pieces that came late; {} for a
+    typed text."""
+    if draft.session_id is None:
+        return {}
+    note = recording_pieces.notes_for(
+        current_user.id, [draft.session_id]).get(draft.session_id)
+    return {"session_id": draft.session_id,
+            "recorded": settings_of_recording(draft),
+            **({"recovered": True, "note": note} if note else {})}
 
 
 def _dead_session_clause():
@@ -272,14 +293,12 @@ def _dead_session_clause():
     Hidden, not deleted: a phone that lost its connection before chunk 0
     was stored still holds that chunk and uploads it later, which brings
     the session back as a recording to recover (PR #427 review)."""
-    has_chunks = db.exists().where(
-        NodeTranscriptChunk.session_id == Draft.session_id)
     return db.and_(
         Draft.session_id.isnot(None),
         Draft.streaming_status.isnot(None),
         Draft.streaming_status == 'recording',
         not_live_clause(),
-        ~has_chunks,
+        ~_has_chunks_clause(),
     )
 
 
@@ -349,9 +368,14 @@ def get_draft():
         gets the drafts' ``version`` and, in every place, the ``older_draft``
         that lies under the one it gets.
 
-    Returns the draft if found, or 404 if no draft exists.
+    Returns the draft if found, or 404 if no draft exists. A place can have a
+    text and a recording that nobody ended (#1027): the draft is the newer
+    one, and the answer names the other one, a text as ``older_draft``, a
+    recording as ``interrupted``. ``live_elsewhere``: a recording that
+    another tab or device holds, also in the 404's body.
     ``privacy_level`` and ``ai_usage``: what the form takes over, null where
-    nothing was chosen by hand (utils/draft_settings).
+    nothing was chosen by hand (utils/draft_settings). ``recorded``, with a
+    recording: what that has, never null.
     Drafts are private - only the owner can access them.
     """
     form = draft_forms.of_query(request.args)
@@ -392,6 +416,10 @@ def get_draft():
     # placeholder) is not restored: it would save the transcript twice.
     query = _input_drafts(node_id, parent_id)
 
+    # A recording that is paused or still being sent on another device: the
+    # form names it, and the person decides (_open_elsewhere).
+    elsewhere = _on_offer(_open_elsewhere(query), node, parent)
+
     # A session another tab is recording right now is not a draft to
     # load here: this view would auto-recover it, which completes it
     # under the recording tab (#320). Nor a dead one: it holds no audio,
@@ -400,11 +428,19 @@ def get_draft():
     if form is not None:
         query = draft_forms.for_opening(query, form)
 
-    draft = next((row for row in query if not (
+    # A recording made for pieces that came late never hides a draft that is
+    # there already. One that goes to nobody before the person takes it up
+    # is offered by Voice's list only.
+    late = recording_pieces.recovered_clause()
+    draft = (next((row for row in query.filter(~late) if not (
         node_id and form and _changes_nothing(row, node))), None)
+             or _first_not_held(query.filter(late)))
 
     if not draft:
-        return jsonify({"error": "No draft found"}), 404
+        body = {"error": "No draft found"}
+        if elsewhere is not None:
+            body["live_elsewhere"] = elsewhere
+        return jsonify(body), 404
 
     if node_id and draft.session_id is None:
         # The row written on the entry's current text loads, even when a
@@ -414,7 +450,7 @@ def get_draft():
 
     response_data = {
         "id": draft.id,
-        "content": draft.get_content(),
+        "content": _text_of(draft),
         "node_id": draft.node_id,
         "parent_id": None if parent_deleted else draft.parent_id,
         "created_at": draft.created_at.isoformat() + "Z",
@@ -430,6 +466,11 @@ def get_draft():
     if form is not None:
         response_data["version"] = draft_forms.version(draft)
 
+    # A recording is only offered while its text is still to come, and to a
+    # form that names itself also when it ended without one.
+    offered = _text_to_come(draft) or (
+        form is not None and draft_forms.is_sound_alone(draft))
+
     # An edit draft last saved before the entry changed (#761: a checkbox
     # ticked on the thread page, an edit on another device). Loaded in place
     # of the entry's text, its Save would put the older text over the newer
@@ -443,7 +484,7 @@ def get_draft():
         older = draft_forms.older_draft(
             draft_forms.for_opening(_input_drafts(node_id, parent_id).filter(
                 _no_session_in_progress_clause()), form),
-            draft, node and (node.get_content() or ""))
+            draft, node and (node.get_content() or ""), offered=offered)
     elif node_id:
         # The person typed in the entry's text after such a draft was
         # offered: that typing is the newest draft (above, as every client
@@ -457,18 +498,108 @@ def get_draft():
 
     # Include streaming session info so frontend can trigger recovery
     if draft.session_id:
-        response_data["session_id"] = draft.session_id
-        stored_count = NodeTranscriptChunk.query.filter_by(
-            session_id=draft.session_id,
-            status='stored'
-        ).count()
-        response_data["has_stored_chunks"] = stored_count > 0
+        response_data.update(_as_recording(draft), has_stored_chunks=offered)
+    if elsewhere is not None:
+        response_data["live_elsewhere"] = elsewhere
+    # A form offers one at a time, and asks again once the person has decided.
+    beside = None if offered else _on_offer(
+        _interrupted_beside(query), node, parent)
+    if beside is not None:
+        response_data["interrupted"] = beside
 
     if form is None:
         draft_forms.hand_over(
             _input_drafts(node_id, parent_id).filter(
                 _no_session_in_progress_clause()), draft, older)
     return jsonify(response_data), 200
+
+
+def _first_not_held(query):
+    """The first recording of *query* that a form may take, as things are
+    now (recording_pieces.allowed_now), or None."""
+    return next((draft for draft in query
+                 if not recording_pieces.allowed_now(draft).held), None)
+
+
+def _is_being_finished(draft):
+    """A dictation whose Stop is still being worked on (the page was left
+    or reloaded meanwhile, or another device pressed it): its text is about
+    to be in the draft. A Voice turn becomes an entry by itself."""
+    return draft.streaming_status == "finalizing" and draft.label is None
+
+
+def _text_of(draft):
+    """What GET answers as the draft's text. While a dictation is being
+    finished the draft's own copy can lack what became text last."""
+    chunks = _is_being_finished(draft) and NodeTranscriptChunk.query.filter_by(
+        session_id=draft.session_id,
+    ).order_by(NodeTranscriptChunk.chunk_index).all()
+    return text_left_behind(draft, chunks) if chunks else draft.get_content()
+
+
+def _text_to_come(draft):
+    """Whether *draft* is a recording whose text isn't whole yet: a form
+    offers it, and asks for the text when the person takes it. Loaded as it
+    is, half of a text would look like all of it, and what is saved of it
+    would go over the rest. A recording that nobody ended counts also when
+    all of it is text already, or another form has just asked: its /status
+    ends it, and a Send would leave it behind, to be offered again."""
+    if draft.session_id is None or draft.streaming_status == "recording":
+        return draft.session_id is not None
+    waiting = {"stored"}
+    if _is_being_finished(draft):
+        if announced_and_missing(draft):
+            return True
+        waiting |= {"pending", "processing"}
+    return not waiting.isdisjoint(status for (status,) in db.session.query(
+        NodeTranscriptChunk.status).filter_by(
+        session_id=draft.session_id).distinct())
+
+
+def _interrupted_beside(query):
+    """The newest recording among *query* that nobody ended, or that ended
+    without a text, beside the text the form gets (#1027): typed after it."""
+    return _first_not_held(query.filter(db.or_(
+        db.and_(Draft.streaming_status == "recording", _has_chunks_clause()),
+        draft_forms.sound_alone_clause())))
+
+
+def _on_offer(draft, node, parent):
+    """A recording as GET names it beside the draft (``interrupted``,
+    ``live_elsewhere``), or None. *node*, *parent*: as for
+    settings_for_form."""
+    return draft and {
+        "id": draft.id,
+        "label": draft.label,
+        "chunk_count": _chunk_count(draft.session_id),
+        "streaming_mime_type": draft.streaming_mime_type,
+        "updated_at": draft.updated_at.isoformat() + "Z",
+        **settings_for_form(draft, current_user, node=node, parent=parent),
+        **_as_recording(draft),
+    }
+
+
+def _open_elsewhere(query):
+    """The newest recording among *query* that another tab or device holds
+    without sending audio (streaming_session.quiet_clause: paused, or its
+    connection is gone): the form offers "Continue here" (a claim with
+    take_over) or to leave it there. None when there is none, and for the
+    asking device's own."""
+    query = query.filter(quiet_clause(), _has_chunks_clause())
+    key = request_device_key()
+    if key is not None:
+        query = query.filter(db.or_(Draft.streaming_device_key.is_(None),
+                                    Draft.streaming_device_key != key))
+    return _first_not_held(query)
+
+
+def _has_chunks_clause():
+    return db.exists().where(
+        NodeTranscriptChunk.session_id == Draft.session_id)
+
+
+def _chunk_count(session_id):
+    return NodeTranscriptChunk.query.filter_by(session_id=session_id).count()
 
 
 @drafts_bp.route("/interrupted", methods=["GET"])
@@ -486,6 +617,18 @@ def get_interrupted_drafts():
       window (#320) — a recording still running elsewhere is not
       interrupted, and recovering or resuming it here would end it there
 
+    Among them the recordings made for pieces that came after their
+    recording had ended (A.247, utils/recording_pieces): ``recovered`` and
+    ``note``, a sentence to show beside it.
+
+    With ``?device_key=`` (an app that knows the field below; an older one
+    gets the list as before) also, after them and with ``live_elsewhere``,
+    the ones another tab or device holds but sends no audio for
+    (streaming_session.quiet_clause: paused, or its connection is gone): the
+    person may go on with it here, and it stops there (a claim with
+    take_over). The asking device's own of these are ordinary ones: its app
+    was closed and opened again.
+
     Returns the most recent interrupted draft regardless of parent context,
     so recovery works from any entry point (Reflect, Orient, Log resume).
     """
@@ -494,10 +637,21 @@ def get_interrupted_drafts():
         Draft.session_id.isnot(None),
         Draft.streaming_status == 'recording',
         Draft.llm_node_id.is_(None),
-        not_live_clause(),
-    )
+    ).order_by(Draft.updated_at.desc())
 
-    drafts = query.order_by(Draft.updated_at.desc()).all()
+    drafts = query.filter(not_live_clause()).all()
+    elsewhere = set()
+    device_key = request_device_key()
+    if device_key is not None:
+        quiet = query.filter(quiet_clause()).all()
+        elsewhere = {d.id for d in quiet
+                     if d.streaming_device_key != device_key}
+        drafts = sorted(
+            drafts + [d for d in quiet if d.id not in elsewhere],
+            key=lambda d: d.updated_at, reverse=True,
+        ) + [d for d in quiet if d.id in elsewhere]
+    notes = recording_pieces.notes_for(
+        current_user.id, [d.session_id for d in drafts])
     # Before the free period starts (#849) only the first reflection's.
     from backend.utils.subscriptions import in_first_reflection
     from backend.utils.free_period import before_start
@@ -537,9 +691,7 @@ def get_interrupted_drafts():
         if draft.node_id and draft.node_id in deleted_node_ids:
             continue
 
-        chunk_count = NodeTranscriptChunk.query.filter_by(
-            session_id=draft.session_id,
-        ).count()
+        chunk_count = _chunk_count(draft.session_id)
         if chunk_count == 0:
             continue
 
@@ -572,6 +724,11 @@ def get_interrupted_drafts():
             entry["warning"] = (
                 "Original parent was deleted; this draft is now top-level."
             )
+        if draft.session_id in notes:
+            entry["recovered"] = True
+            entry["note"] = notes[draft.session_id]
+        if draft.id in elsewhere:
+            entry["live_elsewhere"] = True
         results.append(entry)
 
     return jsonify(results), 200
@@ -768,29 +925,52 @@ def discard_streaming_draft(session_id):
     text that a form has made of it since stays as a typed draft, unless that
     form is the one that discards (form_key and revision in the query,
     utils/draft_forms).
+
+    409 ``session_live`` while another tab or device records it, or holds it
+    paused, and it has audio: nothing is deleted under a person who is
+    speaking. The writer itself (its device_key) may.
+
+    What a device still holds of the recording and sends later is kept as a
+    recording of its own, which goes to no model before the person takes it
+    up (utils/recording_pieces); not so what the device sends on which they
+    pressed Discard, when it names itself (device_key).
     """
-    import shutil
+    from backend.utils.recording_files import remove_folder
 
     form = draft_forms.of_query(request.args)
-    draft = Draft.query.filter_by(
-        session_id=session_id,
-        user_id=current_user.id,
-    ).first()
-
+    device_key = request_device_key()
+    draft = _own_session(session_id)
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
-
-    # Delete chunk records
-    NodeTranscriptChunk.query.filter_by(session_id=session_id).delete()
-
-    # Delete audio files
-    audio_dir = _session_dir(draft.user_id, draft.session_id)
-    if audio_dir.exists():
-        shutil.rmtree(audio_dir)
-
+    try:
+        draft = recording_pieces.locked_draft(draft.id)
+    except SessionBusy:
+        return session_busy_response()
+    if draft is None:
+        return jsonify({"error": "Streaming session not found"}), 404
+    if (session_is_live(draft)
+            and not (device_key is not None
+                     and draft.streaming_device_key == device_key)
+            and _chunk_count(session_id) > 0):
+        db.session.rollback()
+        return jsonify({
+            "error": ("This recording is still in progress in another tab "
+                      "or on another device."),
+            "code": "session_live",
+        }), 409
     draft_id = draft.id
+    audio_dir = _session_dir(draft.user_id, draft.session_id)
+
+    NodeTranscriptChunk.query.filter_by(session_id=session_id).delete()
+    recording_pieces.say_how_it_ended(
+        draft, recording_pieces.DISCARDED,
+        device_key if valid_device_key(device_key) else None)
     draft_forms.end_recording(session_id, current_user.id, form)
     db.session.commit()
+
+    # The files once nothing names them any more: a piece that comes in this
+    # moment finds the recording gone and gets a folder of its own.
+    remove_folder(audio_dir, current_app.logger)
 
     current_app.logger.info(
         f"Discarded interrupted draft {draft_id} (session {session_id})"
@@ -982,6 +1162,7 @@ def init_streaming():
         privacy_level=privacy_level,
         ai_usage=ai_usage,
         streaming_heartbeat_at=datetime.utcnow(),
+        streaming_audio_at=datetime.utcnow(),
         streaming_device_key=device_key,
         form_key=draft_forms.APART,
     )
@@ -994,6 +1175,7 @@ def init_streaming():
     if refused is not None:
         return refused
     db.session.add(draft)
+    recording_pieces.new_memory(current_user.id, session_id)
     db.session.commit()
 
     # Create directory for chunk storage
@@ -1018,41 +1200,43 @@ def claim_streaming(session_id):
     """
     This device continues an interrupted recording ("Continue recording",
     #388). Its key becomes the session's writer: the device that recorded
-    the session before gets 409 session_taken_over on its next chunk,
-    finalize or transcription stream, instead of recording into it too.
-    The claim stamps the session alive (#320), so it is no longer offered
-    for recovery elsewhere.
+    the session before is told so on its next chunk, finalize or
+    transcription stream, and stops. What it still holds is taken all the
+    same (#769). The claim stamps the session alive (#320), so it is no
+    longer offered for recovery elsewhere.
 
-    409 session_live while another device or tab is recording the session,
+    409 session_live while another device or tab is recording the session.
+    One that holds it but has sent no audio for LIVE_SESSION_WINDOW_SEC
+    (paused, or without a connection; the lists name it with
+    live_elsewhere) gives way, and any does with ``take_over``: the person
+    said that it stops there (#752).
     400 session_not_active once it is no longer recording, 404
     session_not_found. The same device may claim again (a retried claim).
     A session without audio past EMPTY_SESSION_EXPIRES_AFTER (or
     released), and one with audio inactive for a day, are continued only
     past the checks of a start (utils/recording_limits.audio_refusal).
 
-    Request body: { "device_key": "..." }
+    Request body: { "device_key": "...", "take_over": true (optional) }
 
     Returns: { "session_id", "draft_id", "next_chunk_index" }:
-    next_chunk_index is one past the highest chunk the server has. The
-    continuing recorder numbers from there, not from the listed
-    chunk_count: a hole left by a failed upload makes the count too small,
-    and a chunk stored since the listing makes it stale; either way its
-    first chunk would reuse an index and be dropped as a duplicate.
+    next_chunk_index is the first number of the stretch that begins here
+    (utils/recording_pieces.begin_stretch). The continuing recorder numbers
+    from there, so it never uses a number the device before it used, and a
+    chunk that one sends late has its place before these.
     """
     data = request.get_json(silent=True) or {}
     device_key = data.get("device_key")
     if not valid_device_key(device_key):
         return jsonify({"error": "Missing or invalid device_key"}), 400
+    take_over = data.get("take_over") is True
 
-    draft = Draft.query.filter_by(
-        session_id=session_id,
-        user_id=current_user.id,
-    ).first()
+    not_found = (jsonify({
+        "error": "Streaming session not found",
+        "code": "session_not_found",
+    }), 404)
+    draft = _own_session(session_id)
     if not draft:
-        return jsonify({
-            "error": "Streaming session not found",
-            "code": "session_not_found",
-        }), 404
+        return not_found
     draft_id = draft.id
 
     # A recording without audio whose time ran out, or one inactive for a
@@ -1064,31 +1248,34 @@ def claim_streaming(session_id):
     if refused is not None:
         return refused
 
-    # Locked: a keyed chunk upload being stored now finishes first, so the
-    # count below includes it (recording_device.is_taken_over_locked). The
-    # row is read again under the lock.
+    # Locked: a chunk upload being stored now finishes first, and no form
+    # ends the recording meanwhile. The row is read again under the lock.
     try:
-        lock_writer_key(draft_id)
+        draft = recording_pieces.locked_draft(draft_id)
     except SessionBusy:
         return session_busy_response()
-    db.session.refresh(draft)
-    if draft.streaming_status != "recording":
+    if draft is None:
+        return not_found
+    if not (draft.streaming_status == "recording"
+            and recording_pieces.is_open(draft)):
+        db.session.rollback()
         return jsonify({
             "error": "This recording has already ended.",
             "code": "session_not_active",
         }), 400
-    if session_is_live(draft) and draft.streaming_device_key != device_key:
+    if (session_is_live(draft) and draft.streaming_device_key != device_key
+            and not (take_over or session_is_quiet(draft))):
+        db.session.rollback()
         return jsonify({
             "error": ("This recording is still in progress in another tab "
                       "or on another device."),
             "code": "session_live",
         }), 409
 
-    highest = db.session.query(
-        db.func.max(NodeTranscriptChunk.chunk_index)
-    ).filter(NodeTranscriptChunk.session_id == session_id).scalar()
-    next_chunk_index = 0 if highest is None else highest + 1
-
+    # A recording made for late pieces of another one stops following that
+    # one here: what holds for it now is written into it.
+    recording_pieces.settle(draft)
+    next_chunk_index = recording_pieces.begin_stretch(draft)
     claim_session(draft, device_key)
     db.session.commit()
 
@@ -1104,6 +1291,58 @@ def claim_streaming(session_id):
     }), 200
 
 
+@drafts_bp.route("/streaming/<session_id>/alive", methods=["POST"])
+@login_required
+def keep_streaming_alive(session_id):
+    """
+    The recording app still holds this recording although no audio comes: it
+    is paused, or its audio is on its way (#752). So it stays that device's
+    for ``valid_for`` seconds, and no form takes it meanwhile
+    (utils/streaming_session). Once nothing has been said for
+    ALIVE_WITHOUT_AUDIO it no longer does; other devices may take it over by
+    hand earlier, once no audio came for LIVE_SESSION_WINDOW_SEC.
+
+    Request body: { "device_key": "...", "resumed": true, "asleep": true
+    (both optional) }: *resumed* when the person pressed Resume, so audio is
+    about to come; *asleep* when the phone is about to suspend the app, which
+    then can't ask again: valid for as long as a pause may last.
+
+    Returns { "recording": "open" | "continued_elsewhere" | "ended" (as a
+    chunk's answer), "valid_for": seconds (180; longer for *asleep*; 0 when
+    the recording isn't held for the device), "again_in": seconds until the
+    app says so again, or null: not before the next audio or Resume,
+    "message": as a chunk's answer }. 404 for a recording the server does
+    not know.
+    """
+    data = request.get_json(silent=True) or {}
+    device_key = request_device_key()
+    draft = _own_session(session_id)
+    memory = recording_pieces.memory_of(current_user.id, session_id)
+    if draft is None and memory is None:
+        return jsonify({
+            "error": "Streaming session not found",
+            "code": "session_unknown",
+        }), 404
+    valid_for = 0
+    if (draft is not None and draft.streaming_status == "recording"
+            and not is_taken_over(draft, device_key)):
+        resumed = data.get("resumed") is True
+        valid_for = keep_alive(draft, resumed=resumed,
+                               asleep=data.get("asleep") is True)
+        if resumed and memory is not None:
+            memory.text_asked_at = None     # as a claim (begin_stretch)
+        db.session.commit()
+    state, message = recording_pieces.tell(draft, memory, device_key)
+    body = {
+        "recording": state,
+        "valid_for": valid_for,
+        "again_in": ALIVE_AGAIN_IN_SEC if valid_for else None,
+    }
+    if message:
+        body["message"] = message
+    return jsonify(body), 200
+
+
 def _discard_staged(staged):
     """Remove the encrypted files an upload staged and will not use."""
     for encrypted, _final in staged:
@@ -1112,11 +1351,9 @@ def _discard_staged(staged):
 
 def _move_staged(staged):
     """Move an upload's staged files into place, in order (the init segment
-    before the chunk); returns the last one's final path."""
-    final = None
+    before the chunk)."""
     for encrypted, final in staged:
         os.replace(encrypted, final)
-    return final
 
 
 def _queue_stored_chunks(session_id, chunks):
@@ -1129,26 +1366,11 @@ def _queue_stored_chunks(session_id, chunks):
     return claim_and_queue_chunks(session_id, chunks, transcribe_chunk_batch)
 
 
-def _chunk_already_uploaded(chunk_index, chunk):
-    return jsonify({
-        "message": "Chunk already uploaded",
-        "chunk_index": chunk_index,
-        "status": chunk.status
-    }), 200
-
-
 # Answers for a chunk past the limits on one recording
 # (utils/recording_limits); audio accepted before stays.
 _CHUNK_TOO_LARGE = (
     {"error": "This part of the recording is larger than Loore accepts.",
      "code": "chunk_too_large"}, 413)
-_CHUNK_INDEX_OUT_OF_RANGE = (
-    {"error": LONGEST_RECORDING_TEXT,
-     "code": "chunk_index_out_of_range"}, 400)
-# A chunk past the count a finalizing recording announced: not the bound,
-# so a code of its own.
-_CHUNK_NOT_ANNOUNCED = (
-    {"error": NOT_ANNOUNCED_TEXT, "code": "chunk_not_announced"}, 400)
 _RECORDING_TOO_LARGE = (
     {"error": ("This recording is larger than Loore accepts. Everything "
                "before this part is saved."),
@@ -1199,6 +1421,512 @@ def _staged_size_error(staged, chunk_dir, chunk_index):
     return _recording_size_error(chunk_dir, chunk_index, size)
 
 
+# ── A piece of audio ────────────────────────────────────────────────────
+
+# INTRODUCED HEURISTIC: how often an upload looks for its piece's place.
+# Between a look and the draft's row lock another request can take the place
+# or close the recording (a claim, a Stop, a form, another copy of the
+# piece); each of them can do so once, so the second look normally holds.
+# After the last one the app gets 503 and sends the piece again.
+_PLACE_ATTEMPTS = 3
+
+
+class _Piece(NamedTuple):
+    """One uploaded piece of audio, as its request describes it."""
+    session_id: str     # the recording it was recorded for
+    number: int
+    digest: str
+    sent_digest: bool   # the app compares digests (it knows A.247)
+    ext: str            # ".webm" or ".mp4"
+    mime: str
+    device_key: str     # None from a client older than #388
+    recorded_by_me: bool    # the app names this account as the recorder
+    file: object
+
+    @property
+    def writer_key(self):
+        """The key as a recording may store it, or None."""
+        return self.device_key if valid_device_key(self.device_key) else None
+
+
+def _read_piece(session_id):
+    """(the piece the request carries, None), or (None, the answer to a
+    request that can't be one)."""
+    from backend.utils import recording_limits
+    # Larger than a chunk can be: refused before the body is read.
+    if recording_limits.body_too_large(
+            recording_limits.MAX_STREAMING_CHUNK_BYTES):
+        return None, _limit_response(_CHUNK_TOO_LARGE)
+    if "chunk" not in request.files:
+        return None, (jsonify({"error": "Missing chunk file"}), 400)
+    number = request.form.get("chunk_index")
+    if number is None:
+        return None, (jsonify({"error": "Missing chunk_index"}), 400)
+    try:
+        number = int(number)
+    except ValueError:
+        number = -1
+    if not 0 <= number < recording_pieces.MAX_NUMBER:
+        return None, (jsonify({"error": "Invalid chunk_index"}), 400)
+    # Normalize the chunk's mime to a family prefix; older frontends
+    # without the field send WebM by definition.
+    mime = _mime_family(request.form.get("mime_type", "audio/webm"))
+    if mime not in ("audio/webm", "audio/mp4"):
+        return None, (jsonify({
+            "error": f"Unsupported audio mime: {mime}",
+        }), 400)
+    upload = request.files["chunk"]
+    digest = recording_pieces.digest_of(upload.stream)
+    sent = (request.form.get("sha256") or "").strip().lower()
+    if sent and sent != digest:
+        return None, (jsonify({
+            "error": ("This part of the recording did not arrive whole. "
+                      "It will be sent again."),
+            "code": "digest_mismatch",
+        }), 400)
+    return _Piece(
+        session_id=session_id, number=number, digest=digest,
+        sent_digest=bool(sent),
+        ext=".mp4" if mime == "audio/mp4" else ".webm", mime=mime,
+        device_key=request_device_key(),
+        recorded_by_me=(request.form.get("recorded_by")
+                        == str(current_user.id)),
+        file=upload), None
+
+
+def _own_session(session_id):
+    """The current user's draft that is this recording, or None."""
+    return Draft.query.filter_by(
+        session_id=session_id, user_id=current_user.id).first()
+
+
+def _piece_answer(piece, stored_in, status, code, **more):
+    """The answer for a piece the server holds, in the recording
+    *stored_in*. The app deletes its copy of the audio on this answer, and
+    learns what became of the recording it sends to."""
+    draft = _own_session(piece.session_id)
+    memory = recording_pieces.memory_of(current_user.id, piece.session_id)
+    state, message = recording_pieces.tell(
+        draft, memory, piece.device_key,
+        moved=recording_pieces.moved_because(
+            current_user.id, piece.session_id, stored_in))
+    body = {
+        "chunk_index": piece.number,
+        "status": status,
+        "sha256": piece.digest,
+        "session_id": stored_in,
+        "recording": state,
+        **more,
+    }
+    if message:
+        body["message"] = message
+    return jsonify(body), code
+
+
+def _chunk_row(session_id, number):
+    return NodeTranscriptChunk.query.filter_by(
+        session_id=session_id, chunk_index=number).first()
+
+
+def _line_of(piece):
+    """What is written down of the very same audio (StreamingPiece), or
+    None."""
+    return recording_pieces.known_piece(
+        current_user.id, piece.session_id, piece.number, piece.digest)
+
+
+def _held_already(piece, known):
+    """The 200 for the very same audio, accepted before (*known*, _line_of:
+    another copy of the upload, or one whose answer was lost), whatever
+    became of the recording since; else None."""
+    if known is None:
+        return None
+    row = _chunk_row(known.stored_in, piece.number)
+    if (row is not None and row.status == "failed"
+            and recording_pieces.is_open(_own_session(known.stored_in))):
+        return None     # taken once more (recording_pieces.why_no_place)
+    return _piece_answer(piece, known.stored_in,
+                         row.status if row is not None else "received", 200)
+
+
+def _held_from_before(piece, draft):
+    """For a piece stored before digests were written down: the 200 when it
+    is the same audio, else None. Compared with the stored file. Once that
+    is joined with its neighbours there is nothing to compare: the writer's
+    piece is then taken for the same one, as it was before, and another
+    device's gets a place of its own (#769)."""
+    row = _chunk_row(draft.session_id, piece.number)
+    if (row is None or row.status == "failed"
+            or recording_pieces.digests_written_down(draft.session_id,
+                                                     piece.number)):
+        return None
+    from backend.utils.encryption import decrypt_file
+    from backend.utils.recording_files import audio_files
+    stored = [audio.path for audio in audio_files(
+        _session_dir(current_user.id, draft.session_id))
+        if audio.first == audio.last == piece.number]
+    if not stored:
+        if is_taken_over(draft, piece.device_key):
+            return None
+        return jsonify({"chunk_index": piece.number,
+                        "status": row.status}), 200
+    digest = recording_pieces.digest_of(
+        io.BytesIO(decrypt_file(str(stored[0]))))
+    if digest != piece.digest:
+        return None
+    return _piece_answer(piece, draft.session_id, row.status, 200)
+
+
+def _recording_of(piece):
+    """(draft, memory, answer): the recording a piece was sent for, its
+    draft while it is there and what is remembered of it. *answer* instead
+    for one the server knows nothing about: the app keeps the audio."""
+    draft = _own_session(piece.session_id)
+    memory = recording_pieces.memory_of(current_user.id, piece.session_id)
+    if draft is None and memory is None:
+        # An app that says who recorded it gets a place for the audio, also
+        # when the server has forgotten the recording. Not another
+        # account's: nothing of a recording is added to somebody else's.
+        if (not piece.recorded_by_me or recording_pieces.is_another_accounts(
+                current_user.id, piece.session_id)):
+            return None, None, (jsonify({
+                "error": "Streaming session not found",
+                "code": "session_unknown",
+            }), 404)
+        memory = recording_pieces.forgotten_memory(current_user,
+                                                   piece.session_id)
+        db.session.commit()
+    elif memory is None:
+        memory = recording_pieces.ensure_memory(draft)
+        db.session.commit()
+    if draft is None and recording_pieces.discarded_here(
+            memory, piece.device_key):
+        return None, None, (jsonify({
+            "error": "This recording was discarded here.",
+            "code": "session_discarded",
+        }), 404)
+    return draft, memory, None
+
+
+def _place_for(piece):
+    """(the draft the piece goes into, answer): *answer* instead when the
+    server has the audio already, or can't take it now."""
+    answer = _held_already(piece, _line_of(piece))
+    if answer is not None:
+        return None, answer
+    draft, memory, answer = _recording_of(piece)
+    if answer is None and draft is not None:
+        answer = _held_from_before(piece, draft)
+    if answer is not None:
+        return None, answer
+    why = recording_pieces.why_no_place(draft, memory, piece)
+    if why is None:
+        return draft, None
+    if why == recording_pieces.FULL and not piece.sent_digest:
+        # An installed app stops at this answer, says it and saves what was
+        # taken; it would go on for ever if its audio were taken.
+        from backend.utils.recording_limits import length_refusal
+        words, code = length_refusal(draft)
+        return None, (jsonify({"error": words, "code": code}), 400)
+    return recording_pieces.own_recording(
+        current_user, piece, draft, memory, why)
+
+
+def _stage_header(piece, upload_path, chunk_dir):
+    """(files to move into place, the stream's header as the ledger keeps
+    it, an answer): the header of the stream that *piece* opens, when it
+    opens one."""
+    # A recording's first piece carries the format's init segment — the
+    # bytes that every later batch needs as a prefix to remain a valid file
+    # (WebM: EBML/Segment/Tracks; fMP4: ftyp+moov). Extract and stage it
+    # now, before the upload file is encrypted.
+    #
+    # Reject the upload if extraction fails: batch 1 (chunks 0..19) would
+    # still succeed because chunk 0 carries its own header, but any batch
+    # starting at chunk 20+ would fail silently for want of an init segment.
+    # Better to surface the problem on the first chunk than silently lose
+    # later audio.
+    if piece.number == 0:
+        # Narrow to the failure modes that actually signal "bad browser
+        # output": ValueError from the EBML/ISOBMFF walker and OSError
+        # from the file write. Anything else (e.g. KMS outage in
+        # encrypt_file) is not the client's fault and should propagate as
+        # a 500 by the usual Flask error path rather than getting
+        # misattributed to a parse failure the user can't do anything
+        # about.
+        try:
+            staged = persist_init_segment(upload_path, chunk_dir, stage=True)
+        except (ValueError, OSError) as exc:
+            # A ValueError's message is the stream walker's own
+            # (webm_utils: element names, offsets), never the audio, so it
+            # stays in the log and the response; an OSError's text names
+            # server paths, so it is replaced.
+            detail = (str(exc) if isinstance(exc, ValueError)
+                      else "the server could not store the recording")
+            current_app.logger.exception(
+                "Failed to extract init segment from chunk 0 of "
+                "session %s: %s (%s)", piece.session_id,
+                describe_exception(exc), detail)
+            # 400 Bad Request: the client sent bytes the server can't
+            # parse. Not a server failure, so it shouldn't count in the
+            # 5xx alert dashboards.
+            return [], None, (jsonify({
+                "error": "Could not parse init segment from first chunk",
+                "detail": detail,
+                "code": "init_parse_failed",
+            }), 400)
+        return ([staged] if staged else []), _header_bytes(staged), None
+    if not chunk_is_init_bearing(upload_path):
+        return [], None, None
+    # A chunk N>0 that carries its own stream header came from a fresh
+    # recorder: a device that continues the recording (#124). Persist its
+    # init under an index-suffixed name so transcription can split the
+    # batch into subsessions instead of binary-concatenating incompatible
+    # streams (which silently drops the pre-resume audio at remux).
+    #
+    # Unlike chunk 0 we do NOT reject the upload on extraction failure: the
+    # chunk's audio is real and already streamed once — rejecting would
+    # lose it outright, while keeping it preserves at worst today's
+    # behavior for this subsession.
+    try:
+        staged = persist_init_segment(
+            upload_path, chunk_dir, index=piece.number, stage=True)
+    except (ValueError, OSError) as exc:
+        current_app.logger.exception(
+            "Failed to extract subsession init from chunk %s of "
+            "session %s: %s", piece.number, piece.session_id,
+            describe_exception(exc))
+        return [], None, None
+    return ([staged] if staged else []), _header_bytes(staged), None
+
+
+def _header_bytes(staged):
+    """(bytes, file ending) of a staged header as the ledger keeps it
+    (recording_pieces.header_for), or None."""
+    if not staged:
+        return None
+    path, final = (pathlib.Path(name) for name in staged)
+    if path.stat().st_size > recording_pieces.MAX_HEADER_BYTES:
+        return None
+    enc = ".enc" if final.name.endswith(".enc") else ""
+    ext = pathlib.Path(final.name.removesuffix(".enc")).suffix
+    return path.read_bytes(), ext + enc
+
+
+def _stage_streams_header(piece, chunk_dir):
+    """For a piece that goes into a recording of its own: the header of the
+    stream it was cut from, unless that recording has it already. Taken
+    from the ledger; for a recording that started before there was one, from
+    its folder."""
+    from backend.utils.recording_files import header_start, headers
+    there = headers(chunk_dir, piece.ext)
+    known = recording_pieces.header_for(current_user.id, piece.session_id,
+                                        piece.number)
+    if known is None:
+        found = headers(_session_dir(current_user.id, piece.session_id),
+                        piece.ext)
+        start = header_start(found, piece.number)
+        if start is None:
+            return []
+        path = found[start]
+        known = (start, path.read_bytes(),
+                 piece.ext + (".enc" if path.name.endswith(".enc") else ""))
+    start, content, ext = known
+    if start in there or not ext.startswith(piece.ext):
+        return []
+    path = chunk_dir / f"upload-{uuid.uuid4().hex}{ext}"
+    path.write_bytes(content)
+    name = init_segment_name(ext, None if start == 0 else start)
+    return [(str(path), str(chunk_dir / name))]
+
+
+def _take_in(piece):
+    """Store the piece in the place that is its own now. The answer, or
+    None when that place went while its files were being prepared: look
+    again."""
+    from backend.utils.recording_limits import audio_refusal
+    try:
+        draft, answer = _place_for(piece)
+    except IntegrityError:
+        # Another request has just written down the same recording.
+        db.session.rollback()
+        return None
+    if answer is not None:
+        return answer
+    # A recording that holds audio takes more whatever the gap (#341); the
+    # first audio of one without audio whose time ran out is a new start
+    # (utils/recording_limits.audio_refusal).
+    refused = audio_refusal(draft)
+    if refused is not None:
+        return refused
+    draft_id, stored_in = draft.id, draft.session_id
+    db.session.commit()
+
+    chunk_dir = _session_dir(current_user.id, stored_in)
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    chunk_path = chunk_dir / piece_name(piece.number, piece.ext)
+    # Two copies can arrive at once: each writes a file of its own, which
+    # is encrypted and then moved into place, so neither reads or deletes
+    # the other's half-written file. (Not "chunk_*": playback lists those.)
+    upload_path = chunk_dir / f"upload-{uuid.uuid4().hex}{piece.ext}"
+    # The files this upload puts in place, as (encrypted file under a name
+    # of its own, final path): the stream's header when it is needed, then
+    # the chunk. Encrypting needs a KMS call, so it happens here, before
+    # the draft row is locked; the files are moved into place only under
+    # the lock, once the chunk may still be stored (#388).
+    staged = []
+    answer = None
+    try:
+        piece.file.stream.seek(0)
+        piece.file.save(upload_path)
+        # Measured once stored: a request may carry no Content-Length.
+        refused = _stored_chunk_size_error(upload_path, chunk_dir,
+                                           piece.number)
+        if refused is not None:
+            return refused
+        files, header, refused = _stage_header(piece, upload_path, chunk_dir)
+        staged += files
+        if refused is not None:
+            return refused
+        if stored_in != piece.session_id and header is None:
+            staged += _stage_streams_header(piece, chunk_dir)
+        staged.append(stage_encrypted_file(upload_path, chunk_path))
+        # The first audio of a recording (or audio that counts as a new
+        # start) is asked again here: the check above ended with its
+        # commit, before the file was encrypted, and what it counts (the
+        # open recordings, the audio waiting for its transcript) is the
+        # chunk rows. Asked now, the account's lock stays held through this
+        # chunk's row and its commit below, so first chunks of several
+        # recordings that arrive together are counted one after the other.
+        # The account's lock comes before the draft row's, as in a claim.
+        # For a recording that holds audio this asks nothing and takes no
+        # lock.
+        draft = _own_session(stored_in)
+        if draft is not None:
+            refused = audio_refusal(draft)
+            if refused is not None:
+                return refused
+            answer = _store(piece, draft_id, stored_in, staged, header)
+    except FileNotFoundError:
+        # The folder went under it: the recording was discarded or sent in
+        # this moment. Look again.
+        db.session.rollback()
+        if _own_session(stored_in) is not None:
+            raise
+    finally:
+        # What was not moved into place, whichever way this ended.
+        upload_path.unlink(missing_ok=True)
+        _discard_staged(staged)
+    if answer is None and _own_session(stored_in) is None:
+        # Its draft went meanwhile, and its folder with it.
+        try:
+            chunk_dir.rmdir()
+        except OSError:
+            pass
+    return answer
+
+
+def _store(piece, draft_id, stored_in, staged, header):
+    """Under the draft row's lock: ask again whether the piece still has
+    this place, move its files there and write the row and the ledger's
+    line in one commit. Only quick steps: no KMS call or other network wait
+    (recording_device.lock_writer_key). None: look again."""
+    try:
+        draft = recording_pieces.locked_draft(draft_id)
+    except SessionBusy:
+        return session_busy_response()
+    known = _line_of(piece)
+    answer = _held_already(piece, known)
+    if answer is not None:
+        # Another copy of the same upload was quicker (#88, #371).
+        db.session.rollback()
+        return answer
+    memory = recording_pieces.memory_of(current_user.id, stored_in)
+    if memory is None or not recording_pieces.takes(draft, memory, piece):
+        db.session.rollback()
+        return None
+    chunk_dir = _session_dir(current_user.id, stored_in)
+    # The recording's bytes, counted again under the lock with the chunks
+    # moved into place since the check before encrypting.
+    too_large = _staged_size_error(staged, chunk_dir, piece.number)
+    if too_large is not None:
+        db.session.rollback()
+        return too_large
+
+    if recording_pieces.is_spoken_on(memory):
+        memory.text_asked_at = None     # as a claim (begin_stretch)
+    if recording_pieces.highest_number(stored_in) is None:
+        # The recording's first audio says what format it is in.
+        draft.streaming_mime_type = piece.mime
+    row = _chunk_row(stored_in, piece.number)
+    if row is None:
+        # Chunks are stored on disk first; transcription is batched every
+        # 20 chunks (20 × 15s = 5min) for better Whisper quality.
+        row = NodeTranscriptChunk(
+            session_id=stored_in,
+            node_id=None,  # No node yet - this is draft-based
+            chunk_index=piece.number, status="stored")
+        db.session.add(row)
+    else:
+        # A chunk whose text could not be made (why_no_place).
+        row.status = "stored"
+        row.error = None
+    recording_pieces.remember_piece(
+        current_user.id, piece.session_id, piece.number, piece.digest,
+        stored_in, header=header, known=known)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        # The same audio was stored in another recording in this moment
+        # (its copy found this one closed): that one stays.
+        db.session.rollback()
+        return None
+    if header is not None and known is None:
+        recording_pieces.header_has_come(stored_in, piece.number)
+    if not is_taken_over(draft, piece.device_key):
+        # A chunk is its writer's sign of life (#320) — unless the tab
+        # already released the session: an upload still in flight when the
+        # tab left must not make it live again. A late piece from the
+        # device before says nothing about the one that records now.
+        stamp_session_alive(stored_in, only_if_unreleased=True, audio=True)
+    # In place before the commit, so no row is there without its file.
+    _move_staged(staged)
+    db.session.commit()
+    return _stored_answer(piece, draft_id, stored_in)
+
+
+def _stored_answer(piece, draft_id, stored_in):
+    """Queue a batch when there are chunks enough for one, and answer."""
+    from backend.utils.recording_ai_usage import kept_from_ai
+    # Check if we have enough stored chunks for a batch (20 × 15s = 5min)
+    from backend.utils.recording_limits import BATCH_CHUNKS
+    stored_chunks = NodeTranscriptChunk.query.filter_by(
+        session_id=stored_in, status='stored',
+    ).order_by(NodeTranscriptChunk.chunk_index).all()
+    draft = db.session.get(Draft, draft_id)
+    memory = recording_pieces.memory_of(current_user.id, stored_in)
+    enough = 1 if recording_pieces.text_is_awaited(memory) else BATCH_CHUNKS
+    more = {}
+    if draft is None or len(stored_chunks) < enough:
+        pass
+    elif kept_from_ai(draft, stored_chunks):
+        # Not for AI now, or the recording waits for the person.
+        db.session.commit()
+    else:
+        # The first BATCH_CHUNKS stored chunks; a chunk another upload of
+        # this recording queued meanwhile is left to that one
+        # (_queue_stored_chunks).
+        task_ids = _queue_stored_chunks(stored_in,
+                                        stored_chunks[:BATCH_CHUNKS])
+        if task_ids:
+            more = {"task_id": task_ids[0], "batch_queued": True}
+    current_app.logger.info(
+        "Received audio chunk %s for session %s, stored in %s%s",
+        piece.number, piece.session_id, stored_in,
+        f", queued {more['task_id']}" if more else "")
+    return _piece_answer(piece, stored_in, "stored", 202, **more)
+
+
 @drafts_bp.route("/streaming/<session_id>/audio-chunk", methods=["POST"])
 @body_limit(MAX_STREAMING_CHUNK_BYTES + FORM_OVERHEAD_BYTES)
 @login_required
@@ -1209,400 +1937,71 @@ def upload_streaming_chunk(session_id):
     Receives an audio chunk, stores it, and queues it for transcription.
     When transcription completes, the text is appended to the draft content.
 
+    No audio is refused for having no place (A.247,
+    utils/recording_pieces): a chunk is stored in the stretch it was
+    recorded in, also after another device went on with the recording, and
+    one whose recording has ended, is full, or holds other audio under its
+    number gets a recording of its own, which is offered to the person like
+    an interrupted one. The same audio again (by its digest) is answered
+    with what is there. Written for an app that deletes its copy of the
+    audio only after an answer that names its digest.
+
     Expects multipart/form-data with:
     - chunk: audio file blob
-    - chunk_index: integer (0-based)
+    - chunk_index: integer: the chunk's place, counted from 0 by the device
+      that started the recording and from next_chunk_index by one that
+      claimed it
     - mime_type: optional, family-only or codec-qualified MIME of the
       chunk (e.g. 'audio/webm', 'audio/mp4;codecs=mp4a.40.2'). Defaults
       to 'audio/webm' for backward compatibility with pre-MP4 frontends.
-    - device_key: optional, the recording device's key (#388); 409
-      session_taken_over when another device continued the session.
+    - device_key: optional, the recording device's key (#388)
+    - sha256: optional, the digest (hex) of the chunk's bytes. 400
+      ``digest_mismatch`` when they arrived otherwise.
+    - recorded_by: optional, the id of the account it was recorded under.
+      With it a recording the server knows nothing about any more still
+      gets a place; without it, or for another account's, 404
+      ``session_unknown`` and the app keeps the audio. 404
+      ``session_discarded``: the person discarded it on this device.
 
     Limits on one recording (utils/recording_limits; a recording of four
     hours reaches MAX_STREAMING_CHUNKS, and the apps then stop and finalize
     with the chunks taken): a chunk over MAX_STREAMING_CHUNK_BYTES gets 413
-    ``chunk_too_large``, a chunk_index from MAX_STREAMING_CHUNKS on 400
-    ``chunk_index_out_of_range`` (LONGEST_RECORDING_TEXT; below 0, 400
-    "Invalid chunk_index"), and a chunk
+    ``chunk_too_large``, one past MAX_STREAMING_CHUNKS a recording of its
+    own (from an app that sends no sha256 400 ``chunk_index_out_of_range``
+    with LONGEST_RECORDING_TEXT), and a chunk
     that would take the recording past MAX_STREAMING_SESSION_BYTES 413
     ``recording_too_large``. Nothing of it is stored; the chunks accepted
-    before stay. A copy of a stored chunk is answered as before, and a
-    re-sent chunk is not counted twice. A recording that holds audio is
-    never refused a chunk for quiet time or the usage limit. The first
-    chunk of a recording without audio past EMPTY_SESSION_EXPIRES_AFTER (or
-    released) is a new start: 402 at the usage limit, 429 past the count;
-    a recording with audio inactive for a day must fit under the count
-    again (utils/recording_limits.audio_refusal). A recording's first
-    audio is asked once more right before its row is stored, under the
-    account's lock. Once finalizing, only
-    the chunks it announced are taken (400 ``chunk_not_announced``, which
-    the apps do not treat as the bound).
+    before stay. A re-sent chunk is not counted twice. A recording that
+    holds audio is never refused a chunk for quiet time or the usage limit.
+    The first chunk of a recording without audio past
+    EMPTY_SESSION_EXPIRES_AFTER (or released) is a new start, as is a
+    recording of its own: 402 at the usage limit, 429 past the count; a
+    recording with audio inactive for a day must fit under the count again
+    (utils/recording_limits.audio_refusal). A recording's first audio is
+    asked once more right before its row is stored, under the account's
+    lock.
 
-    Returns: { "chunk_index": 0, "task_id": "celery-task-id" }
+    Returns 202 (200 when the server had it already):
+    { "chunk_index": 0, "status": "stored", "sha256": "...",
+      "session_id": the recording that holds the chunk,
+      "recording": "open" | "full" | "continued_elsewhere" | "ended", the
+      one in the URL, as it is for this device,
+      "message": a sentence for the person, when there is something to say,
+      "task_id", "batch_queued": when a batch was queued }
     """
-    from backend.utils import recording_limits
-    # Larger than a chunk can be: refused before the body is read.
-    if recording_limits.body_too_large(
-            recording_limits.MAX_STREAMING_CHUNK_BYTES):
-        return _limit_response(_CHUNK_TOO_LARGE)
-
-    # Find the draft by session_id
-    draft = Draft.query.filter_by(
-        session_id=session_id,
-        user_id=current_user.id
-    ).first()
-
-    if not draft:
-        # The codes tell the recorder the session is gone for good (e.g.
-        # ended or discarded from another tab), so it stops recording
-        # instead of retrying into it (#320).
-        return jsonify({
-            "error": "Streaming session not found",
-            "code": "session_not_found",
-        }), 404
-
-    # Another device continued this recording (#388): this one stops
-    # instead of uploading chunks under the indexes that device records.
-    # Before the stamp, so it never makes the session look live.
-    device_key = request_device_key()
-    if is_taken_over(draft, device_key):
-        return taken_over_response()
-
-    if draft.streaming_status not in ["recording", "finalizing"]:
-        return jsonify({
-            "error": "Streaming session is not active",
-            "code": "session_not_active",
-        }), 400
-
-    # A recording that holds audio takes more whatever the gap (#341); the
-    # first audio of one without audio whose time ran out is a new start
-    # (utils/recording_limits.audio_refusal).
-    from backend.utils.recording_limits import audio_refusal
-    refused = audio_refusal(draft)
-    if refused is not None:
-        return refused
-
-    # A chunk is the recording tab's sign of life (#320) — unless the tab
-    # already released the session: an upload still in flight when the
-    # tab left must not make it live again.
-    draft_id = draft.id
-    stamp_session_alive(session_id, only_if_unreleased=True)
-    db.session.commit()
-
-    # Get form data
-    if "chunk" not in request.files:
-        return jsonify({"error": "Missing chunk file"}), 400
-
-    chunk_file = request.files["chunk"]
-    chunk_index = request.form.get("chunk_index")
-
-    if chunk_index is None:
-        return jsonify({"error": "Missing chunk_index"}), 400
-
-    try:
-        chunk_index = int(chunk_index)
-    except ValueError:
-        return jsonify({"error": "Invalid chunk_index"}), 400
-    if chunk_index < 0:
-        return jsonify({"error": "Invalid chunk_index"}), 400
-    if chunk_index >= recording_limits.MAX_STREAMING_CHUNKS:
-        return _limit_response(_CHUNK_INDEX_OUT_OF_RANGE)
-    # Once finalizing, a recording takes only the chunks it announced.
-    if (draft.streaming_status == "finalizing"
-            and draft.streaming_total_chunks is not None
-            and chunk_index >= draft.streaming_total_chunks):
-        return _limit_response(_CHUNK_NOT_ANNOUNCED)
-
-    # Normalize the chunk's mime to a family prefix; older frontends
-    # without the field send WebM by definition.
-    form_mime_family = _mime_family(
-        request.form.get("mime_type", "audio/webm")
-    )
-    if form_mime_family not in ("audio/webm", "audio/mp4"):
-        return jsonify({
-            "error": f"Unsupported audio mime: {form_mime_family}",
-        }), 400
-
-    # On chunks past 0, the session mime is locked in by chunk 0. Reject
-    # any chunk that disagrees — closes the resume-on-different-device
-    # class of bug where a user could try to append fMP4 fragments to a
-    # WebM session (or vice versa).
-    if (chunk_index > 0
-            and draft.streaming_mime_type
-            and form_mime_family != draft.streaming_mime_type):
-        return jsonify({
-            "error": (
-                f"Chunk mime {form_mime_family!r} does not match "
-                f"session mime {draft.streaming_mime_type!r}"
-            ),
-            "code": "mime_mismatch",
-        }), 400
-
-    ext = ".mp4" if form_mime_family == "audio/mp4" else ".webm"
-
-    # Save chunk to disk
-    chunk_dir = _session_dir(current_user.id, draft.session_id)
-    if not chunk_dir.exists():
-        return jsonify({"error": "Streaming session directory not found"}), 404
-
-    # A copy of a chunk that is already stored is a duplicate: a hidden
-    # page sends every chunk by sendBeacon and by the normal upload (#88).
-    # Answer it before touching the files (#371).
-    existing_chunk = NodeTranscriptChunk.query.filter_by(
-        session_id=session_id, chunk_index=chunk_index).first()
-    if existing_chunk and existing_chunk.status != 'failed':
-        return _chunk_already_uploaded(chunk_index, existing_chunk)
-
-    chunk_filename = f"chunk_{chunk_index:04d}{ext}"
-    chunk_path = chunk_dir / chunk_filename
-    # Two copies can still arrive at once: each writes a file of its own,
-    # which is encrypted and then moved into place, so neither reads or
-    # deletes the other's half-written file. (Not "chunk_*": playback
-    # lists those.)
-    upload_path = chunk_dir / f"upload-{uuid.uuid4().hex}{ext}"
-    chunk_file.save(upload_path)
-    # Measured once stored: a request may carry no Content-Length.
-    too_large = _stored_chunk_size_error(upload_path, chunk_dir, chunk_index)
-    if too_large is not None:
-        upload_path.unlink(missing_ok=True)
-        return too_large
-
-    # The files this upload puts in place, as (encrypted file under a name
-    # of its own, final path): the init segment when the chunk carries one,
-    # then the chunk. Encrypting needs a KMS call, so it happens here,
-    # before the draft row is locked; the files are moved into place only
-    # under the lock, once the chunk may still be stored (#388).
-    staged = []
-    session_mime = None
-
-    # Chunk 0 carries the format's init segment — the bytes that every
-    # later batch needs as a prefix to remain a valid file (WebM:
-    # EBML/Segment/Tracks; fMP4: ftyp+moov). Extract and stage it now,
-    # before the upload file is encrypted.
-    #
-    # Reject the upload if extraction fails: batch 1 (chunks 0..19) would
-    # still succeed because chunk 0 carries its own header, but any batch
-    # starting at chunk 20+ would fail silently for want of an init segment.
-    # Better to surface the problem on the first chunk than silently lose
-    # later audio.
-    if chunk_index == 0:
-        # Narrow to the failure modes that actually signal "bad browser
-        # output": ValueError from the EBML/ISOBMFF walker and OSError
-        # from the file write. Anything else (e.g. KMS outage in
-        # encrypt_file) is not the client's fault and should propagate as
-        # a 500 by the usual Flask error path rather than getting
-        # misattributed to a parse failure the user can't do anything
-        # about.
+    piece, answer = _read_piece(session_id)
+    if answer is not None:
+        return answer
+    for _attempt in range(_PLACE_ATTEMPTS):
         try:
-            staged_init = persist_init_segment(
-                upload_path, chunk_dir, stage=True)
-        except (ValueError, OSError) as exc:
-            # A ValueError's message is the stream walker's own
-            # (webm_utils: element names, offsets), never the audio, so it
-            # stays in the log and the response; an OSError's text names
-            # server paths, so it is replaced.
-            detail = (str(exc) if isinstance(exc, ValueError)
-                      else "the server could not store the recording")
-            current_app.logger.exception(
-                "Failed to extract init segment from chunk 0 of "
-                "session %s: %s (%s)", session_id, describe_exception(exc), detail)
-            try:
-                upload_path.unlink()
-            except OSError:
-                pass
-            # 400 Bad Request: the client sent bytes the server can't
-            # parse. Not a server failure, so it shouldn't count in the
-            # 5xx alert dashboards.
-            return jsonify({
-                "error": "Could not parse init segment from first chunk",
-                "detail": detail,
-                "code": "init_parse_failed",
-            }), 400
-        except Exception:
-            upload_path.unlink(missing_ok=True)
-            raise
-        if staged_init:
-            staged.append(staged_init)
-        # Only persist the family mime AFTER successful init extraction —
-        # if persist_init_segment raised, we don't want a half-committed
-        # mime that'd survive a future early-commit refactor.
-        session_mime = form_mime_family
-    elif chunk_is_init_bearing(upload_path):
-        # A chunk N>0 that carries its own stream header came from a
-        # fresh MediaRecorder — the user resumed a recovered recording
-        # (#124). Persist its init under an index-suffixed name so
-        # transcription can split the batch into subsessions instead of
-        # binary-concatenating incompatible streams (which silently
-        # drops the pre-resume audio at remux).
-        #
-        # Unlike chunk 0 we do NOT reject the upload on extraction
-        # failure: the chunk's audio is real and already streamed once —
-        # rejecting would lose it outright, while keeping it preserves
-        # at worst today's behavior for this subsession.
-        try:
-            staged_init = persist_init_segment(
-                upload_path, chunk_dir, index=chunk_index, stage=True)
-            if staged_init:
-                staged.append(staged_init)
-            current_app.logger.info(
-                f"Session {session_id}: chunk {chunk_index} opens a new "
-                f"subsession (resumed recording); init persisted"
-            )
-        except (ValueError, OSError) as exc:
-            current_app.logger.exception(
-                "Failed to extract subsession init from chunk %s of "
-                "session %s: %s", chunk_index, session_id, describe_exception(exc))
-        except Exception:
-            upload_path.unlink(missing_ok=True)
-            _discard_staged(staged)
-            raise
-
-    # Encrypt the audio chunk at rest
-    try:
-        staged.append(stage_encrypted_file(upload_path, chunk_path))
-    except Exception:
-        _discard_staged(staged)
-        raise
-
-    # The first audio of a recording (or audio that counts as a new start)
-    # is asked again here: the check above ended with the stamp's commit,
-    # before the body was read and the file encrypted, and what it counts
-    # (the open recordings, the audio waiting for its transcript) is the
-    # chunk rows. Asked now, the account's lock stays held through this
-    # chunk's row and its commit below, so first chunks of several
-    # recordings that arrive together are counted one after the other.
-    # The account's lock comes before the draft row's, as in a claim. For
-    # a recording that holds audio this asks nothing and takes no lock.
-    refused = audio_refusal(draft)
-    if refused is not None:
-        _discard_staged(staged)
-        return refused
-
-    # A claim may have come in since the check above. From here to the
-    # chunk's commit the draft row stays locked, so this chunk is stored
-    # before a claim counts the chunks, or refused here, its files never
-    # put in place (#388). Only quick steps until the commit: no KMS call
-    # or other network wait (recording_device.lock_writer_key). A chunk
-    # without a device key takes the lock too: the recording's bytes are
-    # checked under it (below).
-    try:
-        taken_over = is_taken_over_locked(draft_id, device_key)
-        if device_key is None:
-            lock_writer_key(draft_id)
-    except SessionBusy:
-        _discard_staged(staged)
-        return session_busy_response()
-    if taken_over:
-        _discard_staged(staged)
-        return taken_over_response()
-
-    # Create transcript chunk record (linked to session, not node)
-    # Chunks are stored on disk first; transcription is batched every 20 chunks
-    # (20 × 15s = 5min) for better Whisper quality.
-    existing_chunk = NodeTranscriptChunk.query.filter_by(
-        session_id=session_id,
-        chunk_index=chunk_index
-    ).first()
-    if existing_chunk and existing_chunk.status != 'failed':
-        # A copy that lost the race to a duplicate (#371): the stored one
-        # stays, files included.
-        _discard_staged(staged)
-        return _chunk_already_uploaded(chunk_index, existing_chunk)
-
-    # The recording's bytes, counted again under the lock with the chunks
-    # moved into place since the check before encrypting.
-    too_large = _staged_size_error(staged, chunk_dir, chunk_index)
-    if too_large is not None:
-        _discard_staged(staged)
-        return too_large
-
-    encrypted_path = _move_staged(staged)
-    if session_mime:
-        draft.streaming_mime_type = session_mime
-
-    if existing_chunk:
-        # Update existing chunk if it failed before
-        existing_chunk.status = 'stored'
-        existing_chunk.error = None
-        db.session.commit()
-        transcript_chunk = existing_chunk
-    else:
-        transcript_chunk = NodeTranscriptChunk(
-            session_id=session_id,
-            node_id=None,  # No node yet - this is draft-based
-            chunk_index=chunk_index,
-            status='stored'
-        )
-        db.session.add(transcript_chunk)
-        try:
-            db.session.commit()
-        except IntegrityError:
-            # The same chunk arrived twice at once: a hidden page sends
-            # each chunk by sendBeacon and by the normal upload (#88).
-            # The copy that lost the race is a duplicate, not a failure
-            # (a 500 made the client retry after 2 s, delaying the voice
-            # reply when the recording was stopped from the lock screen).
+            answer = _take_in(piece)
+        except ObjectDeletedError:
+            # Its recording was discarded or sent in this very moment.
             db.session.rollback()
-            existing_chunk = NodeTranscriptChunk.query.filter_by(
-                session_id=session_id, chunk_index=chunk_index).first()
-            if existing_chunk is None:
-                raise
-            return _chunk_already_uploaded(chunk_index, existing_chunk)
-
-    # Check if we have enough stored chunks for a batch (20 × 15s = 5min)
-    from backend.utils.recording_limits import BATCH_CHUNKS as BATCH_SIZE
-    stored_chunks = NodeTranscriptChunk.query.filter_by(
-        session_id=session_id,
-        status='stored'
-    ).order_by(NodeTranscriptChunk.chunk_index).all()
-
-    task_id = None
-    from backend.utils.recording_ai_usage import (
-        draft_may_transcribe, mark_chunks_not_transcribed,
-    )
-    if len(stored_chunks) >= BATCH_SIZE and not draft_may_transcribe(draft):
-        # No AI means no AI (#665): the entry this recording becomes no
-        # longer lets AI read it (a Voice turn whose thread was set to
-        # None meanwhile). The chunks stay stored with their audio and are
-        # not queued for the provider.
-        mark_chunks_not_transcribed(stored_chunks)
-        db.session.commit()
-        current_app.logger.info(
-            "Session %s: %d chunk(s) not transcribed, AI usage is None",
-            session_id, len(stored_chunks))
-    elif len(stored_chunks) >= BATCH_SIZE:
-        # Take the first BATCH_SIZE stored chunks and queue transcription;
-        # a chunk another upload of this recording queued meanwhile is
-        # left to that one (_queue_stored_chunks).
-        batch = stored_chunks[:BATCH_SIZE]
-        chunk_indices = [c.chunk_index for c in batch]
-        task_ids = _queue_stored_chunks(session_id, batch)
-        if task_ids:
-            task_id = task_ids[0]
-            current_app.logger.info(
-                f"Queued batch transcription for session {session_id}, "
-                f"chunks {chunk_indices}, task {task_id}"
-            )
-
-    # Count total chunks in DB for this session for debugging
-    total_db_chunks = NodeTranscriptChunk.query.filter_by(
-        session_id=session_id
-    ).count()
-    current_app.logger.info(
-        f"Received audio chunk {chunk_index} for session {session_id}, "
-        f"encrypted_path={encrypted_path}, "
-        f"total_db_chunks={total_db_chunks}, "
-        f"status=stored"
-    )
-
-    response = {
-        "chunk_index": chunk_index,
-        "status": "stored"
-    }
-    if task_id:
-        response["task_id"] = task_id
-        response["batch_queued"] = True
-    return jsonify(response), 202
+            continue
+        if answer is not None:
+            return answer
+    return session_busy_response()
 
 
 @drafts_bp.route("/streaming/<session_id>/finalize", methods=["POST"])
@@ -1617,11 +2016,17 @@ def finalize_streaming(session_id):
     400 for a label a recording doesn't carry (_RECORDING_LABELS), 410
     for a parent that has been deleted; the session stays as it was.
     409 session_taken_over when another device continued the session
-    (#388): this device's total is not the session's.
+    (#388): this device's total is not the session's. 409 session_ended
+    (with node_id once it is an entry) when it was ended elsewhere, by a
+    form, another Stop or a discard. Every chunk the server took is kept,
+    unless it was discarded, and there is nothing to finalize. 200 for the
+    same device's Stop sent again (its first answer was lost).
 
     Request body:
     {
-        "total_chunks": 5  // Total number of chunks sent
+        "total_chunks": 5  // One past this device's last chunk: its
+                           // stretch's first number (0, or the claim's
+                           // next_chunk_index) plus its chunks
         "device_key": "..."  // optional, the recording device (#388)
         "label": "Voice",  // optional
         "parent_id": 123,  // optional, the thread a Voice turn continues
@@ -1637,19 +2042,10 @@ def finalize_streaming(session_id):
     data = request.get_json() or {}
     device_key = request_device_key()
 
-    draft = Draft.query.filter_by(
-        session_id=session_id,
-        user_id=current_user.id
-    ).first()
-
-    if not draft:
-        return jsonify({"error": "Streaming session not found"}), 404
-
-    if is_taken_over(draft, device_key):
-        return taken_over_response()
-
-    if draft.streaming_status != "recording":
-        return jsonify({"error": "Streaming session is not in recording state"}), 400
+    draft = _own_session(session_id)
+    ended = _finalize_after_the_end(session_id, draft, device_key)
+    if ended is not None:
+        return ended
 
     total_chunks = data.get("total_chunks")
     label = data.get("label")  # 'Voice', or none (_RECORDING_LABELS)
@@ -1680,46 +2076,45 @@ def finalize_streaming(session_id):
     if total_chunks is None:
         return jsonify({"error": "Missing total_chunks"}), 400
     # A count no recording can have would keep the finalize task waiting
-    # for chunks that never come (utils/recording_limits).
+    # for chunks that never come (utils/recording_limits): the stretch must
+    # have begun, and its own part be one a recording can have.
     from backend.utils.recording_limits import MAX_STREAMING_CHUNKS, int_in_range
-    if int_in_range(total_chunks, 0, MAX_STREAMING_CHUNKS) is None:
+    if int_in_range(total_chunks, 0, recording_pieces.MAX_NUMBER) is None:
         return jsonify({"error": "Invalid total_chunks"}), 400
 
     draft_id = draft.id
-    # Locked from here to the commit, so a claim cannot slip in between the
-    # check and the status change (#388).
+    # Locked from here to the commit, and everything asked again: a claim, a
+    # form or another finalize (a retry, or two devices) may have come in
+    # since (#388). Of two finalizes one moves the session on and queues the
+    # task.
     try:
-        taken_over = is_taken_over_locked(draft_id, device_key)
+        draft = recording_pieces.locked_draft(draft_id)
     except SessionBusy:
         return session_busy_response()
-    if taken_over:
-        return taken_over_response()
-
-    # Update draft with total chunks and status: only from 'recording', in
-    # one UPDATE, so of two finalizes at once (a retry, or two devices) one
-    # moves the session on and queues the task, and the other gets the
-    # answer of a session already finalizing, as a later one would. Read
-    # above, the status may have changed since.
-    moved = Draft.query.filter(
-        Draft.id == draft_id,
-        Draft.streaming_status == "recording",
-    ).update(
-        {
-            Draft.streaming_total_chunks: total_chunks,
-            Draft.streaming_status: "finalizing",
-        },
-        synchronize_session=False,
-    )
+    ended = _finalize_after_the_end(session_id, draft, device_key)
+    if ended is not None:
+        db.session.rollback()
+        return ended
+    stretch, own_chunks = divmod(total_chunks, recording_pieces.STRETCH_STEP)
+    if (own_chunks > MAX_STREAMING_CHUNKS
+            or stretch >= recording_pieces.ensure_memory(draft).stretches):
+        db.session.rollback()
+        return jsonify({"error": "Invalid total_chunks"}), 400
+    draft.streaming_status = "finalizing"
+    draft.streaming_end_index = total_chunks
+    # The whole recording's chunks: what the devices before this one left,
+    # and this one's own.
+    draft.streaming_total_chunks = own_chunks + _chunks_before(
+        session_id, stretch)
+    all_chunks = draft.streaming_total_chunks
     db.session.commit()
-    if not moved:
-        return jsonify({"error": "Streaming session is not in recording state"}), 400
 
     # Queue finalization task
     from backend.tasks.streaming_transcription import finalize_draft_streaming
 
     task = finalize_draft_streaming.delay(
         session_id=session_id,
-        total_chunks=total_chunks,
+        total_chunks=all_chunks,
         label=label,
         user_id=current_user.id,
         parent_id=parent_id,
@@ -1747,6 +2142,61 @@ def finalize_streaming(session_id):
     }), 202
 
 
+def _chunks_before(session_id, stretch):
+    """How many chunks the stretches before *stretch* left."""
+    if not stretch:
+        return 0
+    return NodeTranscriptChunk.query.filter(
+        NodeTranscriptChunk.session_id == session_id,
+        NodeTranscriptChunk.chunk_index
+        < stretch * recording_pieces.STRETCH_STEP).count()
+
+
+def _finalize_after_the_end(session_id, draft, device_key):
+    """The answer to a Stop when the recording isn't this device's to stop
+    any more, or was stopped already; None while it is. *draft*: the
+    recording's, or None when it is gone."""
+    memory = recording_pieces.memory_of(current_user.id, session_id)
+    if draft is None and (memory is None or device_key is None):
+        return jsonify({"error": "Streaming session not found"}), 404
+    how = memory.ended_how if draft is None else None
+    if draft is None:
+        # Of a discarded one: the device it was discarded on, no writer.
+        writer = (None if how == recording_pieces.DISCARDED
+                  else memory.device_key)
+    else:
+        writer = draft.streaming_device_key
+        if draft.streaming_status == "recording" \
+                and not is_taken_over(draft, device_key):
+            return None
+    if writer is not None and device_key is not None \
+            and writer != device_key:
+        return taken_over_response()
+    if device_key is None:
+        # A client older than #388, as before.
+        return jsonify({
+            "error": "Streaming session is not in recording state"}), 400
+    stopped_here = (
+        recording_pieces.ended_by_its_writer(draft, memory, device_key)
+        or draft is not None and draft.streaming_status == "finalizing")
+    if stopped_here:
+        body = {"message": "Finalization started"}
+        if draft is not None:
+            body["draft_id"] = draft.id
+            body["total_chunks"] = (draft.streaming_end_index
+                                    or draft.streaming_total_chunks)
+        elif memory.node_id is not None:
+            body["node_id"] = memory.node_id
+        return jsonify(body), 200
+    words = "This recording was ended in another tab or on another device."
+    if how not in (recording_pieces.DISCARDED, recording_pieces.DELETED):
+        words += " What you said is kept on Loore."
+    body = {"error": words, "code": "session_ended"}
+    if memory is not None and memory.node_id is not None:
+        body["node_id"] = memory.node_id
+    return jsonify(body), 409
+
+
 @drafts_bp.route("/streaming/<session_id>/transcribe-remaining", methods=["POST"])
 @login_required
 def transcribe_remaining(session_id):
@@ -1759,11 +2209,7 @@ def transcribe_remaining(session_id):
 
     Returns: { "task_id": "...", "chunk_count": N }
     """
-    draft = Draft.query.filter_by(
-        session_id=session_id,
-        user_id=current_user.id
-    ).first()
-
+    draft = _own_session(session_id)
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
 
@@ -1774,6 +2220,17 @@ def transcribe_remaining(session_id):
             "error": "This recording is still in progress in another tab",
             "code": "session_live",
         }), 409
+
+    # Kept for the person without a word going to a model, until they take
+    # it up (recording_pieces.allowed_now): a claim does that.
+    held_response = (jsonify({
+        "error": "Continue this recording first.",
+        "code": "recording_held",
+    }), 409)
+    if recording_pieces.allowed_now(draft).held:
+        return held_response
+    recording_pieces.ensure_memory(draft).text_asked_at = datetime.utcnow()
+    db.session.commit()
 
     # Find all stored (untranscribed) chunks
     stored_chunks = NodeTranscriptChunk.query.filter_by(
@@ -1790,12 +2247,13 @@ def transcribe_remaining(session_id):
     # No AI means no AI (#665): a recording whose entry may not be read by
     # AI keeps its stored audio, untranscribed; nothing is queued.
     from backend.utils.recording_ai_usage import (
-        NOT_TRANSCRIBED_TEXT, draft_may_transcribe,
-        mark_chunks_not_transcribed,
+        HELD, NOT_TRANSCRIBED_TEXT, kept_from_ai,
     )
-    if not draft_may_transcribe(draft):
-        mark_chunks_not_transcribed(stored_chunks)
+    kept = kept_from_ai(draft, stored_chunks)
+    if kept:
         db.session.commit()
+        if kept == HELD:    # since a moment ago
+            return held_response
         return jsonify({
             "message": NOT_TRANSCRIBED_TEXT,
             "chunk_count": 0,
@@ -1835,12 +2293,17 @@ def get_streaming_status(session_id):
     Get the current streaming transcription status.
 
     Returns status of all chunks and overall transcription progress.
-    """
-    draft = Draft.query.filter_by(
-        session_id=session_id,
-        user_id=current_user.id
-    ).first()
 
+    ``?recording=1&device_key=...``: asked by the page or app that is
+    recording it, which only looks. A laptop that was closed for a minute
+    asks before its recording counts as live again, and must not end it.
+
+    ``live``: somebody records it, so a form lets go of it (#320). Not said
+    to a form that waits for the text while only pieces come in that were
+    still on their way (recording_pieces.text_is_awaited): they become part
+    of its text, which is complete once none has come for a while.
+    """
+    draft = _own_session(session_id)
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
 
@@ -1868,12 +2331,14 @@ def get_streaming_status(session_id):
     # recording that is still going, and completing it there ends the
     # recording in the tab that owns it (#320).
     live = session_is_live(draft)
+    by_its_recorder = (request.args.get("recording") == "1"
+                       and not is_taken_over(draft, request_device_key()))
     if (draft.streaming_status == 'recording'
-            and not live
+            and not live and not by_its_recorder
             and chunks and pending_count == 0):
-        draft.streaming_status = 'completed'
-        draft.streaming_completed_chunks = completed_count
-        db.session.commit()
+        draft = _complete_left_behind(draft, chunks)
+        if draft is None:
+            return jsonify({"error": "Streaming session not found"}), 404
 
     status_data = {
         "session_id": session_id,
@@ -1884,8 +2349,16 @@ def get_streaming_status(session_id):
         "completed_chunks": completed_count,
         "failed_chunks": failed_count,
         "chunks": chunk_statuses,
-        "content": draft.get_content(),
-        "live": live,
+        # A form that asks for one without a text gets its own words, if there
+        # are any: the person had taken them out.
+        "content": (text_left_behind(draft, chunks)
+                    if draft_forms.is_sound_alone(draft)
+                    else draft.get_content()),
+        "live": live and not recording_pieces.text_is_awaited(
+            recording_pieces.memory_of(current_user.id, session_id)),
+        # Asked anew with the text: they can have become stricter since the
+        # form was offered the recording.
+        "recorded": settings_of_recording(draft),
     }
     if draft.llm_node_id:
         status_data["llm_node_id"] = draft.llm_node_id
@@ -1932,12 +2405,43 @@ def save_recording_settings(session_id):
     ).first()
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
-    store_settings(
-        draft, {field: value for field, value in settings.items()
-                if value is not None}, current_user)
+    store_settings(draft, settings, current_user)
     db.session.commit()
     return jsonify({"privacy_level": draft.privacy_level,
                     "ai_usage": draft.ai_usage}), 200
+
+
+def _complete_left_behind(draft, chunks):
+    """Mark a recording that was left behind as completed, all its *chunks*
+    done: asked again under the draft row's lock, since a chunk or a claim
+    may have come in since they were read; then it stays open, and the next
+    poll looks again. From here on it takes no more audio: what still comes
+    gets a recording of its own (utils/recording_pieces). Returns the draft
+    as it is now, or None when it is gone.
+
+    The text is put together from the chunks here: the draft's own copy may
+    be a moment older (a batch writes it after its chunks), and doesn't say
+    which audio has no text."""
+    from backend.utils.encryption import encrypt_content
+    draft_id = draft.id
+    text = text_left_behind(draft, chunks)
+    content = encrypt_content(text) if text else None
+    completed_count = sum(1 for c in chunks if c.status == "completed")
+    chunk_count = len(chunks)
+    try:
+        draft = recording_pieces.locked_draft(draft_id)
+    except SessionBusy:
+        return db.session.get(Draft, draft_id)
+    if (draft is not None and draft.streaming_status == "recording"
+            and not session_is_live(draft)
+            and _chunk_count(draft.session_id) == chunk_count):
+        draft.streaming_status = "completed"
+        draft.streaming_completed_chunks = completed_count
+        if content is not None:
+            draft_forms.put_transcript(draft, encrypted=content)
+        recording_pieces.close(draft)
+    db.session.commit()
+    return draft
 
 
 @drafts_bp.route("/streaming/<session_id>/release", methods=["POST"])
@@ -1955,18 +2459,16 @@ def release_streaming(session_id):
     records.
     """
     device_key = request_device_key()
-    if device_key is not None:
-        draft = Draft.query.filter_by(
-            session_id=session_id,
-            user_id=current_user.id,
-        ).first()
-        if draft is not None:
-            try:
-                taken_over = is_taken_over_locked(draft.id, device_key)
-            except SessionBusy:
-                return session_busy_response()
-            if taken_over:
-                return taken_over_response()
+    draft = _own_session(session_id) if device_key is not None else None
+    if draft is not None:
+        # Locked, so no claim slips in between the check and the release.
+        try:
+            draft = recording_pieces.locked_draft(draft.id)
+        except SessionBusy:
+            return session_busy_response()
+        if draft is not None and is_taken_over(draft, device_key):
+            db.session.rollback()
+            return taken_over_response()
     released = release_session(session_id, current_user.id)
     db.session.commit()
     return jsonify({"released": bool(released)}), 200
@@ -1994,6 +2496,19 @@ def _recording_closed_response(session_id):
     return jsonify({
         "error": RECORDING_SAVED_ERROR if saved else RECORDING_GONE_ERROR,
         "code": RECORDING_CLOSED}), 409
+
+
+def _saved_before(session_id, data):
+    """(key, answer): the key of this press of Send, taken
+    (send_once.begin), and the route's answer when an earlier request of the
+    same press has saved the entry, else None."""
+    send_key, saved = send_once.begin(**send_once.recorded(data, session_id))
+    if saved is None:
+        return send_key, None
+    root_id = (send_once.agentic_root_id(saved, data.get("parent_id"))
+               if data.get("agentic") else None)
+    return send_key, _finish_session_entry(
+        session_id, saved, data, send_key, root_id, data.get("model"))
 
 
 def _finish_session_entry(session_id, node, data, send_key, root_id,
@@ -2042,6 +2557,42 @@ def _finish_session_entry(session_id, node, data, send_key, root_id,
     if data.get("auto_generate"):
         response.update(send_once.reply_to_saved_entry(tip_node, model_id))
     return jsonify(response), 201
+
+
+# When a form may save a recording as an entry. "failed": its last job gave
+# up; what it has of text and audio is the person's all the same, and nothing
+# else will end it.
+_CAN_BE_SAVED = ("completed", "finalizing", "failed")
+
+
+def _close_for_saving(session_id, send_key):
+    """Close the recording that is about to become an entry
+    (recording_pieces.close). Commits, which gives the key of this press of
+    Send back (send_once.hold). (its draft as it is now, None), or (None, the
+    answer) when it is gone or was taken up again since the caller read
+    it."""
+    draft = _own_session(session_id)
+    try:
+        draft = draft and recording_pieces.locked_draft(draft.id)
+    except SessionBusy:
+        return None, session_busy_response()
+    if draft is not None:
+        if draft.streaming_status not in _CAN_BE_SAVED:
+            db.session.rollback()
+            return None, (jsonify({
+                "error": "Streaming session is not complete"}), 400)
+        recording_pieces.close(draft)
+        db.session.commit()
+        draft = _own_session(session_id)
+    if draft is None:
+        return None, _no_recording_to_save(session_id, send_key)
+    return draft, None
+
+
+def _no_recording_to_save(session_id, send_key):
+    if send_key is not None:
+        return _recording_closed_response(session_id)
+    return jsonify({"error": "Streaming session not found"}), 404
 
 
 @drafts_bp.route("/streaming/<session_id>/save-as-node", methods=["POST"])
@@ -2094,13 +2645,9 @@ def save_streaming_as_node(session_id):
     draft_forms.of_body(data)  # a malformed one: 400, before anything
     # Send pressed again after a lost answer: the entry is there already,
     # and the session may be gone.
-    send_key, saved = send_once.begin(**send_once.recorded(data, session_id))
-    if saved is not None:
-        return _finish_session_entry(
-            session_id, saved, data, send_key,
-            send_once.agentic_root_id(saved, data.get("parent_id"))
-            if data.get("agentic") else None,
-            data.get("model"))
+    send_key, answer = _saved_before(session_id, data)
+    if answer is not None:
+        return answer
 
     draft = Draft.query.filter_by(
         session_id=session_id,
@@ -2108,11 +2655,9 @@ def save_streaming_as_node(session_id):
     ).first()
 
     if not draft:
-        if send_key is not None:
-            return _recording_closed_response(session_id)
-        return jsonify({"error": "Streaming session not found"}), 404
+        return _no_recording_to_save(session_id, send_key)
 
-    if draft.streaming_status not in ["completed", "finalizing"]:
+    if draft.streaming_status not in _CAN_BE_SAVED:
         return jsonify({"error": "Streaming session is not complete"}), 400
 
     err = _parent_error(draft.parent_id)
@@ -2128,8 +2673,7 @@ def save_streaming_as_node(session_id):
     # form sends them, and they can differ from the ones the recording
     # started with. A client that sends neither (an installed iPhone
     # build) gets the recording's, as before.
-    privacy_level = draft.privacy_level or "private"
-    ai_usage = draft.ai_usage or "none"
+    privacy_level, ai_usage = recording_pieces.settings_now(draft)
     form_settings = "privacy_level" in data or "ai_usage" in data
     if "privacy_level" in data:
         privacy_level = data["privacy_level"]
@@ -2186,6 +2730,20 @@ def save_streaming_as_node(session_id):
             model_id = pick_model_for_generation(parent_node, current_user)
         if model_id not in current_app.config["SUPPORTED_MODELS"]:
             return jsonify({"error": f"Unsupported model: {model_id}"}), 400
+
+    # From here on the recording takes no more audio: a chunk being stored
+    # now finishes first and its file moves with the rest; one that comes
+    # later gets a recording of its own (utils/recording_pieces), and is
+    # never added to an entry that is already there.
+    draft, err = _close_for_saving(session_id, send_key)
+    if err is not None:
+        return err
+    if send_key is not None:
+        # The key was free for a moment: another request of this press may
+        # have saved the entry in it.
+        send_key, answer = _saved_before(session_id, data)
+        if answer is not None:
+            return answer
 
     # Agentic new thread: system node with the textmode prompt pinned,
     # mirroring textmode.start_conversation. The user's entry then hangs

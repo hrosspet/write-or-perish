@@ -541,6 +541,64 @@ def test_a_draft_without_text_hides_nothing(client, ines):
     assert "older_draft" not in got
 
 
+def _dictated(user, status="completed", heard="", **fields):
+    """A dictation with its sound: one piece, and what was heard in it."""
+    draft = _recording(user, status=status, **{"text": "", **fields})
+    piece = NodeTranscriptChunk(
+        session_id="s1", chunk_index=0, status="completed")
+    piece.set_text(heard)
+    _db.session.add(piece)
+    _db.session.commit()
+    return draft
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+@pytest.mark.parametrize("heard", ["", "Said aloud."])  # and taken out by hand
+def test_a_dictation_that_ended_without_a_text_is_offered(
+        client, ines, status, heard):
+    _dictated(ines, status, heard)
+    got = Form(client, "it").open()
+    assert (got["session_id"], got["content"], got["has_stored_chunks"]) == (
+        "s1", "", True)
+    # As for one that was left behind: asked for its text, it gives its own.
+    asked = client.post("/drafts/streaming/s1/transcribe-remaining")
+    assert (asked.status_code, asked.get_json()["chunk_count"]) == (200, 0)
+    said = client.get("/drafts/streaming/s1/status").get_json()
+    assert (said["streaming_status"], said["content"]) == (status, heard)
+    # An app that names no form gets what it got before.
+    assert client.get("/drafts/").get_json()["has_stored_chunks"] is False
+
+
+def test_beside_a_typed_text_it_is_offered_too(client, ines):
+    Form(client, "a").save("Typed before.")
+    _dictated(ines)
+    got = Form(client, "b").open()
+    assert (got["session_id"], got["older_draft"]["content"]) == (
+        "s1", "Typed before.")
+    assert "interrupted" not in got
+    Form(client, "c").save("Typed after.")
+    got = Form(client, "d").open()
+    assert (got["content"], got["interrupted"]["session_id"]) == (
+        "Typed after.", "s1")
+    # Discarded there, it is gone, and the text stays.
+    assert client.delete("/drafts/streaming/s1/discard").status_code == 200
+    assert "interrupted" not in Form(client, "e").open()
+
+
+def test_a_form_that_has_taken_it_can_discard_it(client, ines):
+    _dictated(ines)
+    it = Form(client, "it")
+    it.open()
+    it.version = None  # an offer is not shown
+    assert it.delete(session_id="s1")
+    assert Form(client, "later").open() is None
+
+
+def test_a_voice_turn_without_a_text_is_not_a_forms(client, ines):
+    _dictated(ines, label="Voice")
+    assert Form(client, "it").open() is None
+
+
 def test_a_recording_left_behind_comes_with_what_was_typed_before(
         client, ines):
     Form(client, "a").save("Typed before.")
@@ -881,13 +939,40 @@ def test_what_was_typed_while_the_recording_was_saved_stays(client, ines):
     # A typed draft from now on: the sound belongs to the entry.
     assert (kept.session_id, kept.streaming_status, kept.label,
             kept.started_ai_usage) == (None, None, None, None)
-    # Of its settings what is stricter than a new entry's start.
-    assert (kept.privacy_level, kept.ai_usage) == (None, "none")
+    # Both of its settings, as its form has them: null would follow the start
+    # of a new entry, which can become more open than that.
+    assert (kept.privacy_level, kept.ai_usage) == ("public", "none")
     # Its form goes on in it, and sends it as an entry of its own.
     assert it.save("Said aloud. And more still.") == kept.id
     assert it.delete()
     assert _texts() == []
     assert entry.get_content() == "Said aloud."
+
+
+@pytest.mark.parametrize("above, spoken, kept", [
+    # What the entry above has now, what the recording began with.
+    (("public", "chat"), ("private", "none"), ("private", "none")),
+    (("private", "none"), ("public", "chat"), ("private", "none")),
+])
+def test_a_text_made_of_a_recording_keeps_its_settings_as_a_typed_draft(
+        client, ines, above, spoken, kept):
+    entry = _entry(ines)
+    entry.privacy_level, entry.ai_usage = above
+    recording = _recording(ines, privacy_level=spoken[0], ai_usage=spoken[1])
+    recording.parent_id = entry.id
+    _db.session.commit()
+    form = Form(client, "form", parent_id=entry.id)
+    form.save("Said aloud. Changed.", session_id="s1")
+    assert client.delete("/drafts/streaming/s1/discard").status_code == 200
+    draft = Draft.query.one()
+    assert (draft.session_id, draft.get_content()) == (
+        None, "Said aloud. Changed.")
+    assert (draft.privacy_level, draft.ai_usage) == kept
+    # Public and Chat from now on: what was said stays as it was spoken.
+    entry.privacy_level, entry.ai_usage = "public", "chat"
+    _db.session.commit()
+    got = Form(client, "again", parent_id=entry.id).open()
+    assert (got["privacy_level"], got["ai_usage"]) == kept
 
 
 def test_a_recording_changed_in_a_form_opened_again_stays(client, ines):
@@ -969,6 +1054,16 @@ def test_discarding_a_recording_leaves_a_text_a_form_has_made_of_it(
     client.delete("/drafts/streaming/s1/discard", query_string={
         "form_key": form.key, "revision": pressed["revision"]})
     assert _texts() == []
+
+
+def test_discarding_a_recording_leaves_no_empty_draft(client, ines):
+    # The form's words were taken out, and its last save came after the
+    # recording was offered to another form, which discards it.
+    _recording(ines)
+    Form(client, "form").save("", session_id="s1")
+    client.delete("/drafts/streaming/s1/discard", query_string={
+        "form_key": "another", "revision": 0})
+    assert Draft.query.count() == 0
 
 
 # ── Installed apps, which send none of it ────────────────────────────────

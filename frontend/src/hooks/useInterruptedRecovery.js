@@ -1,79 +1,73 @@
 import { useState, useEffect, useCallback } from 'react';
 import api from '../api';
+import { discardRecording } from '../utils/leftRecording';
+import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
+
+// A recording that another tab or device holds is offered in Voice only to
+// go on recording it here, which needs its audio format. One that was left
+// behind is offered in any case: it can be discarded too.
+const canGoOnHere = ({ live_elsewhere: elsewhere, streaming_mime_type: format }) => !elsewhere
+  || (typeof MediaRecorder !== 'undefined'
+    && MediaRecorder.isTypeSupported(format || 'audio/webm'));
 
 /**
- * Hook to detect interrupted streaming recordings on page load.
- *
- * Checks for any draft with streaming_status='recording' that has stored
- * audio chunks, regardless of parent context. This ensures recovery works
- * from any entry point (Reflect, Orient, Log resume, home page).
+ * The recordings that were left unfinished, whatever thread they belong to,
+ * looked up when the page opens: Voice offers them one after the other.
  *
  * @returns {Object}
+ *   - interruptedDraft: the one on offer, or null
+ *   - checked: whether the server has answered
+ *   - problem: a sentence that says why a Discard did not work, or null
+ *   - handleDiscard(): discard it, then offer the next one
+ *   - leaveThere(): offer the next one, and leave this one where it is
+ *   - clearInterrupted(): offer nothing more while this page is open
  */
 export function useInterruptedRecovery() {
-  const [interruptedDraft, setInterruptedDraft] = useState(null);
+  const [recordings, setRecordings] = useState([]);
   const [checked, setChecked] = useState(false);
-  const [recoveryState, setRecoveryState] = useState(null); // null | 'transcribing' | 'done'
+  const [problem, setProblem] = useState(null);
 
   useEffect(() => {
     const checkInterrupted = async () => {
       try {
-        const res = await api.get('/drafts/interrupted');
-        if (res.data.length > 0) {
-          setInterruptedDraft(res.data[0]);
-        }
+        // The key says that this page knows `live_elsewhere`.
+        const res = await api.get('/drafts/interrupted', {
+          params: { device_key: RECORDING_DEVICE_KEY },
+        });
+        setRecordings(res.data.filter(canGoOnHere));
       } catch (_) { /* no interrupted drafts */ }
       setChecked(true);
     };
     checkInterrupted();
   }, []);
 
-  // Trigger transcription of stored chunks and poll until done
-  const handleRecover = useCallback(async () => {
-    if (!interruptedDraft) return;
-    setRecoveryState('transcribing');
-    try {
-      if (interruptedDraft.has_stored_chunks) {
-        await api.post(`/drafts/streaming/${interruptedDraft.session_id}/transcribe-remaining`);
-      }
-      const poll = setInterval(async () => {
-        try {
-          const res = await api.get(`/drafts/streaming/${interruptedDraft.session_id}/status`);
-          if (res.data.streaming_status === 'completed' || res.data.streaming_status === 'failed') {
-            clearInterval(poll);
-            setRecoveryState('done');
-            setInterruptedDraft(prev => ({ ...prev, content: res.data.content }));
-          }
-        } catch (_) {
-          clearInterval(poll);
-          setRecoveryState('done');
-        }
-      }, 2000);
-      setTimeout(() => { clearInterval(poll); setRecoveryState('done'); }, 5 * 60 * 1000);
-    } catch (_) {
-      setRecoveryState('done');
-    }
-  }, [interruptedDraft]);
+  const interruptedDraft = recordings[0] || null;
+  const sessionId = interruptedDraft?.session_id;
+
+  const leaveThere = useCallback(() => {
+    setProblem(null);
+    setRecordings((all) => all.filter((one) => one.session_id !== sessionId));
+  }, [sessionId]);
 
   const handleDiscard = useCallback(async () => {
-    if (!interruptedDraft) return;
-    try {
-      await api.delete(`/drafts/streaming/${interruptedDraft.session_id}/discard`);
-    } catch (_) { /* best effort */ }
-    setInterruptedDraft(null);
-    setRecoveryState(null);
-  }, [interruptedDraft]);
+    if (!sessionId) return;
+    setProblem(null);
+    const refused = await discardRecording(sessionId);
+    if (refused) setProblem(refused);
+    else leaveThere();
+  }, [sessionId, leaveThere]);
 
   const clearInterrupted = useCallback(() => {
-    setInterruptedDraft(null);
+    setProblem(null);
+    setRecordings([]);
   }, []);
 
   return {
     interruptedDraft,
     checked,
-    recoveryState,
-    handleRecover,
+    problem,
     handleDiscard,
+    leaveThere,
     clearInterrupted,
   };
 }

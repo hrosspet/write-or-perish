@@ -74,7 +74,7 @@ PARTLY_NOT_TRANSCRIBED_NOTE = (
 def may_transcribe(ai_usage):
     """Whether the entry's own *ai_usage* lets its recording be sent to
     the provider to be transcribed (the account is asked by
-    node_may_transcribe and draft_may_transcribe)."""
+    node_may_transcribe and recording_pieces.allowed_now)."""
     return ai_usage in AI_ALLOWED
 
 
@@ -110,31 +110,77 @@ def recording_refused_response(ai_usage, user=None):
     return ai_usage_refused_response(refused)
 
 
+def _threads_ai_usage(draft):
+    """Of a streaming draft that is a Voice turn under an entry: the ai_usage
+    its thread has now (llm_nodes.reply_ai_usage, as the turn's entry takes
+    it when it is saved, tasks/streaming_transcription.
+    _start_server_side_llm_chain). None for any other recording."""
+    if draft.label != "Voice" or not draft.parent_id:
+        return None
+    from backend.models import Node, User
+    from backend.utils.llm_nodes import reply_ai_usage
+    parent = Node.query.get(draft.parent_id)
+    if parent is None:
+        return None
+    return reply_ai_usage(parent, User.query.get(draft.user_id)) or "none"
+
+
 def draft_recorded_ai_usage(draft):
     """The ai_usage by which a streaming draft's recording may be turned into
     text. A Voice turn that continues a thread takes the thread's, as it is
-    now (llm_nodes.reply_ai_usage, as the turn's entry does when it is saved,
-    tasks/streaming_transcription._start_server_side_llm_chain). Any other
-    recording takes the one it was started with: a None chosen for its text
-    while the person dictates, or before the text is in, doesn't stop what
-    they pressed Record for (A.245); the text is None from then on."""
-    if draft.label == "Voice" and draft.parent_id:
-        from backend.models import Node, User
-        from backend.utils.llm_nodes import reply_ai_usage
-        parent = Node.query.get(draft.parent_id)
-        if parent is not None:
-            return reply_ai_usage(parent, User.query.get(draft.user_id))
+    now. Any other recording takes the one it was started with: a None chosen
+    for its text while the person dictates, or before the text is in, doesn't
+    stop what they pressed Record for (A.245); the text is None from then
+    on (draft_entry_ai_usage)."""
+    thread = _threads_ai_usage(draft)
+    if thread is not None:
+        return thread
     if not may_transcribe(draft.ai_usage) and draft.started_ai_usage:
         return draft.started_ai_usage
     return draft.ai_usage or "none"
 
 
-def draft_may_transcribe(draft):
-    """Whether a streaming draft's audio may be sent to be transcribed:
-    its AI usage (above) and its account both allow AI."""
-    from backend.utils.llm_nodes import account_allows_requests
-    return (may_transcribe(draft_recorded_ai_usage(draft))
-            and account_allows_requests(draft.user_id))
+def draft_entry_ai_usage(draft):
+    """The ai_usage of the entry that a streaming draft becomes, when its
+    form names none: its own; of a Voice turn that continues a thread the
+    thread's, and never more open than one chosen for the recording
+    (draft_settings.voice_turn_ai_usage)."""
+    thread = _threads_ai_usage(draft)
+    if thread is None:
+        return draft.ai_usage or "none"
+    from backend.utils.draft_settings import voice_turn_ai_usage
+    return voice_turn_ai_usage(draft, thread)
+
+
+# Why audio stays here (kept_from_ai).
+HELD = "held"
+NOT_TRANSCRIBED = "not_transcribed"
+
+
+def kept_from_ai(draft, chunks):
+    """Asked each time before *chunks* (rows) of a streaming draft's audio
+    go out to be turned into text, or are queued for it: None when they may
+    now (recording_pieces.allowed_now). Else they stay, and why:
+
+    HELD: the recording waits for the person to take it up. Its chunks wait
+    with it, stored.
+    NOT_TRANSCRIBED: no AI means no AI (#665): the recording
+    (draft_recorded_ai_usage) or the account does not let AI read it (a Voice
+    turn whose thread was set to None meanwhile). They keep their audio and
+    are marked as kept without their text.
+
+    The caller commits."""
+    from backend.utils.recording_pieces import allowed_now
+    allowed = allowed_now(draft)
+    if allowed.text:
+        return None
+    if allowed.held:
+        for chunk in chunks:
+            if chunk.status in ("pending", "processing"):
+                chunk.status = "stored"
+        return HELD
+    mark_chunks_not_transcribed(chunks)
+    return NOT_TRANSCRIBED
 
 
 def voice_note_content(node, filename, text):
