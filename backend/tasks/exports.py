@@ -885,7 +885,7 @@ def _as_left(user, version, texts=None):
                 _diff_text(user.id, before, texts),
                 _diff_text(user.id, save, texts))[which])
     if gone:
-        gone -= _last_written(user, texts)
+        gone -= _last_written(user, [version.id], texts)
     if not gone:
         return version
     content = version.get_content()
@@ -893,12 +893,13 @@ def _as_left(user, version, texts=None):
     return version if left == content else ReducedUserVersion(version, left)
 
 
-def _last_written(user, texts):
+def _last_written(user, version_ids, texts):
     """The sentences the user wrote and did not remove after that, in the
-    saves that count now."""
+    saves that count now and in those the versions ``version_ids``
+    contain."""
     from backend.utils.profile_edit_diff import changed_sentences
     found = set()
-    for before, save in profile_edits.saves_that_count(user):
+    for before, save in profile_edits.saves_that_count(user, version_ids):
         written, removed = changed_sentences(
             _diff_text(user.id, before, texts),
             _diff_text(user.id, save, texts))
@@ -912,7 +913,7 @@ def _changes_alone(user, saves, later):
     that; those in ``later`` only by what they removed there."""
     from backend.utils.profile_edit_diff import only_changes
     texts, found = {}, []
-    stands = _last_written(user, texts)
+    stands = _last_written(user, [save for _before, save in saves], texts)
     for before, save in saves:
         changes = only_changes(
             _diff_text(user.id, before, texts),

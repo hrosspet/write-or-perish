@@ -304,11 +304,14 @@ class _Now:
         return [(self.versions.saved_from(i), i) for i in ids]
 
 
-def saves_that_count(user):
-    """What the user saved and did not go back past, oldest first, each
-    save as (the version it was saved from, the save)."""
+def saves_that_count(user, version_ids):
+    """What the user saved and did not go back past, in the profile in use,
+    among what waits there and in the versions ``version_ids``, oldest
+    first, each save as (the version it was saved from, the save)."""
     now = _Now(user)
-    return now.with_origin(now.saves)
+    read = [i for v in version_ids for i in now.versions.saves([v])
+            if i not in now.undone(v)]
+    return now.with_origin(now.versions.in_order([*now.saves, *read]))
 
 
 def changed_since(user, version_id):
