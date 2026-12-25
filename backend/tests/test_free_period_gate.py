@@ -14,7 +14,7 @@ reaches its view, so walking every route changes nothing.
 """
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 os.environ["ENCRYPTION_DISABLED"] = "true"
@@ -306,11 +306,14 @@ def test_a_write_after_the_limit_answers_with_its_reason(real_app):
     real_app.config["FIRST_REFLECTION_TURNS"] = 1
     # Without a reply that said the question, her first write answers
     # "are you ready?" and the second counts.
+    # A second apart: one made exactly PART_STEP after the other would count
+    # as the next part of a long entry.
     parent = opening.id
-    for _ in range(2):
+    for n in range(1, 3):
         write = Node(user_id=mara.id, human_owner_id=mara.id,
                      parent_id=parent, node_type="user",
-                     privacy_level="private", ai_usage="chat")
+                     privacy_level="private", ai_usage="chat",
+                     created_at=opening.created_at + timedelta(seconds=n))
         write.set_content("a turn")
         _db.session.add(write)
         _db.session.commit()
