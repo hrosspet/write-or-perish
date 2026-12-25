@@ -351,10 +351,14 @@ struct LatestProfile: Decodable, Identifiable, Sendable {
     /// The version's AI usage when the server sends it (nil otherwise): a
     /// version that is not AI-readable gets no new speech.
     var aiUsage: AIUsage?
+    /// An edit of the person's is not in this text yet and waits to be merged
+    /// into it (#619); an older server doesn't say.
+    var editsWaiting: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, content
         case aiUsage = "ai_usage"
+        case editsWaiting = "edits_waiting"
         case generatedBy = "generated_by"
         case tokensUsed = "tokens_used"
         case createdAt = "created_at"
@@ -378,6 +382,7 @@ struct LatestProfile: Decodable, Identifiable, Sendable {
         generationType = c.tolerant(.generationType)
         hasTTS = c.tolerant(.hasTTS, default: false)
         aiUsage = c.tolerant(.aiUsage)
+        editsWaiting = c.tolerant(.editsWaiting, default: false)
     }
 }
 

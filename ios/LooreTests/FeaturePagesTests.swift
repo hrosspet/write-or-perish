@@ -1785,6 +1785,19 @@ final class FeaturePageModelTests: XCTestCase {
         XCTAssertTrue(line.hasPrefix("Built from ~120,000 tokens of writing (94% public tweets, 3% ChatGPT imports) · claude-opus-5.5 · Data through "))
     }
 
+    /// The page says when an edit of the person's waits to be merged into the text it shows (#619).
+    /// A server that doesn't send the field: no line.
+    func testProfileSaysWhenAnEditWaits() throws {
+        func line(_ field: String) throws -> String? {
+            ProfilePage.waitingLine(try decode(LatestProfile.self, #"{"id":1,"content":"c"\#(field)}"#))
+        }
+        XCTAssertEqual(try line(#","edits_waiting":true"#),
+                       "Some of your edits are not in this version yet. The next update adds them.")
+        XCTAssertNil(try line(#","edits_waiting":false"#))
+        XCTAssertNil(try line(""))
+        XCTAssertNil(try line(#","edits_waiting":null"#))
+    }
+
     /// Review M4: a version generated while the editor is open must not be
     /// overwritten in place by text based on the older version.
     func testProfileSaveAsksWhenANewerVersionArrived() {
@@ -1879,5 +1892,60 @@ final class CommonsRenderingTests: StubbedAppTestCase {
         if let dir = ProcessInfo.processInfo.environment["LOORE_SNAPSHOT_DIR"], !dir.isEmpty {
             try image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("intentions-view.png"))
         }
+    }
+}
+
+/// The Profile page in a real window (#619): with an edit that waits the line
+/// stands above the text, so the page is drawn differently. With
+/// `TEST_RUNNER_LOORE_SNAPSHOT_DIR` set the images are written there (for a
+/// look). Which answers have the line: `testProfileSaysWhenAnEditWaits`.
+@MainActor
+final class ProfileWaitingEditPageTests: StubbedAppTestCase {
+    private func draw(waiting: Bool, _ style: UIUserInterfaceStyle = .dark) async throws -> Data {
+        StubURLProtocol.install { request in
+            switch request.url?.path(percentEncoded: true) ?? "" {
+            case "/api/dashboard/":
+                return .json(200, #"""
+                {"user":{"id":5,"username":"seowriter","approved":true},
+                 "latest_profile":{"id":7,"content":"Works on a field guide to rivers and wants it finished by winter.",
+                 "generated_by":"claude-opus-5.5","source_tokens_used":120000,"created_at":"2026-12-20T09:00:00Z",
+                 "edits_waiting":\#(waiting)}}
+                """#)
+            case "/api/profile/versions": return .json(200, #"{"versions":[{"id":7,"version_number":1}]}"#)
+            default: return .json(204, "")
+            }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        window.overrideUserInterfaceStyle = style
+        window.rootViewController = UIHostingController(rootView: ProfilePage(onSelect: { _ in })
+            .environment(app)
+            .environment(WorkspaceActions()))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let before = calls.filter { $0 == "GET /api/profile/versions" }.count
+        for _ in 0..<100 where calls.filter({ $0 == "GET /api/profile/versions" }).count == before {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try await Task.sleep(nanoseconds: 600_000_000) // the version chip's number, then a still page
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let png = try XCTUnwrap(image.pngData())
+        if let dir = ProcessInfo.processInfo.environment["LOORE_SNAPSHOT_DIR"], !dir.isEmpty {
+            let name = "profile-\(waiting ? "waiting" : "nothing-waits")-\(style == .dark ? "dark" : "light").png"
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+        }
+        return png
+    }
+
+    func testThePageDrawsTheLineOfAWaitingEdit() async throws {
+        let without = try await draw(waiting: false)
+        let again = try await draw(waiting: false)
+        XCTAssertEqual(without, again, "the same page twice: drawn the same")
+        let with = try await draw(waiting: true)
+        XCTAssertNotEqual(without, with)
+        _ = try await draw(waiting: true, .light)
     }
 }

@@ -47,6 +47,8 @@ data class LatestProfile(
     val generationType: String? = null,
     val hasTTS: Boolean = false,
     val aiUsage: AIUsage? = null,
+    /** An edit of the person's is not in this text yet and waits to be merged into it (#619); an older server doesn't say. */
+    val editsWaiting: Boolean = false,
 ) {
     companion object {
         fun from(o: JsonObject): LatestProfile? {
@@ -55,6 +57,7 @@ data class LatestProfile(
                 id, o.string("content", ""), o.string("generated_by"), o.int("tokens_used"), o.instant("created_at"),
                 o.int("source_tokens_used"), o.obj("source_origin_stats"), o.instant("source_data_cutoff"),
                 o.string("generation_type"), o.bool("has_tts", false), o.string("ai_usage")?.let(::AIUsage),
+                o.bool("edits_waiting", false),
             )
         }
     }
@@ -131,6 +134,10 @@ object ProfileTexts {
         profile.sourceDataCutoff?.let { text += " · Data through ${LooreDateFormat.date(it, relative = false)}" }
         return text
     }
+
+    /** Below the meta line while an edit waits to be merged into the text on the page (#619); null: no line. */
+    fun waitingLine(profile: LatestProfile): String? =
+        "Some of your edits are not in this version yet. The next update adds them.".takeIf { profile.editsWaiting }
 
     fun originStats(o: JsonObject?): Map<String, Int> = o?.entries?.associate { (key, value) ->
         val tokens = (value as? JsonObject)?.get("tokens") as? JsonPrimitive

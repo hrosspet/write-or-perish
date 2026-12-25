@@ -33,10 +33,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
@@ -179,6 +181,13 @@ fun HistoryLink(onClick: () -> Unit) {
 @Composable
 fun DocMetaLine(text: String) {
     Text(text, style = LooreType.meta, color = Loore.colors.textMuted.copy(alpha = 0.7f), modifier = Modifier.padding(bottom = 16.dp))
+}
+
+/** What a person should know about the text below, under the meta line (web `role="status"`: sans 0.8rem, accent). */
+@Composable
+fun DocStatusLine(text: String, tag: String) {
+    Text(text, style = LooreType.sans(12.8f), color = Loore.colors.accent,
+        modifier = Modifier.padding(bottom = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag(tag))
 }
 
 /** The 1 dp accent divider under a document header. */

@@ -248,6 +248,19 @@ struct DocMetaLine: View {
     }
 }
 
+/// What a person should know about the text below, under the meta line (web `role="status"`: sans 0.8rem, accent).
+struct DocStatusLine: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(LooreFont.sans(12.8, .light))
+            .foregroundStyle(LooreColor.accent)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 16)
+    }
+}
+
 /// The 1 pt accent divider under a document header.
 struct DocDivider: View {
     var body: some View {

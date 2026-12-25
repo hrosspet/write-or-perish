@@ -268,8 +268,9 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 
 #### Profile `/profile` — `pages/ProfilePage.js`
 - `ArtifactsNav` bubble row, then H1 "Profile" + `SpeakerIcon` + version button "● v{n} · {date}" (click = edit; in edit = save) + "history".
-- Data: `GET /dashboard` → `latest_profile {id, content, generated_by, tokens_used, created_at, source_tokens_used, source_origin_stats, source_data_cutoff, generation_type, has_tts}`; `GET /profile/versions` for the count.
+- Data: `GET /dashboard` → `latest_profile {id, content, generated_by, tokens_used, created_at, source_tokens_used, source_origin_stats, source_data_cutoff, generation_type, has_tts, edits_waiting}`; `GET /profile/versions` for the count.
 - Meta line: "Built from ~{n} tokens of writing ({pct}% public tweets, …) · {generated_by} · Data through {date}".
+- Under it, in the accent colour, while `edits_waiting` (#619): "Some of your edits are not in this version yet. The next update adds them."
 - Generation indicator from `ProfileGenerationWatcher` events: "{message} · {pct}%", batch "Chunk n of ~N", "Starting generation...", "Generation failed" / "Generation stopped before finishing" (5s).
 - Empty state (also the first-visit explainer of the artifacts workspace): three paragraphs ("Your profile is a living document the AI writes about you…", "It's the first of your artifacts — the row above…", "There's nothing to set up…") + **Write Profile**.
 - Edit: textarea + Save ("Saving...") / Cancel. Save: `PUT /profile/{id} {content, regenerate_tts?}` or `POST /profile {content}`. Editing text that has TTS → `RegenerateTtsDialog`.
