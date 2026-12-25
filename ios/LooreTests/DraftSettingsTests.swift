@@ -548,7 +548,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertEqual(model.content, "Spoken.")
         XCTAssertEqual(shown(model), "private chat")
         await leave(model)
-        XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private"))
+        XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private", aiUsage: "chat"), "both are named")
         XCTAssertEqual(recordingSaves, [], "its draft has them")
     }
 
@@ -572,12 +572,14 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.dictationSession("s1")
         model.dictationTranscript("Spoken")
         model.choosePrivacy(.private)
-        let saved = await eventually { server[""] == Row(content: "Typed.", privacy: "private") && !recordingSaves.isEmpty }
+        let saved = await eventually {
+            server[""] == Row(content: "Typed.", privacy: "private", aiUsage: "chat") && !recordingSaves.isEmpty
+        }
         XCTAssertTrue(saved)
         XCTAssertEqual(recordingSaves, ["private -"], "both have a draft of their own")
         model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
         await leave(model)
-        XCTAssertEqual(server[""], Row(content: "Typed.\n\nSpoken.", privacy: "private"))
+        XCTAssertEqual(server[""], Row(content: "Typed.\n\nSpoken.", privacy: "private", aiUsage: "chat"))
     }
 
     // MARK: Before a recording's text is in
@@ -591,10 +593,10 @@ final class DraftSettingsTests: StubbedAppTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(recordingSaves, [], "it was started with what was chosen before")
         model.choosePrivacy(.private)
-        let first = await eventually { recordingSaves == ["private train"] }
+        let first = await eventually { recordingSaves == ["private -"] }
         XCTAssertTrue(first)
         model.chooseAIUsage(.off)
-        let second = await eventually { recordingSaves == ["private train", "private none"] }
+        let second = await eventually { recordingSaves == ["private -", "private none"] }
         XCTAssertTrue(second)
         XCTAssertEqual(saves.count, 0, "there is no text yet")
         XCTAssertEqual(shown(model), "private none")
@@ -758,7 +760,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         await model.drafts.flush()
         XCTAssertNil(server[""], "a choice doesn't save the discarded text again")
         await app.recordingSettings.arrived()
-        XCTAssertEqual(recordingSaves.last, "private none")
+        XCTAssertEqual(recordingSaves.last, "- none", "it began with Private")
 
         model.dictationTranscript("Spoken.")
         XCTAssertEqual(model.content, "Spoken.")
@@ -871,7 +873,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertNil(its)
 
         // No words were heard in it: its settings stand in the form, which would send it with its audio.
-        // Where it can't be asked for its text it isn't this form's: it is on offer as before.
+        // Where it can't be asked for its text they don't: it is on offer as before.
         let failed = #"{"session_id":"s1","streaming_status":"failed","content":"","chunks":[]}"#
         server.answer("GET /api/drafts/streaming/s1/status", 200, failed)
         for status in [200, 500] {
@@ -885,7 +887,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             its = await got { model.choosePrivacy(.public) }
             XCTAssertNil(its, "\(status)")
             its = await got { model.chooseAIUsage(.off) }
-            XCTAssertEqual(its, status == 200 ? "- none" : nil, "\(status)")
+            XCTAssertEqual(its, "- none", "\(status)")
             XCTAssertEqual(model.offer == nil, status == 200, "\(status)")
         }
     }

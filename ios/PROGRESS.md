@@ -2010,12 +2010,12 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   after it) and over an emptied box, whose draft still has its text (`DraftAutosaver.choose`). A save that fails is tried
   again as for the text. Without a draft there is nothing to keep: the first text takes the choice along.
 - Opened again, the form takes over what `GET /api/drafts/` answers, as if it had been chosen in it
-  (`NodeFormModel.takeChoice`); null leaves the form's own start (`startsAt`: the account's defaults, the thread's or the
-  entry's settings, as they are now). The server has already taken the stricter one where the entry, the thread or the
+  (`DraftAutosaver.take`); null leaves the form's own start (`DraftAutosaver.start`: the account's defaults, the thread's
+  or the entry's settings, as they are now). The server has already taken the stricter one where the entry, the thread or the
   account changed since. A choice made in the form before its draft arrives stays, and is saved with the draft's text. An
   older edit brings its settings when it is used ("Use my edit"), a recording with its recovered text.
 - While a dictation runs, or a recording's text is still to come (also one being recovered), a choice goes to the
-  recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen so far;
+  recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen since it began;
   `DraftAutosaver.recordingStarts`, `recordingStarted`, `recordingEnds`), so it is there when the form is left before the
   text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. The request is made
   again every 3 s until the server has the choice or refuses it (any 4xx; 404 is an entry already, a discarded one or an
@@ -2080,20 +2080,27 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   `takeRecording`, `dismissRecording`; `LeftRecording` makes the requests. It sends first what this phone still has of the
   recording. "Continue here" stops it on the other device. If the text does not come, the box is as before and the
   recording is offered again; until then it takes a stricter choice made in the form, as a failed dictation's does. One
-  that goes on or was ended elsewhere takes none (`DictationController.Callbacks.over`). After each answer the form asks
-  once more: there may be another recording.
+  that goes on or was ended elsewhere takes none (`DictationController.Callbacks.over`). Once the text is in and saved,
+  and after "Discard", the form asks what else waits: there may be another recording.
 - A typed text and a recording in one place (#1027): whichever is newer, the text stands in the box and the recording is
   offered (`older_draft`, `interrupted`). `older_draft` comes only to a request with a `form_key`, so the form asks a second
   time with one when a recording lies on top; its other requests stay without, as they mean the drafts without a key.
-  "Discard" at the offer leaves the text. Where both go into one entry, the stricter of what the form would show for each
-  alone holds, and the recording's own draft gets it too (`ChosenSettings.joined`).
-- The text of a recording, dictated or recovered, goes after what stands in the box and never replaces what was typed
-  meanwhile (`SpokenText`); the draft is saved with both.
-- A recording's words never stand in a form, or in its draft, with more open settings than the recording has
-  (`NodeFormModel.together`). While one is turned into text the box is closed: the words so far are shown in it, and no
-  draft gets them. With all of its text its settings come into the form, or the stricter ones where a text is there
-  already or something was chosen before; a choice made then counts as any other. When the text doesn't come its words go,
-  and the form has the text and the settings it had.
+  "Discard" at the offer leaves the text. The newest text can also be that of another recording, which is all text
+  already: it is held as that one's, with its note, and the other is offered once this one is sent or discarded.
+- What the person has in the box stays, also while a dictation's text is still coming, up to minutes after Stop
+  (`SpokenText`, a port of the web's `utils/lateWords.js` with its tests). Each new paragraph is added at its place in the
+  recording. Where the person changed the text on both sides of that place it goes to the end, and a sentence above the
+  box says so. The caret stays at its letter (`UITextView.looreChange`). The draft is saved with all of it.
+- A recording's words never stand in a form, or in its draft, with more open settings than the recording has: what it
+  began with, and what was chosen for it since (`DraftAutosaver.recorded`, `recordingArrives`). In a dictation that is
+  from the first words on; after Recover with all of its text. For each of the two settings the stricter one of it and the
+  form's holds, the selectors show it (in the simplified form too, where it is stricter than what the form starts with),
+  and each save names both. It stays so when the entry above is made public later. A choice made since the recording
+  began, or since Recover was pressed, counts for the whole and goes to the recording at once. One from before counts
+  only where it is stricter; the recording gets it once Loore begins to make the text.
+- While a recording on offer is turned into text the box is closed: the words so far are shown in it, and no draft gets
+  them. When the text doesn't come they go, and the form has the text and the settings it had. The same when the person
+  has emptied the box and nothing more is to come, and after "Discard draft".
 - A form that loads the text of a finished recording keeps its session, so the entry gets the audio. When that session is
   gone at Send, the form says so and the next Send saves the text as a typed one.
 - Heuristics: a form gives up on a text when the server has answered for 5 min without anything new (the web's); at a

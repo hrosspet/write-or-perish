@@ -167,7 +167,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
         let (model, _) = editForm(pagePrivacy: .public, entryPrivacy: "private") { _ in
             .json(200, #"{"node":{"id":9,"content":"saved"},"descendants_updated":0}"#)
         }
-        model.privacy = .circles  // picked while the form reads the entry
+        model.choosePrivacy(.circles)  // picked while the form reads the entry
         await model.start()
         XCTAssertEqual(model.privacy, .circles)
         XCTAssertEqual(model.openedPrivacy, .private)
@@ -203,7 +203,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
             .json(409, #"{"error":"There's a newer version of this text","code":"content_changed"}"#)
         }
         await model.start()
-        model.privacy = .public
+        model.choosePrivacy(.public)
         await model.submit()
         XCTAssertTrue(model.newerVersion)
         XCTAssertFalse(calls.contains("POST /api/drafts/"))

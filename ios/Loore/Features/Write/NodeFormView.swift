@@ -168,6 +168,7 @@ private struct NodeFormBody: View {
             }
             keepEditorInView()
         }
+        .onAppear { model.whileWriting = { [weak model] in UITextView.looreChange({ model?.content }, $0) } }
         .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
         // "Save audio" of a dictation: presented from the form, which stays
         // while the Record button moves.
@@ -500,6 +501,27 @@ struct DictationButton: View {
 }
 
 extension UITextView {
+    @MainActor private static weak var looreFocused: UITextView?
+
+    @objc fileprivate func looreIsFocused() { Self.looreFocused = self }
+
+    /// The words of a dictation come into a text that the person may be writing in (A.247). The field
+    /// they write in gets them at once and not with SwiftUI's next update, as a key pressed in between
+    /// would put the older text back, and its caret stays at its letter.
+    @MainActor
+    fileprivate static func looreChange(_ text: () -> String?, _ change: () -> (Int) -> Int) {
+        looreFocused = nil
+        UIApplication.shared.sendAction(#selector(looreIsFocused), to: nil, from: nil, for: nil)
+        // Not another field, nor one with a word that is still being put together (Japanese, for one).
+        let field = looreFocused.flatMap { $0.text == text() && $0.markedTextRange == nil ? $0 : nil }
+        let caret = field?.selectedRange
+        let place = change()
+        guard let field, let caret, let text = text(), field.text != text else { return }
+        field.textStorage.setAttributedString(NSAttributedString(string: text, attributes: field.typingAttributes))
+        let from = place(caret.location)
+        field.selectedRange = NSRange(location: from, length: place(NSMaxRange(caret)) - from)
+    }
+
     /// Sent to whichever text has the focus (`NodeFormBody.showCaretAgain`).
     @objc fileprivate func looreShowCaret() {
         if let manager = textLayoutManager { manager.ensureLayout(for: manager.documentRange) }

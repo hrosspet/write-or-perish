@@ -62,8 +62,8 @@ final class WriteNewEntryReplyRefusalTests: StubbedAppTestCase {
                                   defaults: defaults)
         var captured: NodeFormResult?
         model.onSuccess = { captured = $0 }
-        model.aiUsage = .chat
-        model.privacy = .private
+        model.chooseAIUsage(.chat)
+        model.choosePrivacy(.private)
         model.content = "Use {user_export}"
         return (model, { captured })
     }

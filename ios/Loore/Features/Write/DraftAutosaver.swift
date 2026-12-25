@@ -34,9 +34,19 @@ final class DraftAutosaver {
     /// save's answer): "Discard draft" next to a kept older edit deletes only
     /// it (#766).
     @ObservationIgnored private(set) var savedId: Int?
+    /// What holds here where nothing was chosen: the account's defaults (a new entry), the thread's
+    /// settings (a reply), the entry's (an edit).
+    var start = ChosenSettings()
     /// What the person chose by hand for this draft (A.245): every save carries it, also what
     /// the draft brought, as another device may have deleted the row meanwhile.
-    @ObservationIgnored private(set) var chosen = ChosenSettings()
+    private(set) var chosen = ChosenSettings()
+    /// The settings of the recordings whose words are in the text, nil while there are none. Nothing
+    /// more open holds for these words (A.247), also when `start` becomes more open later, unless the
+    /// person chooses it.
+    private(set) var recorded: ChosenSettings?
+    /// The person has emptied the box, and nothing more of those recordings is to come: the form has
+    /// its own settings again. The draft has their words until another text is saved.
+    private var isEmptied = false
     /// This form's draft text: what a setting chosen without typing is saved with. nil: the
     /// form has no draft, and there is nothing to keep yet.
     @ObservationIgnored private var text: String?
@@ -50,12 +60,13 @@ final class DraftAutosaver {
     private struct Recording {
         /// nil until `/streaming/init` has answered.
         var sessionId: String?
-        /// A setting was chosen for its text.
-        var chosen = false
-        /// Where its text may not come into this form (it is being recovered, or ended without its
-        /// text): the settings its own draft has, and what holds where that has none.
-        var has: ChosenSettings?
-        var start = ChosenSettings()
+        /// What its own draft has: what it began with, and what was chosen for it since.
+        var has: ChosenSettings
+        /// Chosen in this form since it began, or since "Recover": for its text, whatever it is. A
+        /// choice from before was made for something else.
+        var chosen = ChosenSettings()
+        /// It ended without its text, which may still come later, here or in another form.
+        var hasFailed = false
     }
     @ObservationIgnored private var recording: Recording?
     @ObservationIgnored private let recordingSettings: RecordingSettings
@@ -138,6 +149,17 @@ final class DraftAutosaver {
 
     // MARK: The settings chosen for the draft (A.245)
 
+    /// What the form shows, and sends.
+    var settings: ChosenSettings { chosen.after(unlessChosen) }
+
+    /// What it shows where nothing was chosen.
+    var unlessChosen: ChosenSettings { start.strictest(with: isEmptied ? nil : recorded) }
+
+    /// What a save says of them: what was chosen, and both for a text with words of a recording.
+    private var settingsToSave: ChosenSettings {
+        recorded == nil ? chosen : chosen.after(start.strictest(with: recorded))
+    }
+
     /// The person chose a setting: saved at once with the draft's text, and with a recording
     /// whose text is still to come. Without either the first text takes it along.
     /// - Parameters:
@@ -146,37 +168,54 @@ final class DraftAutosaver {
     ///     its way there must not be the last to arrive, so this one follows it.
     func choose(_ new: ChosenSettings, held: String? = nil) {
         chosen = new.after(chosen)
-        if let held = recording {
-            recording?.chosen = true
-            // One whose text may not come: the choice may be for another text, typed or recorded
-            // next. A stricter one is for it too, a more open one never.
-            let its = held.has.map { new.stricter(than: $0.after(held.start)) } ?? chosen
-            if let has = held.has { recording?.has = its.after(has) }
-            if its != ChosenSettings(), let sessionId = held.sessionId {
-                recordingSettings.save(its, for: sessionId, api: api)
-            }
+        if let before = recording?.chosen {
+            recording?.chosen = new.after(before)
+            chooseForRecording(new.after(before))
         } else if let held, recordingSettings.isOnTheWay(held) {
-            recordingSettings.save(chosen, for: held, api: api)
+            recordingSettings.save(new, for: held, api: api)
         }
         saveChosen()
+    }
+
+    /// - Parameter beside: chosen for another text, as anything may be once the recording's doesn't
+    ///   come: only what is stricter than what the recording has is for it too.
+    private func chooseForRecording(_ its: ChosenSettings, beside: Bool = false) {
+        guard let recording else { return }
+        let its = beside || recording.hasFailed ? its.stricter(than: recording.has) : its
+        guard its != ChosenSettings() else { return }
+        self.recording?.has = its.after(recording.has)
+        if let sessionId = recording.sessionId { recordingSettings.save(its, for: sessionId, api: api) }
     }
 
     /// The draft's text with what is chosen for it now.
     private func saveChosen() {
         guard let text else { return }
-        save(text)
+        queue(text)
         Task { await flush() }
     }
 
-    /// A text comes into the form, a draft's or a recording's, and with it the settings the form
-    /// has from here on.
-    /// - Parameters:
-    ///   - text: the draft's; nil: a recording's, which the form saves itself.
-    ///   - saved: what the server has for the form's text. Something else is saved at once.
-    func take(_ settings: ChosenSettings, with text: String?, saved: ChosenSettings) {
-        if let text { self.text = text }
-        chosen = settings
-        if settings != saved { saveChosen() }
+    /// A draft's text comes into the form, and with it what was chosen for it, as if it had been
+    /// chosen here. A choice the person has already made here stays, and is saved with the draft.
+    /// - Parameter isRecorded: the text of a recording. A choice from before it came was made for
+    ///   something else.
+    func take(_ its: ChosenSettings, with text: String, isRecorded: Bool = false) {
+        let here = chosen
+        self.text = text
+        chosen = here.after(its)
+        (recorded, isEmptied) = (nil, false)
+        if isRecorded { join(its.after(start)) }
+        if here.after(its) != its { saveChosen() }
+    }
+
+    /// Words of a recording are in the text, or its sound goes with it: from now on the stricter holds
+    /// of its settings and the form's, for each of the two, except where one was chosen for it since
+    /// it began (A.247).
+    private func join(_ its: ChosenSettings, chosenSince: ChosenSettings = ChosenSettings()) {
+        beginsAnother(true)
+        let both = chosen.strictest(with: its)
+        chosen = chosenSince.after(ChosenSettings(privacy: chosen.privacy == nil ? nil : both.privacy,
+                                                  aiUsage: chosen.aiUsage == nil ? nil : both.aiUsage))
+        recorded = its.strictest(with: recorded)
     }
 
     /// "Discard draft" and Send: nothing of the draft is saved again, its choice included.
@@ -186,35 +225,56 @@ final class DraftAutosaver {
         pending = nil
         debounceTask?.cancel()
         text = nil
+        (recorded, isEmptied) = (nil, false)
         if keepsChoice { return }
         chosen = ChosenSettings()
         clearsUnchosen = true
-        recording?.chosen = false
     }
 
-    /// Record was pressed.
-    func recordingStarts() { recording = Recording() }
+    // MARK: A recording's settings
 
-    /// A recording that waited here is being turned into text for this form. It gets the form's
-    /// settings with that text; what was chosen here is for it at once where it is stricter.
-    /// - Parameters:
-    ///   - has: the settings its own draft has.
-    ///   - start: what the form shows where nothing was chosen.
-    func recoveryStarts(_ sessionId: String, has: ChosenSettings, start: ChosenSettings) {
-        let stricter = chosen.stricter(than: has.after(start))
-        recording = Recording(sessionId: sessionId, has: stricter.after(has), start: start)
-        if stricter != ChosenSettings() { recordingSettings.save(stricter, for: sessionId, api: api) }
+    /// Record was pressed. The recording begins with what the form shows.
+    func recordingStarts() { recording = Recording(has: settings) }
+
+    /// `/streaming/init` has answered; a choice made since the press goes out now.
+    func recordingStarted(_ sessionId: String) {
+        recording?.sessionId = sessionId
+        if let its = recording?.chosen { chooseForRecording(its) }
+    }
+
+    /// "Recover": a recording that waited here is to be turned into text for this form.
+    /// - Parameter has: what its own draft has. After a "Recover" without success it can have got
+    ///   more here since.
+    func recoveryStarts(_ sessionId: String, has: ChosenSettings) {
+        let had = recording?.sessionId == sessionId ? recording?.has : nil
+        recording = Recording(sessionId: sessionId, has: had ?? has)
+    }
+
+    /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is
+    /// stricter: also if the form closes before the text is in.
+    /// - Parameter has: what was chosen for it where it was held, as it is now.
+    func recoveryGoesOn(has: ChosenSettings? = nil) {
+        if let has, let since = recording?.chosen { recording?.has = since.after(has) }
+        chooseForRecording(chosen, beside: true)
+    }
+
+    /// Words of the recording are in the form's text, or its sound goes with that.
+    func recordingArrives() {
+        if let recording { join(recording.has, chosenSince: recording.chosen) }
+    }
+
+    /// The person emptied the box, and no recording's text is to come.
+    func boxIsEmptied() { isEmptied = recorded != nil }
+
+    /// Something comes into the box after it was emptied.
+    private func beginsAnother(_ isAnother: Bool) {
+        if isEmptied, isAnother { (recorded, clearsUnchosen) = (nil, true) }
+        isEmptied = false
     }
 
     /// What the draft of a recording that this form asked for its text has by now.
     func settings(of sessionId: String) -> ChosenSettings? {
         recording?.sessionId == sessionId ? recording?.has : nil
-    }
-
-    /// `/streaming/init` has answered; a choice made since the press goes out now.
-    func recordingStarted(_ sessionId: String) {
-        recording?.sessionId = sessionId
-        if recording?.chosen == true { recordingSettings.save(chosen, for: sessionId, api: api) }
     }
 
     /// The recording's text is in the form, or the form lets go of it: it goes on on another
@@ -227,14 +287,20 @@ final class DraftAutosaver {
     /// The recording ended without its text. If it began, Loore has it, and its text may still
     /// come, here or in the next form: what is chosen from now on is for it too, where that is
     /// stricter than what it has.
-    /// - Parameter shown: what the form shows now, and dictated with.
-    func recordingFailed(_ shown: ChosenSettings) {
-        guard recording?.sessionId != nil else { return recording = nil }
-        if recording?.has == nil { recording?.has = shown }
+    func recordingFailed() {
+        if recording?.sessionId == nil { recording = nil }
+        recording?.hasFailed = true
     }
 
     /// Queues `content` (the form only calls this with non-blank text).
-    func save(_ content: String) {
+    /// - Parameter isAnother: whether it has none of the words that the box had before it was emptied
+    ///   (Undo, for one, brings them back).
+    func save(_ content: String, isAnother: Bool = false) {
+        beginsAnother(isAnother)
+        queue(content)
+    }
+
+    private func queue(_ content: String) {
         text = content
         pending = content
         debounceTask?.cancel()
@@ -265,7 +331,7 @@ final class DraftAutosaver {
         body["node_id"] = .optional(nodeId)
         body["parent_id"] = .optional(parentId)
         if let base { body["base_content"] = .string(base) }
-        let sent = chosen
+        let sent = settingsToSave
         for (field, value) in [("privacy_level", sent.privacy?.rawString), ("ai_usage", sent.aiUsage?.rawString)] {
             if let value { body[field] = .string(value) } else if clearsUnchosen { body[field] = .null }
         }
@@ -274,7 +340,7 @@ final class DraftAutosaver {
             lastSaved = saved.updatedAt ?? Date()
             savedId = saved.id
             // A letter typed or a setting chosen meanwhile is still to be saved.
-            if pending == content && chosen == sent { pending = nil }
+            if pending == content && settingsToSave == sent { pending = nil }
         } catch {
             // Kept pending: the next interval tick (or the next flush) retries.
         }

@@ -14,19 +14,14 @@ struct ChosenSettings: Equatable, Sendable {
         ChosenSettings(privacy: privacy ?? before?.privacy, aiUsage: aiUsage ?? before?.aiUsage)
     }
 
-    /// These are of a text that goes into one entry with the text a form has already: of what the
-    /// form would show for each alone, the stricter holds (#1027). nil where that is what it shows.
-    /// - Parameters:
-    ///   - shown: what the form shows for the text it has; nil: it has nothing to compare with.
-    ///   - start: what it shows where nothing was chosen.
-    func joined(with shown: ChosenSettings, start: ChosenSettings) -> ChosenSettings {
-        func joined<Level>(_ own: Level?, _ start: Level?, _ shown: Level?, _ openness: (Level) -> Int) -> Level? {
-            guard let shown, let has = own ?? start else { return own }
-            if openness(has) < openness(shown) { return has }
-            return own == nil ? nil : shown
+    /// Of each setting the stricter value of the two; where one has none, the other's.
+    func strictest(with other: ChosenSettings?) -> ChosenSettings {
+        func strictest<Level>(_ one: Level?, _ other: Level?, _ openness: (Level) -> Int) -> Level? {
+            guard let one, let other else { return one ?? other }
+            return openness(other) < openness(one) ? other : one
         }
-        return ChosenSettings(privacy: joined(privacy, start.privacy, shown.privacy, \.openness),
-                              aiUsage: joined(aiUsage, start.aiUsage, shown.aiUsage, \.openness))
+        return ChosenSettings(privacy: strictest(privacy, other?.privacy, \.openness),
+                              aiUsage: strictest(aiUsage, other?.aiUsage, \.openness))
     }
 
     /// Those of these that are stricter than what a text has, nil for the others.
@@ -79,11 +74,12 @@ struct Draft: Decodable, Identifiable, Sendable {
         var content: String
         var updatedAt: Date?
         var chosen: ChosenSettings
-        /// The finished recording whose text this is.
+        /// The finished recording whose text this is, and what the server says about it.
         var sessionId: String?
+        var note: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, content
+            case id, content, note
             case updatedAt = "updated_at"
             case sessionId = "session_id"
             case privacyLevel = "privacy_level"
@@ -104,6 +100,7 @@ struct Draft: Decodable, Identifiable, Sendable {
             updatedAt = c.tolerant(.updatedAt)
             chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
             sessionId = c.tolerant(.sessionId)
+            note = c.tolerant(.note)
         }
     }
 
@@ -152,6 +149,7 @@ struct Draft: Decodable, Identifiable, Sendable {
         updatedAt = typed.updatedAt
         parentDeleted = false
         sessionId = typed.sessionId
+        note = typed.note
         chosen = typed.chosen
         olderThanEntry = false
     }
