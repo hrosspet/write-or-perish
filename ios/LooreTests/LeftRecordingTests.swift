@@ -23,9 +23,13 @@ final class LeftRecordingTests: StubbedAppTestCase {
         self.server = server
         StubURLProtocol.install { server.respond($0) }
         app.writings.again = 60
+        try account("public", "chat")
+    }
+
+    private func account(_ privacy: String, _ aiUsage: String) throws {
         app.useForTesting(api: app.api, user: try decode(CurrentUser.self, """
         {"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"plan":"alpha","craft_mode":true,
-         "default_privacy_level":"public","default_ai_usage":"chat","timezone":"UTC"}
+         "default_privacy_level":"\(privacy)","default_ai_usage":"\(aiUsage)","timezone":"UTC"}
         """))
     }
 
@@ -260,6 +264,91 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertEqual(shown(model), "private chat", "ended: \(ended)")
             await close(model)
         }
+    }
+
+    /// The server leaves out what is no stricter than what the form starts with when it asks. That can
+    /// become more open while the recording waits, and the words keep what it was.
+    func testWhatTheServerLeavesOutIsWhatTheFormStartedWithThen() async throws {
+        status("completed", "Spoken.")
+        for (what, config) in [("an account's default", nil), ("the entry above", NodeFormConfig(parentId: 7))] {
+            server.set(["privacy_level": "private", "ai_usage": "chat"], of: 7)
+            try account("private", "chat")
+            let place = config == nil ? "" : "parent_id=7"
+            server[place] = Row(content: "")
+            server.add(["session_id": "s1", "has_stored_chunks": true], to: place)
+            server.answer(ask, 200, "{}")
+            let model = await open(config ?? WriteNewEntrySheet.config(craftMode: true))
+            XCTAssertEqual(shown(model), "private chat", what)
+            XCTAssertNotNil(model.offer, what)
+            try account("public", "train")
+            model.followAccountDefaults()
+            model.parentPrivacyChanged(.public)
+            XCTAssertEqual(model.privacy, .public, what)
+            await recover(model)
+            XCTAssertEqual(model.content, "Spoken.", what)
+            XCTAssertEqual(shown(model), "private chat", what)
+            XCTAssertEqual(server[place], Row(content: "Spoken.", privacy: "private", aiUsage: "chat"), what)
+            await close(model)
+        }
+    }
+
+    /// Made stricter on another device since it was offered here. Its text can be there by then: it is
+    /// the draft of this place.
+    func testItsSettingsAreReadAgainAtEveryRecover() async {
+        status("completed", "Spoken.")
+        for isText in [false, true] {
+            leftBehind()
+            let model = await open()
+            XCTAssertNotNil(model.offer)
+            leftBehind("Spoken.", privacy: "private", aiUsage: "none")
+            if isText { server.add(["session_id": "s1"], to: "") }
+            await recover(model)
+            XCTAssertEqual(model.content, "Spoken.")
+            XCTAssertEqual(shown(model), "private none", "its text is there: \(isText)")
+            await close(model)
+        }
+    }
+
+    /// The account became as strict meanwhile, so the server names neither: they stay as offered.
+    func testWhatWasOfferedStaysWhenTheServerNamesItNoMore() async {
+        for elsewhere in [false, true] {
+            if elsewhere {
+                heldElsewhere(#","privacy_level":"private","ai_usage":"none""#)
+            } else {
+                leftBehind(privacy: "private", aiUsage: "none")
+            }
+            status("completed", "Spoken.")
+            let model = await open()
+            server.answersAgain(place)
+            leftBehind()
+            await recover(model)
+            XCTAssertEqual(model.content, "Spoken.")
+            XCTAssertEqual(shown(model), "private none", "elsewhere: \(elsewhere)")
+            await close(model)
+        }
+    }
+
+    /// A choice still on its way to the recording when another form reads its text as a draft.
+    func testAChoiceStillOnItsWayComesWithTheText() async {
+        leftBehind("")
+        status("finalizing", "Spo")
+        server.answer(choice, 503)
+        let first = await open()
+        first.takeRecording()
+        await wait("the text so far") { first.content == "Spo" }
+        first.chooseAIUsage(.off)
+        await wait("the choice is on its way") { calls.contains(choice) }
+        await close(first)
+
+        leftBehind("Spoken.")
+        server.add(["session_id": "s1"], to: "")
+        let second = await open()
+        XCTAssertEqual(second.content, "Spoken.")
+        XCTAssertEqual(shown(second), "public none")
+        await second.writing.flush()
+        XCTAssertEqual(server[""]?.aiUsage, "none", "its draft has it too")
+        server.answer(choice, 200, "{}")
+        app.recordingSettings.forget()
     }
 
     func testNoWordsWereHeard() async {
@@ -516,7 +605,8 @@ final class LeftRecordingTests: StubbedAppTestCase {
         }
         await app.recordingSettings.arrived()
         XCTAssertFalse(calls.contains(choice), "chosen for the typed text")
-        server.answer(ask, 200, "{}")
+        // The recording's own draft has none of it.
+        leftBehind()
         status("completed", "Spoken.")
         await recover(model)
         XCTAssertEqual(model.content, "Typed.\n\nSpoken.")

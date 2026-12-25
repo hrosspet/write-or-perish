@@ -130,6 +130,18 @@ final class RecordingsKeptTests: XCTestCase {
         XCTAssertEqual(first.failed, [0])
         XCTAssertEqual(files("a"), ["chunk_0.body", "manifest.json"])
 
+        // Not the server's answer: a network's own page, for one.
+        let works = uploader.transport
+        for page in ["<html>Sign in to this network</html>", "", "[]"] {
+            uploader.transport = { request, _ in
+                (Data(page.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let kept = await uploader.settle(sessionId: "a")
+            XCTAssertEqual(kept.failed, [0], page)
+            XCTAssertEqual(files("a"), ["chunk_0.body", "manifest.json"], page)
+        }
+        uploader.transport = works
+
         // Its answer got lost before: the server says it has it.
         server = { (200, Self.stored($0)) }
         let second = await uploader.settle(sessionId: "a")
@@ -279,6 +291,30 @@ final class RecordingsKeptTests: XCTestCase {
         XCTAssertEqual(nothing.totalForFinalize, 10_000)
         XCTAssertTrue(nothing.continued)
         XCTAssertEqual(nothing.produced, 0)
+    }
+
+    /// A piece of an earlier stretch that the server doesn't take for now: Stop doesn't wait for it, and
+    /// it stays here. An older server counts on, and there the text would lack it.
+    func testAPieceOfAnEarlierStretchDoesNotHoldUpStop() async {
+        let cases: [(first: Int, failed: [Int])] = [(10_000, []), (1, [0])]
+        for (first, failed) in cases {
+            let id = "from-\(first)"
+            server = { $0.number == 0 ? (422, ["error": "no"]) : (202, Self.stored($0)) }
+            record(id, 0..<1, from: 0)
+            _ = await uploader.settle(sessionId: id)
+            record(id, first..<(first + 2), from: first)
+            let outcome = await uploader.settle(sessionId: id)
+            XCTAssertEqual(outcome.failed, failed)
+            XCTAssertEqual(outcome.totalForFinalize, first + 2)
+            XCTAssertEqual(files(id), ["chunk_0.body", "manifest.json"])
+        }
+        // Finalized: the piece goes at the next launch, and takes its place late.
+        uploader.finish(sessionId: "from-10000")
+        XCTAssertEqual(files("from-10000"), ["chunk_0.body", "manifest.json"])
+        server = { (202, Self.stored($0)) }
+        await launch().resumePending().value
+        XCTAssertEqual(files("from-10000"), [])
+        XCTAssertEqual(sent.last { $0.recording == "from-10000" }?.number, 0)
     }
 
     /// Each sentence once per recording, also when the app was closed in between.
@@ -779,9 +815,11 @@ final class RecordingsQueueInTheAppTests: StubbedAppTestCase {
         answer(404, #"{"error":"Not found"}"#)
         let older = await uploader.signs.ask("s1", .alive)
         XCTAssertEqual(older, RecordingAnswer())
-        answer(503)
-        let none = await uploader.signs.ask("s1", .alive)
-        XCTAssertNil(none)
+        for (status, page) in [(503, "{}"), (200, "<html>Sign in to this network</html>")] {
+            answer(status, page)
+            let none = await uploader.signs.ask("s1", .alive)
+            XCTAssertNil(none, page)
+        }
     }
 
     /// It says where to find what was said, so it stays until dismissed.

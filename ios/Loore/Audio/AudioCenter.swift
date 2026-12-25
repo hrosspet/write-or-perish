@@ -151,7 +151,8 @@ final class AudioCenter {
         uploader.signs.ask = { [weak self] sessionId, sign in
             guard let api = self?.app?.api else { return nil }
             do {
-                return RecordingAnswer(body: try await api.data(for: .streamingAlive(sessionId, sign)).0)
+                let body = try await api.data(for: .streamingAlive(sessionId, sign)).0
+                return RecordingAnswer.isObject(body) ? RecordingAnswer(body: body) : nil
             } catch {
                 // 404: a server from before A.247, or a recording it does not
                 // know. It wants no sign of life.

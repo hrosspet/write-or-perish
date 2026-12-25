@@ -265,6 +265,8 @@ final class NodeFormModel {
     static let longestRetry: TimeInterval = 30
     /// The phone's copy of the place's key (`SendKeys`) when the form opened.
     @ObservationIgnored private var keyBefore: String?
+    /// The parent's settings were asked for, so what a reply starts with is known.
+    @ObservationIgnored private var isParentRead = false
     /// The edit's Save was refused: the entry changed since the form was opened
     /// (#799). The form keeps its text; `error` says what to do and the view
     /// offers "Copy my text".
@@ -385,6 +387,8 @@ final class NodeFormModel {
         async let parent: Void = readParent()
         answered(await question())
         await parent
+        isParentRead = true
+        if !isClosed { writing.recordingOnOffer = offeredHere(writing.recordingOnOffer) }
     }
 
     /// The form went away for good. What is on its way into it stays with Loore, and a Send goes on.
@@ -460,7 +464,7 @@ final class NodeFormModel {
         // On offer in the text that the form goes on with (below).
         defer {
             if !isRecordingBusy {
-                writing.recordingOnOffer = found.recording.flatMap { writing.leftThere.contains($0.sessionId) ? nil : $0 }
+                writing.recordingOnOffer = offeredHere(found.recording.flatMap { writing.leftThere.contains($0.sessionId) ? nil : $0 })
             }
         }
         guard let draft = found.draft, !draft.content.isEmpty else {
@@ -483,7 +487,9 @@ final class NodeFormModel {
             join(other)
             writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
         } else if isUntouched || (!hasBegun && writing.content == draft.content) {
-            writing.show(draft, settings: allowedHere(draft.chosen))
+            // What was chosen for its recording can still be on the way there.
+            let newest = draft.sessionId.map { app.recordingSettings.newest(for: $0, over: draft.chosen) } ?? draft.chosen
+            writing.show(draft, settings: allowedHere(newest), saved: allowedHere(draft.chosen))
             takeKey()
             writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
         } else if draft.version == nil, !config.isEdit, !hasBegun {
@@ -1376,7 +1382,7 @@ final class NodeFormModel {
         guard let recording = writing.recordingOnOffer, !isRecordingBusy, !isDiscardingRecording else { return }
         offerProblem = nil
         recovers = recording
-        writing.recoveryBegins(recording.sessionId, has: settings(of: recording))
+        writing.recoveryBegins(recording.sessionId, has: newest(for: recording).after(writing.start))
         offerTask = Task { [weak self, leftRecording] in
             let outcome = await leftRecording.text(
                 of: recording, accepted: { await self?.taken(recording) }, onText: { self?.recovering($0) },
@@ -1385,20 +1391,33 @@ final class NodeFormModel {
         }
     }
 
-    /// What a recording on offer was spoken under: null in the server's answer is what the form
-    /// starts with.
-    private func settings(of recording: InterruptedDraft) -> ChosenSettings {
-        allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: recording.chosen)).after(writing.start)
+    /// What a recording has as the server names it, with what was chosen here and is still on its way.
+    private func newest(for recording: InterruptedDraft) -> ChosenSettings {
+        allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: recording.chosen))
     }
 
-    /// The recording is this form's now.
+    /// As the form offers a recording: with what it was spoken under. What the server leaves out is no
+    /// stricter than what a new text starts with, so it is what is known of the recording here, else
+    /// what the form starts with now. That can become more open while the recording waits.
+    private func offeredHere(_ recording: InterruptedDraft?) -> InterruptedDraft? {
+        guard var offered = recording else { return nil }
+        let before = writing.recordingOnOffer.flatMap { $0.sessionId == offered.sessionId ? $0.chosen : nil }
+        offered.chosen = newest(for: offered).after(writing.settings(of: offered.sessionId) ?? before)
+        // A reply's start is its thread's, which is still asked for when the form opens.
+        if isParentRead || config.parentId == nil { offered.chosen = offered.chosen.after(writing.start) }
+        return offered
+    }
+
+    /// The recording is this form's now. It may have got other settings since it was offered here.
     private func taken(_ recording: InterruptedDraft) async {
-        // Chosen where it was held, maybe since it was offered here.
-        var now: InterruptedDraft?
-        if recording.liveElsewhere {
-            now = (try? await writing.find())?.recording.flatMap { $0.sessionId == recording.sessionId ? $0 : nil }
-        }
-        if !isClosed { writing.recoveryGoesOn(has: now.map(settings(of:))) }
+        let found = try? await writing.find()
+        guard !isClosed else { return }
+        var now = found?.recording?.sessionId == recording.sessionId ? found?.recording?.chosen : nil
+        // Its text can be there already.
+        if now == nil, found?.draft?.sessionId == recording.sessionId { now = found?.draft?.chosen }
+        writing.recoveryGoesOn(has: now.map {
+            allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: $0))
+        })
     }
 
     private func recovering(_ words: String) {

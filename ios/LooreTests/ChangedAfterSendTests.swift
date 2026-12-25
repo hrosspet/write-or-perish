@@ -66,8 +66,13 @@ class WritingFormTestCase: StubbedAppTestCase {
     func arrived(_ model: NodeFormModel) async { await app.writings.arrived(at: model.writing.place) }
 
     func eventually(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertTrue(condition(), "timed out waiting: \(what)")
+        var isSo = condition(), rounds = 0
+        while !isSo, rounds < 200 {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            isSo = condition()
+            rounds += 1
+        }
+        XCTAssertTrue(isSo, "timed out waiting: \(what)")
     }
 
     /// Send, and what happens before its answer is there.

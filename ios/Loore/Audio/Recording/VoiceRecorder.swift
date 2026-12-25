@@ -363,7 +363,9 @@ final class VoiceRecorder: VoiceRecording {
                     // Dead, or its queue was deleted meanwhile (sign-out).
                     left = .nothing
                 } else {
-                    left = outcome.failed.isEmpty ? .stored(sessionId: sessionId) : .pending(sessionId: sessionId)
+                    // A piece of an earlier stretch that still waits here belongs to its text too.
+                    left = uploader.waits(sessionId) || !outcome.failed.isEmpty
+                        ? .pending(sessionId: sessionId) : .stored(sessionId: sessionId)
                 }
             } else {
                 recordingLog.note("recorder left: \(String(format: "%.1f", recorded)) s, not kept")

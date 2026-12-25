@@ -267,7 +267,7 @@ final class ChunkUploaderTests: XCTestCase {
             let i = self.index(of: request, file: file)
             attempts[i, default: 0] += 1
             let status = i == 1 ? 503 : 202
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s2", uploadURL: URL(string: "http://x/c")!)
         for i in 0..<3 { uploader.enqueue(sessionId: "s2", chunk: chunk(i)) }
@@ -284,7 +284,7 @@ final class ChunkUploaderTests: XCTestCase {
             let i = self.index(of: request, file: file)
             attempts[i, default: 0] += 1
             if i == 0 {
-                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+                return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
             }
             throw URLError(.notConnectedToInternet)
         }
@@ -331,7 +331,7 @@ final class ChunkUploaderTests: XCTestCase {
             let i = self.index(of: request, file: file)
             sentOrder.append(i)
             let failing = i == 0 && sentOrder.filter { $0 == 0 }.count <= 7
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: failing ? 503 : 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: failing ? 503 : 202, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s8", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s8", chunk: chunk(0))
@@ -353,7 +353,7 @@ final class ChunkUploaderTests: XCTestCase {
         uploader.transport = { [unowned self] request, file in
             let i = self.index(of: request, file: file)
             attempts[i, default: 0] += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: i == 0 ? 503 : 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: i == 0 ? 503 : 202, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s9", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s9", chunk: chunk(0))
@@ -371,7 +371,7 @@ final class ChunkUploaderTests: XCTestCase {
         var sentIndexes: [Int] = []
         relaunched.transport = { [unowned self] request, file in
             sentIndexes.append(self.index(of: request, file: file))
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         relaunched.resumePending()
         let resumed = await relaunched.settle(sessionId: "s9")
@@ -385,7 +385,7 @@ final class ChunkUploaderTests: XCTestCase {
         uploader.transport = { request, _ in
             calls += 1
             if calls < 3 { throw URLError(.networkConnectionLost) }
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s3", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s3", chunk: chunk(0))
@@ -515,7 +515,7 @@ final class ChunkUploaderTests: XCTestCase {
         var sent = 0
         nextUser.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         nextUser.resumePending()
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -633,7 +633,7 @@ final class ChunkUploaderTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: manifest, encoding: .utf8).contains("account"))
 
         let first = ChunkUploader(root: root, useBackgroundSession: false)
-        first.transport = { request, _ in (Data(), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!) }
+        first.transport = { request, _ in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!) }
         first.resumePending(account: 7)
         _ = await first.settle(sessionId: "s33")
 
@@ -641,7 +641,7 @@ final class ChunkUploaderTests: XCTestCase {
         let other = ChunkUploader(root: root, useBackgroundSession: false)
         other.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         other.resumePending(account: 8)
         try await Task.sleep(nanoseconds: 30_000_000)
@@ -1220,7 +1220,7 @@ final class ChunkUploaderTests: XCTestCase {
         var sentIndexes: [Int] = []
         relaunched.transport = { [unowned self] request, file in
             sentIndexes.append(self.index(of: request, file: file))
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         relaunched.resumePending()
         let outcome = await relaunched.settle(sessionId: "s6")
@@ -1374,7 +1374,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
     }
 
     private func status(_ code: Int) -> (URLRequest, URL) async throws -> (Data, HTTPURLResponse) {
-        { request, _ in (Data(), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!) }
+        { request, _ in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!) }
     }
 
     /// A recording whose only piece the server refused with a 401.
@@ -1405,7 +1405,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         var sent = 0
         uploader.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         try signInAgain()
         let outcome = await uploader.settle(sessionId: "s50")
@@ -1532,7 +1532,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         var sent = 0
         uploader.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         return { sent }
     }

@@ -65,6 +65,10 @@ final class ChunkUploader: NSObject {
     static let shared = ChunkUploader()
     static let backgroundIdentifier = "org.loore.app.voice-uploads"
     static let retryDelays: [Double] = [2, 4, 8, 16]
+    /// The server numbers what one device records after a start, or after one
+    /// "Continue recording", from the next multiple of this (A.247). An older
+    /// server counts on.
+    static let stretch = 10_000
 
     /// `fatal` (the server could not read the recording's first chunk) and
     /// `beyond` (past what one recording may hold): no use in sending it again
@@ -140,6 +144,10 @@ final class ChunkUploader: NSObject {
             return (held.map(\.index).max() ?? (firstIndex - 1)) + 1
         }
 
+        /// Whether Stop waits for the chunk: one of the phone's latest stretch.
+        /// Those of a stretch before may come late, and take their places then.
+        func isPart(_ index: Int) -> Bool { index / ChunkUploader.stretch == firstIndex / ChunkUploader.stretch }
+
         /// The recording had audio when this phone opened it.
         var isContinued: Bool { (serverHeld ?? firstIndex) > 0 }
     }
@@ -148,9 +156,10 @@ final class ChunkUploader: NSObject {
     struct Outcome: Equatable {
         var produced: Int
         var stored: Int
-        /// Chunks the server does not have yet (given up, or held back behind a
-        /// missing chunk 0). Non-empty = do not finalize. Chunks refused past
-        /// the recording's limit are not among them (`beyond`).
+        /// Chunks of the latest stretch that the server does not have yet (given
+        /// up, or held back behind a missing chunk 0). Non-empty = do not
+        /// finalize. Chunks refused past the recording's limit are not among
+        /// them (`beyond`).
         var failed: [Int]
         var fatalMessage: String?
         /// `total_chunks` for finalize: one past the last piece the server holds
@@ -452,7 +461,7 @@ final class ChunkUploader: NSObject {
         let result = outcome(sessionId)
         requeue(sessionId)
         persist(sessionId)
-        if result.failed.isEmpty { releaseMoved(sessionId) }
+        if !waits(sessionId) { releaseMoved(sessionId) }
         return result
     }
 
@@ -461,7 +470,8 @@ final class ChunkUploader: NSObject {
             return Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil, gone: true)
         }
         let chunks = Array(manifest.chunks.values)
-        let failed = chunks.filter { $0.status == .pending || $0.status == .failed }.map(\.index).sorted()
+        let failed = chunks.filter { ($0.status == .pending || $0.status == .failed) && manifest.isPart($0.index) }
+            .map(\.index).sorted()
         return Outcome(produced: chunks.count,
                        stored: chunks.filter { $0.status == .stored }.count,
                        failed: failed,
@@ -769,7 +779,7 @@ final class ChunkUploader: NSObject {
     }
 
     /// Whether audio of the session is still on this phone, to be sent.
-    private func waits(_ sessionId: String) -> Bool {
+    func waits(_ sessionId: String) -> Bool {
         guard let manifest = manifests[sessionId], !manifest.isDead else { return false }
         return manifest.chunks.values.contains {
             ($0.status == .pending || $0.status == .failed) && hasBody(sessionId, $0.index)
@@ -1154,7 +1164,9 @@ final class ChunkUploader: NSObject {
         switch status {
         case 200..<300:
             // The chunk leaves the phone only when the server names its digest.
-            // An answer without one is an older server's, as before.
+            // An answer without one is an older server's, as before; one that is
+            // no JSON object is not the server's.
+            guard RecordingAnswer.isObject(body) else { return .retry }
             if let held = answer.sha256, let sha256, held.lowercased() != sha256 { return .retry }
             return .stored(answer)
         case 400, 413:

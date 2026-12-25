@@ -384,8 +384,10 @@ final class Writing {
     /// been chosen here. A choice made here already stays, and is saved with the draft. The text of a
     /// finished recording keeps its session, so that Send makes the entry of it, with its audio
     /// (A.247); a choice from before was made for something else.
-    /// - Parameter its: what the draft brings, as this place may have it.
-    func show(_ draft: Draft, settings its: ChosenSettings) {
+    /// - Parameters:
+    ///   - its: what the draft brings, as this place may have it.
+    ///   - saved: what of that the server has already.
+    func show(_ draft: Draft, settings its: ChosenSettings, saved: ChosenSettings) {
         content = draft.content
         text = draft.content
         version = draft.version
@@ -398,14 +400,14 @@ final class Writing {
         chosen = both
         (recorded, isEmptied) = (nil, false)
         if draft.sessionId != nil { join(its.after(start)) }
-        if both != its { saveChosen() }
+        if both != saved { saveChosen() }
     }
 
     /// A server from before keeps one draft at a place: the next save goes into it. `draft` came
     /// when something was written here already, so both are in the box.
     func showBefore(_ draft: Draft, settings its: ChosenSettings) {
         let written = content
-        show(draft, settings: its)
+        show(draft, settings: its, saved: its)
         content = draft.content.trimmingCharacters(in: .newlines) + "\n\n" + written
         save(content, atOnce: true)
     }
@@ -504,6 +506,7 @@ final class Writing {
         if recordingNote == SpokenText.atTheEnd { recordingNote = nil }
         spoken = SpokenText(after: content)
         isRecording = true
+        offerKeepsChoice()
         recording = Recording(has: settings, before: recorded)
     }
 
@@ -547,9 +550,11 @@ final class Writing {
 
     /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is
     /// stricter: also if the form closes before the text is in.
-    /// - Parameter has: what was chosen for it where it was held, as it is now.
+    /// - Parameter has: what the server says of it now: maybe chosen elsewhere since it was offered
+    ///   here. What it leaves out is no stricter than what a new text starts with there now, which can
+    ///   have become as strict as the recording: that stays as it was offered.
     func recoveryGoesOn(has: ChosenSettings? = nil) {
-        if let has, let since = recording?.chosen { recording?.has = since.after(has) }
+        if let has, let before = recording { recording?.has = before.chosen.after(has).after(before.has) }
         chooseForRecording(chosen, beside: true)
     }
 
@@ -581,6 +586,7 @@ final class Writing {
         content = left
         spoken = SpokenText(after: content)
         recordingOnOffer = offered ?? recordingOnOffer
+        offerKeepsChoice()
         if offered == nil { recording = nil } else { recordingFailed() }
     }
 
@@ -599,10 +605,19 @@ final class Writing {
         recording?.hasFailed = true
     }
 
-    /// Sent or discarded: what is chosen from now on is for the next text. A recording that is still
-    /// on offer keeps what was chosen for it.
+    /// What the draft of a recording that was to become text here has by now.
+    func settings(of sessionId: String) -> ChosenSettings? {
+        recording?.sessionId == sessionId ? recording?.has : nil
+    }
+
+    /// A recording that goes on waiting has what was chosen for it here.
+    private func offerKeepsChoice() {
+        if let its = recordingOnOffer.flatMap({ settings(of: $0.sessionId) }) { recordingOnOffer?.chosen = its }
+    }
+
+    /// Sent or discarded: what is chosen from now on is for the next text.
     private func letGoOfRecording() {
-        if let recording, recordingOnOffer?.sessionId == recording.sessionId { recordingOnOffer?.chosen = recording.has }
+        offerKeepsChoice()
         recording = nil
         (recorded, isEmptied) = (nil, false)
     }
