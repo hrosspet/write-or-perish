@@ -31,7 +31,7 @@ enum WritingPlace: Hashable, Sendable {
 /// What holds at a place where nothing was chosen: the account's defaults (a new entry), the thread's
 /// settings (a reply), the entry's (an edit). Every form open at the place goes by the same, also for
 /// the question before a public reply. So a page that knows less changes nothing for another one: a
-/// value gives way only to one that is known at least as well, and as lately.
+/// value gives way only to one that is known better, or as well and later.
 struct PlaceSettings {
     /// How a value is known, the least reliable first.
     enum Source: Comparable {
@@ -51,8 +51,13 @@ struct PlaceSettings {
             if let new, source >= from { (value, from) = (new, source) }
         }
 
-        mutating func take(_ other: Known) {
-            if value == nil || other.from > from { self = other }
+        /// - Parameter stricter: of the two values. Nobody knows which of two pages' copies is the newer one.
+        mutating func take(_ other: Known, stricter: Value?) {
+            if value == nil || other.from > from {
+                self = other
+            } else if from == .page, other.from == .page {
+                value = stricter
+            }
         }
 
         var unlessAccounts: Value? { from == .account ? nil : value }
@@ -75,9 +80,10 @@ struct PlaceSettings {
 
     /// A form that knew `other` goes on here.
     mutating func take(_ other: PlaceSettings) {
-        privacy.take(other.privacy)
-        aiUsage.take(other.aiUsage)
-        isOwn.take(other.isOwn)
+        let stricter = all.strictest(with: other.all)
+        privacy.take(other.privacy, stricter: stricter.privacy)
+        aiUsage.take(other.aiUsage, stricter: stricter.aiUsage)
+        isOwn.take(other.isOwn, stricter: isOwn.value)
     }
 }
 

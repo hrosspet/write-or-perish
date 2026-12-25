@@ -612,6 +612,22 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         }
     }
 
+    /// Both pages were loaded before the connection went, and say different things of the entry.
+    func testOfTwoPagesCopiesTheStricterOneCounts() async {
+        server.isOffline = true
+        for (one, other) in [(reply(.public, .chat), reply(.private, .off)), (reply(.private, .off), reply(.public, .chat)),
+                             (reply(.private, .chat), reply(.public, .off))] {
+            let first = await open(one)
+            write("Written.", in: first)
+            let second = await open(other)
+            XCTAssertEqual(second.content, "Written.")
+            XCTAssertEqual([shown(first), shown(second)], ["private none", "private none"])
+            second.discardDraft()
+            for form in [first, second] { await close(form) }
+        }
+        server.isOffline = false
+    }
+
     func testAnOlderAnswerChangesNothing() {
         let (open, strict) = (ChosenSettings(privacy: .public, aiUsage: .train), ChosenSettings(privacy: .private, aiUsage: .off))
         let (early, late) = (Writing.moment(), Writing.moment())
