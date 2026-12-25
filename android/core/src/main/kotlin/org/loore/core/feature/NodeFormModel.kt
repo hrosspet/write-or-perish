@@ -16,6 +16,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.audio.DictationController
 import org.loore.core.audio.DictationPermissions
+import org.loore.core.audio.RecordingDevice
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
 import org.loore.core.model.Draft
@@ -135,8 +136,9 @@ data class NodeFormResult(
  * The privacy and AI usage chosen by hand belong to the draft (A.245): they
  * are saved with it ([saveDraft], at once: [saveChoice]; while a recording's
  * text is still to come, with the recording's draft: [RecordingSettings]) and
- * stand in the form again when it is opened again ([takeSettings]). Discard
- * draft and Send end both. What was not chosen is the form's own start: the
+ * stand in the form again when it is opened again ([takeSettings]). Send
+ * ends both, and so does Discard draft, unless a recording's text is still to
+ * come: then they are for that. What was not chosen is the form's own start: the
  * account's defaults, the thread's or the entry's settings, as they are then.
  * Without craft mode the form shows its selectors only for such a draft
  * ([showsSelectors]).
@@ -668,7 +670,9 @@ class NodeFormModel(
         scope.launch { if (older != null) drafts.deleteOwn(older.id) else drafts.delete() }
         _state.update { it.copy(hasDraft = false, content = if (config.isEdit) it.base else "") }
         draftText = null
-        if (!isRecording) recordingSettings.leave()
+        // What was chosen is for the recording's text, if one is still to come.
+        if (isRecording || isRecoveringAudio) return
+        recordingSettings.leave()
         forgetSettings()
     }
 
@@ -994,11 +998,7 @@ class NodeFormModel(
                 isTerminal = { it.streamingStatus == StreamingStatus.COMPLETED || it.streamingStatus == StreamingStatus.FAILED },
                 onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
             )
-            if (outcome !is Poller.Outcome.Finished) return
-            if (outcome.value.content.isEmpty()) {
-                recordingSettings.leave()
-                return
-            }
+            if (outcome !is Poller.Outcome.Finished || outcome.value.content.isEmpty()) return
             recordingSettings.end()
             saveDraft(outcome.value.content)
             _state.update { it.copy(hasDraft = true) }
@@ -1058,7 +1058,7 @@ class NodeFormModel(
     }
 
     fun dictationFailed(message: String?, spendCapped: Boolean) {
-        recordingSettings.leave()
+        if (message == RecordingDevice.TAKEN_OVER_MESSAGE) recordingSettings.leave() else recordingSettings.failed(effectivePrivacy, aiUsage)
         _state.update {
             it.copy(isRecording = false, loading = false, error = if (spendCapped) it.error else message ?: "Streaming transcription failed")
         }
