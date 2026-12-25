@@ -86,6 +86,17 @@ services:
       - SHARE_SUGGEST_FOR_ALL=${SHARE_SUGGEST_FOR_ALL:-false}
       # A Home page of one's own (docs/OWN-HOME.md): off by default.
       - OWN_HOME_V1=${OWN_HOME_V1:-false}
+      # Your year (docs/YOUR-YEAR.md): off by default.
+      - YEAR_V1=${YEAR_V1:-false}
+      # The person who asked tries the fix (docs/FIX-COPIES.md): off by
+      # default, their own entries in a copy too.
+      - FIX_REQUESTS_V1=${FIX_REQUESTS_V1:-false}
+      - FIX_COPIES_OWN_ENTRIES=${FIX_COPIES_OWN_ENTRIES:-false}
+      # Errands (docs/ERRANDS.md): off by default; on, for admins, the
+      # listed user ids, or everyone.
+      - ERRANDS_V1=${ERRANDS_V1:-false}
+      - ERRANDS_USER_IDS=${ERRANDS_USER_IDS:-}
+      - ERRANDS_FOR_ALL=${ERRANDS_FOR_ALL:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       # Who gleans News and World risks: off = admins only.
@@ -219,6 +230,17 @@ services:
       - SHARE_SUGGEST_FOR_ALL=${SHARE_SUGGEST_FOR_ALL:-false}
       # A Home page of one's own (docs/OWN-HOME.md): off by default.
       - OWN_HOME_V1=${OWN_HOME_V1:-false}
+      # Your year (docs/YOUR-YEAR.md): off by default.
+      - YEAR_V1=${YEAR_V1:-false}
+      # The person who asked tries the fix (docs/FIX-COPIES.md): off by
+      # default, their own entries in a copy too.
+      - FIX_REQUESTS_V1=${FIX_REQUESTS_V1:-false}
+      - FIX_COPIES_OWN_ENTRIES=${FIX_COPIES_OWN_ENTRIES:-false}
+      # Errands (docs/ERRANDS.md): off by default; on, for admins, the
+      # listed user ids, or everyone.
+      - ERRANDS_V1=${ERRANDS_V1:-false}
+      - ERRANDS_USER_IDS=${ERRANDS_USER_IDS:-}
+      - ERRANDS_FOR_ALL=${ERRANDS_FOR_ALL:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       # Who gleans News and World risks: off = admins only.
