@@ -80,6 +80,8 @@ const open = async (path = '/artifacts/intentions') => {
   await waitFor(() => {
     expect(view.container).toHaveTextContent('Intentions');
     expect(view.container.querySelector('.own-acts:empty')).toBeNull();
+    // Files of their own, fetched when they are shown (utils/whenOpened).
+    if (mockUser.introductions_available) screen.getByRole('switch', { name: MATCHING.label });
   });
   return view;
 };

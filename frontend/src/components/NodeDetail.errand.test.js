@@ -73,7 +73,7 @@ const open = async (content, meta) => {
 
 test('the offer stands under the reply, and "Write the note" opens the note', async () => {
   await open(REPLY, [{ name: 'propose_errand', status: 'success', apply_status: 'pending_approval' }]);
-  expect(screen.getAllByText(LINE)).toHaveLength(1);
+  expect(await screen.findAllByText(LINE)).toHaveLength(1);
   expect(screen.queryByText('Errand')).toBeNull();
   mockPost.mockResolvedValue({ data: { id: 7 } });
   fireEvent.click(screen.getByRole('button', { name: 'Write the note' }));
@@ -84,7 +84,7 @@ test('the offer stands under the reply, and "Write the note" opens the note', as
 test('"Not now" leaves the sentence and takes the buttons', async () => {
   await open(REPLY, [{ name: 'propose_errand', status: 'success', apply_status: 'pending_approval' }]);
   mockPost.mockResolvedValue({ data: { ok: true } });
-  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Not now' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Write the note' })).toBeNull());
   expect(mockPost).toHaveBeenCalledWith('/errands/aside', { node_id: 41 });
   expect(screen.getByText(LINE)).toBeInTheDocument();
@@ -92,7 +92,7 @@ test('"Not now" leaves the sentence and takes the buttons', async () => {
 
 test('once the note exists the offer leads to it', async () => {
   await open(REPLY, [{ name: 'propose_errand', status: 'success', apply_status: 'completed', errand_id: 7 }]);
-  expect(screen.getByRole('link', { name: 'Open the errand' })).toHaveAttribute('href', '/errands/7');
+  expect(await screen.findByRole('link', { name: 'Open the errand' })).toHaveAttribute('href', '/errands/7');
   expect(screen.queryByRole('button', { name: 'Write the note' })).toBeNull();
 });
 
@@ -107,8 +107,8 @@ test('a proposal in the same reply keeps its card beside the offer', async () =>
   await open(`You put it back again.\n\n### New Tasks\n- [ ] Ring the town hall\n\n### Errand\n${LINE}`, [
     { name: 'propose_todo', status: 'success', apply_status: 'pending_approval' },
     { name: 'propose_errand', status: 'success', apply_status: 'pending_approval' }]);
+  expect(await screen.findAllByText(LINE)).toHaveLength(1);
   expect(screen.getByText('Ring the town hall')).toBeInTheDocument();
-  expect(screen.getAllByText(LINE)).toHaveLength(1);
 });
 
 test('under what came back the person says whether it is enough', async () => {
@@ -178,6 +178,6 @@ test('while Loore still writes it, the place under the answer says so', async ()
 test('when the errand was deleted, all of the entry is still there', async () => {
   mockErrand = null;
   await open(CAME_BACK, RESULT_META);
-  expect(screen.getByText('2 findings with their sources')).toBeInTheDocument();
+  expect(await screen.findByText('2 findings with their sources')).toBeInTheDocument();
   expect(screen.queryByText('What this means for you')).toBeNull();
 });

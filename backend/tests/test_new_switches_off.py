@@ -8,12 +8,14 @@ and a worker loads nothing for them.
 The whole app and the people of test_circles_review; no model is called.
 """
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import event
 
 from backend.extensions import db as _db
 from backend.models import Node, ShareDraft
+from backend.tests.module_stubs import import_fresh, stub_module
 from backend.tests.test_circles_review import (  # noqa: F401 (fixture)
     _client, _user, app)
 
@@ -128,16 +130,21 @@ def test_the_answer_to_a_new_entry_speaks_of_sharing_only_with_circles(
 
 def test_the_new_scheduled_jobs_ask_the_database_nothing(off, monkeypatch):
     from backend.tasks import errands, introductions
+    # The two modules once more, with a decorator that leaves their jobs
+    # functions: other test files put a stand-in for celery there.
+    stand_in = MagicMock(flask_app=off)
+    stand_in.celery.task = lambda *args, **options: (lambda job: job)
+    stub_module(monkeypatch, "backend.celery_app", stand_in)
+    jobs = [getattr(import_fresh(monkeypatch, tasks.__name__), job)
+            for tasks, job in ((errands, "poll_errands"),
+                               (introductions, "next_requests"))]
     asked = []
 
     def record(conn, cursor, statement, *_):
         asked.append(statement)
     event.listen(_db.engine, "before_cursor_execute", record)
     try:
-        for tasks, job in ((errands, "poll_errands"),
-                           (introductions, "next_requests")):
-            monkeypatch.setattr(tasks, "flask_app", off)
-            assert not getattr(tasks, job)()
+        assert [job() for job in jobs] == [0, 0]
     finally:
         event.remove(_db.engine, "before_cursor_execute", record)
     assert asked == []
