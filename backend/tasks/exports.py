@@ -940,8 +940,13 @@ def next_user_merge(user, base, more_to_read):
     of which nothing is left to read (``edits_to_read``) is settled without
     a call (Peter, 2026-11-10: option (c)). ``more_to_read``: a callable,
     asked only when a version waits, saying whether the run has older
-    writing left to read."""
-    waiting = waiting_user_versions(user) if base is not None else []
+    writing left to read. Nothing is merged into a set's window: every
+    update goes on from the window, not from the merge, until the set's
+    final is made, and that merges what waits."""
+    from backend.utils.profile_versions import WINDOW_TYPES
+    if base is None or base.generation_type in WINDOW_TYPES:
+        return None
+    waiting = waiting_user_versions(user)
     if not waiting:
         return None
     more = more_to_read()

@@ -321,6 +321,23 @@ def test_a_window_sets_final_names_every_edit_it_stands_for(world):
         assert world.profile().merged_profile_id is None
 
 
+def test_an_edit_is_not_merged_into_a_window(world):
+    """A set stopped after its first window, and small builds are made one
+    after the other now. Merged into the window, the edit was missing in the
+    next update, which began with the window again, and so on every hour."""
+    world.reset(1, "windows")
+    for step in [
+            ("import_writing", {
+                "months_ago": 26, "months": 24, "units": 100_000}),
+            ("run", {}), ("run", {}), ("collect", {"kill": 4}),
+            ("import_writing", {
+                "months_ago": 60, "months": 1, "units": 3_000}),
+            ("switch", {"way": "both"}), edit("cello"), ("hour", {}),
+            ("import_writing", {
+                "months_ago": 6, "months": 1, "units": 120_000}), REST]:
+        world.do(*step)
+
+
 def test_what_the_person_changed_stands_after_all_older_writing(world):
     """Two edits of a form from before the newest writing. The one read
     whole stands where the writing it covers ends. The other is read by
