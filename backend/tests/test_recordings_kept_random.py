@@ -3,8 +3,8 @@
 Two apps that follow the contract, an installed one that doesn't, forms, a
 worker that is restarted and a daily clean-up act on one account's recordings
 in random order (recording_world.py plays them with the real routes and
-tasks). At the end every device is online, every recording is taken up and
-finished, and then:
+tasks). At the end every device is online, a form asks for the text of every
+recording, every recording is taken up and finished, and then:
 
 1. every piece the server said yes to is in one recording, once, at its
    place, unless the person discarded that recording;
@@ -13,8 +13,9 @@ finished, and then:
    entry that was sent has changed;
 4. nothing went to the provider that the person kept from it: their
    settings as they were at that moment, also those of the entry that the
-   piece's recording had become, and a part that came after they had
-   discarded its recording or deleted its entry, before they took it up.
+   piece's recording had become; and nothing of a part that came late, once
+   they had discarded its recording or deleted its entry, before they took
+   it up. What they did not keep from it is not held back either.
 
 A seed that fails is put into FOUND, with what it found. More seeds than the
 usual few: LOORE_RECORDING_SEEDS=1000:3000 pytest <this file>.
@@ -70,14 +71,6 @@ class Person(Device):
         for piece in self.queue[-len(words):]:
             self.run.said[piece.word] = (self.rec.begun, piece.number)
 
-    def post(self, piece, **more):
-        answer = super().post(piece, **more)
-        if answer.status_code == 202:
-            own = answer.get_json()["session_id"]
-            if own != piece.session and self.run.is_over(piece.session):
-                self.run.must_wait.add(own)
-        return answer
-
     def _handle(self, piece, answer):
         body = answer.get_json()
         assert answer.status_code < 500, body
@@ -104,7 +97,8 @@ class Run:
         self.said = {}              # word: (begin of its stretch, number)
         self.taken = set()
         self.thrown_away = set()    # by the person
-        self.must_wait = set()      # recordings nobody may hear yet
+        self.unwanted = set()       # recordings the person threw away
+        self.entry_of = {}          # recording: the entry a form made of it
         self.sent = {}              # entry: (text, audio) as it was sent
         self.begun = 0
         self.capped = False
@@ -115,6 +109,10 @@ class Run:
                         Person(self, "installed-key", False)]
         self.form = Form(world)
         self.trouble = self.rng.random() < 0.4
+        self.weights = dict(self.WEIGHTS)
+        if self.rng.random() < 0.4:
+            for name in self.TAKEN_ELSEWHERE:
+                self.weights[name] *= 3
         real = world._transcribe
 
         def transcribe(**kwargs):
@@ -273,6 +271,7 @@ class Run:
         there = set(self.world.folder(session))
         if device.discard(session).status_code != 200:
             return
+        self.unwanted.add(session)
         self.thrown_away |= there
         if device.knows:
             self.thrown_away |= set(device._drop_session(session))
@@ -300,6 +299,7 @@ class Run:
         text, audio = self.form.text, self.world.folder(session)
         answer = self.form.send()
         assert answer.status_code == 201, answer.get_json()
+        self.entry_of[session] = answer.get_json()["id"]
         self.sent[answer.get_json()["id"]] = (text, audio)
 
     def typed_instead(self):
@@ -312,6 +312,7 @@ class Run:
         there = set(self.world.folder(session))
         self.world.client.delete("/api/drafts/")
         if self.world.draft(session) is None:
+            self.unwanted.add(session)
             self.thrown_away |= there
 
     def work(self):
@@ -330,37 +331,46 @@ class Run:
             pass
         assert not waiting & set(self.world.heard[heard:])
 
+    def _entry(self, session):
+        """The entry the recording became: a form's, or a Voice turn's."""
+        memory = self.world.memory(session)
+        return self.entry_of.get(session) or (memory and memory.node_id)
+
     def is_over(self, session):
         """Whether the person wants no more of the recording, or may not:
-        its entry is deleted, it was discarded, its draft was deleted with
-        no entry made of it, or nobody remembers it."""
-        memory = self.world.memory(session)
-        if memory is None or memory.node_id is not None:
-            entry = memory and self.world.entry(memory.node_id)
-            return entry is None or entry.deleted_at is not None
-        return self.world.draft(session) is None \
-            and memory.ended_how != "empty"
+        they threw it away or deleted its entry, or nobody remembers it."""
+        memory, entry = self.world.memory(session), self._entry(session)
+        if session in self.unwanted or memory is None \
+                or memory.ended_how == "forgotten":
+            return True
+        entry = self.world.entry(entry) if entry else None
+        return entry is not None and entry.deleted_at is not None
+
+    def kept_from_ai(self, session):
+        """(whether the recording waits for the person, whether AI may not
+        have it), by what the person did."""
+        draft, memory = self.world.draft(session), self.world.memory(session)
+        settings, waits = [draft], False
+        if memory is not None and memory.recovered_from is not None \
+                and memory.stretches == memory.own_from:
+            # Not taken up yet: what holds for the recording it came from
+            # holds for it.
+            first = memory.recovered_from
+            waits = draft.streaming_status == "recording" \
+                and self.is_over(first)
+            settings += [self.world.draft(first) or self.world.memory(first),
+                         self.world.entry(self._entry(first))]
+        return waits, any(s is not None and s.ai_usage == "none"
+                          for s in settings)
 
     def words_no_model_may_have(self):
         words = set()
         for session in self.world.drafts():
-            draft, memory = self.world.draft(session), \
-                self.world.memory(session)
-            settings = [draft.ai_usage]
-            waits = False
-            if memory is not None and memory.recovered_from is not None \
-                    and memory.stretches == memory.own_from:
-                # Not taken up yet: what holds for the recording it came
-                # from holds for it.
-                waits = session in self.must_wait
-                assert memory.held or not waits
-                first = self.world.draft(memory.recovered_from)
-                first_memory = self.world.memory(memory.recovered_from)
-                entry = first_memory and self.world.entry(
-                    first_memory.node_id)
-                settings += [s.ai_usage for s in (
-                    first or first_memory, entry) if s is not None]
-            if waits or "none" in settings:
+            waits, none = self.kept_from_ai(session)
+            allowed = self.world.allowed(session)
+            assert (allowed.held, allowed.text) == (
+                waits, not waits and not none), session
+            if waits or none:
                 words |= set(self.world.folder(session))
         return words
 
@@ -420,11 +430,16 @@ class Run:
         "time_goes_by": 9, "clean_up": 2, "month": 1, "change_entry": 4,
         "change_draft": 1,
     }
+    # In two runs of five: a phone without a connection, a form that takes
+    # what it left behind, and a person who changes their mind about it.
+    TAKEN_ELSEWHERE = (
+        "loses_connection", "open_form", "look_into_form", "send_form",
+        "typed_instead", "change_entry", "change_draft", "work")
 
     def step(self):
         for _ in range(50):
-            name, = self.rng.choices(list(self.WEIGHTS),
-                                     list(self.WEIGHTS.values()))
+            name, = self.rng.choices(list(self.weights),
+                                     list(self.weights.values()))
             self.log.append(name)
             if getattr(self, name)() is not False:
                 return
@@ -461,6 +476,21 @@ class Run:
             self.one_task()
             idle = idle + 1 if waits and len(self.world.queue) == before \
                 else 0
+
+    def every_text_is_asked_for(self):
+        """A form asks for the text of whatever is open."""
+        self.world.pass_time(minutes=4)
+        for session in self.world.drafts():
+            if self.world.draft(session).streaming_status != "recording" \
+                    or not self.world.rows(session):
+                continue
+            waits, none = self.kept_from_ai(session)
+            queued = len(self.world.queue)
+            answer = self.world.client.post(
+                f"/api/drafts/streaming/{session}/transcribe-remaining")
+            assert (answer.status_code == 409) == waits, answer.get_json()
+            assert not (waits or none) or len(self.world.queue) == queued
+        self.work_off()
 
     def everything_is_taken_up(self):
         """The person goes on with each recording in Voice's list."""
@@ -575,6 +605,7 @@ def test_nothing_said_is_lost(seed, tmp_path, monkeypatch):
             run.step()
         run.log.append("— the end —")
         run.everything_arrives()
+        run.every_text_is_asked_for()
         run.everything_is_taken_up()
         run.check()
     except BaseException:
