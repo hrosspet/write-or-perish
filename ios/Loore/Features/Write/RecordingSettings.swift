@@ -21,8 +21,8 @@ final class RecordingSettings {
         var beside = ChosenSettings()
 
         mutating func add(_ new: ChosenSettings, beside isBeside: Bool) {
-            itsOwn = isBeside ? itsOwn.without(new) : new.after(itsOwn)
-            beside = isBeside ? new.after(beside) : beside.without(new)
+            itsOwn = isBeside ? itsOwn.whereMissing(in: new) : new.after(itsOwn)
+            beside = isBeside ? new.after(beside) : beside.whereMissing(in: new)
         }
 
         func over(_ has: ChosenSettings) -> ChosenSettings {
