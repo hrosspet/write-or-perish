@@ -1427,8 +1427,8 @@ _NODE_METHODS = {
 _SSE_NODE = re.compile(r"^/api/sse/nodes/(\d+)/(tts-stream|llm-stream)$")
 _VOICE_FROM_NODE = re.compile(r"^/api/voice/from-node/(\d+)$")
 _DRAFT_SESSION = re.compile(
-    r"^/api/drafts/streaming/([^/]+)/(claim|release|audio-chunk|finalize|"
-    r"transcribe-remaining|status|save-as-node|discard)$")
+    r"^/api/drafts/streaming/([^/]+)/(claim|alive|release|audio-chunk|"
+    r"finalize|transcribe-remaining|status|save-as-node|discard)$")
 _SSE_DRAFT = re.compile(r"^/api/sse/drafts/([^/]+)/transcription-stream$")
 
 # A recording in the first reflection past its recorded time: refused as a

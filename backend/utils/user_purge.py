@@ -87,7 +87,8 @@ from backend.models import (
     NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
     PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
-    ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
+    ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft,
+    StreamingPiece, StreamingRecording, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
 )
@@ -106,6 +107,8 @@ _DATED_USER_TABLES = {
     ArtifactView: ArtifactView.viewed_at,
     ProfileBlockedRange: ProfileBlockedRange.created_at,
     IntentionsRun: IntentionsRun.started_at,
+    StreamingPiece: StreamingPiece.created_at,
+    StreamingRecording: StreamingRecording.created_at,
 }
 
 # ── Heuristics (see the PR for why each value) ──────────────────────────
@@ -1154,6 +1157,10 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # What is remembered of the account's recordings beside their drafts
+    # (utils/recording_pieces, A.247): settings, piece numbers and digests.
+    (StreamingPiece, "streaming_piece"),
+    (StreamingRecording, "streaming_recording"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set

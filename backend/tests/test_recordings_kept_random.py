@@ -1,0 +1,533 @@
+"""Whatever the order of events, nothing that was said is lost (A.247).
+
+Two apps that follow the contract, an installed one that doesn't, forms, a
+worker that is restarted and a daily clean-up act on one account's recordings
+in random order (recording_world.py plays them with the real routes and
+tasks). At the end every device is online, every recording is taken up and
+finished, and then:
+
+1. every piece the server said yes to is in one recording, once, at its
+   place, unless the person discarded that recording;
+2. no device deleted audio the server did not confirm;
+3. what had no place any more is a recording the person was told of, and no
+   entry that was sent has changed;
+4. nothing went to the provider that the person's settings, or a recording
+   that waits for them, kept from it.
+
+A seed that fails is put into FOUND, with what it found. More seeds than the
+usual few: LOORE_RECORDING_SEEDS=1000:3000 pytest <this file>.
+"""
+import os
+import random
+import re
+
+import pytest
+
+from backend.tests.recording_world import (
+    Device, Form, WorkerKilled, World, db,
+)
+from backend.models import (
+    Draft, Node, NodeTranscriptChunk, StreamingPiece,
+)
+
+STEPS = 60
+SEEDS = range(12)
+FOUND = []
+
+_WORD = re.compile(r"\bw\d+\b")
+
+
+def _seeds():
+    asked = os.environ.get("LOORE_RECORDING_SEEDS")
+    if asked:
+        first, last = asked.split(":")
+        return range(int(first), int(last))
+    return list(SEEDS) + [seed for seed in FOUND if seed not in SEEDS]
+
+
+class ProviderDown(Exception):
+    pass
+
+
+class Person(Device):
+    """A device that writes down what was said into it and what became of
+    each word."""
+
+    def __init__(self, run, key, knows):
+        super().__init__(run.world, key, knows)
+        self.run = run
+        self.online = True
+
+    def _record(self, session, first, label=None):
+        super()._record(session, first, label)
+        self.run.begun += 1
+        self.rec.begun = self.run.begun
+
+    def say(self, *words):
+        super().say(*words)
+        for piece in self.queue[-len(words):]:
+            self.run.said[piece.word] = (self.rec.begun, piece.number)
+
+    def _handle(self, piece, answer):
+        body = answer.get_json()
+        assert answer.status_code < 500, body
+        if answer.status_code in (200, 202) and self.knows:
+            if body["session_id"] != piece.session:
+                assert body.get("message"), body
+        before = {p.word for p in self.queue}
+        super()._handle(piece, answer)
+        if answer.status_code in (200, 202):
+            self.run.taken.add(piece.word)
+            before.discard(piece.word)
+        gone = before - {p.word for p in self.queue}
+        if gone and (answer.get_json() or {}).get("code") in (
+                "session_discarded", "chunk_index_out_of_range"):
+            # Discarded by the person on this very device; or an installed
+            # app at the longest recording, which says so, as it always did.
+            self.run.thrown_away |= gone
+            self.lost = [w for w in self.lost if w not in gone]
+
+
+class Run:
+    def __init__(self, world, seed):
+        self.world, self.rng = world, random.Random(seed)
+        self.said = {}              # word: (begin of its stretch, number)
+        self.taken = set()
+        self.thrown_away = set()    # by the person
+        self.sent = {}              # entry: (text, audio) as it was sent
+        self.begun = 0
+        self.capped = False
+        self.nested = False
+        self.log = []
+        self.devices = [Person(self, "phone-key", True),
+                        Person(self, "page-key", True),
+                        Person(self, "installed-key", False)]
+        self.form = Form(world)
+        self.trouble = self.rng.random() < 0.4
+        real = world._transcribe
+
+        def transcribe(**kwargs):
+            if self.trouble and self.rng.random() < 0.15:
+                raise ProviderDown() if self.rng.random() < 0.6 \
+                    else WorkerKilled()
+            return real(**kwargs)
+        world.tasks.OpenAI.return_value.audio.transcriptions.create = \
+            transcribe
+
+    # ── what may happen: each returns False when it can't, now ──
+
+    def device(self, fits):
+        """One of the devices for which *fits*, or None."""
+        found = [device for device in self.devices if fits(device)]
+        return self.rng.choice(found) if found else None
+
+    def start(self):
+        device = self.device(lambda d: d.online and d.rec is None)
+        if device is None:
+            return False
+        device.start(label=self.rng.choice([None, "Voice"]),
+                     ai_usage=self.rng.choice(["chat", "train"]))
+
+    def speak(self):
+        device = self.device(lambda d: d.rec is not None and not d.rec.paused
+                             and d.rec.state == "open")
+        if device is None:
+            return False
+        for _ in range(self.rng.choice([1, 1, 2, 3, 6])):
+            device.say(f"w{len(self.said)}")
+
+    def loses_connection(self):
+        device = self.device(lambda d: d.online and d.rec is not None)
+        if device is None:
+            return False
+        device.online = False
+
+    def has_connection_again(self):
+        device = self.device(lambda d: not d.online)
+        if device is None:
+            return False
+        device.online = True
+
+    def _sender(self):
+        return self.device(lambda d: d.online and d.queue)
+
+    def send(self):
+        device = self._sender()
+        if device is None:
+            return False
+        device.send_one()
+
+    def send_all(self):
+        device = self._sender()
+        if device is None:
+            return False
+        device.send()
+
+    def send_unheard(self):
+        """The server gets a piece, and the device never knows."""
+        device = self._sender()
+        if device is None:
+            return False
+        device.send_one(lost_answer=True)
+
+    def send_out_of_order(self):
+        device = self.device(lambda d: d.online and len(d.queue) > 1)
+        if device is None:
+            return False
+        self.rng.shuffle(device.queue)
+        device.send_one()
+        device.queue.sort(key=lambda p: self.said[p.word])
+
+    def send_while_something_happens(self):
+        device = self._sender()
+        if device is None or self.nested:
+            return False
+
+        def meanwhile():
+            self.world.between = None
+            self.nested = True
+            try:
+                self.step()
+            finally:
+                self.nested = False
+        self.world.between = meanwhile
+        try:
+            device.send_one()
+        finally:
+            self.world.between = None
+
+    def pause(self):
+        device = self.device(lambda d: d.online and d.rec is not None
+                             and not d.rec.paused)
+        if device is None:
+            return False
+        device.pause()
+
+    def still_paused(self):
+        """A minute of a pause: an app that knows /alive asks."""
+        device = self.device(lambda d: d.online and d.knows
+                             and d.rec is not None and d.rec.paused)
+        if device is None:
+            return False
+        for _ in range(self.rng.choice([1, 3, 60, 200])):
+            self.world.pass_time(minutes=1)
+            if device.alive().get_json()["again_in"] is None:
+                break
+
+    def resume(self):
+        device = self.device(lambda d: d.online and d.rec is not None
+                             and d.rec.paused)
+        if device is None:
+            return False
+        device.resume()
+
+    def stop(self):
+        device = self.device(lambda d: d.online and d.rec is not None)
+        if device is None:
+            return False
+        device.stop()
+
+    def closed_and_opened(self):
+        """The app is killed; its unsent audio is on its disk."""
+        device = self.device(lambda d: d.rec is not None)
+        if device is None:
+            return False
+        session, device.rec = device.rec.session, None
+        if device.online and self.rng.random() < 0.7:
+            device.release(session)
+
+    def _from_the_list(self, fits):
+        device = self.device(fits)
+        listed = device and self.world.interrupted(
+            device.key if device.knows else None)
+        return (device, self.rng.choice(listed)) if listed else (None, None)
+
+    def continue_one(self):
+        """From Voice's list, on a device that isn't recording."""
+        device, entry = self._from_the_list(
+            lambda d: d.online and d.rec is None)
+        if device is None:
+            return False
+        device.claim(entry["session_id"],
+                     take_over=bool(entry.get("live_elsewhere")),
+                     label=entry["label"])
+
+    def discard_one(self):
+        device, entry = self._from_the_list(lambda d: d.online)
+        if device is None:
+            return False
+        self.throw_away(device, entry["session_id"])
+
+    def throw_away(self, device, session):
+        there = set(self.world.folder(session))
+        if device.discard(session).status_code != 200:
+            return
+        self.thrown_away |= there
+        if device.knows:
+            self.thrown_away |= set(device._drop_session(session))
+        if device.rec is not None and device.rec.session == session:
+            device.rec = None
+
+    def open_form(self):
+        self.form.open()
+        if self.form.elsewhere and self.devices[1].rec is None \
+                and self.rng.random() < 0.5:
+            self.form.continue_here(self.devices[1])
+        return self.form.session is not None
+
+    def look_into_form(self):
+        if self.form.session is None:
+            return False
+        self.form.poll()
+
+    def send_form(self):
+        session = self.form.session
+        draft = self.world.draft(session) if session else None
+        if draft is None or draft.streaming_status != "completed" \
+                or self.form.text is None:
+            return False
+        text, audio = self.form.text, self.world.folder(session)
+        answer = self.form.send()
+        assert answer.status_code == 201, answer.get_json()
+        self.sent[answer.get_json()["id"]] = (text, audio)
+
+    def typed_instead(self):
+        """The form's own Discard, or a send of the text as typed: the draft
+        goes, whatever recording it was."""
+        body = self.world.client.get("/api/drafts/").get_json()
+        session = body.get("session_id")
+        if session is None:
+            return False
+        there = set(self.world.folder(session))
+        self.world.client.delete("/api/drafts/")
+        if self.world.draft(session) is None:
+            self.thrown_away |= there
+
+    def work(self):
+        if not self.world.queue:
+            return False
+        for _ in range(self.rng.choice([1, 2, 5])):
+            if self.world.queue:
+                self.one_task(self.rng.randrange(len(self.world.queue)))
+
+    def one_task(self, index=0):
+        waiting = self.words_no_model_may_have()
+        heard = len(self.world.heard)
+        try:
+            self.world.work(index)
+        except WorkerKilled:
+            pass
+        assert not waiting & set(self.world.heard[heard:])
+
+    def words_no_model_may_have(self):
+        words = set()
+        for session in self.world.drafts():
+            memory = self.world.memory(session)
+            if self.world.draft(session).ai_usage == "none" \
+                    or (memory is not None and memory.held):
+                words |= set(self.world.folder(session))
+        return words
+
+    def lose_task(self):
+        """The worker goes away with a batch."""
+        batches = [i for i, (task, _k, _i) in enumerate(self.world.queue)
+                   if task.name == "transcribe_chunk_batch"]
+        if not self.trouble or not batches:
+            return False
+        self.world.lose_task(self.rng.choice(batches))
+
+    def time_goes_by(self):
+        self.world.pass_time(**self.rng.choice([
+            {"seconds": 20}, {"seconds": 50}, {"seconds": 50},
+            {"minutes": 2}, {"minutes": 4}, {"minutes": 16}, {"hours": 4},
+            {"days": 1}, {"days": 8}, {"days": 46}]))
+
+    def clean_up(self):
+        self.world.clean_up()
+
+    def month(self):
+        self.capped = not self.capped
+        self.world.set_capped(self.capped)
+
+    def change_entry(self):
+        """The person sets a sent entry to None, or deletes it."""
+        from datetime import datetime
+        if not self.sent:
+            return False
+        node = self.rng.choice(sorted(self.sent))
+        values = self.rng.choice([{"ai_usage": "none"},
+                                  {"deleted_at": datetime.utcnow()}])
+        with self.world.app.app_context():
+            Node.query.filter_by(id=node).update(values)
+            db.session.commit()
+
+    WEIGHTS = {
+        "loses_connection": 5, "has_connection_again": 3,
+        "start": 6, "speak": 16, "send": 14, "send_all": 6,
+        "send_unheard": 4, "send_out_of_order": 3,
+        "send_while_something_happens": 8, "pause": 3, "still_paused": 3,
+        "resume": 3, "stop": 5, "closed_and_opened": 4, "continue_one": 6,
+        "discard_one": 1, "open_form": 5, "look_into_form": 8,
+        "send_form": 6, "typed_instead": 1, "work": 12, "lose_task": 2,
+        "time_goes_by": 9, "clean_up": 2, "month": 1, "change_entry": 1,
+    }
+
+    def step(self):
+        for _ in range(50):
+            name, = self.rng.choices(list(self.WEIGHTS),
+                                     list(self.WEIGHTS.values()))
+            self.log.append(name)
+            if getattr(self, name)() is not False:
+                return
+            self.log.pop()
+
+    # ── the end ──
+
+    def everything_arrives(self):
+        self.trouble = False
+        self.capped = False
+        self.world.set_capped(False)
+        for device in self.devices:
+            device.online = True
+            for _ in range(3):
+                device.send()
+                if device.rec is not None and (
+                        device.stop() is not None or device.rec.state
+                        in ("continued_elsewhere", "ended")):
+                    device.rec = None
+            assert not device.knows or device.queue == [], (
+                device.key, device.queue)
+        for _ in range(12):
+            self.work_off()
+            self.world.pass_time(minutes=16)
+            if not self.world.queue:
+                break
+        assert self.world.queue == []
+
+    def work_off(self):
+        idle = 0
+        while self.world.queue and idle < 2 * len(self.world.queue):
+            waits = self.world.queue[0][0].name == "finalize_draft_streaming"
+            before = len(self.world.queue)
+            self.one_task()
+            idle = idle + 1 if waits and len(self.world.queue) == before \
+                else 0
+
+    def everything_is_taken_up(self):
+        """The person goes on with each recording in Voice's list."""
+        page = self.devices[1]
+        for _ in range(200):
+            listed = self.world.interrupted(page.key)
+            open_ = {s for s in self.world.drafts()
+                     if self.world.draft(s).streaming_status == "recording"
+                     and self.world.rows(s)}
+            assert {e["session_id"] for e in listed} == open_
+            for entry in listed:
+                memory = self.world.memory(entry["session_id"])
+                late = memory is not None and memory.recovered_from is not None
+                assert entry.get("recovered", False) == late
+                assert bool(entry.get("note")) == late
+            if not listed:
+                return
+            entry = listed[0]
+            assert page.claim(entry["session_id"], take_over=True,
+                              label=entry["label"]).status_code == 200
+            assert page.stop().status_code == 202
+            self.everything_arrives()
+        raise AssertionError("the list never got empty")
+
+    # ── what must hold ──
+
+    def check(self):
+        folders = self.world.folders()
+        where = {}
+        for folder, words in folders.items():
+            for word in words:
+                assert word not in where, (word, where[word], folder)
+                where[word] = folder
+            assert words == sorted(words, key=lambda w: self.said[w]), folder
+        for device in self.devices:
+            assert device.lost == [], (device.key, device.lost)
+            waiting = {p.word for p in device.queue}
+            assert not device.knows or not waiting
+        still_there = {p.word for d in self.devices for p in d.queue}
+        missing = (set(self.said) - set(where) - self.thrown_away
+                   - still_there)
+        assert missing == set()
+        # A yes is a yes.
+        assert not (self.taken - set(where) - self.thrown_away)
+        self.check_entries(folders)
+        self.check_texts()
+        self.check_files()
+        assert [f for f in self.world.failed_tasks
+                if not isinstance(f[1], ProviderDown)] == []
+
+    def check_entries(self, folders):
+        entries = self.world.entries()
+        for node, (text, audio) in self.sent.items():
+            assert entries[node] == text
+            assert folders.get(f"nodes/{self.world.user_id}/{node}",
+                               []) == audio
+            if audio:
+                assert set(_WORD.findall(text)) <= set(audio)
+
+    def check_texts(self):
+        """The text of each finished recording has its words in the order of
+        its audio; those missing are of pieces that failed."""
+        folders, entries = self.world.folders(), self.world.entries()
+        for session in self.world.drafts():
+            draft = self.world.draft(session)
+            assert draft.streaming_status == "completed" \
+                or not self.world.rows(session), session
+            if draft.streaming_status != "completed" \
+                    or draft.ai_usage == "none":
+                continue
+            rows = self.world.rows(session)
+            memory = self.world.memory(session)
+            if memory is not None and memory.node_id is not None:
+                # A Voice turn: the server made it an entry.
+                audio = folders.get(
+                    f"nodes/{self.world.user_id}/{memory.node_id}", [])
+                assert _WORD.findall(entries[memory.node_id]) == [
+                    w for w in audio
+                    if rows[self.said[w][1]] == "completed"], session
+            else:
+                audio = self.world.folder(session)
+            expected = [w for w in audio
+                        if rows[self.said[w][1]] == "completed"]
+            assert _WORD.findall(draft.text or "") == expected, session
+            assert set(rows.values()) <= {"completed", "failed"}, rows
+
+    def check_files(self):
+        left = [p.name for p in self.world.root.rglob("upload-*")]
+        assert left == []
+        with self.world.app.app_context():
+            for piece in StreamingPiece.query.all():
+                if Draft.query.filter_by(
+                        session_id=piece.stored_in).count():
+                    assert NodeTranscriptChunk.query.filter_by(
+                        session_id=piece.stored_in,
+                        chunk_index=piece.chunk_index).count() == 1
+
+
+@pytest.mark.parametrize("seed", _seeds())
+def test_nothing_said_is_lost(seed, tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    run = Run(world, seed)
+    if run.rng.random() < 0.3:
+        from backend.utils import recording_limits
+        monkeypatch.setattr(recording_limits, "MAX_STREAMING_CHUNKS", 9)
+    if run.rng.random() < 0.5:
+        # Batches of three, so that text is made while recording.
+        from backend.utils import recording_limits
+        monkeypatch.setattr(recording_limits, "BATCH_CHUNKS", 3)
+    try:
+        for _ in range(STEPS):
+            run.step()
+        run.log.append("— the end —")
+        run.everything_arrives()
+        run.everything_is_taken_up()
+        run.check()
+    except BaseException:
+        print(f"seed {seed}: " + " ".join(run.log))
+        raise

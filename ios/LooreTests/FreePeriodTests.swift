@@ -269,7 +269,7 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertFalse(RootView.showsFirstQuestion(user: app.user))
         XCTAssertEqual(app.user?.freePeriod?.question?.nodeId, 12)
         XCTAssertEqual(app.router.path(for: app.router.selectedTab).last,
-                       .voice(parentId: 12, resumeLLMId: nil))
+                       .voice(parentId: 12, resumeLLMId: nil, opening: 1))
         // Voice under the question shows it; anywhere else, the everyday words.
         XCTAssertEqual(VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: 12), Self.question)
         XCTAssertEqual(VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: 40),

@@ -1,0 +1,991 @@
+"""No spoken word is lost when a recording is touched from two places, or
+when the server has already closed it (A.247; #769, #752, #987).
+
+Each test is one case of the contract, played with the real routes and tasks
+by devices from recording_world.py. What the cases have in common is checked
+at random in test_recordings_kept_random.py; the seeds it found something
+with are at the end there.
+"""
+import hashlib
+import io
+import uuid
+
+import pytest
+
+from backend.tests.recording_world import (
+    Device, Form, World, db, head, piece_bytes,
+)
+from backend.models import (
+    Node, StreamingPiece, StreamingRecording, User,
+)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def phone(world):
+    return Device(world, "phone-key-0001")
+
+
+@pytest.fixture
+def laptop(world):
+    return Device(world, "laptop-key-0002")
+
+
+@pytest.fixture
+def old_phone(world):
+    """An app installed before A.247."""
+    return Device(world, "old-phone-key-0003", knows=False)
+
+
+def _finished(world, session):
+    """The recording's text once the worker has done its work."""
+    world.work_off()
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed", draft
+    return draft.text
+
+
+def _words(text):
+    return [w for w in text.split() if w.startswith("w")]
+
+
+# ── #769: two devices record into one recording ─────────────────────────
+
+class TestTwoDevices:
+    def test_the_late_piece_is_in_its_own_place(self, world, phone, laptop):
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        phone.say("w3")             # not sent: the phone lost its connection
+        world.pass_time(minutes=1)
+        session = phone.rec.session
+
+        assert laptop.claim(session).status_code == 200
+        laptop.say("w4", "w5")
+        laptop.send()
+        answer = phone.send()[0]    # hours later
+
+        assert answer.status_code == 202
+        assert answer.get_json()["recording"] == "continued_elsewhere"
+        assert answer.get_json()["session_id"] == session
+        assert phone.told == [
+            "This recording was continued in another tab or on another "
+            "device, so recording stopped here. What you said here is part "
+            "of it."]
+        assert laptop.stop().status_code == 202
+        assert _words(_finished(world, session)) == [
+            "w1", "w2", "w3", "w4", "w5"]
+        assert world.folder(session) == ["w1", "w2", "w3", "w4", "w5"]
+
+    def test_a_piece_that_comes_after_its_neighbours_became_text(
+            self, world, phone, laptop):
+        # 25 pieces of the laptop's are text already when the phone's comes.
+        phone.start()
+        phone.say("wa", "wb")
+        phone.send_one()
+        world.pass_time(minutes=1)
+        session = phone.rec.session
+        laptop.claim(session)
+        laptop.say(*[f"w{n}" for n in range(25)])
+        laptop.send()
+        world.work_off()
+        phone.send()
+        laptop.stop()
+        assert _words(_finished(world, session)) == [
+            "wa", "wb"] + [f"w{n}" for n in range(25)]
+
+    def test_an_installed_app_loses_nothing_either(self, world, old_phone,
+                                                   laptop):
+        old_phone.start()
+        old_phone.say("w1", "w2")
+        old_phone.send_one()
+        world.pass_time(minutes=1)
+        session = old_phone.rec.session
+        laptop.claim(session)
+        laptop.say("w3")
+        laptop.send()
+        old_phone.send()
+        assert old_phone.lost == []
+        # It is told at its Stop, and nothing of the recording changes.
+        assert old_phone.stop().get_json()["code"] == "session_taken_over"
+        laptop.stop()
+        assert _words(_finished(world, session)) == ["w1", "w2", "w3"]
+
+    def test_three_stretches_in_the_order_they_were_begun(
+            self, world, phone, laptop):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        world.pass_time(minutes=1)
+        laptop.claim(session)
+        laptop.say("w2", "w3")
+        laptop.send_one()
+        world.pass_time(minutes=1)
+        phone.claim(session)        # back at the phone
+        phone.say("w4")
+        phone.send()
+        laptop.send()               # w3
+        phone.stop()
+        assert _words(_finished(world, session)) == ["w1", "w2", "w3", "w4"]
+
+
+# ── The same audio, and other audio under the same number ───────────────
+
+class TestTheSameAudio:
+    def test_a_lost_answer_stores_it_once(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        first = phone.send_one(lost_answer=True)
+        again = phone.send_one()
+        assert (first.status_code, again.status_code) == (202, 200)
+        assert again.get_json()["sha256"] == first.get_json()["sha256"]
+        assert phone.queue == []
+        assert world.folder(phone.rec.session) == ["w1"]
+
+    def test_other_audio_under_a_number_gets_its_own_recording(
+            self, world, phone, laptop):
+        # Two devices with the same numbers: how recordings were numbered
+        # before (#769's report).
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        session = phone.rec.session
+        other = piece_bytes(9, 1, "other")
+        answer = laptop.http.post(
+            f"/api/drafts/streaming/{session}/audio-chunk", data={
+                "chunk": (io.BytesIO(other), "c.webm"), "chunk_index": "1",
+                "mime_type": "audio/webm", "device_key": laptop.key},
+            content_type="multipart/form-data")
+        assert answer.status_code == 202
+        own = answer.get_json()["session_id"]
+        assert own != session
+        assert world.folder(session) == ["w1", "w2"]
+        assert world.folder(own) == ["other"]
+
+    def test_a_piece_stored_before_digests_were_kept(self, world, phone):
+        # A recording that was running when this version was deployed: its
+        # pieces have no digest, their files are there to compare with.
+        phone.start()
+        phone.say("w1", "w2")
+        first, second = phone.queue
+        phone.send()
+        session = phone.rec.session
+        with world.app.app_context():
+            StreamingPiece.query.delete()
+            StreamingRecording.query.delete()
+            db.session.commit()
+        same = phone.post(first)
+        assert same.status_code == 200
+        assert same.get_json()["sha256"] == hashlib.sha256(
+            first.data).hexdigest()
+        second.data = piece_bytes(1, 1, "other")
+        other = phone.post(second)
+        assert other.status_code == 202
+        assert other.get_json()["session_id"] != session
+        assert world.folder(session) == ["w1", "w2"]
+
+    def test_damaged_on_the_way(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        answer = phone.post(phone.queue[0], sha256="0" * 64)
+        assert answer.status_code == 400
+        assert answer.get_json()["code"] == "digest_mismatch"
+        assert world.rows(phone.rec.session) == {}
+
+    def test_two_copies_at_the_same_moment(self, world, phone):
+        # #88, #371: a hidden page sends a piece twice at once.
+        phone.start()
+        phone.say("w1")
+        piece = phone.queue[0]
+        inner = []
+
+        def second_copy():
+            world.between = None
+            inner.append(phone.post(piece))
+        world.between = second_copy
+        outer = phone.post(piece)
+        assert inner[0].status_code == 202
+        assert outer.status_code == 200
+        assert world.rows(phone.rec.session) == {0: "stored"}
+        assert world.folder(phone.rec.session) == ["w1"]
+
+    def test_its_copy_went_beside_the_recording_meanwhile(
+            self, world, phone, monkeypatch):
+        # One copy waits at the last step; then the recording ends, and the
+        # other copy gets a recording of its own. That one stays.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send_one()
+        session = phone.rec.session
+        piece, inner = phone.queue[0], []
+        real = world.routes._staged_size_error
+
+        def last_step(*args):
+            if not inner:
+                inner.append(None)
+                assert Device(world, "other").discard(
+                    session).status_code == 409     # somebody speaks
+                with world.app.app_context():
+                    world.tasks.Draft.query.filter_by(
+                        session_id=session).update(
+                        {"streaming_status": "completed"})
+                    db.session.commit()
+                inner[0] = phone.post(piece)
+            return real(*args)
+        monkeypatch.setattr(world.routes, "_staged_size_error", last_step)
+        outer = phone.post(piece)
+        assert inner[0].status_code == 202
+        assert outer.status_code == 200
+        own = inner[0].get_json()["session_id"]
+        assert outer.get_json()["session_id"] == own != session
+        assert world.folder(session) == ["w1"] and world.folder(own) == ["w2"]
+
+    def test_a_piece_whose_text_failed_is_taken_once_more(
+            self, world, phone, monkeypatch):
+        phone.start()
+        phone.say("w1")
+        phone.send_one(lost_answer=True)
+        session = phone.rec.session
+        with world.app.app_context():
+            world.tasks.NodeTranscriptChunk.query.update(
+                {"status": "failed", "error": "x"})
+            db.session.commit()
+        again = phone.send_one()
+        assert again.status_code == 202
+        assert world.rows(session) == {0: "stored"}
+        assert world.folder(session) == ["w1"]
+        # Other audio under its number still gets a place of its own.
+        with world.app.app_context():
+            world.tasks.NodeTranscriptChunk.query.update(
+                {"status": "failed", "error": "x"})
+            db.session.commit()
+        phone.say("w2")
+        other = phone.queue[0]
+        other.number = 0
+        other.data = piece_bytes(8, 0, "other")
+        assert phone.post(other).get_json()["session_id"] != session
+        assert world.folder(session) == ["w1"]
+
+
+# ── #752: a paused recording ────────────────────────────────────────────
+
+class TestPaused:
+    def test_a_pause_of_twenty_minutes_stays_the_phones(
+            self, world, phone, laptop):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        phone.pause()
+        for _ in range(20):
+            world.pass_time(minutes=1)
+            body = phone.alive().get_json()
+            assert body == {"recording": "open", "valid_for": 180,
+                            "again_in": 60}
+        form = Form(world)
+        body = form.open()
+        assert "session_id" not in body
+        # The person decides, not the clock: it is named, and may be taken
+        # over by hand.
+        assert body["live_elsewhere"]["session_id"] == session
+        assert world.interrupted() == []    # an installed app's list
+        listed = world.interrupted(laptop.key)
+        assert [r["live_elsewhere"] for r in listed] == [True]
+        assert "live_elsewhere" not in world.interrupted(phone.key)[0]
+
+        phone.resume()
+        phone.say("w2")
+        phone.send()
+        assert phone.stop().status_code == 202
+        assert _words(_finished(world, session)) == ["w1", "w2"]
+
+    def test_two_missed_words_are_not_the_end(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        phone.pause()
+        world.pass_time(seconds=170)
+        assert Form(world).open().get("session_id") is None
+        world.pass_time(seconds=20)
+        assert Form(world).open()["session_id"] == phone.rec.session
+
+    def test_taken_over_by_hand(self, world, phone, laptop):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        phone.pause()
+        session = phone.rec.session
+        # Recording a moment ago: only a word that means it takes it over.
+        refused = laptop.claim(session)
+        assert refused.status_code == 409
+        assert refused.get_json()["code"] == "session_live"
+        assert laptop.claim(session, take_over=True).status_code == 200
+        body = phone.resume().get_json()
+        assert body["recording"] == "continued_elsewhere"
+        assert body["again_in"] is None
+        assert "continued in another tab" in body["message"]
+        # What the phone said into the wind is part of it.
+        phone.say("w2")
+        phone.send()
+        laptop.say("w3")
+        laptop.stop()
+        assert _words(_finished(world, session)) == ["w1", "w2", "w3"]
+
+    def test_paused_a_minute_ago_gives_way_to_continue(
+            self, world, phone, laptop):
+        # As before there was a word of life: pause on the phone, go on at
+        # the laptop.
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        phone.pause()
+        world.pass_time(minutes=1)
+        phone.alive()
+        assert laptop.claim(phone.rec.session).status_code == 200
+
+    def test_a_forgotten_one_is_offered_the_same_day(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        phone.pause()
+        for _ in range(181):
+            world.pass_time(minutes=1)
+            last = phone.alive().get_json()
+        assert last["again_in"] is None and last["valid_for"] == 0
+        world.pass_time(minutes=4)
+        assert [r["session_id"] for r in world.interrupted()] == [
+            phone.rec.session]
+        # Resume makes it the phone's again.
+        assert phone.resume().get_json()["valid_for"] == 180
+        assert world.interrupted() == []
+
+    def test_a_form_took_it_then_resume(self, world, old_phone):
+        # The issue: an installed phone, paused for longer than 45 seconds.
+        old_phone.start()
+        old_phone.say("w1")
+        old_phone.send()
+        session = old_phone.rec.session
+        world.pass_time(minutes=1)
+        form = Form(world)
+        form.open()
+        world.work_off()
+        assert form.poll()["content"] == "w1"
+
+        old_phone.say("w2", "w3")
+        old_phone.send()
+        answer = old_phone.stop()
+
+        assert old_phone.lost == []
+        assert answer.get_json()["code"] == "session_ended"
+        # Nothing was added to the text the form shows ...
+        assert world.draft(session).text == "w1"
+        # ... and what was said after the pause waits to be taken up.
+        world.pass_time(minutes=1)
+        listed = world.interrupted()
+        assert [(r["recovered"], r["chunk_count"]) for r in listed] == [
+            (True, 2)]
+        assert listed[0]["note"] == (
+            "This part of a recording reached Loore after it had ended.")
+
+    def test_alive_does_not_bring_back_a_released_recording(
+            self, world, phone):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        phone.release(phone.rec.session)
+        assert phone.alive().get_json()["valid_for"] == 0
+        assert len(world.interrupted()) == 1
+
+    def test_alive_of_a_recording_nobody_knows(self, world, phone):
+        answer = phone.alive(session=str(uuid.uuid4()))
+        assert answer.status_code == 404
+        assert answer.get_json()["code"] == "session_unknown"
+
+
+# ── #987: the recording is gone when a piece comes ──────────────────────
+
+def _left_with_one_unsent(world, device, label=None, **start):
+    """Two pieces, one of them not sent; the device is offline for a
+    minute. The recording."""
+    device.start(label=label, **start)
+    device.say("w1", "w2")
+    device.send_one()
+    world.pass_time(minutes=1)
+    return device.rec.session
+
+
+def _saved_by_a_form(world):
+    form = Form(world)
+    form.open()
+    world.work_off()
+    form.poll()
+    return form.send().get_json()["id"]
+
+
+class TestGone:
+    def test_sent_elsewhere(self, world, phone):
+        session = _left_with_one_unsent(world, phone)
+        entry = _saved_by_a_form(world)
+        before = world.entries()
+
+        answer = phone.send_one()
+
+        assert answer.status_code == 202
+        body = answer.get_json()
+        assert body["session_id"] != session
+        assert body["recording"] == "ended"
+        assert phone.told == [
+            "Part of this recording reached Loore after it had ended, so it "
+            "is kept as a draft of its own: open Voice to continue or "
+            "discard it."]
+        # The entry that was sent stays as it was sent.
+        assert world.entries() == before
+        assert world.folders()[f"nodes/{world.user_id}/{entry}"] == ["w1"]
+        assert world.folder(body["session_id"]) == ["w2"]
+        # The phone sends no more of it, so the draft is offered at once.
+        phone.release(body["session_id"])
+        listed = world.interrupted()
+        assert listed[0]["session_id"] == body["session_id"]
+        assert listed[0]["recovered"] is True
+
+    def test_the_part_that_came_late_becomes_text(self, world, phone,
+                                                  laptop):
+        _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        phone.say("w3")
+        phone.send()
+        world.pass_time(minutes=1)
+        own = world.interrupted()[0]
+        assert own["chunk_count"] == 2
+        laptop.claim(own["session_id"])
+        laptop.say("w4")
+        laptop.stop()
+        # Pieces cut from the first recording's stream, without its header
+        # among them, can be read all the same.
+        assert _words(_finished(world, own["session_id"])) == [
+            "w2", "w3", "w4"]
+        assert world.failed_tasks == []
+
+    def test_discarded_elsewhere(self, world, phone, laptop):
+        phone.start()
+        phone.say(*[f"w{n}" for n in range(24)])
+        held = phone.queue[0]
+        phone.send_one()
+        world.pass_time(minutes=1)
+        session = phone.rec.session
+        assert laptop.discard(session).status_code == 200
+        assert world.folders() == {}
+
+        # A piece it had already: nothing new.
+        assert phone.post(held).status_code == 200
+        assert world.drafts() == []
+
+        phone.send()
+        own, = world.drafts()
+        assert phone.told == [
+            "You discarded this recording elsewhere. This part hadn't "
+            "reached Loore then, so it is kept as a draft: open Voice to "
+            "continue or discard it."]
+        # It goes to nobody before the person takes it up: no transcription,
+        # though there are more than 20 pieces, and no form shows it.
+        world.pass_time(minutes=1)
+        assert Form(world).open() == {"error": "No draft found"}
+        refused = world.client.post(
+            f"/api/drafts/streaming/{own}/transcribe-remaining")
+        assert refused.status_code == 409
+        assert refused.get_json()["code"] == "recording_held"
+        assert world.queue == [] and world.heard == []
+        listed = world.interrupted()
+        assert listed[0]["note"] == (
+            "You discarded this recording elsewhere. This part hadn't "
+            "reached Loore then.")
+
+        # Taken up, it is a recording like any other ...
+        assert laptop.claim(own).status_code == 200
+        laptop.stop()
+        assert _words(_finished(world, own)) == [
+            f"w{n}" for n in range(1, 24)]
+        # ... and one press discards it.
+        assert laptop.discard(own).status_code == 200
+        assert world.drafts() == [] and world.folders() == {}
+
+    def test_discarded_on_the_device_itself(self, world, phone):
+        session = _left_with_one_unsent(world, phone)
+        assert phone.discard(session).status_code == 200
+        answer = phone.send_one()
+        assert answer.status_code == 404
+        assert answer.get_json()["code"] == "session_discarded"
+        assert phone.queue == [] and world.drafts() == []
+
+    def test_no_discard_while_somebody_speaks(self, world, phone, laptop):
+        phone.start()
+        assert laptop.discard(phone.rec.session).status_code == 200
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        answer = laptop.discard(phone.rec.session)
+        assert answer.status_code == 409
+        assert answer.get_json()["code"] == "session_live"
+        assert phone.discard(phone.rec.session).status_code == 200
+
+    def test_removed_as_empty_before_the_first_piece_came(
+            self, world, phone, old_phone):
+        for device in (phone, old_phone):
+            device.start()
+            device.say("w1")
+        world.pass_time(days=8)
+        world.clean_up()
+        assert world.drafts() == []
+        for device in (phone, old_phone):
+            assert device.send_one().status_code == 202
+            assert device.queue == []
+        assert phone.told == [
+            "Part of an earlier recording has now reached Loore. It is kept "
+            "as a draft of its own: open Voice to continue or discard it."]
+        assert list(world.folders().values()) == [["w1"], ["w1"]]
+
+    def test_forgotten_after_a_month_and_a_half(self, world, phone,
+                                                old_phone):
+        for device in (phone, old_phone):
+            _left_with_one_unsent(world, device)
+            _saved_by_a_form(world)
+        world.pass_time(days=44)
+        world.clean_up()
+        with world.app.app_context():
+            assert StreamingRecording.query.count() == 2
+        world.pass_time(days=2)
+        world.clean_up()
+        with world.app.app_context():
+            assert StreamingRecording.query.count() == 0
+            assert StreamingPiece.query.count() == 0
+        # An app that says who recorded it has a place for it.
+        assert phone.send_one().status_code == 202
+        own, = world.drafts()
+        assert world.draft(own).privacy_level == "private"
+        assert world.draft(own).ai_usage == "chat"  # the account's own
+        assert world.memory(own).held
+        # An installed one keeps the audio for the app after it.
+        answer = old_phone.send_one()
+        assert answer.status_code == 404
+        assert answer.get_json()["code"] == "session_unknown"
+        assert [p.word for p in old_phone.queue] == ["w2"]
+        assert old_phone.lost == []
+
+    def test_a_piece_after_its_own_stop(self, world, old_phone):
+        # An installed app that stops although a piece did not get through.
+        old_phone.start()
+        old_phone.say("w1", "w2")
+        old_phone.send()
+        session = old_phone.rec.session
+        old_phone.finalize(total=2)
+        old_phone.say("w3")
+        assert _words(_finished(world, session)) == ["w1", "w2"]
+        assert old_phone.send_one().status_code == 202
+        assert old_phone.lost == []
+        world.pass_time(minutes=1)
+        assert [r["chunk_count"] for r in world.interrupted()] == [1]
+
+
+# ── Refused for now, or for good ────────────────────────────────────────
+
+class TestLimits:
+    def test_a_usage_limit_of_ten_days(self, world, phone):
+        _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        world.set_capped(True)
+        for _ in range(10):
+            answer = phone.send_one()
+            assert answer.status_code == 402
+            assert [p.word for p in phone.queue] == ["w2"]
+            world.pass_time(days=1)
+        assert world.drafts() == []
+        world.set_capped(False)
+        assert phone.send_one().status_code == 202
+
+    def test_a_running_recording_is_never_stopped_by_it(self, world, phone):
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send_one()
+        world.set_capped(True)
+        assert phone.send_one().status_code == 202
+
+    def test_past_the_longest_recording(self, world, phone, old_phone,
+                                        monkeypatch):
+        from backend.utils import recording_limits
+        monkeypatch.setattr(recording_limits, "MAX_STREAMING_CHUNKS", 3)
+        phone.start()
+        phone.say("w1", "w2", "w3", "w4")
+        session = phone.rec.session
+        states = [a.get_json()["recording"] for a in phone.send()]
+        # Told with the piece that fills it, so little is said after.
+        assert states == ["open", "open", "full", "full"]
+        assert phone.told == [
+            recording_limits.LONGEST_RECORDING_TEXT,
+            "This recording has reached the longest Loore takes. What came "
+            "after that is kept as a draft of its own: open Voice to "
+            "continue or discard it."]
+        assert phone.stop().status_code == 202
+        assert _words(_finished(world, session)) == ["w1", "w2", "w3"]
+        assert [["w4"]] == [world.folder(s) for s in world.drafts()[1:]]
+        # An installed app is told as before, and stops.
+        old_phone.start()
+        old_phone.say("w1", "w2", "w3", "w4")
+        last = old_phone.send()[-1]
+        assert last.status_code == 400
+        assert last.get_json()["code"] == "chunk_index_out_of_range"
+
+    def test_a_large_number_is_no_reason_to_refuse(self, world, laptop,
+                                                   phone):
+        # The bound counts pieces; a stretch begins at ten thousand.
+        session = _left_with_one_unsent(world, phone)
+        laptop.claim(session)
+        laptop.say("w3")
+        assert laptop.send_one().status_code == 202
+
+
+# ── Stop ────────────────────────────────────────────────────────────────
+
+class TestStop:
+    def test_pressed_twice(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        rec = phone.rec
+        assert phone.finalize().status_code == 202
+        assert phone.finalize().status_code == 200
+        assert world.sent_tasks == ["finalize_draft_streaming"]
+        _finished(world, rec.session)
+        assert phone.finalize().status_code == 200
+
+    def test_it_ended_elsewhere(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        world.pass_time(minutes=1)
+        entry = _saved_by_a_form(world)
+        answer = phone.finalize()
+        assert answer.status_code == 409
+        assert answer.get_json()["code"] == "session_ended"
+        assert answer.get_json()["node_id"] == entry
+
+    def test_a_total_no_recording_can_have(self, world, phone):
+        phone.start()
+        for total in (-1, 5000, 10_001, 20_000, True, "3", 2 ** 40):
+            assert phone.finalize(total=total).status_code == 400, total
+        assert world.draft(phone.rec.session).streaming_status == "recording"
+
+    def test_a_piece_on_its_way_is_waited_for(self, world, old_phone):
+        # An installed app stops before its last piece is there.
+        old_phone.start()
+        old_phone.say("w1", "w2")
+        old_phone.send_one()
+        session = old_phone.rec.session
+        old_phone.finalize(total=2)
+        world.work_off()
+        assert world.draft(session).streaming_status == "finalizing"
+        old_phone.send()
+        assert _words(_finished(world, session)) == ["w1", "w2"]
+
+    def test_a_piece_that_never_comes_is_named(self, world, old_phone):
+        old_phone.start()
+        old_phone.say("w1", "w2", "w3")
+        w2 = old_phone.queue.pop(1)
+        old_phone.send()
+        session = old_phone.rec.session
+        old_phone.finalize(total=3)
+        world.work_off()
+        world.pass_time(minutes=11)
+        text = _finished(world, session)
+        assert _words(text) == ["w1", "w3"]
+        assert "Part of this recording did not reach Loore" in text
+        # And when it comes after all, it is kept.
+        old_phone.queue.append(w2)
+        assert old_phone.send_one().status_code == 202
+        assert world.folder(world.drafts()[-1]) == ["w2"]
+
+    def test_a_gap_in_what_another_device_left(self, world, phone, laptop):
+        phone.start()
+        phone.say("w1", "w2", "w3")
+        w2 = phone.queue.pop(1)
+        phone.send()
+        session = phone.rec.session
+        world.pass_time(minutes=1)
+        laptop.claim(session)
+        laptop.say("w4")
+        laptop.stop()
+        # Not waited for: the phone may be off for days.
+        text = _finished(world, session)
+        assert _words(text) == ["w1", "w3", "w4"]
+        assert "did not reach Loore" in text
+        phone.queue.append(w2)
+        assert phone.send_one().status_code == 202
+
+    def test_a_save_that_failed_does_not_stop_the_finalize(
+            self, world, phone, monkeypatch):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        from backend.utils import node_split
+
+        def broken(_node):
+            raise RuntimeError("no more disk")
+        with monkeypatch.context() as patch:
+            patch.setattr(node_split, "split_node_into_chain", broken)
+            with pytest.raises(RuntimeError):
+                world.client.post(
+                    f"/api/drafts/streaming/{session}/save-as-node", json={})
+        assert world.entries() == {}
+        world.work_off()    # a save takes seconds: left alone meanwhile
+        assert world.draft(session).streaming_status == "finalizing"
+        world.pass_time(minutes=3)
+        assert _words(_finished(world, session)) == ["w1"]
+
+    def test_a_piece_kept_elsewhere_is_not_waited_for(self, world,
+                                                      old_phone):
+        # One of the pieces the Stop counts lies in a recording of its own:
+        # its number held other audio.
+        old_phone.start()
+        old_phone.say("w1", "w2")
+        old_phone.send()
+        session = old_phone.rec.session
+        old_phone.rec.own = 1
+        old_phone.rec.stream = 77
+        old_phone.say("other", "w3")
+        old_phone.send()
+        assert old_phone.lost == []
+        old_phone.finalize(total=3)
+        text = _finished(world, session)
+        assert "did not reach" not in text
+
+
+# ── The worker ──────────────────────────────────────────────────────────
+
+class TestTheWorker:
+    def _waiting(self, world):
+        return [t.name for t, _kwargs, _id in world.queue]
+
+    def test_a_batch_lost_with_its_worker_is_done_again(self, world, phone):
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        world.work()                        # the finalize queues the batch
+        world.lose_task(self._waiting(world).index("transcribe_chunk_batch"))
+        world.work_off()
+        assert world.draft(session).streaming_status == "finalizing"
+        world.pass_time(minutes=16)
+        assert _words(_finished(world, session)) == ["w1", "w2"]
+
+    def test_after_two_more_tries_the_text_says_so(self, world, phone):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        lost = 0
+        for _ in range(8):
+            while "transcribe_chunk_batch" in self._waiting(world):
+                world.lose_task(
+                    self._waiting(world).index("transcribe_chunk_batch"))
+                lost += 1
+            if not world.queue:
+                break
+            world.work()
+            world.pass_time(minutes=16)
+        assert lost == 3
+        text = _finished(world, session)
+        assert "could not be turned into text. Its audio is saved" in text
+        assert world.folder(session) == ["w1"]
+
+    def test_killed_between_its_files_and_its_text(self, world, phone,
+                                                   monkeypatch):
+        # The pieces are joined and their own files gone, and the worker
+        # stops before the text is written down.
+        from backend.tests.recording_world import WorkerKilled
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        world.work()
+
+        def killed(*args, **kwargs):
+            raise WorkerKilled()
+        with monkeypatch.context() as patch:
+            patch.setattr(world.tasks, "encrypt_content", killed)
+            with pytest.raises(WorkerKilled):
+                world.work(self._waiting(world).index(
+                    "transcribe_chunk_batch"))
+        with world.app.app_context():
+            db.session.remove()
+        world.pass_time(minutes=16)
+        assert _words(_finished(world, session)) == ["w1", "w2"]
+        assert world.folder(session) == ["w1", "w2"]
+
+    def test_a_long_wait_does_not_hold_the_worker(self, world, old_phone):
+        old_phone.start()
+        old_phone.say("w1", "w2")
+        old_phone.send_one()
+        old_phone.finalize(total=2)
+        world.clock = 0.0
+        assert world.work()["status"] == "waiting"
+        assert world.clock < 1
+        # Its next look comes after what the queue holds by then.
+        assert self._waiting(world) == [
+            "transcribe_chunk_batch", "finalize_draft_streaming"]
+
+
+# ── Privacy and the AI setting ──────────────────────────────────────────
+
+class TestSettings:
+    def _changed_entry(self, world, **values):
+        entry = _saved_by_a_form(world)
+        with world.app.app_context():
+            Node.query.filter_by(id=entry).update(values)
+            db.session.commit()
+        return entry
+
+    def test_place_and_settings_are_kept(self, world, phone):
+        with world.app.app_context():
+            parent = Node(user_id=world.user_id,
+                          human_owner_id=world.user_id, node_type="user",
+                          ai_usage="chat", privacy_level="private")
+            parent.set_content("above")
+            db.session.add(parent)
+            db.session.commit()
+            parent_id = parent.id
+        phone.start(ai_usage="train", parent_id=parent_id)
+        phone.say("w1", "w2")
+        phone.send_one()
+        world.pass_time(minutes=1)
+        form = Form(world, parent_id)
+        form.open()
+        world.work_off()
+        form.poll()
+        form.send()
+        own = world.draft(phone.send_one().get_json()["session_id"])
+        assert (own.parent_id, own.ai_usage, own.privacy_level) == (
+            parent_id, "train", "private")
+
+    def test_the_stricter_setting_of_the_entry(self, world, phone):
+        _left_with_one_unsent(world, phone)
+        self._changed_entry(world, ai_usage="none")
+        phone.say(*[f"w{n}" for n in range(3, 25)])
+        heard = list(world.heard)
+        phone.send()
+        own = world.drafts()[-1]
+        assert world.draft(own).ai_usage == "none"
+        world.pass_time(minutes=1)
+        form = Form(world)
+        form.open()
+        world.work_off()
+        assert world.heard == heard
+
+    def test_an_entry_that_was_deleted(self, world, phone):
+        from datetime import datetime
+        _left_with_one_unsent(world, phone)
+        self._changed_entry(world, deleted_at=datetime.utcnow())
+        phone.send_one()
+        assert world.memory(world.drafts()[-1]).held
+
+    def test_an_entry_deleted_for_good_leaves_nothing(self, world, phone):
+        session = _left_with_one_unsent(world, phone)
+        entry = _saved_by_a_form(world)
+        assert world.memory(session).node_id == entry
+        from backend.utils.recording_pieces import forget_entry
+        with world.app.app_context():
+            forget_entry(entry)
+            db.session.commit()
+            assert StreamingPiece.query.count() == 0
+        assert world.memory(session) is None
+
+    def test_no_sound_and_no_words_are_remembered(self, world, phone):
+        session = _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        with world.app.app_context():
+            piece, = StreamingPiece.query.all()
+            assert piece.header == head(1)
+            recording = StreamingRecording.query.filter_by(
+                session_id=session).one()
+            values = [getattr(recording, c.name)
+                      for c in StreamingRecording.__table__.columns]
+        assert not [v for v in values if isinstance(v, str) and "w1" in v]
+
+    def test_another_accounts_recording(self, world, phone):
+        session = _left_with_one_unsent(world, phone)
+        with world.app.app_context():
+            other = User(username="bob", approved=True, plan="alpha")
+            db.session.add(other)
+            db.session.commit()
+            other_id = other.id
+        theirs = Device(world, "bobs-key-0005")
+        theirs.http = world.login(other_id)
+        piece = phone.queue[0]
+        # The phone's audio, sent while somebody else is signed in there.
+        answer = theirs.post(piece)
+        assert answer.status_code == 404
+        assert answer.get_json()["code"] == "session_unknown"
+        assert world.rows(session) == {0: "stored"}
+        assert len(world.drafts()) == 1
+
+
+# ── The lists ───────────────────────────────────────────────────────────
+
+class TestLists:
+    def test_a_late_part_never_hides_a_draft_that_is_there(
+            self, world, phone):
+        _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        world.client.post("/api/drafts/", json={"content": "typed words"})
+        world.pass_time(minutes=1)
+        phone.send_one()
+        world.pass_time(minutes=1)
+        assert Form(world).open()["content"] == "typed words"
+        world.client.delete("/api/drafts/")
+        body = Form(world).open()
+        assert body["recovered"] is True
+        assert body["note"].startswith("This part of a recording reached")
+
+    def test_nothing_that_holds_audio_is_ever_cleaned_up(self, world, phone):
+        _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        phone.send_one()
+        for _ in range(12):
+            world.pass_time(days=30)
+            world.clean_up()
+        listed = world.interrupted()
+        assert [(r["recovered"], r["chunk_count"]) for r in listed] == [
+            (True, 1)]
+
+    def test_the_text_of_two_batches_that_end_together(self, world, phone,
+                                                       monkeypatch):
+        # The first one's text is written after the second one's was made:
+        # neither leaves the other out, and the form gets both.
+        phone.start()
+        phone.say(*[f"w{n}" for n in range(30)])
+        phone.send()
+        world.pass_time(minutes=1)
+        form = Form(world)
+        form.open()
+        assert len(world.queue) == 2
+        real = world.tasks.encrypt_content
+        inner = []
+
+        def slow(text):
+            if not inner:
+                inner.append(True)
+                world.work()
+            return real(text)
+        monkeypatch.setattr(world.tasks, "encrypt_content", slow)
+        world.work()
+        words = [f"w{n}" for n in range(30)]
+        assert world.draft(form.session).text.split() == words
+        assert form.poll()["content"].split() == words

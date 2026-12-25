@@ -266,12 +266,19 @@ class TestStreamingChunkLimits:
         assert _rows("sess-1") == 0
         assert list(folder.iterdir()) == []
 
-    @pytest.mark.parametrize("index", [999_999, limits.MAX_STREAMING_CHUNKS])
-    def test_a_chunk_index_no_recording_needs_is_refused(
-            self, app, client, alice, index):
+    def test_a_chunk_past_the_longest_recording_is_refused(
+            self, app, client, alice, monkeypatch):
+        # From an installed app: it stops and says so. (One that knows A.247
+        # gets a recording of its own, tests/test_recordings_kept.) The
+        # bound counts the chunks taken, not their numbers: those of a
+        # recording continued on another device begin at 10000.
+        monkeypatch.setattr(limits, "MAX_STREAMING_CHUNKS", 2)
         _draft, folder = _session(app, alice)
+        for index in (1, 2):
+            assert _chunk(client, "sess-1", index,
+                          _payload(WEB_CHUNK_BYTES)).status_code == 202
 
-        resp = _chunk(client, "sess-1", index, _payload(WEB_CHUNK_BYTES))
+        resp = _chunk(client, "sess-1", 3, _payload(WEB_CHUNK_BYTES))
 
         assert resp.status_code == 400
         # The words every four-hour recording ends with: it stopped, why,
@@ -281,14 +288,16 @@ class TestStreamingChunkLimits:
             "error": ("This recording has reached the longest Loore takes, "
                       "about four hours, and has stopped. Everything before "
                       "this is saved.")}
-        assert _rows("sess-1") == 0
-        assert list(folder.iterdir()) == []
+        assert _rows("sess-1") == 2
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "chunk_0001.webm", "chunk_0002.webm"]
 
-    def test_a_negative_chunk_index_is_invalid_not_the_bound(
-            self, app, client, alice):
+    @pytest.mark.parametrize("index", [-1, 10**9, "one"])
+    def test_an_index_no_app_sends_is_invalid_not_the_bound(
+            self, app, client, alice, index):
         _draft, folder = _session(app, alice)
 
-        resp = _chunk(client, "sess-1", -1, _payload(WEB_CHUNK_BYTES))
+        resp = _chunk(client, "sess-1", index, _payload(WEB_CHUNK_BYTES))
 
         assert resp.status_code == 400
         assert resp.get_json() == {"error": "Invalid chunk_index"}
@@ -350,9 +359,9 @@ class TestStreamingChunkLimits:
 
     def test_a_copy_of_a_stored_chunk_is_answered_and_not_counted(
             self, app, client, alice, monkeypatch):
-        # Control (passes on main too): retries and the hidden page's
-        # second copy (#88). A recording at its limit still gets "already
-        # uploaded", not a refusal.
+        # Control: retries and the hidden page's second copy (#88). A
+        # recording at its limit still gets the answer for the chunk it
+        # holds, not a refusal.
         monkeypatch.setattr(limits, "MAX_STREAMING_SESSION_BYTES",
                             2 * WEB_CHUNK_BYTES)
         _draft, folder = _session(app, alice)
@@ -363,7 +372,8 @@ class TestStreamingChunkLimits:
         resp = _chunk(client, "sess-1", 2, _payload(WEB_CHUNK_BYTES))
 
         assert resp.status_code == 200
-        assert resp.get_json()["message"] == "Chunk already uploaded"
+        assert resp.get_json()["status"] == "stored"
+        assert resp.get_json()["session_id"] == "sess-1"
         assert _rows("sess-1") == 2
 
     def test_a_re_sent_failed_chunk_replaces_its_copy_and_is_not_counted_twice(
@@ -447,10 +457,7 @@ class TestFinalizeCount:
         # is refused, and the apps finalize with the chunks the server took,
         # which it accepts. The count they recorded is refused.
         monkeypatch.setattr(limits, "MAX_STREAMING_CHUNKS", 4)
-        draft, _folder = _session(app, alice)
-        for index in (1, 2, 3):
-            assert _chunk(client, "sess-1", index,
-                          _payload(WEB_CHUNK_BYTES)).status_code == 202
+        draft = _left_behind(app, alice, "sess-1", timedelta(0), chunks=4)
         refused = _chunk(client, "sess-1", 4, _payload(WEB_CHUNK_BYTES))
         assert refused.status_code == 400
         assert refused.get_json()["code"] == "chunk_index_out_of_range"
@@ -610,7 +617,10 @@ class TestOpenRecordings:
         assert resp.get_json() == {
             "error": limits.RECORDINGS_IN_PROGRESS_TEXT,
             "code": "too_many_recordings"}
-        # Discarding one lets the next one start.
+        # Discarding one lets the next one start (once its page has left:
+        # a recording in progress is not discarded from elsewhere, A.247).
+        assert client.post(
+            f"/api/drafts/streaming/{sids[0]}/release").status_code == 200
         assert client.delete(
             f"/api/drafts/streaming/{sids[0]}/discard").status_code == 200
         assert _init_recording(client).status_code == 201
@@ -698,11 +708,11 @@ class TestAudioIsNeverRefusedForQuietOrTheLimit:
                       _payload(WEB_CHUNK_BYTES)).status_code == 202
         resp = _claim(client, "killed")
         assert resp.status_code == 200, resp.get_data(as_text=True)
-        assert resp.get_json()["next_chunk_index"] == 5
-        assert _chunk(client, "killed", 5,
+        assert resp.get_json()["next_chunk_index"] == 10_000
+        assert _chunk(client, "killed", 10_000,
                       _payload(WEB_CHUNK_BYTES)).status_code == 202
         resp = client.post("/api/drafts/streaming/killed/finalize",
-                           json={"total_chunks": 6, "device_key": KEY})
+                           json={"total_chunks": 10_001, "device_key": KEY})
         assert resp.status_code == 202, resp.get_data(as_text=True)
 
     def test_a_late_chunk_after_stop_at_the_limit_is_stored(
@@ -720,13 +730,12 @@ class TestAudioIsNeverRefusedForQuietOrTheLimit:
 
         resp = _chunk(client, "fin", 6, _payload(WEB_CHUNK_BYTES))
 
-        # Its own code and words: not the four-hour bound, so the apps do
-        # not stop or say anything for it.
-        assert resp.status_code == 400
-        assert resp.get_json() == {
-            "code": "chunk_not_announced",
-            "error": ("This recording was already finished, so this part was "
-                      "not added to it.")}
+        # Kept in a recording of its own (A.247); before, the app was told
+        # to throw it away.
+        assert resp.status_code == 202, resp.get_data(as_text=True)
+        assert resp.get_json()["session_id"] != "fin"
+        assert _rows("fin") == 4
+        assert _rows(resp.get_json()["session_id"]) == 1
 
     def test_control_a_chunk_in_flight_when_the_page_left_is_stored(
             self, app, client, alice):
