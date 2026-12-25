@@ -343,6 +343,7 @@ final class VoiceTurnController {
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
+        recorder.onRefused = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
     }
 
@@ -760,10 +761,14 @@ final class VoiceTurnController {
                 // The conversation ended meanwhile: only a failure is still said, without
                 // a sound, since another recording may run.
                 if case .failed(let message) = sent { self.notices.toast(message, duration: 8) }
+                if case .refused(let words) = sent { self.sayRefused(words) }
                 return
             }
             switch sent {
             case .failed(let message): self.endTurnWithError(message, sound: true)
+            case .refused(let words):
+                self.sayRefused(words)
+                self.endTurnWithError(nil, sound: true)
             case .nothing: self.finishQuietly()
             case .sent:
                 self.timing.mark("finalize_acked")
@@ -785,10 +790,25 @@ final class VoiceTurnController {
         case nothing
         /// The recording is kept; the message says where.
         case failed(String)
+        /// The server refused its audio (#755), with its words. It is kept on the phone.
+        case refused(String)
+    }
+
+    /// The server's words stay until dismissed, with a notification, as at the
+    /// recording's limit (#736).
+    private func sayRefused(_ words: String) {
+        notices.lastingToast(words)
+        notices.notify(.recordingStopped, body: words)
     }
 
     /// Signed out: nothing more is sent.
     func stopSending() { sends.values.forEach { $0.cancel() } }
+
+    /// Returns when nothing finished with Stop is on its way any more (a Logout
+    /// waits for it, #768).
+    func sendingEnded() async {
+        for sending in Array(sends.values) { _ = await sending.value }
+    }
 
     private func send(_ sid: String, _ gen: Int, parentId: Int?, model: String?, entry: String?) async -> Sent {
         // Without a turn no cue keeps the app running when the phone is locked.
@@ -817,7 +837,9 @@ final class VoiceTurnController {
         }
         // Finalizing now would leave those chunks out of the transcript (B1).
         // They stay queued on the phone; the draft stays on the server.
-        guard outcome.failed.isEmpty else { return .failed(Self.missingChunksMessage) }
+        guard outcome.failed.isEmpty else {
+            return outcome.refusal.map(Sent.refused) ?? .failed(Self.missingChunksMessage)
+        }
         do {
             try await backend.finalize(sessionId: sid, totalChunks: outcome.totalForFinalize,
                                        parentId: parentId, model: model, entry: entry)
@@ -1889,7 +1911,10 @@ final class VoiceTurnController {
     }
 
     /// Leaving the Voice screen (the web's unmount cleanup).
-    func tearDown() {
+    /// - Returns: the left recording's task, when one was left (a Logout waits
+    ///   for it, #768).
+    @discardableResult
+    func tearDown() -> Task<RecordingLeft, Never>? {
         timing.endTurn()
         // Left mid-recording (#753): the recorder queues the unfinished
         // segment with the others, so the recovery banner has everything said,
@@ -1905,9 +1930,10 @@ final class VoiceTurnController {
         // for a continued session waiting for its claim, which sends nothing
         // (#388); `sessionId` may still name the last turn's session, and a
         // new session created meanwhile is discarded by the start flow.
+        var left: Task<RecordingLeft, Never>?
         if state == .recording || state == .starting {
-            recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
-                           discard: { [backend] sid in await backend.discard(sessionId: sid) })
+            left = recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
+                                  discard: { [backend] sid in await backend.discard(sessionId: sid) })
         }
         resetTurn(keepQueue: false)
         state = .idle
@@ -1924,6 +1950,7 @@ final class VoiceTurnController {
         audio.deactivate()
         audio.voiceConversationEnded()
         audio.refreshNowPlaying()
+        return left
     }
 
     private func resetTurn(keepQueue: Bool) {

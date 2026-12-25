@@ -287,14 +287,16 @@ final class AuthService {
     // MARK: Sign-out
 
     /// `GET /auth/logout` with redirects disabled (a signed-out logout would
-    /// otherwise walk into X OAuth), then clears everything local regardless of the answer.
-    func signOut() async {
+    /// otherwise walk into X OAuth), then clears everything local regardless of
+    /// the answer, unless another sign-in took this one's place meanwhile (`current`).
+    func signOut(while current: () -> Bool = { true }) async {
         if hasAuthCookies {
             var request = APIRequest(.get, APIPath.logout)
             request.accept = "text/html,*/*"
             request.timeout = 10
             _ = try? await api.data(for: request)
         }
+        guard current() else { return }
         await clearLocalSession()
     }
 
