@@ -779,6 +779,29 @@ def test_a_recording_saved_without_a_text_in_the_request(app, ines, post):
     assert Node.query.count() == 3
 
 
+def test_a_recording_saved_by_another_request_while_this_one_closes_it(
+        app, ines, post):
+    """The recording is closed in a step of its own (A.247), and the key is
+    free for that moment: another request of the same press can save the
+    entry in it. Then that is this one's answer too."""
+    from unittest.mock import patch
+    send, close = _save_recording(app, ines), app.drafts._close_for_saving
+    other, answers = _client(app, ines), []
+
+    def closing(*args):
+        closed = close(*args)
+        if not answers:
+            answers.append("on its way")
+            answers.append(send(other))
+        return closed
+
+    with patch.object(app.drafts, "_close_for_saving", closing):
+        answer = send(post)
+    assert answer.status_code == answers[1].status_code == 201
+    assert answer.get_json() == answers[1].get_json()
+    assert Node.query.count() == 3
+
+
 @pytest.mark.parametrize("first", [_save_recording, _start])
 def test_the_same_words_said_again_are_an_entry_with_their_own_sound(
         app, ines, post, first):
