@@ -2140,6 +2140,7 @@ Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`
   the largest text and on a wide screen; the note changed without a
   connection, also with the phone turned meanwhile; the offer in Voice; the
   whole thing switched off. TalkBack and a real keyboard were not tried.
+
 ## A form opened again keeps the settings chosen with its draft (2026-12-25)
 
 - The privacy and AI usage chosen by hand belong to the draft (A.245), as on

@@ -63,9 +63,15 @@ const privacyLineStyle = {
   margin: "8px 0 0",
 };
 
+// The settings a loaded draft brings: only those chosen for it.
+const ownSettings = ({ privacy_level, ai_usage }) => ({
+  ...(privacy_level && { privacy_level }),
+  ...(ai_usage && { ai_usage }),
+});
+
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, aiReply = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, aiReply = false, parentPrivacyLevel, parentReplyAiUsage, parentEdits = 0, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -183,9 +189,10 @@ const NodeForm = forwardRef(
       || (NEW_ENTRY_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null)
       || "private"
     );
-    // AI usage: the entry's own (edit), else the account's default, the
-    // person's standing AI-interaction consent (a reply then takes the
-    // parent's from the form's request for it), else None.
+    // AI usage: the entry's own (edit), else what the page holds for replies
+    // under the parent (the server's reply_ai_usage; the form's request for
+    // the parent updates it), else the account's default, the person's
+    // standing AI-interaction consent, else None.
     // While the account's Default AI usage is None a new thread starts at
     // None (Peter, 2026-12-14: "account ai usage None means no AI requests
     // go out"). A reply keeps its thread's setting and an edit the entry's
@@ -195,6 +202,7 @@ const NodeForm = forwardRef(
     const [aiUsage, setAiUsage] = useState(
       (accountOff && !editMode && !parentId ? 'none' : null)
       || initialAiUsage
+      || (!editMode && parentId && parentReplyAiUsage)
       || user?.default_ai_usage
       || "none"
     );
@@ -269,6 +277,8 @@ const NodeForm = forwardRef(
       beginRecording,
       nameRecording,
       endRecording,
+      recordingFailed,
+      isRecording,
       holdDraft,
       deleteDraft,
       lastSaved,
@@ -324,24 +334,27 @@ const NodeForm = forwardRef(
       saveChosen();
     };
 
+    // The settings a loaded draft brings (ownSettings). For a recording the
+    // server answers no level more open than the form's start: that it was
+    // Circles is known from the people chosen for it in this browser.
+    const settingsOf = useCallback((loaded) => ({
+      ...(loaded.session_id && readersAtOpening && !hidePowerFeatures
+        && { privacy_level: "circles" }),
+      ...ownSettings(loaded),
+    }), [readersAtOpening, hidePowerFeatures]);
+
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
     // in this form meanwhile wins, and is saved with the draft.
     // Circles comes with the people chosen in this browser, else with nobody
-    // yet: then Send asks for them. For a recording the server answers no
-    // level more open than the form's start, so the people say what it was.
-    const takeSettings = useCallback(({ privacy_level, ai_usage, session_id }) => {
+    // yet: then Send asks for them.
+    const takeSettings = useCallback((loaded) => {
       const here = chosenRef.current;
-      const level = privacy_level
-        || (session_id && readersAtOpening && !hidePowerFeatures ? "circles" : null);
-      const draftsOwn = {
-        ...(level && {
-          privacy_level: level === "circles" && !circlesOn ? "private" : level }),
-        ...(ai_usage && { ai_usage }),
-      };
-      if (level === "circles" && readersAtOpening && !here.privacy_level) {
-        showReaders(readersAtOpening);
+      const draftsOwn = settingsOf(loaded);
+      if (draftsOwn.privacy_level === "circles") {
+        if (!circlesOn) draftsOwn.privacy_level = "private";
+        else if (readersAtOpening && !here.privacy_level) showReaders(readersAtOpening);
       }
       chosenRef.current = { ...draftsOwn, ...here };
       showSettings();
@@ -349,7 +362,7 @@ const NodeForm = forwardRef(
       if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) {
         saveChosen();
       }
-    }, [showSettings, saveChosen, showReaders, readersAtOpening, hidePowerFeatures, circlesOn]);
+    }, [showSettings, saveChosen, settingsOf, showReaders, readersAtOpening, circlesOn]);
 
     // The form takes this draft as its text: its row, its key and the
     // settings chosen for it come along.
@@ -361,12 +374,15 @@ const NodeForm = forwardRef(
       takeSettings(loaded);
     }, [takeKey, holdDraft, takeSettings]);
 
+    // Not while a recording runs or is turned into text: its text comes into
+    // the form with what was chosen for it.
     const forgetChosen = useCallback(() => {
+      if (isRecording()) return;
       chosenRef.current = {};
       showSettings();
       showReaders(readersAtStartRef.current);
       setDraftHasSettings(false);
-    }, [showSettings, showReaders]);
+    }, [showSettings, showReaders, isRecording]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
@@ -395,15 +411,24 @@ const NodeForm = forwardRef(
       { enabled: false }
     );
 
+    // What the page has said of the parent since the form asked for it
+    // itself: newer than the answer to that request.
+    const pageSaidRef = useRef({});
+
+    // With Circles an edit of the parent saved on the page can also change who
+    // reads this thread: the form then asks for the parent again.
+    const editsToAsk = circlesOn ? parentEdits : 0;
+
     // Fetch parent node privacy settings when creating a child node
     useEffect(() => {
       // Only fetch parent if we have a parentId and we're not in edit mode
       // and we haven't explicitly provided initial privacy settings
       if (parentId && !editMode) {
+        pageSaidRef.current = {};
         api.get(`/nodes/${parentId}`)
           .then((response) => {
             const parent = response.data;
-            setParentPrivacy(parent.privacy_level || "private");
+            setParentPrivacy(pageSaidRef.current.privacy_level || parent.privacy_level || "private");
             // A shared thread (Circles): the reply is read by its people.
             setThreadAudience(parent.audience || null);
             // The user's own node that only they read, in a thread
@@ -434,6 +459,7 @@ const NodeForm = forwardRef(
               startRef.current = {
                 privacy_level: parent.privacy_level || "private",
                 ai_usage: parent.reply_ai_usage || parent.ai_usage || "none",
+                ...pageSaidRef.current,
               };
               showSettings();
             }
@@ -443,22 +469,36 @@ const NodeForm = forwardRef(
             // If we can't fetch parent, keep the defaults
           });
       }
-    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings, myId, myUsername]);
+    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings, myId, myUsername, editsToAsk]);
 
-    // The parent's privacy as the page holds it now: an edit of the parent
-    // while this form is open (made public, or private again) moves the
-    // reply's privacy with it, and the public-reply dialog follows, unless
-    // the user has chosen the reply's level themselves. The first value
-    // comes from the fetch above; the text typed stays.
-    const seenParentPrivacyProp = useRef(parentPrivacyLevel);
+    // The parent as the page holds it now: an edit of the parent while this
+    // form is open (made public or private, set to None or back to Chat)
+    // moves the reply's settings with it, and the public-reply dialog
+    // follows, unless the user has chosen the reply's own. The AI usage is
+    // that of replies under the parent: in a Glean thread the thread's, not
+    // the read's own mark (reply_ai_usage). After an edit saved on the page
+    // (parentEdits counts them) its values count also when they are the ones
+    // it had before: the form's own request may have found others. The first
+    // values come from that request, above; the text typed stays.
+    const pageRef = useRef({});
     useEffect(() => {
-      if (editMode || !parentId || !parentPrivacyLevel) return;
-      if (seenParentPrivacyProp.current === parentPrivacyLevel) return;
-      seenParentPrivacyProp.current = parentPrivacyLevel;
-      setParentPrivacy(parentPrivacyLevel);
-      startRef.current = { ...startRef.current, privacy_level: parentPrivacyLevel };
+      const before = pageRef.current;
+      const now = {
+        privacy_level: parentPrivacyLevel, ai_usage: parentReplyAiUsage, edits: parentEdits,
+      };
+      pageRef.current = now;
+      if (editMode || !parentId || !('edits' in before)) return;
+      const said = {};
+      for (const name of ['privacy_level', 'ai_usage']) {
+        if (now[name] && (now[name] !== before[name] || now.edits !== before.edits)) {
+          said[name] = now[name];
+        }
+      }
+      pageSaidRef.current = { ...pageSaidRef.current, ...said };
+      if (said.privacy_level) setParentPrivacy(said.privacy_level);
+      startRef.current = { ...startRef.current, ...said };
       showSettings();
-    }, [parentPrivacyLevel, parentId, editMode, showSettings]);
+    }, [parentPrivacyLevel, parentReplyAiUsage, parentEdits, parentId, editMode, showSettings]);
 
     // Replies under someone else's public node are public (#228): pin the
     // STATE, not just the display — a 'private' from the account's
@@ -599,14 +639,23 @@ const NodeForm = forwardRef(
       const withTyped = (transcript) =>
         typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
-      const letGo = () => {
+      let giveUp;
+      const over = () => {
+        clearTimeout(giveUp);
         setIsRecoveringAudio(false);
+      };
+      const letGo = () => {
+        over();
         setStreamingSessionId(null);
         endRecording();
       };
+      const fail = () => {
+        over();
+        recordingFailed({ fatal: true });
+      };
 
       takeKey();
-      beginRecording(draft.session_id);
+      beginRecording(draft.session_id, { ...startRef.current, ...settingsOf(draft) });
 
       const triggerRecovery = async () => {
         try {
@@ -641,28 +690,30 @@ const NodeForm = forwardRef(
 
               if (streaming_status === 'completed' || streaming_status === 'failed') {
                 clearInterval(pollInterval);
-                setIsRecoveringAudio(false);
                 if (content) {
+                  over();
                   endRecording();
                   saveDraft(withTyped(content));
                   setHasDraft(true);
+                } else {
+                  fail();
                 }
               }
             } catch (err) {
               console.error('[NodeForm] Recovery poll error:', err);
               clearInterval(pollInterval);
-              setIsRecoveringAudio(false);
+              fail();
             }
           }, 3000);
 
           // Safety timeout: stop polling after 5 minutes
-          setTimeout(() => {
+          giveUp = setTimeout(() => {
             clearInterval(pollInterval);
-            setIsRecoveringAudio(false);
+            fail();
           }, 5 * 60 * 1000);
         } catch (err) {
           console.error('[NodeForm] Failed to trigger audio recovery:', err);
-          setIsRecoveringAudio(false);
+          fail();
         }
       };
 
@@ -1835,7 +1886,7 @@ const NodeForm = forwardRef(
                     // Capture content before streaming starts so we can append to it
                     preStreamingContentRef.current = content;
                     setIsStreamingRecording(true);
-                    beginRecording();
+                    beginRecording(null, { privacy_level: privacyLevel, ai_usage: aiUsage });
                   }}
                   onSession={nameRecording}
                   onTranscriptUpdate={(transcript) => {
@@ -1861,9 +1912,7 @@ const NodeForm = forwardRef(
                     setHasDraft(true);
                   }}
                   onError={(err) => {
-                    // Continued elsewhere, or ended: what is chosen from now
-                    // on is for the form's next text.
-                    if (err?.sessionEnded) endRecording();
+                    recordingFailed(err);
                     // A start refused by the monthly spend cap is not a
                     // failure; the recorder already showed a toast (#341).
                     // Nor is one refused without a subscription (#438):
