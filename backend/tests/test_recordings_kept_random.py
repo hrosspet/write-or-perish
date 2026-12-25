@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763]
+FOUND = [1016, 1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -682,6 +682,8 @@ def test_nothing_said_is_lost(seed, tmp_path, monkeypatch):
         from backend.utils import recording_limits
         monkeypatch.setattr(recording_limits, "MOST_STREAMING_CHUNKS", 7)
         monkeypatch.setattr(recording_limits, "CHUNKS_AFTER_FULL", 2)
+        # What is so small soon is more recordings than may be open at once.
+        monkeypatch.setattr(recording_limits, "MAX_OPEN_RECORDINGS", 1000)
     if run.rng.random() < 0.5:
         # Batches of three, so that text is made while recording.
         from backend.utils import recording_limits
