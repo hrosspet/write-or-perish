@@ -4,7 +4,7 @@ from backend.utils.error_privacy import describe_exception
 from backend.models import Node
 from backend.extensions import db
 from backend.utils import send_once
-from backend.utils.circles import audience_set_fields
+from backend.utils.circles import audience_set_fields, circles_enabled
 from backend.utils.serialization import serialize_node_status
 from backend.utils.timefmt import iso_utc
 from backend.utils.cohort import by_loore_fields
@@ -119,8 +119,11 @@ def start_conversation():
         return _saved_before(saved, data, conversation_id=saved.parent_id)
 
     # The shared list of levels (#588): this route kept its own, which
-    # accepted "anonymous" (not a level) and refused "circles".
-    if not validate_privacy_level(privacy_level):
+    # accepted "anonymous" (not a level) and refused "circles". That one it
+    # still refuses where Circles is off.
+    if (not validate_privacy_level(privacy_level)
+            or (privacy_level == "circles"
+                and not circles_enabled(current_user))):
         return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
     # A public entry quotes only public nodes (Peter, 2026-11-12).
     if privacy_level == "public":

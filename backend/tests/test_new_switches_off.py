@@ -128,6 +128,20 @@ def test_the_answer_to_a_new_entry_speaks_of_sharing_only_with_circles(
     assert ("audience_set" in answer) is circles
 
 
+@pytest.mark.parametrize("circles", [False, True])
+def test_a_conversation_begins_at_the_level_circles_only_with_circles(
+        off, circles):
+    off.config["CIRCLES_V1"] = circles
+    res = _client(off, "anna").post("/api/textmode/start", json={
+        "content": "A note.", "privacy_level": "circles",
+        "ai_usage": "chat", "auto_generate": False})
+    if circles:
+        assert res.status_code == 202, res.get_json()
+    else:
+        assert (res.status_code, res.get_json()) == (
+            400, {"error": "Invalid privacy_level: circles"})
+
+
 def test_the_new_scheduled_jobs_ask_the_database_nothing(off, monkeypatch):
     from backend.tasks import errands, introductions
     # The two modules once more, with a decorator that leaves their jobs
