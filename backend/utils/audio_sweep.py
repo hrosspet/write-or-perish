@@ -56,8 +56,9 @@ Never touched:
   regeneration that supersedes speech marks the folders of the old
   speech changed (audio_storage.mark_speech_superseded), so a playback
   that started before is not cut;
-* a streaming session a node not yet finalized or a draft names, or that
-  changed within the grace period;
+* a streaming session a node not yet finalized or a draft names, one that
+  Loore still remembers as a recording (StreamingRecording,
+  utils/recording_pieces), or one that changed within the grace period;
 * an upload's pieces while its entry still takes pieces (activity within
   recording_limits.UPLOAD_COUNTS_FOR), whatever the folder's age;
 * anything outside those folders, and anything behind a symlink (never
@@ -372,11 +373,13 @@ def _uploads(folders, now):
 
 def _sessions_in_use(session_ids, cutoff):
     """The streaming sessions a node not yet finalized names (live, in
-    the grace period, or hidden; any node when *cutoff* is None) or a
-    draft names. A node past the grace period does not count: the
-    cleanup deletes its session folder when it finalizes it."""
+    the grace period, or hidden; any node when *cutoff* is None), a draft
+    names, or StreamingRecording still remembers (for a while after the
+    recording has ended, recording_pieces.forget_ended). A node past the
+    grace period does not count: the cleanup deletes its session folder
+    when it finalizes it."""
     from backend.extensions import db
-    from backend.models import Draft, Node
+    from backend.models import Draft, Node, StreamingRecording
     sids = sorted(session_ids)
     in_use = set()
     finalizing = {}
@@ -388,8 +391,9 @@ def _sessions_in_use(session_ids, cutoff):
         else:
             finalizing[nid] = sid
     in_use |= {finalizing[nid] for nid in _hidden("node", finalizing)}
-    in_use |= {s for (s,) in db.session.query(Draft.session_id).filter(
-        Draft.session_id.in_(sids))}
+    for names in (Draft.session_id, StreamingRecording.session_id):
+        in_use |= {s for (s,) in db.session.query(names).filter(
+            names.in_(sids))}
     return in_use
 
 

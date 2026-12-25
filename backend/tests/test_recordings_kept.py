@@ -864,6 +864,36 @@ class TestGone:
         assert [p.word for p in old_phone.queue] == ["w2"]
         assert old_phone.lost == []
 
+    def test_the_clean_up_of_folders_leaves_it_until_then(
+            self, world, phone):
+        """utils/audio_sweep asks which recordings are still named. This
+        one had its text discarded in a form: no draft and no entry names
+        it, only the row that remembers it."""
+        from backend.utils.audio_sweep import _sessions_in_use
+
+        def named():
+            with world.app.app_context():
+                return _sessions_in_use({session, "another"}, None)
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        world.work_off()
+        form = Form(world)
+        assert form.open()["content"] and form.discard_text().status_code == 200
+        assert world.drafts() == [] and world.folder(session) == ["w1"]
+        assert named() == {session}
+        world.pass_time(days=44)
+        world.clean_up()
+        assert named() == {session}
+        world.pass_time(days=2)
+        world.clean_up()
+        # Its header, kept longer, names no recording.
+        assert named() == set()
+        with world.app.app_context():
+            assert StreamingPiece.query.one().header is not None
+
     def test_what_comes_after_that_can_still_be_read(self, world, phone):
         # Its stream's header came with the first piece, which the entry
         # has. Only the headers are kept, for more than a year.
