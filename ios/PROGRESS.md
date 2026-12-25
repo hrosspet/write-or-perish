@@ -2129,6 +2129,10 @@ The iPhone's half of #1014, #1024 and #1029. `docs/DRAFTS.md` has the rules, the
   the box, what was chosen for it, the recording it is the text of, its draft on the server. Every form that is open at
   the place shows the same one, so for the server they are one form (`form_key`, `revision`, `version`): Text mode behind
   "Write New Entry", a thread's reply form left and opened again. `NodeFormModel` is one form: Send, the dialogs, a file.
+- **What is known of the entry is one for all of them too** (`PlaceSettings`): the settings a text has where nothing was
+  chosen, whether the entry above is public and the person's own, and so the question before a public reply. An answer of
+  the server, or a change made on a page, counts over the copy a page opened the form with, and the later question over
+  the earlier one. So a page that shows an older state of the entry changes nothing for a text written on another.
 - **The answer to Send is for what was sent** (`SentText`: text, settings, `revision`, `version`). Only that draft is
   deleted. What was changed meanwhile stays in the form and as a draft: "What you sent is saved as an entry. Send saves
   this text as a new one." The host then stays where it is (`onSavedMeanwhile`), and a reply to the entry is asked for all

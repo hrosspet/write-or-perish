@@ -146,14 +146,11 @@ final class NodeFormModel {
     private var settings: ChosenSettings { gone?.sent.settings ?? writing.settings }
     /// The parent's privacy (replying): a public parent of someone else's makes
     /// the reply public.
-    private(set) var parentPrivacy: PrivacyLevel?
+    var parentPrivacy: PrivacyLevel? { isReply ? writing.placeSettings.ofEntry.privacy : nil }
     /// The parent is the viewer's own: under a public one the reply may be Private
     /// or Circles (Peter, 2026-11-24: "they should adhere to the form's selection").
-    private(set) var parentOwned = false
-    @ObservationIgnored private var parentReads = 0
-    /// The parent's level as the page has said it since the form last asked for the parent
-    /// itself: newer than the answer to that.
-    @ObservationIgnored private var levelSaid: PrivacyLevel?
+    var parentOwned: Bool { writing.placeSettings.isUnderOwn }
+    private var isReply: Bool { !config.isEdit && config.parentId != nil }
     /// The person changed the privacy / AI usage selector, here or when they wrote
     /// the draft (A.245): the parent's settings arriving later (the form's request
     /// for the parent, an edit of the parent) leave that choice alone (the user's
@@ -172,9 +169,9 @@ final class NodeFormModel {
     /// The AI usage is the account's Default AI usage (not the parent's or the
     /// entry's): with the selector hidden, Account is where it changes
     /// (`audioDisabledReason`).
-    var aiUsageIsAccountDefault: Bool { !aiUsageChosen && startsAtAccountAIUsage }
-    /// What the form starts with is (`Writing.start`).
-    private var startsAtAccountAIUsage = false
+    var aiUsageIsAccountDefault: Bool {
+        !aiUsageChosen && (writing.place == .newEntry || writing.placeSettings.ofEntry.aiUsage == nil)
+    }
     var useAgenticPrompt: Bool {
         didSet { if config.allowAgenticPrompt { defaults.set(useAgenticPrompt, forKey: DefaultsKey.agenticReply) } }
     }
@@ -279,11 +276,11 @@ final class NodeFormModel {
     /// False while an edit form reads the entry and its draft: the editor waits,
     /// so no typing lands on the page's older text.
     private(set) var ready: Bool
-    /// The privacy and AI usage the edit form opened on: the page's, then the
+    /// The entry's privacy and AI usage as an edit form knows them: the page's, then the
     /// entry's as just read (#799 second review). A Save that changes either
     /// asks whether replies follow.
-    private(set) var openedPrivacy: PrivacyLevel?
-    private(set) var openedAIUsage: AIUsage?
+    var openedPrivacy: PrivacyLevel? { config.isEdit ? writing.placeSettings.ofEntry.privacy : nil }
+    var openedAIUsage: AIUsage? { config.isEdit ? writing.placeSettings.ofEntry.aiUsage : nil }
 
     /// The privacy levels every route a new top-level entry may go to takes:
     /// `/textmode/start` takes private, anonymous and public (backend
@@ -322,8 +319,6 @@ final class NodeFormModel {
                               saveDelay: saveDelay)
         self.writing = writing
         ready = !config.isEdit
-        openedPrivacy = config.edit?.initialPrivacy
-        openedAIUsage = config.edit?.initialAIUsage
         let user = app.user
         // A new top-level entry (a new thread) starts from the account's
         // defaults, with craft mode on or off: the simplified form sends them
@@ -342,9 +337,11 @@ final class NodeFormModel {
         // thread's setting (below): the account's None alone stops every request, and the thread
         // works again once the account allows AI.
         accountAIOff = AccountAI.off(user?.defaultAIUsage)
-        writing.start = ChosenSettings(privacy: config.edit?.initialPrivacy ?? defaultPrivacy,
-                                       aiUsage: config.edit?.initialAIUsage ?? user?.defaultAIUsage ?? .off)
-        startsAtAccountAIUsage = config.edit?.initialAIUsage == nil
+        writing.placeSettings.take(ChosenSettings(privacy: defaultPrivacy, aiUsage: user?.defaultAIUsage ?? .off),
+                                   from: newEntry ? .known(Writing.moment()) : .account)
+        if let edit = config.edit {
+            writing.placeSettings.take(ChosenSettings(privacy: edit.initialPrivacy, aiUsage: edit.initialAIUsage), from: .page)
+        }
         func persisted(_ key: String) -> Bool {
             guard config.allowAgenticPrompt else { return false }
             return defaults.object(forKey: key) == nil ? true : defaults.bool(forKey: key)
@@ -378,11 +375,10 @@ final class NodeFormModel {
         }
         // Before the draft is asked for: an answer that comes meanwhile takes both away.
         keyBefore = SendKeys.copy(parentId: config.parentId, defaults: defaults)
-        if config.parentId != nil {
-            if let known = config.parentPrivacy { parentPrivacyChanged(known) }
-            if let owned = config.parentOwned { parentOwned = owned }
+        if isReply {
+            writing.placeSettings.take(ChosenSettings(privacy: config.parentPrivacy, aiUsage: config.parentAIUsage),
+                                       isOwn: config.parentOwned, from: .page)
         }
-        if let known = config.parentAIUsage { follow(known) }
         goOn()
         async let parent: Void = readParent()
         let answer = await question()
@@ -420,7 +416,7 @@ final class NodeFormModel {
     private func join(_ other: Writing) {
         let own = writing
         writing = other
-        writing.start = own.start
+        writing.placeSettings.take(own.placeSettings)
         writing.chosenBefore(own.chosen)
         writing.openAgain()
         takeKey()
@@ -540,15 +536,14 @@ final class NodeFormModel {
     /// do the Save's base and the draft's. Offline: the page's copy (its Save is
     /// still checked against the stored text).
     private func readCurrentEntry(_ edit: NodeFormConfig.Edit) async {
+        let asked = Writing.moment()
         guard let fresh = try? await app.api.nodeDetail(edit.nodeId) else { return }
         writing.entryIs(fresh.content)
         // Its privacy and AI usage too (#799 second review): a page left open
         // may still show Public after the entry was made Private elsewhere, and
         // a Save from it would make the newer text public. One the person picked
         // in the selector stays theirs (#797), even when it is the page's value.
-        openedPrivacy = fresh.privacyLevel
-        openedAIUsage = fresh.aiUsage
-        writing.start = ChosenSettings(privacy: fresh.privacyLevel, aiUsage: fresh.aiUsage)
+        writing.placeSettings.take(ChosenSettings(privacy: fresh.privacyLevel, aiUsage: fresh.aiUsage), from: .known(asked))
     }
 
     /// The parent's privacy now (on load, and after it was edited while the form
@@ -556,44 +551,30 @@ final class NodeFormModel {
     /// themselves (a Private picked before the parent loaded must not turn Public).
     /// A public parent of someone else's pins the reply to public whatever was
     /// chosen (and the public-reply question comes back). The text typed so far stays.
-    func parentPrivacyChanged(_ level: PrivacyLevel) {
-        levelSaid = level
-        follow(level)
-    }
-
-    private func follow(_ level: PrivacyLevel) {
-        guard config.parentId != nil, !config.isEdit else { return }
-        parentPrivacy = level
-        writing.start.privacy = level
-    }
+    func parentPrivacyChanged(_ level: PrivacyLevel) { changedAbove(ChosenSettings(privacy: level)) }
 
     /// The parent's AI usage was changed while the form was open: the reply takes it, unless
     /// the person chose the reply's themselves. At once as the page has it, then as the server
     /// names it for a reply, which looks through some entries (`reply_ai_usage`).
     func parentAIUsageChanged(_ usage: AIUsage) async {
-        follow(usage)
+        changedAbove(ChosenSettings(aiUsage: usage))
         await readParent()
     }
 
-    private func follow(_ usage: AIUsage) {
-        guard config.parentId != nil, !config.isEdit else { return }
-        writing.start.aiUsage = usage
-        startsAtAccountAIUsage = false
+    private func changedAbove(_ new: ChosenSettings) {
+        if isReply { writing.placeSettings.take(new, from: .known(Writing.moment())) }
     }
 
-    /// What a reply takes from its parent, as the server has it now.
+    /// What a reply takes from its parent, as the server has it now. Where a page has changed it since
+    /// the question, the answer is the older one.
     private func readParent() async {
-        guard let parentId = config.parentId, !config.isEdit else { return }
-        parentReads += 1
-        let read = parentReads
-        levelSaid = nil
-        // Asked before a later change: not its answer.
-        guard let parent = try? await app.api.nodeDetail(parentId), read == parentReads else { return }
+        guard isReply, let parentId = config.parentId else { return }
+        let asked = Writing.moment()
+        guard let parent = try? await app.api.nodeDetail(parentId) else { return }
         // An AI reply belongs to the user who asked for it.
         let ownerId = parent.nodeType == .llm ? parent.parentUserId : parent.user?.id
-        parentOwned = ownerId != nil && ownerId == app.user?.id
-        follow(levelSaid ?? parent.privacyLevel)
-        follow(parent.replyAIUsage ?? parent.aiUsage)
+        writing.placeSettings.take(ChosenSettings(privacy: parent.privacyLevel, aiUsage: parent.replyAIUsage ?? parent.aiUsage),
+                                   isOwn: ownerId != nil && ownerId == app.user?.id, from: .known(asked))
     }
 
     /// The person picked a level in the selector: saved with the draft at once.
@@ -624,8 +605,8 @@ final class NodeFormModel {
         // them again when it allows AI.
         accountAIOff = AccountAI.off(user.defaultAIUsage)
         guard !config.isEdit, config.parentId == nil else { return }
-        writing.start = ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel),
-                                       aiUsage: user.defaultAIUsage)
+        writing.placeSettings.take(ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel),
+                                                  aiUsage: user.defaultAIUsage), from: .known(Writing.moment()))
     }
 
     /// The form left the screen: what is still in its pause is saved now.
@@ -636,16 +617,14 @@ final class NodeFormModel {
     /// Replying under someone else's public node: the reply is public (#228),
     /// whatever the account's default. Under a public node of the viewer's own it starts
     /// at Public (the parent's level) and the selector stays free.
-    var lockPrivacy: Bool { !config.isEdit && parentPrivacy == .public && !parentOwned }
+    var lockPrivacy: Bool { parentPrivacy == .public && !parentOwned }
 
     var effectivePrivacy: PrivacyLevel {
         lockPrivacy ? .public : privacy
     }
 
     /// "This reply will be public" asks first: a public reply under a public node.
-    var asksPublicReply: Bool {
-        !config.isEdit && parentPrivacy == .public && effectivePrivacy == .public
-    }
+    var asksPublicReply: Bool { parentPrivacy == .public && effectivePrivacy == .public }
 
     /// A public or circles entry gets no automatic reply (Peter, 2026-11-12): the
     /// Auto-generate toggle shows off and can't be turned on. The stored
@@ -1085,7 +1064,6 @@ final class NodeFormModel {
     private func stays(after sent: SentText, entry: Int?) {
         error = nil
         newerVersion = false
-        if config.isEdit { (openedPrivacy, openedAIUsage) = (sent.settings.privacy, sent.settings.aiUsage) }
         writing.savedMeanwhile = Writing.SavedMeanwhile(entry: entry)
     }
 

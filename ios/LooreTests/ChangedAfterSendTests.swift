@@ -548,6 +548,98 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         XCTAssertEqual(server.texts(""), [])
     }
 
+    private func reply(_ privacy: PrivacyLevel, _ aiUsage: AIUsage) -> Place {
+        Place(name: "parent_id=7", config: NodeFormConfig(parentId: 7, parentPrivacy: privacy, parentAIUsage: aiUsage, parentOwned: true),
+              start: "", send: "POST /api/nodes/")
+    }
+
+    /// Two pages of one entry of the person's own, and the entry is made public on one of them: the
+    /// other's form goes by it too, and asks before it sends a public reply.
+    func testBothFormsKnowThatTheEntryAboveIsPublicNow() async {
+        server.set(["privacy_level": "private", "ai_usage": "none"], of: 7)
+        defaults.removeObject(forKey: DefaultsKey.publicReplyAck)
+        let first = await open(reply(.private, .off))
+        write("Written under a private entry.", in: first)
+        XCTAssertEqual(shown(first), "private none")
+        let second = await open(reply(.private, .off))
+        server.set(["privacy_level": "public", "ai_usage": "chat"], of: 7)
+        second.parentPrivacyChanged(.public)
+        await second.parentAIUsageChanged(.chat)
+        for form in [first, second] {
+            XCTAssertEqual(shown(form), "public chat")
+            XCTAssertTrue(form.asksPublicReply)
+            XCTAssertFalse(form.lockPrivacy)
+        }
+        await first.submit()
+        XCTAssertEqual(first.dialog, .publicReply)
+        XCTAssertFalse(calls.contains("POST /api/nodes/"))
+        first.choosePrivacy(.private)
+        XCTAssertFalse(second.asksPublicReply)
+    }
+
+    /// A page can show an older state of the entry. What the server has said counts for the text, also
+    /// when the form that asked is closed; and the page's copy doesn't, if the server gives no answer.
+    func testAFormWithAnOlderCopyOfTheEntryLeavesTheTextUnderTheSettingsItHas() async {
+        for (place, entry) in [(reply(.public, .chat), 7), (Self.edit, 9)] {
+            for isClosed in [false, true] {
+                let what = "\(place.name) \(isClosed ? "closed" : "open")"
+                server.answersAgain("GET /api/nodes/\(entry)")
+                server.set(["privacy_level": "private", "ai_usage": "none"], of: entry)
+                let first = await open(place)
+                write("Written.", in: first)
+                XCTAssertEqual(shown(first), "private none", "as the server has it: \(what)")
+                if isClosed {
+                    server.isOffline = true
+                    await close(first)
+                    server.isOffline = false
+                }
+                server.answer("GET /api/nodes/\(entry)", 503)
+                let second = await open(place)
+                XCTAssertEqual(second.content, "Written.", what)
+                XCTAssertEqual(shown(second), "private none", what)
+                XCTAssertEqual(shown(first), "private none", what)
+                if place.config.isEdit { XCTAssertEqual(second.openedPrivacy, .private, "no question about the replies: \(what)") }
+
+                // The server's next answer does.
+                server.answersAgain("GET /api/nodes/\(entry)")
+                server.set(["privacy_level": "circles", "ai_usage": "chat"], of: entry)
+                let third = await open(place)
+                XCTAssertEqual(shown(third), "circles chat", what)
+                XCTAssertEqual(shown(second), "circles chat", what)
+                third.discardDraft()
+                for form in [first, second, third] { await close(form) }
+            }
+        }
+    }
+
+    func testAnOlderAnswerChangesNothing() {
+        let (open, strict) = (ChosenSettings(privacy: .public, aiUsage: .train), ChosenSettings(privacy: .private, aiUsage: .off))
+        let (early, late) = (Writing.moment(), Writing.moment())
+        var settings = PlaceSettings()
+        settings.take(open, from: .account)
+        XCTAssertEqual(settings.all, open)
+        XCTAssertEqual(settings.ofEntry, ChosenSettings(), "nothing is known of the entry yet")
+        settings.take(strict, isOwn: true, from: .page)
+        XCTAssertEqual(settings.ofEntry, strict)
+        settings.take(ChosenSettings(privacy: .public), from: .known(late))
+        settings.take(ChosenSettings(privacy: .private, aiUsage: .chat), isOwn: false, from: .known(early))
+        XCTAssertEqual(settings.all, ChosenSettings(privacy: .public, aiUsage: .chat), "asked before the level was changed")
+        XCTAssertFalse(settings.isUnderOwn)
+        settings.take(strict, isOwn: true, from: .page)
+        XCTAssertEqual(settings.all, ChosenSettings(privacy: .public, aiUsage: .chat))
+        XCTAssertFalse(settings.isUnderOwn)
+
+        // A form that goes on with a text from the phone brings what it knows.
+        var kept = PlaceSettings()
+        kept.take(settings)
+        XCTAssertEqual(kept.all, settings.all)
+        var other = PlaceSettings()
+        other.take(open, isOwn: true, from: .page)
+        kept.take(other)
+        XCTAssertEqual(kept.all, settings.all)
+        XCTAssertFalse(kept.isUnderOwn)
+    }
+
     /// When the same text is sent from one of two forms the other lets go of it, and of the key it was
     /// once pressed with: the same words written there again are a new entry.
     func testTheSameTextInAnotherFormGoesWithItsKey() async {

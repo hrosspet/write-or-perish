@@ -28,6 +28,59 @@ enum WritingPlace: Hashable, Sendable {
     var isEdit: Bool { nodeId != nil }
 }
 
+/// What holds at a place where nothing was chosen: the account's defaults (a new entry), the thread's
+/// settings (a reply), the entry's (an edit). Every form open at the place goes by the same, also for
+/// the question before a public reply. So a page that knows less changes nothing for another one: a
+/// value gives way only to one that is known at least as well, and as lately.
+struct PlaceSettings {
+    /// How a value is known, the least reliable first.
+    enum Source: Comparable {
+        /// The account's default, as long as the entry's own isn't known.
+        case account
+        /// As the page had it when it opened the form. Its copy can be old.
+        case page
+        /// The server was asked for it then, or it was changed on a page then.
+        case known(Date)
+    }
+
+    private struct Known<Value> {
+        var value: Value?
+        var from = Source.account
+
+        mutating func take(_ new: Value?, from source: Source) {
+            if let new, source >= from { (value, from) = (new, source) }
+        }
+
+        mutating func take(_ other: Known) {
+            if value == nil || other.from > from { self = other }
+        }
+
+        var unlessAccounts: Value? { from == .account ? nil : value }
+    }
+    private var privacy = Known<PrivacyLevel>()
+    private var aiUsage = Known<AIUsage>()
+    private var isOwn = Known<Bool>()
+
+    var all: ChosenSettings { ChosenSettings(privacy: privacy.value, aiUsage: aiUsage.value) }
+    /// What is known of the entry itself: the one above a reply, or the one that is edited.
+    var ofEntry: ChosenSettings { ChosenSettings(privacy: privacy.unlessAccounts, aiUsage: aiUsage.unlessAccounts) }
+    /// The entry above is the person's own.
+    var isUnderOwn: Bool { isOwn.value == true }
+
+    mutating func take(_ settings: ChosenSettings, isOwn: Bool? = nil, from source: Source) {
+        privacy.take(settings.privacy, from: source)
+        aiUsage.take(settings.aiUsage, from: source)
+        self.isOwn.take(isOwn, from: source)
+    }
+
+    /// A form that knew `other` goes on here.
+    mutating func take(_ other: PlaceSettings) {
+        privacy.take(other.privacy)
+        aiUsage.take(other.aiUsage)
+        isOwn.take(other.isOwn)
+    }
+}
+
 /// What this phone has at a place (docs/DRAFTS.md, web `useDraft.js`): the text in the box, what was
 /// chosen for it, the recording it is the text of, and how the server names its draft.
 ///
@@ -55,9 +108,9 @@ final class Writing {
     /// The draft: the last text the person had in the box. nil: there is none. An emptied box still
     /// has its draft, and the words of a recording are in it once all of them are there.
     private(set) var text: String?
-    /// What holds here where nothing was chosen: the account's defaults (a new entry), the thread's
-    /// settings (a reply), the entry's (an edit).
-    var start = ChosenSettings()
+    /// What holds here where nothing was chosen (`start`), and what is known of the entry.
+    var placeSettings = PlaceSettings()
+    var start: ChosenSettings { placeSettings.all }
     /// What the person chose by hand for it (A.245): every save carries it, also what the draft
     /// brought, as another device may have deleted that one meanwhile.
     private(set) var chosen = ChosenSettings()
@@ -743,7 +796,7 @@ final class Writing {
         }
         if place.isEdit {
             base = stored
-            start = sent.settings
+            placeSettings.take(sent.settings, from: .known(Self.moment()))
             chosen = chosen.without(sent.settings)
         }
         savedMeanwhile = SavedMeanwhile(entry: entry)
@@ -759,7 +812,10 @@ final class Writing {
         sessionId = nil
         recordingNote = nil
         letGoOfRecording()
-        if place.isEdit { (base, start) = (stored, sent.settings) }
+        if place.isEdit {
+            base = stored
+            placeSettings.take(sent.settings, from: .known(Self.moment()))
+        }
         content = base ?? ""
         forgetChoice()
     }
