@@ -345,17 +345,19 @@ final class SendOnceSharedTests: StubbedAppTestCase {
         XCTAssertEqual(server.sent, [])
     }
 
-    /// Of a recording the server answers no level more open than the form's start (A.245): its people
-    /// say that it was for Circles. Without them it is what the form starts with.
-    func testARecordingsPeopleSayThatItWasForCircles() async {
+    /// Whether a recording was for Circles is the server's to say. The phone keeps the people for the
+    /// place, and they may be those of another draft.
+    func testARecordingTakesThePeopleOnlyIfItWasForCircles() async {
         server.draft = "Spoken."
         server.session = "s1"
         let write = WriteNewEntrySheet.config(craftMode: true)
+        DraftReaders.keep(.init(user: 5, circleIds: [3], namesText: "@dana", threadOnly: true, sharePath: false),
+                          parentId: nil, defaults: defaults)
         let without = form(write)
         await without.start()
         XCTAssertEqual(without.privacy, .private)
-        DraftReaders.keep(.init(user: 5, circleIds: [3], namesText: "@dana", threadOnly: true, sharePath: false),
-                          parentId: nil, defaults: defaults)
+        XCTAssertEqual(without.audience.circleIds, [])
+        server.settings = ["privacy_level": "circles"]
         let with = form(write)
         await with.start()
         XCTAssertEqual(with.privacy, .circles)

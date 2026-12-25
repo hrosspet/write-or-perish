@@ -71,10 +71,10 @@ They are not taken where the form hides the choice, where the thread decides who
 reads, and by a form in which the person has already chosen.
 
 The level and the AI usage come with the server's draft (#1016,
-`utils/draft_settings.py`). The readers are taken only if that level is Circles.
-For a recording's draft the server answers no level that is more open than the
-form's start: there the readers say that it was Circles. A device that doesn't
-know the readers shows Circles with nobody chosen, and Send asks for them.
+`utils/draft_settings.py`). The readers are taken only if that level is Circles,
+for a recording's draft too: the device keeps them for the place, and a recording
+found there may be another one, for the author alone. A device that doesn't know
+the readers shows Circles with nobody chosen, and Send asks for them.
 
 **Share it once.** Two forms can get the entry of one press before it is shared,
 and each would share it. `if_unset: true` in `PUT /api/nodes/<id>/audience`

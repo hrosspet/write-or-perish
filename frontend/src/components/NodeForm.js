@@ -334,15 +334,6 @@ const NodeForm = forwardRef(
       saveChosen();
     };
 
-    // The settings a loaded draft brings (ownSettings). For a recording the
-    // server answers no level more open than the form's start: that it was
-    // Circles is known from the people chosen for it in this browser.
-    const settingsOf = useCallback((loaded) => ({
-      ...(loaded.session_id && readersAtOpening && !hidePowerFeatures
-        && { privacy_level: "circles" }),
-      ...ownSettings(loaded),
-    }), [readersAtOpening, hidePowerFeatures]);
-
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
@@ -351,7 +342,7 @@ const NodeForm = forwardRef(
     // yet: then Send asks for them.
     const takeSettings = useCallback((loaded) => {
       const here = chosenRef.current;
-      const draftsOwn = settingsOf(loaded);
+      const draftsOwn = ownSettings(loaded);
       if (draftsOwn.privacy_level === "circles") {
         if (!circlesOn) draftsOwn.privacy_level = "private";
         else if (readersAtOpening && !here.privacy_level) showReaders(readersAtOpening);
@@ -362,7 +353,7 @@ const NodeForm = forwardRef(
       if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) {
         saveChosen();
       }
-    }, [showSettings, saveChosen, settingsOf, showReaders, readersAtOpening, circlesOn]);
+    }, [showSettings, saveChosen, showReaders, readersAtOpening, circlesOn]);
 
     // The form takes this draft as its text: its row, its key and the
     // settings chosen for it come along.
@@ -655,7 +646,7 @@ const NodeForm = forwardRef(
       };
 
       takeKey();
-      beginRecording(draft.session_id, { ...startRef.current, ...settingsOf(draft) });
+      beginRecording(draft.session_id, { ...startRef.current, ...ownSettings(draft) });
 
       const triggerRecovery = async () => {
         try {

@@ -300,7 +300,7 @@ describe('a form opened again with the draft', () => {
     ['without a draft', { level: 'circles' }, { noDraft: true }],
     ['a typed draft for which no level was chosen', { level: null }, {}],
     ['Only me, where the thread became stricter', { level: 'private' }, {}],
-    ['a form that hides the choice', { level: null, session_id: 's' }, { hidePowerFeatures: true }],
+    ['a recording that was not for Circles', { level: null, session_id: 's' }, {}],
   ])('people aren\'t taken: %s', async (_, { level, ...more }, { noDraft, ...props }) => {
     keep(1, [1]);
     settings = { ...settings, ...more, privacy_level: level };
@@ -310,8 +310,7 @@ describe('a form opened again with the draft', () => {
     } else {
       await again(props);
     }
-    if (props.hidePowerFeatures) expect(screen.queryByRole('button', { name: 'Circles' })).toBeNull();
-    else expect(chosen()).toBe(false);
+    expect(chosen()).toBe(false);
     if (noDraft || level) expect(readersKept()).toEqual([]);
   });
 
@@ -336,14 +335,33 @@ describe('a form opened again with the draft', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  test('a recording\'s draft: its people say that it was for Circles', async () => {
-    // The server answers a recording's level only when it is stricter than
-    // the form's start.
+  test('a recording for Circles comes with its people', async () => {
     keep(1, [1]);
-    settings.session_id = 's';
+    settings = { ...settings, session_id: 's', privacy_level: 'circles' };
     await again({});
     await screen.findByText(SENTENCE);
   });
+
+  // The place keeps the people of the text typed there before. A recording
+  // made on the Voice page, broken off and recovered here, isn't for them.
+  test('a recording recovered in the form is not shared with the people of the draft before it', async () => {
+    keep(1, [1]);
+    draft = 'Said for myself.';
+    settings = { ...settings, session_id: 's', has_stored_chunks: true };
+    const drafts = mockGet.getMockImplementation();
+    mockGet.mockImplementation((url) => (url === '/drafts/streaming/s/status'
+      ? Promise.resolve({ data: { streaming_status: 'completed', content: draft } }) : drafts(url)));
+    const { ref } = show({});
+    fireEvent.click(await screen.findByRole('button', { name: /Recover/ }));
+    await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue(draft), { timeout: 6000 });
+    await heard();
+    expect(chosen()).toBe(false);
+    await act(async () => { await ref.current.submit(); });
+    await heard();
+    expect(mockPost).toHaveBeenCalledWith('/drafts/streaming/s/save-as-node',
+      expect.objectContaining({ privacy_level: 'private' }));
+    expect(mockPut).not.toHaveBeenCalled();
+  }, 15000);
 
   test('"Discard draft" forgets the people too', async () => {
     await open({});

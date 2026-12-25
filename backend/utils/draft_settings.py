@@ -34,9 +34,13 @@ own start is forgotten with the text it was made for, a stricter one stays.
 A recording's draft holds the settings the recording started with
 (/streaming/init), chosen by hand or not, and what is chosen before its text
 is in (/streaming/<id>/settings). It answers one only when it is stricter
-than the form's own start, else null. When the recording is finished on the
-Voice screen instead, its AI usage counts there too (voice_turn_ai_usage).
+than the form's own start, else null. Except Circles where the form starts at
+Private: nothing begins at Circles there, so the person chose it, and the form
+has to know. The device keeps the people for a place, and they may be those of
+another draft. When the recording is finished on the Voice screen instead, its
+AI usage counts there too (voice_turn_ai_usage).
 """
+from backend.utils.circles import circles_enabled
 from backend.utils.privacy import (
     account_allows_ai, can_user_access_node, chat_at_most, shown_ai_usage,
     shown_ai_usage_to, train_refused, validate_ai_usage,
@@ -104,17 +108,20 @@ def settings_for_form(draft, user, node=None, parent=None):
         parent = None
     entry = node or parent
     recorded = draft.session_id is not None
-    limited = (
-        recorded
-        or (node is None and not user.craft_mode)
+    stricter = (
+        (node is None and not user.craft_mode)
         or (entry is None and draft.parent_id is not None)
         or (entry is not None and _changed_since(entry, draft.created_at)))
     for field, value in chosen.items():
         if field == "ai_usage" and node is not None and train_refused(node):
             value = chat_at_most(value)
-        if limited or (field == "ai_usage" and not account_allows_ai(user)):
+        if (recorded or stricter
+                or (field == "ai_usage" and not account_allows_ai(user))):
             start = _own_start(field, user, node, parent)
-            if _openness(field, start) <= _openness(field, value):
+            for_people = (recorded and not stricter and value == "circles"
+                          and start == "private" and circles_enabled(user))
+            if (_openness(field, start) <= _openness(field, value)
+                    and not for_people):
                 value = None if recorded else start
         settings[field] = value
     return settings

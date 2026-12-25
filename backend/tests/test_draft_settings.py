@@ -264,6 +264,49 @@ def test_a_recording_answers_only_what_is_stricter(
     assert _opened(client) == answered
 
 
+@pytest.mark.parametrize("on, begun_at, changed_to, answered", [
+    (True, "circles", None, "circles"),
+    (True, "private", "circles", "circles"),   # chosen while it ran
+    (True, "private", None, None),
+    (True, "public", None, None),
+    (False, "circles", None, None),            # Circles is off
+])
+def test_a_recording_for_circles_says_so(
+        app, client, ines, dictate, on, begun_at, changed_to, answered):
+    # The device keeps the people for the place, and they may be those of
+    # another draft: it can't tell by them.
+    app.config["CIRCLES_V1"] = on
+    ines.default_privacy_level = "private"
+    entry = _entry(ines)
+    for place in ({}, {"parent_id": entry.id}):
+        session = dictate(privacy_level=begun_at, **place)
+        if changed_to:
+            client.post(f"{session}/settings",
+                        json={"privacy_level": changed_to})
+        _text_is_in()
+        assert _opened(client, **place) == (answered, None)
+        _db.session.delete(Draft.query.one())
+        _db.session.commit()
+
+
+def test_a_recording_for_circles_follows_what_became_stricter(
+        app, client, ines, dictate):
+    app.config["CIRCLES_V1"] = True
+    ines.default_privacy_level = "private"
+    entry = _entry(ines)
+    dictate(privacy_level="circles", parent_id=entry.id)
+    _text_is_in()
+    _change(client, entry, ai_usage="none")
+    assert _opened(client, parent_id=entry.id)[0] is None
+    # And a form that shows no pickers starts as always.
+    _db.session.delete(Draft.query.one())
+    dictate(privacy_level="circles")
+    _text_is_in()
+    ines.craft_mode = False
+    _db.session.commit()
+    assert _opened(client) == (None, None)
+
+
 def test_a_recording_left_behind_answers_the_same(client, ines):
     draft = _recording(ines, "private", "chat", status="recording")
     _db.session.add(NodeTranscriptChunk(

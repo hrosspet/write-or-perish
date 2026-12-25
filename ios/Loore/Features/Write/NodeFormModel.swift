@@ -399,8 +399,7 @@ final class NodeFormModel {
                 }
                 // The first part of a recording's text is not a draft of its own: a choice made
                 // while the rest is turned into text would save it as one.
-                takeChoice(draft.chosen, with: draft.hasStoredChunks ? nil : draft.content,
-                           recorded: draft.sessionId != nil)
+                takeChoice(draft.chosen, with: draft.hasStoredChunks ? nil : draft.content)
                 // Typed after an older edit was offered, which is still kept.
                 if config.isEdit, let older = draft.olderDraft, older.content != draft.content {
                     olderDraft = older
@@ -530,11 +529,9 @@ final class NodeFormModel {
     /// it had been chosen here. A choice the person has already made here stays.
     ///
     /// Circles comes with the people kept on this phone, else with nobody yet: then Send asks for
-    /// them. Of a recording (`recorded`) the server answers no level more open than the form's
-    /// start, so the people say that it was Circles.
-    private func takeChoice(_ settings: ChosenSettings, with text: String?, recorded: Bool = false) {
+    /// them.
+    private func takeChoice(_ settings: ChosenSettings, with text: String?) {
         var settings = settings
-        if settings.privacy == nil, recorded, readersAtOpening != nil { settings.privacy = .circles }
         if settings.privacy == .circles {
             if !circlesOn {
                 settings.privacy = .private
@@ -1466,7 +1463,7 @@ final class NodeFormModel {
         }
         // Chosen in the form before: for its text too.
         let chosenHere = drafts.chosen != ChosenSettings() && drafts.chosen != drafts.draft?.chosen
-        if let chosen { takeChoice(chosen, with: nil, recorded: true) }
+        if let chosen { takeChoice(chosen, with: nil) }
         drafts.recordingStarts(sessionId, unsaved: chosenHere ? drafts.chosen : nil)
         guard isAsked else { return }
         let outcome = await Poller.run(options: .init(interval: 3, maxDuration: 5 * 60, maxConsecutiveErrors: 1),
