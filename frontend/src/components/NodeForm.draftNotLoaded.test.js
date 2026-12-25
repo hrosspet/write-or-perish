@@ -44,7 +44,7 @@ const openForm = async (props) => {
 };
 const box = () => document.querySelector('form > textarea');
 const write = (value) => fireEvent.change(box(), { target: { value } });
-const older = () => screen.queryByLabelText('Older draft');
+const older = () => document.querySelector('[data-testid=older-draft] textarea');
 const notice = () => screen.queryByText(/^Loore couldn't check for an earlier draft here/);
 const press = async (name) => { fireEvent.click(screen.getByRole('button', { name })); await settle(); };
 const unreachable = () => Promise.reject(new Error('Network Error'));
@@ -198,15 +198,17 @@ test('a recording left behind is offered in its banner, the draft under it is th
   expect(older()).toBeNull();
 });
 
-test('a recording without a text yet keeps no draft back that lies under it', async () => {
+test.each(['', 'Today.'])('a recording without a text yet keeps no draft back that lies under it, "%s" typed', async (typed) => {
   const under = leftDraft('Typed before.');
   server.onOpening = () => Promise.resolve({ data: {
     id: 90, content: '', version: '90-', updated_at: '2026-12-25T01:00:00Z',
     session_id: 's9', has_stored_chunks: false,
     older_draft: { ...under, version: '1-', updated_at: '2026-12-25T01:00:00Z' },
   } });
-  await openForm();
-  expect(box()).toHaveValue('');
+  render(<MemoryRouter><NodeForm onSuccess={jest.fn()} /></MemoryRouter>);
+  if (typed) write(typed);
+  await settle();
+  expect(box()).toHaveValue(typed);
   expect(older()).toHaveValue('Typed before.');
 });
 
