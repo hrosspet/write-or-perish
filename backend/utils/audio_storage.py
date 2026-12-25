@@ -409,6 +409,18 @@ def list_streaming_audio_files(chunk_dir: pathlib.Path) -> list:
     return [audio.path for audio in audio_files(chunk_dir)]
 
 
+def _recorded_files(folder):
+    """The recording's own files in *folder*, for moving them; listed twice,
+    because a worker can join pieces into a new file while they are moved.
+    Not ``upload-*``: the half-finished file of a piece that is still being
+    uploaded. Its request takes it away, sees that the recording has ended
+    and gives the piece a place of its own (routes/drafts._take_in)."""
+    for _ in range(2):
+        for fp in list(folder.iterdir()):
+            if not fp.name.startswith("upload-"):
+                yield fp
+
+
 def move_draft_audio_to_node_dir(
     draft_audio_dir: pathlib.Path,
     node_audio_dir: pathlib.Path,
@@ -428,7 +440,8 @@ def move_draft_audio_to_node_dir(
 
     Best-effort: exceptions are logged at warning level rather than
     raised, since by the time this is called the DB record has already
-    been committed and a move failure shouldn't undo that.
+    been committed and a move failure shouldn't undo that. A file that goes
+    while the others are moved doesn't keep them back.
     """
     from backend.utils.recording_files import has_single_pieces
     if not draft_audio_dir.exists():
@@ -436,18 +449,24 @@ def move_draft_audio_to_node_dir(
     try:
         node_audio_dir.mkdir(parents=True, exist_ok=True)
         keep_headers = has_single_pieces(draft_audio_dir)
-        for fp in list(draft_audio_dir.iterdir()):
+        for fp in _recorded_files(draft_audio_dir):
             # Match init.webm, init.webm.enc, init.mp4, init.7.mp4.enc.
             # The dir is server-controlled, never holds user-uploaded
             # files, so a permissive prefix match is safe here.
             if fp.name.startswith("init.") and not keep_headers:
-                fp.unlink()
+                fp.unlink(missing_ok=True)
                 continue
-            shutil.move(str(fp), str(node_audio_dir / fp.name))
-        draft_audio_dir.rmdir()
+            try:
+                shutil.move(str(fp), str(node_audio_dir / fp.name))
+            except FileNotFoundError as e:
+                logger.warning(f"Audio file not moved: {e}")
         logger.info(
             f"Moved audio from {draft_audio_dir} -> {node_audio_dir}"
         )
+        try:
+            draft_audio_dir.rmdir()
+        except OSError:
+            pass    # a piece is being uploaded: its request removes it
     except Exception as e:
         logger.warning(f"Failed to move audio files: {e}")
 
