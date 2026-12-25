@@ -204,6 +204,9 @@ const NodeForm = forwardRef(
       saveDraft,
       saveDraftNow,
       saveChosen,
+      beginRecording,
+      nameRecording,
+      endRecording,
       holdDraft,
       deleteDraft,
       lastSaved,
@@ -409,7 +412,10 @@ const NodeForm = forwardRef(
       const letGo = () => {
         setIsRecoveringAudio(false);
         setStreamingSessionId(null);
+        endRecording();
       };
+
+      beginRecording(draft.session_id);
 
       const triggerRecovery = async () => {
         try {
@@ -446,6 +452,7 @@ const NodeForm = forwardRef(
                 clearInterval(pollInterval);
                 setIsRecoveringAudio(false);
                 if (content) {
+                  endRecording();
                   saveDraft(withTyped(content));
                   setHasDraft(true);
                 }
@@ -1415,7 +1422,9 @@ const NodeForm = forwardRef(
                     // Capture content before streaming starts so we can append to it
                     preStreamingContentRef.current = content;
                     setIsStreamingRecording(true);
+                    beginRecording();
                   }}
+                  onSession={nameRecording}
                   onTranscriptUpdate={(transcript) => {
                     // Append new transcript to pre-existing content
                     const prefix = preStreamingContentRef.current;
@@ -1434,6 +1443,7 @@ const NodeForm = forwardRef(
                     setContent(combinedContent);
                     setStreamingSessionId(data.sessionId);
                     // Save combined content to the regular draft so it persists on reopen
+                    endRecording();
                     saveDraft(combinedContent);
                     setHasDraft(true);
                   }}

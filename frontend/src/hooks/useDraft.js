@@ -47,6 +47,10 @@ export function useDraft(options = {}) {
   // The text of this form's draft, null while it has none: what a setting
   // chosen without typing is saved with (A.245).
   const draftTextRef = useRef(null);
+  // The recording whose text is still to come into the form ({ sessionId,
+  // unsaved, saving }), else null. `sessionId` is null until the server has
+  // given it; `unsaved`: a setting chosen meanwhile is not with it yet.
+  const recordingRef = useRef(null);
   const baseContentRef = useRef(baseContent);
   baseContentRef.current = baseContent;
 
@@ -163,12 +167,35 @@ export function useDraft(options = {}) {
     }, debounceDelay);
   }, [debounceDelay, saveDraftToServer]);
 
+  // A setting chosen while the form dictates, or before the text is in, goes
+  // to the recording's own draft (A.245): the form has no text to save yet,
+  // and that draft is what is taken up when the page was left. One request
+  // at a time, with all that was chosen; the auto-save repeats a failed one.
+  const saveForRecording = useCallback(async () => {
+    const recording = recordingRef.current;
+    if (!recording?.sessionId || !recording.unsaved || recording.saving) return;
+    recording.saving = true;
+    recording.unsaved = false;
+    let failed = null;
+    try {
+      await api.post(`/drafts/streaming/${recording.sessionId}/settings`,
+        { ...chosenRef?.current });
+    } catch (err) {
+      failed = err;
+      // 404: the recording is an entry already, or was discarded.
+      recording.unsaved = err.response?.status !== 404;
+    }
+    recording.saving = false;
+    if (!failed) saveForRecording();
+  }, [chosenRef]);
+
   // Set up auto-save interval
   useEffect(() => {
     autoSaveTimerRef.current = setInterval(() => {
       if (pendingContentRef.current !== null) {
         saveDraftToServer(pendingContentRef.current);
       }
+      saveForRecording();
     }, autoSaveInterval);
 
     return () => {
@@ -176,7 +203,7 @@ export function useDraft(options = {}) {
         clearInterval(autoSaveTimerRef.current);
       }
     };
-  }, [autoSaveInterval, saveDraftToServer]);
+  }, [autoSaveInterval, saveDraftToServer, saveForRecording]);
 
   // Saves `content` now, without waiting for the debounce (an edit Save was
   // refused, #799 review: another device's Save may have deleted this
@@ -202,11 +229,28 @@ export function useDraft(options = {}) {
   }, []);
 
   // Saves a setting the person just chose (chosenRef) at once, with the
-  // draft's text. Without a draft there is nothing to keep yet: the first
-  // text typed takes it along.
+  // draft's text and with a recording whose text is still to come. Without
+  // either there is nothing to keep yet: the first text typed takes it along.
   const saveChosen = useCallback(() => {
     if (draftTextRef.current) saveDraftNow(draftTextRef.current);
-  }, [saveDraftNow]);
+    if (recordingRef.current) {
+      recordingRef.current.unsaved = true;
+      saveForRecording();
+    }
+  }, [saveDraftNow, saveForRecording]);
+
+  // A recording begins, or one left behind is turned into text. Its session
+  // may come later (nameRecording). endRecording: its text is in the form,
+  // which saves it with what was chosen.
+  const beginRecording = useCallback((sessionId = null) => {
+    recordingRef.current = { sessionId, unsaved: false, saving: false };
+  }, []);
+  const nameRecording = useCallback((sessionId) => {
+    if (!recordingRef.current) return;
+    recordingRef.current.sessionId = sessionId;
+    saveForRecording();
+  }, [saveForRecording]);
+  const endRecording = useCallback(() => { recordingRef.current = null; }, []);
 
   // Delete draft from server. Without options: every draft of the place.
   // `keepingId`: an older edit on offer stays; only this form's own row
@@ -262,6 +306,9 @@ export function useDraft(options = {}) {
     saveDraft,
     saveDraftNow,
     saveChosen,
+    beginRecording,
+    nameRecording,
+    endRecording,
     holdDraft,
     deleteDraft,
     lastSaved,
