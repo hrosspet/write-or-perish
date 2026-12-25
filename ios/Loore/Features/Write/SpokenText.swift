@@ -119,8 +119,9 @@ struct SpokenText {
 
     /// What makes an empty line between `text` and what comes after it.
     private static func gap(after text: String) -> String {
-        if text.jsTrimmed.isEmpty || text.hasSuffix(gap) { return "" }
-        return text.hasSuffix("\n") ? "\n" : gap
+        let end = text.unicodeScalars.suffix(2)
+        if text.jsTrimmed.isEmpty || end.elementsEqual(gap.unicodeScalars) { return "" }
+        return end.last == "\n" ? "\n" : gap
     }
 
     /// The paragraphs of `now` that aren't in `known`, each run of them with how many of `known` stand
