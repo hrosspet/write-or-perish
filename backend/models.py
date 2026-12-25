@@ -1711,6 +1711,12 @@ class Draft(db.Model):
     # drafts saved by clients that don't send it.
     base_content = db.Column(db.Text, nullable=True)
 
+    # The writing form that wrote this draft last (a random key of its own)
+    # and the revision of its text then (A.246). NULL: written by a client
+    # that doesn't send them, or by none. See backend/utils/draft_forms.py.
+    form_key = db.Column(db.String(64), nullable=True)
+    form_revision = db.Column(db.Integer, nullable=True)
+
     # Relationships
     user = db.relationship("User", backref="drafts")
     node = db.relationship("Node", foreign_keys=[node_id])

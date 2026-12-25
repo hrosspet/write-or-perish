@@ -4,7 +4,7 @@ from backend.utils.error_privacy import describe_exception
 from sqlalchemy.exc import IntegrityError
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.extensions import db
-from backend.utils import send_once
+from backend.utils import draft_forms, send_once
 from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
@@ -167,10 +167,12 @@ def _older_than_entry(draft, node):
                 and draft.updated_at < node.updated_at)
 
 
-def _edit_drafts(node_id):
-    """The current user's typed edit drafts of *node_id*, newest first."""
-    return _input_drafts(node_id, None).filter(
+def _edit_drafts(node_id, form=None):
+    """The current user's typed edit drafts of *node_id*, newest first;
+    those that *form* gets when it opens, for a client that names it."""
+    rows = _input_drafts(node_id, None).filter(
         _no_session_in_progress_clause(), Draft.session_id.is_(None))
+    return rows if form is None else draft_forms.for_opening(rows, form)
 
 
 # Edit drafts (#799 review). A typed edit draft belongs to the entry's text
@@ -182,6 +184,10 @@ def _edit_drafts(node_id):
 # used or discarded. Only the person deletes a row: Discard, or a Save,
 # which names the rows its form showed (delete_draft's draft_id). So no
 # typing is deleted unseen, whichever device typed last.
+#
+# A client that names its form (utils/draft_forms, A.246) needs less: its
+# typing goes into its own row, in every place, and _row_for_base and
+# _kept_older_edit are for the clients that don't.
 
 def _row_for_base(node, base):
     """The edit draft an edit form opened on the text *base* saves into:
@@ -198,11 +204,11 @@ def _row_for_base(node, base):
     return None
 
 
-def _current_edit_draft(node):
+def _current_edit_draft(node, form=None):
     """The newest typed edit draft written on the entry's current text (or,
     from a client that sends no base, not saved before its last change),
     or None."""
-    for row in _edit_drafts(node.id):
+    for row in _edit_drafts(node.id, form):
         if not _older_than_entry(row, node):
             return row
     return None
@@ -221,6 +227,22 @@ def _kept_older_edit(node, newest):
             return None
         return row
     return None
+
+
+def _offered(draft, form, node=None, parent=None):
+    """``older_draft``, as GET answers it beside the draft the form gets.
+    *node*, *parent*: as for settings_for_form."""
+    older = {
+        "id": draft.id,
+        "content": draft.get_content(),
+        "updated_at": draft.updated_at.isoformat() + "Z",
+        **settings_for_form(draft, current_user, node=node, parent=parent),
+    }
+    if form is not None:
+        older["version"] = draft_forms.version(draft)
+        if node is not None:
+            older["older_than_entry"] = _older_than_entry(draft, node)
+    return older
 
 
 def _dead_session_clause():
@@ -308,12 +330,16 @@ def get_draft():
     Query params:
       - node_id: If editing an existing node (optional)
       - parent_id: If creating a new node under a parent (optional)
+      - form_key: The form that asks (optional, utils/draft_forms). It then
+        gets the drafts' ``version`` and, in every place, the ``older_draft``
+        that lies under the one it gets.
 
     Returns the draft if found, or 404 if no draft exists.
     ``privacy_level`` and ``ai_usage``: what the form takes over, null where
     nothing was chosen by hand (utils/draft_settings).
     Drafts are private - only the owner can access them.
     """
+    form = draft_forms.of_query(request.args)
     node_id = request.args.get("node_id", type=int)
     parent_id = request.args.get("parent_id", type=int)
 
@@ -356,6 +382,8 @@ def get_draft():
     # under the recording tab (#320). Nor a dead one: it holds no audio,
     # and nothing the form does would end it.
     query = query.filter(not_live_clause(), db.not_(_dead_session_clause()))
+    if form is not None:
+        query = draft_forms.for_opening(query, form)
 
     draft = query.first()
 
@@ -366,7 +394,7 @@ def get_draft():
         # The row written on the entry's current text loads, even when a
         # row written on an older one was saved after it (two devices); the
         # older one is offered beside it (below).
-        draft = _current_edit_draft(node) or draft
+        draft = _current_edit_draft(node, form) or draft
 
     response_data = {
         "id": draft.id,
@@ -383,27 +411,32 @@ def get_draft():
             "Original parent was deleted; this draft is now top-level."
         )
 
+    if form is not None:
+        response_data["version"] = draft_forms.version(draft)
+
     # An edit draft last saved before the entry changed (#761: a checkbox
     # ticked on the thread page, an edit on another device). Loaded in place
     # of the entry's text, its Save would put the older text over the newer
     # one; the iPhone shows the entry's text and offers the draft instead.
     # Any change to the entry counts (updated_at), so none is missed.
+    older = None
     if node_id and _older_than_entry(draft, node):
         response_data["older_than_entry"] = True
         response_data["entry_updated_at"] = node.updated_at.isoformat() + "Z"
+    elif form is not None:
+        older = draft_forms.older_draft(
+            draft_forms.for_opening(_input_drafts(node_id, parent_id).filter(
+                _no_session_in_progress_clause()), form),
+            draft, node and (node.get_content() or ""))
     elif node_id:
         # The person typed in the entry's text after such a draft was
         # offered: that typing is the newest draft (above, as every client
         # gets it), and the older edit is kept beside it (save_draft) until
         # they use or discard it.
-        kept = _kept_older_edit(node, draft)
-        if kept is not None:
-            response_data["older_draft"] = {
-                "id": kept.id,
-                "content": kept.get_content(),
-                "updated_at": kept.updated_at.isoformat() + "Z",
-                **settings_for_form(kept, current_user, node=node),
-            }
+        older = _kept_older_edit(node, draft)
+    if older is not None:
+        response_data["older_draft"] = _offered(older, form, node, parent)
+        if node_id:
             response_data["entry_updated_at"] = node.updated_at.isoformat() + "Z"
 
     # Include streaming session info so frontend can trigger recovery
@@ -537,11 +570,16 @@ def save_draft():
       - privacy_level, ai_usage: What the person chose by hand in the form
         (optional). Left out, the draft keeps what it has unless that is more
         open than the form's own start; null clears it (utils/draft_settings).
+      - form_key, revision, continues, session_id: The form that saves, and
+        what it knows (optional, utils/draft_forms). The answer then has the
+        draft's ``version``.
 
-    If a draft already exists for this context, it will be updated.
+    If a draft already exists for this context, it will be updated; from a
+    form that names itself only its own draft, or the one it continues.
     Drafts are private - only the owner can access them.
     """
     data = request.get_json() or {}
+    form = draft_forms.of_body(data)
     content = data.get("content", "")
     settings, invalid = chosen_settings(data)
     if invalid:
@@ -581,8 +619,13 @@ def save_draft():
     # progress (#320): a second tab's autosave would overwrite its
     # transcript. Typing next to one goes to a plain draft of its own,
     # which is then the newest.
-    draft = _input_drafts(node_id, parent_id).filter(
-        _no_session_in_progress_clause()).first()
+    rows = _input_drafts(node_id, parent_id).filter(
+        _no_session_in_progress_clause())
+    if form is not None:
+        draft = draft_forms.save(rows, form, content, settings, base,
+                                 current_user, node=node, parent=parent)
+        return _saved(draft, form)
+    draft = rows.first()
 
     if draft and node_id and draft.session_id is None:
         # A typed edit draft: the row written on this form's text (see
@@ -614,20 +657,29 @@ def save_draft():
         draft.set_base_content(base)
         db.session.add(draft)
     store_settings(draft, settings, current_user, node=node, parent=parent)
+    # Whichever form had it before: this text isn't that form's.
+    draft.form_key = draft.form_revision = None
+    return _saved(draft)
 
+
+def _saved(draft, form=None):
+    """Commit a save; its answer."""
     db.session.commit()
 
     # Refresh to get the updated timestamp from database
     db.session.refresh(draft)
 
-    return jsonify({
+    saved = {
         "id": draft.id,
         "content": draft.get_content(),
         "node_id": draft.node_id,
         "parent_id": draft.parent_id,
         "created_at": draft.created_at.isoformat() + "Z",
         "updated_at": draft.updated_at.isoformat() + "Z"
-    }), 200
+    }
+    if form is not None:
+        saved["version"] = draft_forms.version(draft)
+    return jsonify(saved), 200
 
 
 @drafts_bp.route("/", methods=["DELETE"])
@@ -641,10 +693,14 @@ def delete_draft():
       - draft_id: Only these drafts of the context (optional, may repeat;
         an older edit the person discards, #766; the rows an edit form
         showed, after its Save, #799 review)
+      - form_key, revision, shown: The form that sent or discarded its text
+        (optional, utils/draft_forms): its own draft goes, and what it has
+        shown, not a text that was changed since. draft_id is not read then.
 
     Called when user saves their work or explicitly discards the draft.
     Drafts are private - only the owner can delete them.
     """
+    form = draft_forms.of_query(request.args)
     node_id = request.args.get("node_id", type=int)
     parent_id = request.args.get("parent_id", type=int)
     draft_ids = request.args.getlist("draft_id", type=int)
@@ -663,9 +719,17 @@ def delete_draft():
     # included (see _dead_session_clause).
     query = _input_drafts(node_id, parent_id).filter(
         _no_session_in_progress_clause())
+    if form is not None:
+        if not draft_forms.delete(query, form, edit=bool(node_id)):
+            return jsonify({"error": "No draft found"}), 404
+        return jsonify({"message": "Draft deleted"}), 200
     if draft_ids:
         query = query.filter(Draft.id.in_(draft_ids))
     drafts = query.all()
+    if not draft_ids:
+        # The newest is what GET answered. One below it that a form of
+        # another client wrote was never shown here: it stays.
+        drafts = drafts[:1] + [d for d in drafts[1:] if d.form_key is None]
 
     if not drafts:
         return jsonify({"error": "No draft found"}), 404
@@ -683,10 +747,14 @@ def discard_streaming_draft(session_id):
     """
     Discard an interrupted streaming draft and its audio chunks.
 
-    Deletes the draft, its NodeTranscriptChunk records, and audio files.
+    Deletes the draft, its NodeTranscriptChunk records, and audio files. A
+    text that a form has made of it since stays as a typed draft, unless that
+    form is the one that discards (form_key and revision in the query,
+    utils/draft_forms).
     """
     import shutil
 
+    form = draft_forms.of_query(request.args)
     draft = Draft.query.filter_by(
         session_id=session_id,
         user_id=current_user.id,
@@ -703,11 +771,12 @@ def discard_streaming_draft(session_id):
     if audio_dir.exists():
         shutil.rmtree(audio_dir)
 
-    db.session.delete(draft)
+    draft_id = draft.id
+    draft_forms.end_recording(session_id, current_user.id, form)
     db.session.commit()
 
     current_app.logger.info(
-        f"Discarded interrupted draft {draft.id} (session {session_id})"
+        f"Discarded interrupted draft {draft_id} (session {session_id})"
     )
 
     return jsonify({"message": "Draft discarded"}), 200
@@ -1925,11 +1994,13 @@ def _finish_session_entry(session_id, node, data, send_key, root_id,
         user_id=current_user.id
     ).first()
     if draft is not None:
+        sent = data.get("content", draft.get_content())
         move_session_audio_to_node(
             draft, node, current_app.logger, root=AUDIO_STORAGE_ROOT)
 
-        # Delete the draft
-        db.session.delete(draft)
+        # Delete the draft, unless a form has changed its text since
+        draft_forms.end_recording(session_id, current_user.id,
+                                  draft_forms.of_body(data), sent)
         db.session.commit()
 
         current_app.logger.info(
@@ -1982,10 +2053,13 @@ def save_streaming_as_node(session_id):
         "ai_usage": "chat",          // it is saved; without them the
                                      // recording's own (older clients)
         "send_key": "a random key",  // optional: Send pressed again after a
-        "parent_id": 123             // lost answer gets the entry that is
+        "parent_id": 123,            // lost answer gets the entry that is
                                      // there (docs/SEND-ONCE.md); the
                                      // parent is read for this alone, the
                                      // entry's is the recording's
+        "form_key": "a random key",  // optional: a text that a form has
+        "revision": 7                // changed since stays as a typed draft
+                                     // (docs/DRAFTS.md)
     }
 
     Returns: The created node data. With the flags above it also carries
@@ -1999,6 +2073,7 @@ def save_streaming_as_node(session_id):
     /textmode/start and got both.
     """
     data = request.get_json() or {}
+    draft_forms.of_body(data)  # a malformed one: 400, before anything
     # Send pressed again after a lost answer: the entry is there already,
     # and the session may be gone.
     send_key, saved = send_once.begin(**send_once.recorded(data, session_id))

@@ -48,9 +48,10 @@ and not that one.
 **A draft comes with its key.** A form that takes the server's draft as its text
 also takes the place's key as its own. It reads the key before it asks for the
 draft; an edit has none. The case: Send on a slow connection, the form closed
-and opened again while that press is still under way. The answer then deletes the
-draft and the place's key, while the new form shows the text; Send there is the
-same press. Text that is changed, emptied or discarded is a new entry as always.
+and opened again while that press is still under way. Send in the new form is the
+same press. When the answer arrives, the new form lets go of the same text; one
+that was changed meanwhile stays there and is a new entry ([DRAFTS.md](DRAFTS.md)).
+Text that is changed, emptied or discarded is a new entry as always.
 
 **Ask for the reply once.** Where the client itself asks for the automatic reply
 after the entry is saved (`POST /api/nodes/<id>/llm`), it does so once for each
