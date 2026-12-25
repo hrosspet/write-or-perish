@@ -215,11 +215,11 @@ test('the page that records sends its audio itself; what it leaves goes once it 
   expect((await store.sendKept(7)).arrived).toHaveLength(1);
 });
 
-test('continued here: what the earlier page left of it is sent, and it is not released', async () => {
+test('continued here: what the earlier page left of it is sent; not announced, and not released', async () => {
   await store.keepChunk(chunk('s1', 5));
   newPage();
   store.holdRecording('s1');
-  expect((await store.sendKept(7)).arrived).toEqual([null]);
+  expect((await store.sendKept(7)).arrived).toEqual([]);
   expect(asked()).toEqual(['s1 5']);
 });
 

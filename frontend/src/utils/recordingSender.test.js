@@ -484,7 +484,7 @@ describe('continued here, with audio that an earlier page left', () => {
       return number >= 10000 ? undefined : new Promise((resolve) => {
         setTimeout(() => resolve({
           status: 202, data: { session_id: 's2', recording: 'continued_elsewhere', message: 'Recording stopped here.' },
-        }), 20000);
+        }), 12000);
       });
     };
     const sending = sendKept(7);
@@ -492,7 +492,7 @@ describe('continued here, with audio that an earlier page left', () => {
     goOn();
     await speak(1);
     sender.finish({});
-    await pass(60);
+    await pass(10);
     expect(mockServer.of('audio-chunk').map(({ body }) => body.get('chunk_index'))).toEqual(['1', '10000', '2']);
     expect(mockServer.asked.at(-1).what).toBe('finalize');
     expect((await sending).arrived).toEqual([]);
