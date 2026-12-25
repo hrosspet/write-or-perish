@@ -44,7 +44,8 @@ def put_out(share, user):
     # UPDATE in this transaction, so of two publishes only one makes a
     # public node (also where the row lock above is not taken).
     claimed = ShareDraft.query.filter(
-        ShareDraft.id == share.id, ShareDraft.status != "published",
+        ShareDraft.id == share.id,
+        ShareDraft.status.notin_(("published", "circles")),
     ).update({ShareDraft.status: "published"}, synchronize_session=False)
     if not claimed:
         raise NotClaimed()
@@ -54,13 +55,18 @@ def put_out(share, user):
     # it still refers to exactly what people replied to. Edited content (or
     # a purged/wiped node) gets a NEW node and the old discussion stays
     # correctly severed.
+    from backend.utils.share_looks import ai_usage_for
     public_node = None
     prior = (Node.query.get(share.public_node_id)
              if share.public_node_id else None)
     mark = _written_from(share, prior)
     if (prior is not None and prior.deleted_at is not None
+            and prior.privacy_level == PrivacyLevel.PUBLIC.value
             and (prior.get_content() or "") == content):
         prior.deleted_at = None
+        # The entries it was made from may allow less than then.
+        prior.ai_usage = ai_usage_for(
+            share, user.default_ai_usage, prior.ai_usage)
         public_node = prior
 
     if public_node is None:
@@ -73,6 +79,8 @@ def put_out(share, user):
         if ai_usage not in (AIUsage.CHAT.value, AIUsage.TRAIN.value,
                             AIUsage.NONE.value):
             ai_usage = AIUsage.CHAT.value
+        # Made of entries by Loore: no more than those allow.
+        ai_usage = ai_usage_for(share, ai_usage)
         from backend.utils.tokens import approximate_token_count
         from backend.utils.slugs import generate_unique_public_slug
         public_node = Node(
