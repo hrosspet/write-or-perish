@@ -198,6 +198,18 @@ test('a recording left behind is offered in its banner, the draft under it below
   expect(older()).toHaveValue('Typed before.');
 });
 
+test('a recording without a text yet keeps no draft back that lies under it', async () => {
+  const under = leftDraft('Typed before.');
+  server.onOpening = () => Promise.resolve({ data: {
+    id: 90, content: '', version: '90-', updated_at: '2026-12-25T01:00:00Z',
+    session_id: 's9', has_stored_chunks: false,
+    older_draft: { ...under, version: '1-', updated_at: '2026-12-25T01:00:00Z' },
+  } });
+  await openForm();
+  expect(box()).toHaveValue('');
+  expect(older()).toHaveValue('Typed before.');
+});
+
 test('a refusal is no reason to ask again', async () => {
   let asked = 0;
   server.onOpening = () => { asked += 1; return refuse(403); };

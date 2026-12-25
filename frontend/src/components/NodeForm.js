@@ -481,10 +481,11 @@ const NodeForm = forwardRef(
         // its Save would put the older text over the newer one. The form
         // keeps the entry's text and offers the draft below it.
         if (draft.content !== (entryText || "")) setOlderDraft(draft);
-      } else if (isBusy) {
+      } else if (draft.content && isBusy) {
         setOlderDraft(draft);
-      } else if (draft.content) {
-        showDraft(draft);
+      } else {
+        // Without a text it is a recording whose text isn't there yet.
+        if (draft.content) showDraft(draft);
         // Under it lies another one, not sent and not discarded.
         setOlderDraft(draft.older_draft || null);
       }
