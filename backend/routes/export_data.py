@@ -19,6 +19,9 @@ from backend.utils.quotes import (
     quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
     reference_markers_kept, reference_title_lines,
 )
+from backend.utils.deleted_intentions import (
+    iter_export_part as iter_deleted_part)
+from backend.utils.introduction_jobs import iter_export_part
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
 from backend.utils.encryption import dek_cached, prefetch_deks
@@ -3206,6 +3209,7 @@ def _circle_reply_pieces(user, rows):
     from backend.utils.llm_nodes import model_display_name
     from backend.utils.privacy import (
         audience_entry_owner, can_user_access_node, in_audience)
+    from backend.utils.thread_of_two import others_of
     first = True
     for start in range(0, len(rows), EXPORT_STREAM_BATCH):
         batch = rows[start:start + EXPORT_STREAM_BATCH]
@@ -3225,6 +3229,11 @@ def _circle_reply_pieces(user, rows):
                     User, audience_entry_owner(row.audience_root_id))
                 if author is not None:
                     where = f"in a thread shared by @{author.username}"
+                # Loore opened it for two people: with whom, not by whom.
+                other = others_of([row.audience_root_id], user.id).get(
+                    row.audience_root_id)
+                if other is not None:
+                    where = f"in a thread with @{other.username}"
             kind = ("AI reply you asked for ("
                     f"{model_display_name(node.llm_model)})"
                     if node.node_type == "llm" else "Your reply")
@@ -3245,10 +3254,12 @@ def iter_user_export(user):
     built while it is sent (#591). The pieces join to the text of
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
-    drafts before the end (iter_drafts_part; the download only); for a
-    user with replies in other people's shared threads (Circles) a section
-    with those replies follows the threads (_circle_reply_pieces; download
-    only).
+    drafts (iter_drafts_part), its introductions (introduction_jobs.
+    iter_export_part) and the inferred intentions the person deleted
+    (deleted_intentions.iter_export_part) before the end; for a user with
+    replies in other people's shared threads (Circles) a section with
+    those replies follows the threads (_circle_reply_pieces). All of this
+    in the download only.
 
     A piece is yielded once it is due (_Pieces). Every
     EXPORT_PAUSE_EVERY_SECONDS of work the generator sleeps briefly
@@ -3265,11 +3276,15 @@ def iter_user_export(user):
         if not pieces:
             yield NO_THREADS_TEXT
             yield from iter_drafts_part(user)
+            yield from iter_export_part(user)
+            yield from iter_deleted_part(user)
             return
         yield "\n".join(_export_header_lines(user, len(roots))) + "\n"
         for piece in pieces:
             yield piece
         yield from iter_drafts_part(user)
+        yield from iter_export_part(user)
+        yield from iter_deleted_part(user)
         yield "*End of Export*"
         return
 
@@ -3349,6 +3364,8 @@ def iter_user_export(user):
             yield out.take()
     yield out.take()
     yield from iter_drafts_part(user)
+    yield from iter_export_part(user)
+    yield from iter_deleted_part(user)
     yield "*End of Export*"
 
 

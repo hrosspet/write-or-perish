@@ -326,6 +326,9 @@ EXPECTED_OTHER_RULES = {
     # A letter's page, its head for messengers (first letters): the web
     # app's page, no account needed.
     ("GET", "/invitation/<code>"),
+    # The page of a person somebody wrote to (introductions): the web
+    # app's page, nothing looked up.
+    ("GET", "/introduction/<token>"),
     # The prices' title for a shared link (the web app's page).
     ("GET", "/pricing"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),

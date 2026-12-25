@@ -127,7 +127,8 @@ def person_signals(user):
         # Not External references: on for new accounts while
         # EXTERNAL_REFERENCES_DEFAULT_ON is on, as for the deletion above.
         ("turned a setting on", bool(user.craft_mode
-                                     or user.public_sharing_enabled)),
+                                     or user.public_sharing_enabled
+                                     or user.intention_matching_enabled)),
         ("the browser reported a time zone", (user.timezone or "UTC") != "UTC"),
     )
     out = [label for label, found in checks if found]

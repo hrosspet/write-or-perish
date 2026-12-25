@@ -17,6 +17,7 @@ from collections import Counter
 
 from backend.models import Draft, ShareDraft
 from backend.extensions import db
+from backend.utils.privacy import unlicensed_input
 from backend.utils.tool_meta import (
     get_tool_meta_entry, parse_share, share_owner_id, update_tool_meta,
 )
@@ -170,7 +171,8 @@ def save_share_drafts_from_node(origin_node, user_id, indexes=None, skip=(),
         if share_type not in ShareDraft.SHARE_TYPES:
             share_type = "other"
         share = ShareDraft(user_id=user_id, share_type=share_type,
-                           status="draft", source_node_id=origin_node.id)
+                           status="draft", source_node_id=origin_node.id,
+                           unlicensed_input=unlicensed_input(origin_node))
         share.set_content(item["content"])
         db.session.add(share)
         saved.append((i, share))

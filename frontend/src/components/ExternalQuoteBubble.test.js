@@ -361,3 +361,17 @@ test('no line for a reference that is not a glean’s pick of an article', () =>
   render(<ExternalQuoteBubble quote={quote()} />);
   expect(screen.queryByTestId('loore-read')).toBeNull();
 });
+
+test('an introduction’s preview ends with a whole paragraph; it is no post to read or judge', () => {
+  const paragraph = 'You cook one recipe together and ask at every step. '.repeat(4).trim();
+  const content = [1, 2, 3].map((n) => `${n}. ${paragraph}`).join('\n\n');
+  render(<ExternalQuoteBubble quote={quote({
+    source: 'introduction', title: 'Somebody who would ask', author_handle: null, url: null, posted_at: null, content,
+  })} />);
+  const card = screen.getByRole('link', { name: 'Open this reference in Loore' });
+  expect(card.textContent).toContain(`2. ${paragraph}\n\n…`);
+  expect(card.textContent).not.toContain('3. ');
+  expect(screen.queryByRole('button')).toBeNull();
+  fireEvent.click(screen.getByText('Somebody who would ask'));
+  expect(screen.getByText('Reference page 42')).toBeInTheDocument();
+});

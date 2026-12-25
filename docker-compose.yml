@@ -97,6 +97,12 @@ services:
       # Set but empty = the model's usual effort.
       - LIVE_CALL_EFFORT=${LIVE_CALL_EFFORT-low}
       - LIVE_CALL_TRANSCRIBE_MODEL=${LIVE_CALL_TRANSCRIBE_MODEL:-gpt-live-transcribe}
+      # Introductions (docs/INTRODUCTIONS.md): off by default; on, for
+      # admins, the listed user ids, or everyone.
+      - INTRODUCTIONS_V1=${INTRODUCTIONS_V1:-false}
+      - INTRODUCTIONS_USER_IDS=${INTRODUCTIONS_USER_IDS:-}
+      - INTRODUCTIONS_FOR_ALL=${INTRODUCTIONS_FOR_ALL:-false}
+      - INTRODUCTIONS_DAYS_BETWEEN=${INTRODUCTIONS_DAYS_BETWEEN:-7}
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
@@ -201,6 +207,12 @@ services:
       # Set but empty = the model's usual effort.
       - LIVE_CALL_EFFORT=${LIVE_CALL_EFFORT-low}
       - LIVE_CALL_TRANSCRIBE_MODEL=${LIVE_CALL_TRANSCRIBE_MODEL:-gpt-live-transcribe}
+      # Introductions (docs/INTRODUCTIONS.md): off by default; on, for
+      # admins, the listed user ids, or everyone.
+      - INTRODUCTIONS_V1=${INTRODUCTIONS_V1:-false}
+      - INTRODUCTIONS_USER_IDS=${INTRODUCTIONS_USER_IDS:-}
+      - INTRODUCTIONS_FOR_ALL=${INTRODUCTIONS_FOR_ALL:-false}
+      - INTRODUCTIONS_DAYS_BETWEEN=${INTRODUCTIONS_DAYS_BETWEEN:-7}
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}

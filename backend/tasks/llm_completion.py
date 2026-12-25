@@ -145,7 +145,8 @@ USER_INTENTIONS_PLACEHOLDER = "{user_intentions}"
 # must stay byte-identical for the prompt cache; the gate is constant per
 # user per environment, so each render is stable).
 from backend.utils.share_guidance import (  # noqa: E402
-    SHARE_GUIDANCE_PLACEHOLDER, SHARE_GUIDANCE_TEXT, share_enabled_for_user,
+    SHARE_GUIDANCE_PLACEHOLDER, introductions_for_user,
+    render_share_guidance, share_enabled_for_user,
 )
 from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
@@ -214,7 +215,9 @@ def _render_variant(user_id):
     is off, when `e` reads 0 whatever the switch says: the artifacts index
     lists the Saved References Digest by the switch alone
     (_digest_open_to_ai). Absent while the killswitch is on, so those
-    keys stay as they were."""
+    keys stay as they were.
+    The `i` part marks an account that has Introductions. Absent for
+    everyone else."""
     from backend.utils.artifact_deletion import deletion_stamp
     from backend.utils.privacy import x_api_account
     deleted = deletion_stamp(user_id)
@@ -225,7 +228,9 @@ def _render_variant(user_id):
             f"e{int(_external_references_for_user(user_id))}"
             + (f"d{deleted}" if deleted else "")
             + ("x" if x_api_account(user_id) else "")
-            + ("k" if not archive and _digest_open_to_ai(user_id) else ""))
+            + ("k" if not archive and _digest_open_to_ai(user_id) else "")
+            + ("i" if introductions_for_user(flask_app.config, user_id)
+               else ""))
 
 
 def _system_render_variant(system_node, user_id, tools=None):
@@ -1071,7 +1076,7 @@ def inline_artifact_text(row):
 
 
 def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
-                               rendered=None):
+                               rendered=None, tools=False):
     """Resolve user artifacts for the agentic prompt (#158).
 
     Returns (memory_content, scratchpad_content, intentions_content,
@@ -1090,6 +1095,10 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
     rendered actually carries (None = all of them): a row whose
     placeholder is absent never reaches the payload, so it does not
     report.
+    *tools*: whether the call can write the intentions. Then the inferred
+    ones the person deleted before the conversation started stand under
+    the list, so that they are not inferred again
+    (utils/deleted_intentions; nothing without Introductions).
     """
     artifacts = {
         kind: a for kind, a in (
@@ -1128,6 +1137,19 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
                              (USER_INTENTIONS_PLACEHOLDER, intentions)):
         if row is not None and _reports(placeholder):
             usage.note_row(placeholder, row, f"the {row.kind} artifact")
+
+    if tools:
+        from backend.utils.deleted_intentions import conversation_note
+        note, noted = conversation_note(
+            user_id, (intentions.get_content() or "") if intentions else "",
+            before=pinned_node.created_at if pinned_node else None)
+        if note:
+            intentions_content = "\n\n".join(
+                t for t in (intentions_content, note) if t)
+            if _reports(USER_INTENTIONS_PLACEHOLDER):
+                for row in noted:
+                    usage.note_row(USER_INTENTIONS_PLACEHOLDER, row,
+                                   "a deleted intention")
 
     index_lines = []
     # Todo first — it's a curated logistics surface, not a freeform artifact.
@@ -3071,6 +3093,11 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         if write_err is None:
                             new_text, write_err = _resolve_artifact_write(
                                 inp, previous)
+                        if write_err is None and kind == "intentions":
+                            from backend.utils.deleted_intentions import (
+                                again_error)
+                            write_err = again_error(
+                                user_id, previous, new_text)
                         if write_err is not None and previous is not None:
                             # The next round gets the current text to
                             # retry against (_artifact_current_text). Only
@@ -3163,6 +3190,11 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         artifact.set_content(new_text)
                         db.session.add(artifact)
                         db.session.flush()
+                        if kind == "intentions":
+                            # The person said that one is theirs after all.
+                            from backend.utils.deleted_intentions import (
+                                endorsed, theirs_again)
+                            theirs_again(artifact, endorsed)
                         if copies is not None:
                             # The answer shows the model what it wrote:
                             # a later write in the turn may rest on it.
@@ -4355,7 +4387,7 @@ def _own_system_values(text, system_node, user_id, usage):
     if rendered:
         memory, scratchpad, intentions, index = get_user_artifacts_context(
             user_id, pinned_node=system_node, usage=usage,
-            rendered=rendered)
+            rendered=rendered, tools=chain_has_agentic_prompt([system_node]))
         values.update({
             USER_MEMORY_PLACEHOLDER: memory or "",
             USER_SCRATCHPAD_PLACEHOLDER: scratchpad or "",
@@ -4397,7 +4429,7 @@ def _guidance_values(user_id):
     them from here, so the two stay byte-identical (#187 cache prefix)."""
     return {
         SHARE_GUIDANCE_PLACEHOLDER: lambda _found: (
-            SHARE_GUIDANCE_TEXT if _share_enabled_for_user(user_id) else ""),
+            render_share_guidance(flask_app.config, user_id)),
         EXTERNAL_GUIDANCE_PLACEHOLDER: lambda _found: (
             _external_guidance_for_user(user_id)),
     }
@@ -5618,6 +5650,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     usage=context_usage,
                     rendered={p for p in _ARTIFACT_PLACEHOLDERS
                               if _placeholder_node(p) is not None},
+                    tools=chain_tools,
                 )
 
             # Detect if this is an agentic session (enables tools)

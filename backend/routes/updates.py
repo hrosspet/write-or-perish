@@ -220,6 +220,7 @@ def get_updates():
             "changelog": changelog, "notifications": [], "polls": [],
         }), 200
 
+    from backend.utils.introduction_requests import notices
     unread = UserNotification.query.filter(
         UserNotification.user_id == current_user.id,
         UserNotification.status == "unread",
@@ -234,6 +235,9 @@ def get_updates():
         if any(n.type == "profile_ready" for n in unread)
         else None
     )
+    # An introduction's notice says what is so now, or nothing more
+    # (introduction_requests.notices).
+    said = notices(current_user, unread)
     notifications = [
         {
             "id": n.id,
@@ -243,8 +247,9 @@ def get_updates():
             "link": n.link,
             "created_at": iso_utc(n.created_at),
             "meta": profile_meta if n.type == "profile_ready" else None,
+            **(said.get(n.id) or {}),
         }
-        for n in unread
+        for n in unread if said.get(n.id, True)
     ]
     notifications.extend(_circle_notes(_open_circle_note_rows()))
     notifications.sort(key=lambda n: n["created_at"] or "", reverse=True)

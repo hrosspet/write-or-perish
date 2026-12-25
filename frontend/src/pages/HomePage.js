@@ -6,6 +6,7 @@ import { afterWaitLine } from '../utils/tweetSeed';
 import useFirstQuestion from '../hooks/useFirstQuestion';
 import { TextIcon, VoiceIcon } from '../components/ModeIcons';
 import HomeThreadLine from '../components/HomeThreadLine';
+import HomeRequestLine from '../components/introductions/HomeRequestLine';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import PreparedAccountNotice from '../components/PreparedAccountNotice';
 import {
@@ -482,6 +483,8 @@ export default function HomePage() {
       <PreparedAccountNotice />
       {/* Somebody wrote in a thread of two (Circles). */}
       <HomeThreadLine />
+      {/* Somebody waits for an answer (Introductions). */}
+      <HomeRequestLine />
       {afterWait && (
         <p role="status" data-testid="home-after-wait" style={{
           fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.88rem",

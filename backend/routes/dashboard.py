@@ -32,6 +32,7 @@ from backend.utils.own_tweets import offered_handle as own_tweets_offered_handle
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
+from backend.utils.introduction_jobs import introductions_user_fields
 from backend.utils.circles import circles_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
@@ -185,6 +186,9 @@ def _serialize_current_user():
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
         **glean_user_fields(current_user),
+        # Introductions (INTRODUCTIONS_V1): whether the account has them;
+        # no key while the switch is off.
+        **introductions_user_fields(current_user),
         # Circles: every Circles screen and the Circles choice in the
         # pickers key off this (dark: CIRCLES_V1 / CIRCLES_USER_IDS).
         **circles_user_fields(current_user),
@@ -745,13 +749,18 @@ def update_user():
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
+    from backend.utils.introduction_jobs import (
+        introductions_available, introductions_on, own_provider)
+    provider_changed = False
     if "preferred_model" in data:
         model_id = data["preferred_model"]
         # The default model drives replies and background work: never a
         # deprecated or read-only one.
         if model_id and not is_chat_model(model_id):
             return jsonify({"error": f"Model not offered: {model_id}"}), 400
+        provider = own_provider(current_user)
         current_user.preferred_model = model_id
+        provider_changed = own_provider(current_user) != provider
 
     # The user's own answer to the both-providers question (#599), from
     # the dialog or the Account page. Strictly true or false: no admin
@@ -774,6 +783,22 @@ def update_user():
         if val not in VALID_AI_USAGE:
             return jsonify({"error": f"Invalid AI usage value: {val}"}), 400
         current_user.default_ai_usage = val
+
+    # "Look for people whose intentions meet mine" (Introductions), on the
+    # Intentions page and in Settings. After the AI usage above, which it
+    # needs.
+    matching_saved = ("intention_matching" in data
+                      and introductions_available(current_user))
+    if matching_saved:
+        from backend.utils import intention_matching
+        val = data["intention_matching"]
+        if not isinstance(val, bool):
+            return jsonify({"error": "intention_matching must be true or "
+                                     "false."}), 400
+        refused = intention_matching.save(current_user, val)
+        if refused is not None:
+            db.session.rollback()
+            return jsonify({"error": refused, "code": "ai_off"}), 409
 
     said_yes = False
     if "prefill_consent" in data:
@@ -804,6 +829,12 @@ def update_user():
         if sharing_flipped or renamed_from:
             from backend.utils.public_cache import invalidate_for_user
             invalidate_for_user(current_user, former_handle=renamed_from)
+        if introductions_on() and (matching_saved or provider_changed
+                                   or "default_ai_usage" in data):
+            # What Introductions is doing for them ends when it is no
+            # longer allowed: another provider, AI usage None, the switch.
+            from backend.utils.intention_matching import after_save
+            after_save(current_user, provider_changed)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
             # made some for their X id (#698), or fetches their tweets

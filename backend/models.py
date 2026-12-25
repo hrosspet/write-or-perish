@@ -6,8 +6,8 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import validates
 from backend.extensions import db
 from backend.utils.encryption import (
-    encrypt_content, decrypt_content, encrypt_with_dek, is_encrypted,
-    is_encryption_enabled)
+    encrypt_content, decrypt_content, dek_of, encrypt_with_dek,
+    is_encrypted, is_encryption_enabled)
 from backend.utils import tool_record
 from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
@@ -149,6 +149,15 @@ class User(db.Model, UserMixin):
     # any announcement. The planned promotion path is the dev-update
     # channel (#207).
     public_sharing_enabled = db.Column(
+        db.Boolean, nullable=False, default=False,
+        server_default=db.text("false"))
+
+    # "Look for people whose intentions meet mine" (docs/INTRODUCTIONS.md,
+    # "Taking part"): off for every account until the person turns it on.
+    # Off, Loore neither searches for them nor shows them to others. Read
+    # it through utils/intention_matching.takes_part, which also asks
+    # whether AI usage is on.
+    intention_matching_enabled = db.Column(
         db.Boolean, nullable=False, default=False,
         server_default=db.text("false"))
 
@@ -1645,12 +1654,15 @@ class NodeReader(db.Model):
 
 class ThreadOfTwo(db.Model):
     """A shared entry Loore opened for two people
-    (utils/thread_of_two): who they are, also after one of them left."""
+    (utils/thread_of_two): who they are, also after one of them left.
+    ``node_id`` is NULL once both have left and the entry is purged: the
+    two are not introduced to each other again. The row goes with either
+    account."""
     __tablename__ = "thread_of_two"
     id = db.Column(db.Integer, primary_key=True)
     node_id = db.Column(
-        db.Integer, db.ForeignKey("node.id", ondelete="CASCADE"),
-        nullable=False, unique=True)
+        db.Integer, db.ForeignKey("node.id", ondelete="SET NULL"),
+        nullable=True, unique=True)
     first_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                               nullable=False, index=True)
     second_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
@@ -2387,6 +2399,16 @@ class ShareDraft(db.Model):
                            onupdate=datetime.utcnow)
     published_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # A piece published from an entry of the Intentions page
+    # (utils/intention_publishing): encrypted JSON {"name", "text"}, the
+    # entry's name and its plain sentences as they were when the person
+    # last approved what is public. The page finds the entry by it and
+    # sees whether the entry has changed since. NULL on every other share.
+    intention_entry = db.Column(db.Text, nullable=True)
+    # As Node.unlicensed_input (#689): the text comes from a model's
+    # proposal, or from an intentions version, that was written from X API
+    # posts. An edit keeps it, and publishing puts it on the public node.
+    unlicensed_input = db.Column(db.String(16), nullable=True)
 
     user = db.relationship("User", backref="share_drafts")
 
@@ -2398,6 +2420,16 @@ class ShareDraft(db.Model):
 
     def get_content(self):
         return decrypt_content(self.content)
+
+    def set_intention_entry(self, entry):
+        import json
+        self.intention_entry = encrypt_content(
+            json.dumps(entry, ensure_ascii=False))
+
+    def get_intention_entry(self):
+        import json
+        return (json.loads(decrypt_content(self.intention_entry))
+                if self.intention_entry else None)
 
 
 class UserPrompt(db.Model):
@@ -2601,9 +2633,19 @@ TWEET_SOURCES = ("twitter_bookmark", "twitter_like", "community_archive",
 # kept inside the encrypted content (backend/utils/document_reference),
 # never in the title / author_handle columns.
 SOURCE_DOCUMENT = "document"
+# ExternalItem.source of an introduction its reader wants to think about in
+# a private entry ("Think about it in Loore", INTRODUCTIONS_V1; utils/
+# introduction_notes.py). Its external_id is the introduction's id; title
+# and text are kept as a document's are, inside the encrypted content.
+SOURCE_INTRODUCTION = "introduction"
+# Every source of a row that is not one of the user's saved references
+# (ExternalItem.saved()).
+UNSAVED_SOURCES = PICK_SOURCES + (SOURCE_INTRODUCTION,)
+# Sources that keep their title and author inside the encrypted content.
+HEADED_SOURCES = (SOURCE_DOCUMENT, SOURCE_INTRODUCTION)
 # Sources whose author_handle is a byline (a name, or a site), not an
 # @handle.
-BYLINE_SOURCES = ("web_clip", SOURCE_DOCUMENT)
+BYLINE_SOURCES = ("web_clip", SOURCE_DOCUMENT, SOURCE_INTRODUCTION)
 
 
 class ExternalItem(db.Model):
@@ -2721,14 +2763,16 @@ class ExternalItem(db.Model):
     @property
     def is_saved(self):
         """A reference the user saved, as opposed to a Read pick or a news
-        glean's pick they have not (PICK_SOURCES)."""
-        return self.source not in PICK_SOURCES
+        glean's pick they have not (PICK_SOURCES), or an introduction they
+        think about in an entry."""
+        return self.source not in UNSAVED_SOURCES
 
     @classmethod
     def saved(cls):
         """Filter clause for the user's saved references (#352): never a
-        glean's unsaved pick, a tweet's or a news article's."""
-        return cls.source.notin_(PICK_SOURCES)
+        glean's unsaved pick, a tweet's or a news article's, and never an
+        introduction (SOURCE_INTRODUCTION)."""
+        return cls.source.notin_(UNSAVED_SOURCES)
 
 
 class ExternalAccount(db.Model):
@@ -4565,6 +4609,267 @@ class FirstMessageDraft(db.Model):
         return decrypt_content(self.text) if self.text else ""
 
 
+class PublicPerson(db.Model):
+    """One person of the pool introductions choose from (INTRODUCTIONS_V1;
+    utils/public_people.py): 4 to 20 facts from their own public posts,
+    each with the post it rests on. Public material, so not encrypted. No
+    profile and no judgement of character.
+
+    ``facts`` is NULL while there is nothing to use: the person is left
+    out for good (``excluded_at``; the row stays so that no later import
+    brings them back), or a newer build, or the archive, no longer holds
+    enough of their facts."""
+    __tablename__ = "public_person"
+    __table_args__ = (
+        db.UniqueConstraint("source", "account_id",
+                            name="uq_public_person_source_account"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    # Where the posts are public: "community_archive" (X account ids).
+    source = db.Column(db.String(32), nullable=False)
+    account_id = db.Column(db.String(64), nullable=False)
+    handle = db.Column(db.String(64), nullable=False, default="")
+    display_name = db.Column(db.String(128), nullable=True)
+    # [{"kind", "text", "tweet_id", "date", "quote"}]
+    facts = db.Column(db.JSON(none_as_null=True), nullable=True)
+    # The model that read the posts, and when.
+    built_by = db.Column(db.String(64), nullable=True)
+    built_at = db.Column(db.DateTime, nullable=True)
+    excluded_at = db.Column(db.DateTime, nullable=True, index=True)
+    # "asked_on_page" (somebody with the link of a page made for them), or
+    # the build's reason ("under_18", "asks_to_be_left_alone").
+    excluded_why = db.Column(db.String(32), nullable=True)
+    # The introduction whose page it was: a plain number, not a foreign
+    # key, so that the trace stays when the introduction goes.
+    excluded_introduction_id = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+
+
+class DeletedIntention(db.Model):
+    """An inferred intention its person deleted on the Intentions page
+    (utils/deleted_intentions.py): kept so that Loore does not infer it
+    again, and so that the delete can be undone. Undoing deletes the row.
+
+    ``entry`` is encrypted JSON: {"name", "first" (its first sentence),
+    "block" (the entry as it stood in the document), "line" (where it
+    began), "after" (a digest of the document without it)}."""
+    __tablename__ = "deleted_intention"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    entry = db.Column(db.Text, nullable=False)
+    # Those of the version it was deleted from (UserArtifact): what may
+    # read the version may be told what is gone from it.
+    ai_usage = db.Column(db.String(16), nullable=False, default="chat")
+    unlicensed_input = db.Column(db.String(16), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+
+    def set_entry(self, entry):
+        import json
+        self.entry = encrypt_content(json.dumps(entry, ensure_ascii=False))
+
+    def get_entry(self):
+        import json
+        return json.loads(decrypt_content(self.entry))
+
+
+class IntroductionCard(db.Model):
+    """What a person lets others read of them in an introduction, besides
+    the intentions they published (utils/introduction_requests.py). They
+    write it themselves; nothing is filled in for them. ``card`` is
+    encrypted JSON: {"name", "about" (a sentence about themselves),
+    "contact" (seen by the other person only once both said yes)}."""
+    __tablename__ = "introduction_card"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    card = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=True)
+
+    def set_card(self, card):
+        import json
+        self.card = encrypt_content(json.dumps(card, ensure_ascii=False))
+
+    def get_card(self):
+        import json
+        return json.loads(decrypt_content(self.card)) if self.card else {}
+
+
+class IntroductionSearch(db.Model):
+    """One search (utils/introduction_jobs.py; tasks/introductions.py):
+    counts and times only, which the page shows while it runs. What it
+    compares, the published intentions, is read when it starts. The scores
+    of the last step are not kept."""
+    __tablename__ = "introduction_search"
+    __table_args__ = (
+        db.Index("ix_introduction_search_user_started", "user_id",
+                 "started_at"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False)
+    # "queued", "reading", "writing", "choosing", "done" or "failed".
+    state = db.Column(db.String(16), nullable=False, default="queued")
+    # How many of the user's published intentions it compares.
+    intentions = db.Column(db.Integer, nullable=False, default=0)
+    people_total = db.Column(db.Integer, nullable=False, default=0)
+    people_read = db.Column(db.Integer, nullable=False, default=0)
+    written_total = db.Column(db.Integer, nullable=False, default=0)
+    written = db.Column(db.Integer, nullable=False, default=0)
+    found = db.Column(db.Integer, nullable=False, default=0)
+    error = db.Column(db.String(500), nullable=True)
+    started_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The last sign of life of the task; a search without one for too
+    # long has lost its worker (introduction_jobs.settle_stale).
+    heartbeat_at = db.Column(db.DateTime, nullable=False,
+                             default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+
+class Introduction(db.Model):
+    """One person shown to one user, with what could happen between them
+    (utils/introduction_jobs.py). Everything written about the two, the
+    contacts, the note, the message, the page and the answer's note are
+    encrypted, all under the data key of ``content``.
+
+    The other person is one of two:
+
+    * Somebody with a Loore account (``other_user_id``). They hear of it
+      only after the user asked for the introduction (``asked_at``), and
+      then see the same row written from their side (``content``'s
+      "their_side"; utils/introduction_requests.py). Name, sentence and
+      intention of both are read from their accounts each time, never
+      copied here.
+    * Somebody of the Community Archive who has none
+      (``public_person_id``). Loore writes to none of them; the user may.
+      Name and handle are read from ``public_person``. The page
+      (``page_token``, ``page``) is what they see without an account; both
+      are empty while there is none.
+
+    After the person asked to be left out (public_people.exclude) an
+    introduction the user wrote to them about stays as an empty row,
+    state "left_out", so that the user is not left wondering: every text
+    is erased. The one whose page asked keeps its token without a page:
+    that link shows the confirmation and nothing else."""
+    __tablename__ = "introduction"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # CASCADE: a search that stored its last rows while "Delete all my
+    # content" was hiding it never keeps the purge from deleting it.
+    search_id = db.Column(
+        db.Integer, db.ForeignKey("introduction_search.id",
+                                  ondelete="CASCADE"),
+        nullable=False, index=True)
+    # Exactly one of the two.
+    public_person_id = db.Column(db.Integer,
+                                 db.ForeignKey("public_person.id"),
+                                 nullable=True, index=True)
+    other_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                              nullable=True, index=True)
+    # The two published intentions the page shows (ShareDraft; all it was
+    # written from: "rests_on" in ``content``). Plain numbers, not
+    # foreign keys: a piece that is deleted is one nobody can read, which
+    # is all that is asked of it.
+    own_share_id = db.Column(db.Integer, nullable=False)
+    other_share_id = db.Column(db.Integer, nullable=True)
+    position = db.Column(db.Integer, nullable=False, default=1)
+    # {"title", "why", "together", "you_get", "they_get", "weak"}, JSON,
+    # where "{name}" stands for the other person; with an account also
+    # "their_side", the same six for them; without one "guess" (what
+    # Loore takes their intention to be) and "posts": [{"tweet_id",
+    # "text", "date"}]. "rests_on": {"own", "other"}, each a list of
+    # [share id, digest]: every published intention a model was given for
+    # it (intention_matching.rests_on). NULL only when the person was left
+    # out.
+    content = db.Column(db.Text, nullable=True)
+    # The archive export the posts were last looked up in.
+    posts_export_id = db.Column(db.String(64), nullable=True)
+    # "new", "asked" (the user asked Loore to introduce them, an account
+    # only), "written" (the user wrote to them, the archive only),
+    # "set_aside", why, and the user's note on it; or "left_out".
+    state = db.Column(db.String(16), nullable=False, default="new")
+    reason = db.Column(db.String(16), nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    state_at = db.Column(db.DateTime, nullable=True)
+    # The first message: NULL (none), "drafting", "ready" or "failed", and
+    # {"message", "for_them"}, JSON.
+    message_state = db.Column(db.String(16), nullable=True)
+    message = db.Column(db.Text, nullable=True)
+    message_error = db.Column(db.String(500), nullable=True)
+    message_started_at = db.Column(db.DateTime, nullable=True)
+    # The page: {"sender", "title", "message", "for_them", "posts"}, JSON,
+    # as the user approved it, less the posts that are gone since.
+    page_token = db.Column(db.String(64), nullable=True, unique=True,
+                           index=True)
+    page = db.Column(db.Text, nullable=True)
+    page_made_at = db.Column(db.DateTime, nullable=True)
+    # Asked: when for the first time (it stays when the user takes it back:
+    # a pair has one period), and the contact the user gave for them. The
+    # other person's answer is ``answer`` below, with the contact they
+    # gave. A "no" is never told to the user (introduction_requests.
+    # outcome). One without ``answered_at`` is the other person's "Not for
+    # me" on their own introduction: they don't know that they were asked.
+    asked_at = db.Column(db.DateTime, nullable=True)
+    # When the request reached the other person. NULL while it waits: they
+    # get one at a time (introduction_requests._hand_over).
+    reached_at = db.Column(db.DateTime, nullable=True)
+    contact = db.Column(db.Text, nullable=True)
+    other_contact = db.Column(db.Text, nullable=True)
+    # Where the two met after both said yes: the opening of their thread
+    # (utils/thread_of_two), instead of contacts, when both have Circles.
+    # A plain number like the two above: a thread that is deleted is one
+    # nobody can read, which is all that is asked of it.
+    thread_node_id = db.Column(db.Integer, nullable=True)
+    # "yes", "no" or "leave_out" (from a page only), and what they wrote
+    # with it on a page.
+    answer = db.Column(db.String(16), nullable=True)
+    answer_note = db.Column(db.Text, nullable=True)
+    answered_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+
+    person = db.relationship("PublicPerson", lazy="joined")
+
+    def _seal(self, plaintext):
+        """Encrypted under this row's key, so that a list of introductions
+        costs one key per row, not one per text."""
+        if not plaintext:
+            return None
+        if self.content and is_encrypted(self.content):
+            key = dek_of(self.content)
+            if key is not None:
+                return encrypt_with_dek(plaintext, key)
+        return encrypt_content(plaintext)
+
+    def set_json(self, field, data):
+        import json
+        setattr(self, field, self._seal(
+            json.dumps(data, ensure_ascii=False)) if data else None)
+
+    def get_json(self, field):
+        import json
+        value = getattr(self, field)
+        return json.loads(decrypt_content(value)) if value else None
+
+    def set_text(self, field, plaintext):
+        setattr(self, field, self._seal(plaintext))
+
+    def get_text(self, field):
+        value = getattr(self, field)
+        return decrypt_content(value) if value else ""
+
+
 # The per-user tables whose rows a waiting "Delete all my content" hides
 # (UserDataPurgeHidden): every ORM query leaves them out until a restore
 # or the purge. Nodes are hidden by deleted_at instead, so a thread keeps
@@ -4572,7 +4877,8 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, IntroductionCard, IntroductionSearch,
+    Introduction, DeletedIntention,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

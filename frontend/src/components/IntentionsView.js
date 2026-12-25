@@ -42,7 +42,8 @@ function StatusDot({ state }) {
   return <span style={{ ...base, background: 'var(--accent-dim)' }} />;
 }
 
-function IntentionEntry({ entry }) {
+/** One intention; *children* stand at its end, under its notes. */
+export function IntentionEntry({ entry, children }) {
   const state = statusState(entry.status);
   return (
     <div style={{
@@ -95,7 +96,28 @@ function IntentionEntry({ entry }) {
             ))}
           </ul>
         )}
+        {children}
       </div>
+    </div>
+  );
+}
+
+/** A section's title with the number of its intentions. */
+export function SectionTitle({ section }) {
+  return (
+    <div style={{
+      fontFamily: 'var(--sans)', fontSize: '0.86rem', fontWeight: 600,
+      letterSpacing: '0.16em', textTransform: 'uppercase',
+      color: 'var(--accent)', opacity: 0.82, marginBottom: '1.1rem',
+      display: 'flex', alignItems: 'center', gap: '10px',
+    }}>
+      <span>{section.title}</span>
+      <span style={{
+        color: 'var(--text-muted)', fontWeight: 300,
+        fontSize: '0.74rem', letterSpacing: '0.05em', textTransform: 'none',
+      }}>
+        {section.entries.length}
+      </span>
     </div>
   );
 }
@@ -113,22 +135,7 @@ export default function IntentionsView({ content }) {
     <div>
       {sections.map((section, i) => (
         <div key={i} style={{ marginBottom: '2.5rem' }}>
-          {section.title && (
-            <div style={{
-              fontFamily: 'var(--sans)', fontSize: '0.86rem', fontWeight: 600,
-              letterSpacing: '0.16em', textTransform: 'uppercase',
-              color: 'var(--accent)', opacity: 0.82, marginBottom: '1.1rem',
-              display: 'flex', alignItems: 'center', gap: '10px',
-            }}>
-              <span>{section.title}</span>
-              <span style={{
-                color: 'var(--text-muted)', fontWeight: 300,
-                fontSize: '0.74rem', letterSpacing: '0.05em', textTransform: 'none',
-              }}>
-                {section.entries.length}
-              </span>
-            </div>
-          )}
+          {section.title && <SectionTitle section={section} />}
           {section.entries.map((entry, j) => (
             <IntentionEntry key={j} entry={entry} />
           ))}

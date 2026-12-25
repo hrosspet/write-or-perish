@@ -119,6 +119,8 @@ def _full_purge(node):
     from backend.utils.circles import node_rows_filters
     for model, cond in node_rows_filters([node.id]):
         model.query.filter(cond).delete(synchronize_session=False)
+    from backend.utils.thread_of_two import forget_entry
+    forget_entry(node.id)
     # What the reader did with the reply's recommendations (#352). Its
     # FeedPick rows go with the node (ORM cascade); the actions are
     # deleted rather than set to NULL, which would read as done outside
