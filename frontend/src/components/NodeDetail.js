@@ -1096,21 +1096,27 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     }
   };
 
-  // Called by NodeForm after it successfully POSTs /nodes/.
-  // `data` is the newly-created child node from the backend. A long entry
-  // is saved as a chain of parts, `tip_id` the last: the reply is asked
-  // under it, so it reads the whole entry, and the page opens there.
-  const handleInlineSuccess = async (data, sendKey) => {
-    const newNodeId = data?.tip_id || data?.id;
-    if (!newNodeId) return;
+  // The inline form saved an entry; asks for its automatic reply. `data` is
+  // the newly-created child node from the backend. A long entry is saved as
+  // a chain of parts, `tip_id` the last: the reply is asked under it, so it
+  // reads the whole entry, and the page opens there.
+  const askForInlineReply = (data, sendKey) => {
     // An answer to an uninvited person's first question is their first
     // entry: Home is the everyday one from now on.
     if (markHasOwnEntries) markHasOwnEntries();
+    const newNodeId = data.tip_id || data.id;
+    const chain = [node, ...(node.ancestors || [])];
+    return askOnce(sendKey, newNodeId, () => tryAutoGenerateFor(
+      newNodeId, chain, data.privacy_level));
+  };
+
+  // Called by NodeForm after it successfully POSTs /nodes/.
+  const handleInlineSuccess = async (data, sendKey) => {
+    const newNodeId = data?.tip_id || data?.id;
+    if (!newNodeId) return;
     setError("");
     try {
-      const chain = [node, ...(node.ancestors || [])];
-      const llmNodeId = await askOnce(sendKey, newNodeId, () => tryAutoGenerateFor(
-        newNodeId, chain, data?.privacy_level));
+      const llmNodeId = await askForInlineReply(data, sendKey);
       if (llmNodeId) {
         // Through the NEW USER node so it gets its own URL/history step
         // (a back press then walks the actual entries); ?awaitLlm takes
@@ -1128,6 +1134,10 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       handleLlmRequestError(err);
     }
   };
+  // The same when more was typed after Send (#1014): the reply is asked for,
+  // the page stays with the form.
+  const handleInlineSavedMeanwhile = (data, sendKey) =>
+    askForInlineReply(data, sendKey).catch(handleLlmRequestError);
 
   // A reply typed or recorded under a read reply is a Text-mode message
   // (#323): the backend attaches the textmode prompt under the read reply
@@ -1141,6 +1151,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // it defaults to the thread's, not the read reply's 'chat' (#362).
   const submitReadReplyMessage = async ({
     content, privacy_level, ai_usage, streaming_session_id, send_key,
+    form_key, revision,
   }) => {
     if (streaming_session_id) {
       // The form's settings as they are now; with AI usage None the
@@ -1149,6 +1160,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
         {
           content, privacy_level, ai_usage, send_key, parent_id: parseInt(id, 10),
+          form_key, revision,
           ...(ai_usage !== 'none' && !accountOff && {
             agentic: true, auto_generate: autoGenerateActive,
             ...(chatModel && { model: chatModel }),
@@ -1179,16 +1191,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     navigate(`/node/${userNodeId}${suffix}`);
   };
 
-  // Called after NodeForm successfully PUTs /nodes/<id>. Updates local
-  // state, closes the overlay, and — if the edited node is user-authored
-  // — fires a fresh LLM child off it. Re-running on a node that already
-  // has an LLM child produces a new sibling, i.e. a new branch off the
-  // edit. Editing an LLM node never triggers generation: nothing for it
-  // to reply to.
-  const handleEditSuccess = async (data) => {
+  // Shows a saved edit on this page; returns the focal node when that is
+  // the one that was edited. Alone when more was typed after Save (#1014):
+  // the overlay stays open, and the reply is asked for when that is saved.
+  const showEdit = async (data) => {
     const wasFocal = editTarget?.id === node.id;
-    setShowEditOverlay(false);
-    setEditTarget(null);
 
     // Privacy / AI usage cascaded to the user's replies as well.
     const cascaded = data?.descendants_updated || 0;
@@ -1213,7 +1220,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       } catch (err) {
         console.error(err);
       }
-      return;
+      return null;
     }
 
     // PUT returns the node's own fields only (no ancestors/children —
@@ -1229,8 +1236,20 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       }
     }
     setNode(updated);
-    const editedIsLlm = updated.node_type === "llm" || !!updated.llm_model;
-    if (editedIsLlm) return;
+    return updated;
+  };
+
+  // Called after NodeForm successfully PUTs /nodes/<id>. Updates local
+  // state, closes the overlay, and — if the edited node is user-authored
+  // — fires a fresh LLM child off it. Re-running on a node that already
+  // has an LLM child produces a new sibling, i.e. a new branch off the
+  // edit. Editing an LLM node never triggers generation: nothing for it
+  // to reply to.
+  const handleEditSuccess = async (data) => {
+    setShowEditOverlay(false);
+    setEditTarget(null);
+    const updated = await showEdit(data);
+    if (!updated || updated.node_type === "llm" || updated.llm_model) return;
     try {
       const chain = [updated, ...(updated.ancestors || [])];
       const llmNodeId = await tryAutoGenerateFor(
@@ -2212,6 +2231,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               : "Type what's on your mind…"}
             onSubmitOverride={isReadReply ? submitReadReplyMessage : undefined}
             onSuccess={isReadReply ? handleReadReplySuccess : handleInlineSuccess}
+            onSavedMeanwhile={isReadReply ? undefined : handleInlineSavedMeanwhile}
           />
           )}
         </div>
@@ -2346,6 +2366,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               || (editTarget.children && editTarget.children.length > 0)
             ),
             onSuccess: handleEditSuccess,
+            onSavedMeanwhile: showEdit,
           }}
         />
       )}

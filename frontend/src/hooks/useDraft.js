@@ -1,8 +1,29 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../api';
+import { placeOf, putUnderWay, underWayAt } from '../utils/openForms';
+import makeKey from '../utils/randomKey';
+
+// A draft that could not be asked for is asked for again: after three
+// seconds, then after twice as long each time, at most every thirty, and as
+// soon as the browser is online again. INTRODUCED HEURISTIC.
+export const FIRST_RETRY_MS = 3000;
+export const LONGEST_RETRY_MS = 30000;
+
+// No answer, or a server that can't answer now. A refusal stays one.
+const worthAsking = (err) => !err.response || err.response.status >= 500;
+
+const utcDate = (timestamp) =>
+  new Date(timestamp.endsWith('Z') ? timestamp : `${timestamp}Z`);
 
 /**
- * Custom hook for managing auto-saved drafts
+ * The draft of a writing form: loaded when the form opens, saved while the
+ * person writes, deleted when the text was sent or discarded.
+ *
+ * Several forms can be open at one place, on this page and elsewhere. So each
+ * one names itself, counts its changes and says which stored draft it goes on
+ * with; the server then never overwrites or deletes a text for a form that
+ * hasn't shown it (docs/DRAFTS.md).
+ *
  * @param {Object} options - Draft options
  * @param {number} options.nodeId - Node ID if editing an existing node
  * @param {number} options.parentId - Parent node ID if creating a new child node
@@ -14,9 +35,12 @@ import api from '../api';
  * @param {Object} options.chosenRef - Ref to the settings the person chose by
  *   hand for this draft, each only once chosen ({ privacy_level, ai_usage }):
  *   every save carries them, also those a draft brought back (A.245).
+ * @param {Object} options.sessionRef - Ref to the session of the recording
+ *   whose text the form holds, else null: its text is saved in its own draft.
  * @returns {Object} - { draft, noDraft, saveDraft, deleteDraft, lastSaved, isSaving, loadError }
  *   noDraft: the server answered that the place has none; false while its
  *   answer is on the way and when the draft could not be read.
+ *   loadError: the draft could not be asked for; it is asked for again.
  */
 export function useDraft(options = {}) {
   const {
@@ -25,15 +49,24 @@ export function useDraft(options = {}) {
     autoSaveInterval = 3000,
     debounceDelay = 1000,
     baseContent = null,
-    chosenRef = null
+    chosenRef = null,
+    sessionRef = null
   } = options;
 
   const [draft, setDraft] = useState(null);
   const [lastSaved, setLastSaved] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [loadError, setLoadError] = useState(null);
+  const [loadError, setLoadError] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [noDraft, setNoDraft] = useState(false);
+
+  // Which form this is, for the server.
+  const [formKey] = useState(makeKey);
+  // Goes up with each change of the text or of a chosen setting.
+  const revisionRef = useRef(0);
+  // The stored draft this form goes on with, as the server named it when the
+  // form took it as its text, or saved it last. Null: none.
+  const versionRef = useRef(null);
 
   // Track pending content to save
   const pendingContentRef = useRef(null);
@@ -41,12 +74,10 @@ export function useDraft(options = {}) {
   const autoSaveTimerRef = useRef(null);
   // Promise of the autosave request currently on the wire (null if none)
   const inFlightSaveRef = useRef(null);
-  // True from the start of deleteDraft until its DELETE has completed
-  const deletingRef = useRef(false);
-  // The draft row this form's text is saved in (the loaded one, then each
-  // save's answer): with an older edit on offer, "Discard draft" deletes
-  // only this one (#766).
-  const savedIdRef = useRef(null);
+  // Promise of a deleteDraft until its DELETE has completed, else null
+  const deletingRef = useRef(null);
+  // The revision that was deleted last.
+  const deletedRef = useRef(0);
   // The text of this form's draft, null while it has none: what a setting
   // chosen without typing is saved with (A.245).
   const draftTextRef = useRef(null);
@@ -57,53 +88,67 @@ export function useDraft(options = {}) {
   const baseContentRef = useRef(baseContent);
   baseContentRef.current = baseContent;
 
+  const place = placeOf({ nodeId, parentId });
+
   // Build query params for API calls
-  const buildParams = useCallback(() => {
+  const buildParams = useCallback((more = {}) => {
     const params = new URLSearchParams();
     if (nodeId) params.append('node_id', nodeId);
     if (parentId) params.append('parent_id', parentId);
+    params.append('form_key', formKey);
+    Object.entries(more).forEach(([name, value]) =>
+      [value].flat().forEach((one) => params.append(name, one)));
     return params.toString();
-  }, [nodeId, parentId]);
+  }, [nodeId, parentId, formKey]);
 
-  // Load draft on mount
+  // Asks for the draft; `askAgain` is how the form asks once more.
+  const askRef = useRef(() => {});
   useEffect(() => {
-    const loadDraft = async () => {
+    let closed = false;
+    let timer = null;
+    let wait = FIRST_RETRY_MS;
+    const ask = async () => {
+      clearTimeout(timer);
+      timer = null;
+      const earlier = underWayAt(place);
+      if (earlier) await earlier;
+      if (closed) return;
       try {
-        const params = buildParams();
-        const response = await api.get(`/drafts/?${params}`);
+        const response = await api.get(`/drafts/?${buildParams()}`);
+        if (closed) return;
         setDraft(response.data);
-        savedIdRef.current = response.data.id ?? null;
-        // Parse server timestamp as UTC (append Z if missing)
-        const timestamp = response.data.updated_at;
-        const utcTimestamp = timestamp.endsWith('Z') ? timestamp : timestamp + 'Z';
-        setLastSaved(new Date(utcTimestamp));
-        setLoadError(null);
+        setLoadError(false);
       } catch (err) {
+        if (closed) return;
         if (err.response?.status === 404) {
           // No draft exists - this is fine
           setDraft(null);
           setNoDraft(true);
+          setLoadError(false);
         } else {
           console.error('Error loading draft:', err);
-          setLoadError(err.response?.data?.error || 'Failed to load draft');
+          setLoadError(worthAsking(err));
+          if (worthAsking(err)) {
+            timer = setTimeout(ask, wait);
+            wait = Math.min(wait * 2, LONGEST_RETRY_MS);
+          }
         }
       } finally {
-        setIsLoaded(true);
+        if (!closed) setIsLoaded(true);
       }
     };
+    const askNow = () => { if (timer) ask(); };
+    window.addEventListener('online', askNow);
+    askRef.current = ask;
+    ask();
 
-    loadDraft();
-
-    // Cleanup timers on unmount
     return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
-      if (autoSaveTimerRef.current) {
-        clearInterval(autoSaveTimerRef.current);
-      }
+      closed = true;
+      clearTimeout(timer);
+      window.removeEventListener('online', askNow);
     };
-  }, [buildParams]);
+  }, [buildParams, place]);
+  const askAgain = useCallback(() => askRef.current(), []);
 
   // Save draft to server. The in-flight request's promise is kept in a ref
   // so deleteDraft can wait for it: a save that reaches the server after the
@@ -114,32 +159,25 @@ export function useDraft(options = {}) {
 
     setIsSaving(true);
     const request = (async () => {
+      const revision = revisionRef.current;
       try {
         const base = baseContentRef.current;
-        const chosen = { ...chosenRef?.current };
         const response = await api.post('/drafts/', {
           content,
           node_id: nodeId,
           parent_id: parentId,
           ...(nodeId && typeof base === 'string' && { base_content: base }),
-          ...chosen,
+          ...chosenRef?.current,
+          form_key: formKey,
+          revision,
+          ...(versionRef.current && { continues: versionRef.current }),
+          ...(sessionRef?.current && { session_id: sessionRef.current }),
         });
-        savedIdRef.current = response.data.id ?? savedIdRef.current;
-        // Only update draft state on initial load, not on every save
-        // This prevents unnecessary re-renders that cause cursor jumping
-        // setDraft(response.data);
-
-        // Parse server timestamp as UTC (append Z if missing)
-        const timestamp = response.data.updated_at;
-        const utcTimestamp = timestamp.endsWith('Z') ? timestamp : timestamp + 'Z';
-        setLastSaved(new Date(utcTimestamp));
+        versionRef.current = response.data.version || versionRef.current;
+        setLastSaved(utcDate(response.data.updated_at));
         // Keep newer text typed, or a setting chosen, while this request
         // was in flight
-        const now = chosenRef?.current || {};
-        if (pendingContentRef.current === content
-            && Object.keys(now).every((name) => now[name] === chosen[name])) {
-          pendingContentRef.current = null;
-        }
+        if (revisionRef.current === revision) pendingContentRef.current = null;
       } catch (err) {
         console.error('Error saving draft:', err);
         // Don't clear pending content on error - will retry on next auto-save
@@ -150,26 +188,25 @@ export function useDraft(options = {}) {
     })();
     inFlightSaveRef.current = request;
     return request;
-  }, [nodeId, parentId, chosenRef]);
+  }, [nodeId, parentId, chosenRef, sessionRef, formKey]);
+
+  // The form's text as it is now, or the same text with another setting.
+  const change = useCallback((content) => {
+    revisionRef.current += 1;
+    pendingContentRef.current = content;
+    draftTextRef.current = content;
+    clearTimeout(debounceTimerRef.current);
+  }, []);
 
   // Debounced save function (called when user types)
   const saveDraft = useCallback((content) => {
-    // Store the pending content
-    pendingContentRef.current = content;
-    draftTextRef.current = content;
-
-    // Clear existing debounce timer
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
-
-    // Set new debounce timer
+    change(content);
     debounceTimerRef.current = setTimeout(() => {
       if (pendingContentRef.current !== null) {
         saveDraftToServer(pendingContentRef.current);
       }
     }, debounceDelay);
-  }, [debounceDelay, saveDraftToServer]);
+  }, [change, debounceDelay, saveDraftToServer]);
 
   // A setting chosen while the form dictates, or before the text is in, goes
   // to the recording's own draft (A.245): the form has no text to save yet,
@@ -188,8 +225,7 @@ export function useDraft(options = {}) {
       failed = err;
       // Refused (404: the recording is an entry already, or was discarded):
       // the choice stays in the form and goes with the text.
-      const status = err.response?.status;
-      recording.unsaved = !status || status >= 500;
+      recording.unsaved = worthAsking(err);
     }
     recording.saving = false;
     if (!failed) saveForRecording();
@@ -211,14 +247,11 @@ export function useDraft(options = {}) {
     };
   }, [autoSaveInterval, saveDraftToServer, saveForRecording]);
 
-  // Saves `content` now, without waiting for the debounce (an edit Save was
-  // refused, #799 review: another device's Save may have deleted this
-  // form's draft, and the text must outlive a reload).
-  const saveDraftNow = useCallback(async (content) => {
-    pendingContentRef.current = content;
-    draftTextRef.current = content;
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
+  // Saves what isn't saved yet, after a save or a deletion on the wire.
+  const savePending = useCallback(async () => {
+    clearTimeout(debounceTimerRef.current);
+    if (deletingRef.current) {
+      await deletingRef.current;
     }
     if (inFlightSaveRef.current) {
       await inFlightSaveRef.current;
@@ -228,10 +261,27 @@ export function useDraft(options = {}) {
     }
   }, [saveDraftToServer]);
 
-  // The form shows this draft: its text and its row are the form's now.
+  // Saves `content` now, without waiting for the debounce (an edit Save was
+  // refused, #799 review: another device's Save may have deleted this
+  // form's draft, and the text must outlive a reload).
+  const saveDraftNow = useCallback((content) => {
+    change(content);
+    return savePending();
+  }, [change, savePending]);
+
+  // The form closes: the letters typed since the last save are saved too.
+  useEffect(() => () => {
+    if (inFlightSaveRef.current || pendingContentRef.current !== null) {
+      putUnderWay(place, savePending());
+    }
+  }, [place, savePending]);
+
+  // The form shows this draft: its text is the form's now, and the next save
+  // goes on in it.
   const holdDraft = useCallback((loaded) => {
     draftTextRef.current = loaded.content;
-    savedIdRef.current = loaded.id ?? null;
+    versionRef.current = loaded.version || null;
+    if (loaded.updated_at) setLastSaved(utcDate(loaded.updated_at));
   }, []);
 
   // Saves a setting the person just chose (chosenRef) at once, with the
@@ -258,51 +308,66 @@ export function useDraft(options = {}) {
   }, [saveForRecording]);
   const endRecording = useCallback(() => { recordingRef.current = null; }, []);
 
-  // Delete draft from server. Without options: every draft of the place.
-  // `keepingId`: an older edit on offer stays; only this form's own row
-  // goes (none yet: nothing is deleted). `shownIds`: this form's own row
-  // and these (the rows the form showed, after an edit's Save, #799
-  // review); a row it never showed stays.
-  const deleteDraft = useCallback(async ({ keepingId = null, shownIds = null } = {}) => {
-    // Block new autosaves first, so none can start while we wait below
-    deletingRef.current = true;
-    // Clear any pending saves
-    pendingContentRef.current = null;
-    draftTextRef.current = null;
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
+  // What the form knows of its draft at this moment: Send and "Discard
+  // draft" delete that, not what is written after.
+  const present = useCallback(() => ({
+    revision: revisionRef.current,
+    shown: versionRef.current ? [versionRef.current] : [],
+  }), []);
 
+  // The text the form had at `revision` (present(), when Send was pressed)
+  // was saved as an entry, or is discarded: its draft goes, and the stored
+  // drafts in `shown` unless somebody changed them since. Without both: the
+  // text as it is now. What was written after that stays, here and there.
+  const deleteDraft = useCallback(({ revision, shown } = present()) => {
+    // Nothing was written here since the last deletion, or at all, and no
+    // draft was taken over.
+    if (revision === deletedRef.current && !shown.length) return Promise.resolve();
+    deletedRef.current = revision;
+    const unchanged = () => revisionRef.current === revision;
+    const letGo = () => {
+      if (!unchanged()) return;
+      pendingContentRef.current = null;
+      draftTextRef.current = null;
+      versionRef.current = null;
+      clearTimeout(debounceTimerRef.current);
+    };
+    letGo();
+    const request = (async () => {
+      try {
+        // Wait for a save already on the wire; the DELETE must reach the
+        // server after it. The save never rejects, so a failed save does not
+        // skip the DELETE.
+        if (inFlightSaveRef.current) {
+          await inFlightSaveRef.current;
+          letGo();
+        }
+        await api.delete(`/drafts/?${buildParams({ revision, shown })}`);
+      } catch (err) {
+        if (err.response?.status !== 404) {
+          console.error('Error deleting draft:', err);
+        }
+      }
+      if (deletingRef.current === request) deletingRef.current = null;
+      if (unchanged()) {
+        setDraft(null);
+        setLastSaved(null);
+      }
+    })();
+    // No new autosave starts while we wait above.
+    deletingRef.current = request;
+    putUnderWay(place, request);
+    return request;
+  }, [buildParams, place, present]);
+
+  // An older draft on offer beside the form's text: only that one goes.
+  const discardOlder = useCallback(async (older) => {
     try {
-      // Wait for a save already on the wire; the DELETE must reach the
-      // server after it. The save never rejects, so a failed save does not
-      // skip the DELETE.
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current;
-      }
-      let params = buildParams();
-      if (keepingId != null) {
-        const own = savedIdRef.current;
-        if (own == null || own === keepingId) return;
-        params += `&draft_id=${own}`;
-      } else if (shownIds) {
-        const ids = [...new Set([savedIdRef.current, ...shownIds].filter((id) => id != null))];
-        if (ids.length === 0) return;
-        params += ids.map((id) => `&draft_id=${id}`).join('');
-      }
-      await api.delete(`/drafts/?${params}`);
-      savedIdRef.current = null;
-      setDraft(null);
-      setLastSaved(null);
+      await api.delete(`/drafts/?${buildParams({ shown: older.version })}`);
     } catch (err) {
       if (err.response?.status !== 404) {
-        console.error('Error deleting draft:', err);
+        console.error('Error discarding the older draft:', err);
       }
-      // Even on error, clear local state
-      setDraft(null);
-      setLastSaved(null);
-    } finally {
-      deletingRef.current = false;
     }
   }, [buildParams]);
 
@@ -310,6 +375,8 @@ export function useDraft(options = {}) {
     draft,
     noDraft,
     isLoaded,
+    formKey,
+    askAgain,
     saveDraft,
     saveDraftNow,
     saveChosen,
@@ -317,7 +384,9 @@ export function useDraft(options = {}) {
     nameRecording,
     endRecording,
     holdDraft,
+    present,
     deleteDraft,
+    discardOlder,
     lastSaved,
     isSaving,
     loadError
