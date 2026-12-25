@@ -1424,6 +1424,22 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertFalse(app.signOutDeletesUnsentAudio)
     }
 
+    /// The technical log of recordings (no audio, no words) goes at every sign-out.
+    func testTheRecordingLogGoesWhenTheServerEndsTheSignInAndWhenTheAccountIsDeleted() async throws {
+        let log = RecordingLog.shared
+        log.begin("recording")
+        XCTAssertFalse(log.files().isEmpty, "a recording has its log")
+        await app.signOutLocally()
+        log.note("recorder stopped")
+        XCTAssertEqual(log.files(), [])
+
+        try signInAgain()
+        log.begin("recording")
+        await app.accountDeletionScheduled(deleteOn: nil)
+        log.note("recorder stopped")
+        XCTAssertEqual(log.files(), [])
+    }
+
     func testA401ToWhoAmIAndLeavingTheRestoreQuestionKeepTheAudioToo() async throws {
         app.audio.didSignIn(account: 5)
         await recordWhileTheSignInIsRefused("s53")
