@@ -1653,7 +1653,10 @@ class Draft(db.Model):
     streaming_mime_type = db.Column(db.String(64), nullable=True, default='audio/webm')
     # Workflow label: 'Reflect', 'Orient', etc. Set on init for recovery UI.
     label = db.Column(db.String(20), nullable=True)
-    # Privacy settings for when this draft becomes a node
+    # The settings for when this draft becomes a node. A recording's: the ones
+    # it was started with. A typed draft's (A.245): each only once the person
+    # chose it by hand in the form, else NULL; read them through
+    # utils/draft_settings.
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
 

@@ -60,6 +60,7 @@ from backend.models import (
     Node, NodeVersion, NodeTranscriptChunk, TTSChunk, Draft,
     ReferenceAction, ShareDraft, Thread,
 )
+from backend.utils.draft_settings import settings_without_place
 
 logger = get_task_logger(__name__)
 
@@ -100,14 +101,15 @@ def _full_purge(node):
     # The draft keeps the person's unsaved text; the entry's own text it was
     # written on (base_content, #799) goes with the entry.
     Draft.query.filter_by(node_id=node.id).update(
-        {"node_id": None, "base_content": None})
+        {"node_id": None, "base_content": None, **settings_without_place()})
     # A write call of the reply still waiting for approval goes with it
     # (utils/tool_approvals): with no reply there is nothing to approve.
     Draft.query.filter(
         Draft.parent_id == node.id,
         Draft.label.in_(("tool_pending", "tool_deciding")),
     ).delete(synchronize_session=False)
-    Draft.query.filter_by(parent_id=node.id).update({"parent_id": None})
+    Draft.query.filter_by(parent_id=node.id).update(
+        {"parent_id": None, **settings_without_place()})
     Draft.query.filter_by(llm_node_id=node.id).delete()
 
     # The node's pins (NodeContextArtifact) go with the db.session.delete

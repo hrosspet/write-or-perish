@@ -18,6 +18,7 @@ from backend.utils.audio_storage import (
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
+from backend.utils.draft_settings import chosen_settings, settings_for_form
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
     NOT_ANNOUNCED_TEXT,
@@ -307,6 +308,8 @@ def get_draft():
       - parent_id: If creating a new node under a parent (optional)
 
     Returns the draft if found, or 404 if no draft exists.
+    ``privacy_level`` and ``ai_usage``: what the form takes over, null where
+    nothing was chosen by hand (utils/draft_settings).
     Drafts are private - only the owner can access them.
     """
     node_id = request.args.get("node_id", type=int)
@@ -314,6 +317,7 @@ def get_draft():
 
     # Validate node_id if provided - user must own the node OR be LLM
     # requester (parent node owner); any other node answers 404.
+    node = parent = None
     if node_id:
         node, err = _editable_node(node_id)
         if err is not None:
@@ -368,7 +372,8 @@ def get_draft():
         "node_id": draft.node_id,
         "parent_id": None if parent_deleted else draft.parent_id,
         "created_at": draft.created_at.isoformat() + "Z",
-        "updated_at": draft.updated_at.isoformat() + "Z"
+        "updated_at": draft.updated_at.isoformat() + "Z",
+        **settings_for_form(draft, current_user, node=node, parent=parent),
     }
     if parent_deleted:
         response_data["parent_deleted"] = True
@@ -395,6 +400,7 @@ def get_draft():
                 "id": kept.id,
                 "content": kept.get_content(),
                 "updated_at": kept.updated_at.isoformat() + "Z",
+                **settings_for_form(kept, current_user, node=node),
             }
             response_data["entry_updated_at"] = node.updated_at.isoformat() + "Z"
 
@@ -526,12 +532,18 @@ def save_draft():
       - content: The draft content (required)
       - node_id: If editing an existing node (optional)
       - parent_id: If creating a new node under a parent (optional)
+      - privacy_level, ai_usage: What the person chose by hand in the form
+        (optional). Left out, the draft keeps what it has; null clears it
+        (utils/draft_settings).
 
     If a draft already exists for this context, it will be updated.
     Drafts are private - only the owner can access them.
     """
     data = request.get_json() or {}
     content = data.get("content", "")
+    settings, invalid = chosen_settings(data)
+    if invalid:
+        return jsonify({"error": invalid}), 400
     node_id = data.get("node_id")
     parent_id = data.get("parent_id")
     # An edit form's base: the entry's text it was opened on (see
@@ -598,6 +610,8 @@ def save_draft():
         draft.set_content(content)
         draft.set_base_content(base)
         db.session.add(draft)
+    for field, value in settings.items():
+        setattr(draft, field, value)
 
     db.session.commit()
 
