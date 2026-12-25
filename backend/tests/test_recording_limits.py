@@ -430,8 +430,9 @@ class TestStreamingChunkLimits:
 
 
 class TestFinalizeCount:
-    @pytest.mark.parametrize("total", ["5", 10**9, -1, 2.5, True,
-                                       limits.MOST_STREAMING_CHUNKS + 1])
+    @pytest.mark.parametrize("total", [
+        "5", 10**9, -1, 2.5, True,
+        limits.MOST_STREAMING_CHUNKS + limits.CHUNKS_AFTER_FULL + 1])
     def test_a_count_no_recording_can_have_is_refused(
             self, app, client, alice, tasks, total):
         draft, _folder = _session(app, alice)
