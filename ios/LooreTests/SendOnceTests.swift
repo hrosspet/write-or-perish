@@ -125,15 +125,21 @@ final class SendOnceTests: StubbedAppTestCase {
     private func form(_ config: NodeFormConfig, recorded: Bool = false) -> NodeFormModel {
         let model = NodeFormModel(config: config, app: app, defaults: defaults)
         model.onSuccess = { [unowned self] in opened.append($0) }
-        if recorded { model.streamingSessionId = "s1" }
+        if recorded { model.writing.sessionId = "s1" }
         return model
     }
 
-    /// As the text field does it.
-    private func write(_ text: String, in model: NodeFormModel) {
-        let old = model.content
-        model.content = text
-        model.contentChanged(from: old, to: text)
+    /// What the form still had on its way is done: the draft of a saved entry is deleted, then the
+    /// phone's copy of its key.
+    private func settled(_ model: NodeFormModel) async {
+        await app.writings.arrived(at: model.writing.place)
+        for _ in 0..<100 where !server.keys().isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    /// The app is ended and started again.
+    private func restart() throws {
+        app = AppState(launch: LaunchOptions(), secureStore: InMemorySecureStore(), defaults: defaults)
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try decode(CurrentUser.self, Self.userJSON))
     }
 
     private let writeNewEntry = WriteNewEntrySheet.config(craftMode: true)
@@ -198,6 +204,7 @@ final class SendOnceTests: StubbedAppTestCase {
             XCTAssertNil(model.error, it.name)
             let key = server.sentKeys.first.flatMap { $0 } ?? "none"
             XCTAssertTrue(server.sends.allSatisfy { $0.keysOnThePhone == [key] }, "\(it.name): on the phone before it leaves")
+            await settled(model)
             // Ended before the draft is deleted, the app finds both again; then the key is forgotten.
             XCTAssertEqual(server.keysAtDelete, [[key]], "\(it.name): the draft goes first")
             XCTAssertEqual(server.keys(), [], "\(it.name): the key is forgotten")
@@ -208,6 +215,8 @@ final class SendOnceTests: StubbedAppTestCase {
             write("Yes.", in: again)
             await again.submit()
             XCTAssertEqual(server.saved, 2, "\(it.name): a new entry")
+            await settled(again)
+            [model, again].forEach { $0.closed() }
         }
     }
 
@@ -220,6 +229,8 @@ final class SendOnceTests: StubbedAppTestCase {
             await model.submit()
             XCTAssertEqual(server.sends.first?.body["parent_id"], parent)
             XCTAssertNotNil(server.sentKeys.first ?? nil)
+            XCTAssertEqual(server.sends.first?.body["form_key"], model.writing.key)
+            XCTAssertEqual(server.sends.first?.body["revision"], "1")
         }
     }
 
@@ -257,7 +268,7 @@ final class SendOnceTests: StubbedAppTestCase {
     }
 
     /// The app was ended after a lost answer: the text comes back from its draft, and the key with it.
-    func testTheKeyIsThereWithTheDraftWhenTheAppIsOpenedAgain() async {
+    func testTheKeyIsThereWithTheDraftWhenTheAppIsOpenedAgain() async throws {
         for config in [writeNewEntry, reply] {
             server.clear()
             server.treatNext(lost)
@@ -265,6 +276,7 @@ final class SendOnceTests: StubbedAppTestCase {
             write("Yes.", in: ended)
             await ended.submit()
             server.draft = "Yes."
+            try restart()
             let again = form(config)
             await again.start()
             XCTAssertEqual(again.content, "Yes.")
@@ -277,7 +289,7 @@ final class SendOnceTests: StubbedAppTestCase {
     /// The app is ended after a saved entry, while its draft is being deleted. If the draft is still
     /// there, it comes back with its key. If it is gone, the key is forgotten when the form opens:
     /// the same words are a new entry.
-    func testAnAppEndedWhileTheDraftIsDeletedLeavesNoKeyWithoutIt() async {
+    func testAnAppEndedWhileTheDraftIsDeletedLeavesNoKeyWithoutIt() async throws {
         for config in [textMode(), reply] {
             for deleted in [false, true] {
                 server.clear()
@@ -296,9 +308,11 @@ final class SendOnceTests: StubbedAppTestCase {
                 XCTAssertEqual(left.count, 1, "the key is still on the phone")
                 // Ended: what the first form does after this moment never happens.
                 await sending.value
+                await settled(ended)
                 if let key = left.first { defaults.set(key, forKey: SendKeys.name(config.parentId)) }
                 server.answerDelete(nil)
 
+                try restart()
                 let again = form(config)
                 await again.start()
                 XCTAssertEqual(again.content, deleted ? "" : "Good morning.")
@@ -312,19 +326,22 @@ final class SendOnceTests: StubbedAppTestCase {
     }
 
     /// Only the server's "no draft" counts: a draft that could not be read may be there.
-    func testADraftThatCannotBeReadKeepsTheKey() async {
+    func testADraftThatCannotBeReadKeepsTheKey() async throws {
         for unread in [StubResponse.json(502, "{}"), lost(.json(200, "{}"))] {
             server.clear()
             server.treatNext(lost)
             let ended = form(writeNewEntry)
             write("Yes.", in: ended)
             await ended.submit()
+            try restart()
             server.draftAnswer = unread
             let again = form(writeNewEntry)
             await again.start()
             write("Yes.", in: again)
             await again.submit()
             XCTAssertEqual(server.saved, 1)
+            await settled(again)
+            again.closed()
             server.draftAnswer = nil
         }
     }
@@ -346,10 +363,10 @@ final class SendOnceTests: StubbedAppTestCase {
         XCTAssertEqual(server.saved, 1)
     }
 
-    /// Text mode keeps its text and error while Write New Entry is opened with the same draft and
-    /// sent, or the draft discarded there. Back in Text mode, Send still gets the entry that is
-    /// there. The same for a reply open in two tabs.
-    func testASecondFormAtTheSamePlaceLeavesTheFirstItsKey() async {
+    /// Text mode keeps its text and error while Write New Entry is opened over it. The two have one
+    /// text (A.246): sent there, it gets the entry that is there and leaves Text mode too, and so does
+    /// "Discard draft". What is written next in either is new.
+    func testASecondFormAtTheSamePlaceSendsTheSamePress() async {
         for (first, second) in [(textMode(), writeNewEntry), (reply, reply)] {
             for discarded in [false, true] {
                 server.clear()
@@ -357,96 +374,91 @@ final class SendOnceTests: StubbedAppTestCase {
                 let waiting = form(first)
                 write("Yes.", in: waiting)
                 await waiting.submit()
-                server.draft = "Yes."
                 let other = form(second)
                 await other.start()
+                XCTAssertEqual(other.content, "Yes.")
                 if discarded { other.discardDraft() } else { await other.submit() }
-                for _ in 0..<100 where server.draft != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+                await settled(other)
                 XCTAssertEqual(server.keys(), [], "the phone's copy is gone")
-
-                await waiting.submit()
                 XCTAssertEqual(server.saved, 1, "discarded \(discarded)")
                 XCTAssertEqual(Set(server.sentKeys).count, 1)
-                XCTAssertTrue(server.sends.allSatisfy { $0.keysOnThePhone == [$0.body["send_key"] ?? "none"] })
-                // What is written next in either is new.
-                write("", in: other)
-                write("Yes.", in: other)
-                await other.submit()
+                XCTAssertEqual(waiting.content, "")
+
+                write("Yes.", in: waiting)
+                await waiting.submit()
                 XCTAssertEqual(server.saved, 2)
+                await settled(waiting)
+                [waiting, other].forEach { $0.closed() }
             }
         }
     }
 
-    /// Text mode left and opened again while Send is under way: the new form has the draft's text and
-    /// keeps it when the answer comes and the draft goes. Send there gets the entry that is there.
-    func testTextModeOpenedAgainWhileItsTextIsBeingSentHasTheKey() async {
+    /// Text mode left and opened again while Send is under way: the new form has the text and its key.
+    /// The answer empties it, also when the server had named the draft before that.
+    func testTextModeOpenedAgainWhileItsTextIsBeingSent() async {
         await openedAgainWhileBeingSent(textMode())
     }
 
     /// The same for a thread's page, left and opened again while its reply is being sent.
-    func testAThreadOpenedAgainWhileItsReplyIsBeingSentHasTheKey() async {
+    func testAThreadOpenedAgainWhileItsReplyIsBeingSent() async {
         await openedAgainWhileBeingSent(reply)
     }
 
-    /// `answeredFirst`: the answer comes before the draft has reached the new form.
     private func openedAgainWhileBeingSent(_ config: NodeFormConfig) async {
-        for answeredFirst in [false, true] {
+        for pressedAgain in [false, true] {
             server.clear()
+            opened = []
             server.treatNext { var answer = $0; answer.chunkDelay = 0.4; return answer }
             let first = form(config)
             write("Yes.", in: first)
             let sending = Task { await first.submit() }
             for _ in 0..<100 where server.sends.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
-            server.draft = "Yes."
-            if answeredFirst {
-                var late = StubResponse.json(200, #"{"id":3,"content":"Yes.","updated_at":"2026-12-24T06:00:00Z"}"#)
-                late.chunkDelay = 1.2
-                server.draftAnswer = late
-            }
+            first.closed()
             let second = form(config)
-            let opening = Task { await second.start() }
-            if !answeredFirst { await opening.value }
-            await sending.value
-            for _ in 0..<100 where !server.keys().isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
-            XCTAssertEqual(server.keys(), [], "the first form is done")
-            XCTAssertEqual(second.content, answeredFirst ? "" : "Yes.")
-            await opening.value
-            server.draftAnswer = nil
+            await second.start()
             XCTAssertEqual(second.content, "Yes.")
-
-            await second.submit()
-            XCTAssertEqual(server.saved, 1, "answered first \(answeredFirst)")
+            // Pressed there before the answer: the entry that is there.
+            if pressedAgain { await second.submit() }
+            await sending.value
+            await settled(second)
+            XCTAssertEqual(server.keys(), [])
+            XCTAssertEqual(server.saved, 1, "pressed again \(pressedAgain)")
             XCTAssertEqual(Set(server.sentKeys).count, 1)
-            write("Yes.", in: second)
-            await second.submit()
+            XCTAssertEqual(opened.map(\.id), pressedAgain ? [30, 30] : [30])
+            XCTAssertEqual(second.isGone, pressedAgain)
+            XCTAssertEqual(second.content, pressedAgain ? "Yes." : "")
+            second.closed()
+
+            let next = form(config)
+            await next.start()
+            write("Yes.", in: next)
+            await next.submit()
             XCTAssertEqual(server.saved, 2, "the same words written again are a new entry")
+            await settled(next)
+            next.closed()
         }
     }
 
     /// Where the app asks for the reply itself after the save, two forms with the entry of the same
-    /// press ask for one: the second pressed after the first one's answer, or before it.
+    /// press ask for one.
     func testWriteNewEntrysReplyIsAskedForOnceByTwoForms() async {
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
-        for early in [false, true] {
-            await twoForms(writeNewEntry, early: early)
-            XCTAssertEqual(server.saved, 1, "early \(early)")
-            XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"], "early \(early)")
-            XCTAssertEqual(opened.map(\.awaitLLM), [99, 99], "both go to the reply")
-        }
+        await twoForms(writeNewEntry)
+        XCTAssertEqual(server.saved, 1)
+        XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"])
+        XCTAssertEqual(opened.map(\.awaitLLM), [99, 99], "both go to the reply")
     }
 
     func testAThreadsReplyIsAskedForOnceByTwoForms() async throws {
-        for early in [false, true] {
-            await twoForms(reply, early: early)
-            XCTAssertEqual(server.saved, 1)
-            XCTAssertEqual(opened.map(\.id), [30, 30])
-            let pages = [try await threadPage(), try await threadPage()]
-            for (page, result) in zip(pages, opened) { await page.inlineReplySent(result, autoGenerate: .constant(true)) }
-            XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"], "early \(early)")
-        }
+        await twoForms(reply)
+        XCTAssertEqual(server.saved, 1)
+        XCTAssertEqual(opened.map(\.id), [30, 30])
+        let pages = [try await threadPage(), try await threadPage()]
+        for (page, result) in zip(pages, opened) { await page.inlineReplySent(result, autoGenerate: .constant(true)) }
+        XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"])
         // Auto-generate off at the first, on at the second: that one still gets its reply.
-        await twoForms(reply, early: false)
+        await twoForms(reply)
         let page = try await threadPage()
         await page.inlineReplySent(opened[0], autoGenerate: .constant(false))
         XCTAssertEqual(replies(), [])
@@ -456,7 +468,7 @@ final class SendOnceTests: StubbedAppTestCase {
 
     /// A reply that couldn't be asked for can be asked for again.
     func testAReplyThatFailedIsAskedForAgain() async throws {
-        await twoForms(reply, early: false)
+        await twoForms(reply)
         let page = try await threadPage()
         server.refusesReplies = true
         await page.inlineReplySent(opened[0], autoGenerate: .constant(true))
@@ -476,7 +488,7 @@ final class SendOnceTests: StubbedAppTestCase {
     }
 
     /// "Yes." sent in a form, the page left and opened again while that is under way, Send again.
-    private func twoForms(_ config: NodeFormConfig, early: Bool) async {
+    private func twoForms(_ config: NodeFormConfig) async {
         StubURLProtocol.install { [server = server!] in server.answer($0) } // and forgets the requests so far
         server.clear()
         opened = []
@@ -486,12 +498,13 @@ final class SendOnceTests: StubbedAppTestCase {
         write("Yes.", in: first)
         let sending = Task { await first.submit() }
         for _ in 0..<100 where server.sends.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
-        server.draft = "Yes."
+        first.closed()
         let second = form(config)
         await second.start()
-        if !early { await sending.value }
         await second.submit()
         await sending.value
+        await settled(second)
+        second.closed()
     }
 
     func testAServerStillSavingSaysSoAndTheKeyStays() async {
@@ -533,6 +546,8 @@ final class SendOnceTests: StubbedAppTestCase {
             XCTAssertEqual(server.sends.last?.body["content"], "Said aloud, and more.")
             XCTAssertEqual(Set(server.sentKeys).count, 1)
             XCTAssertEqual(opened.count, 1)
+            await settled(model)
+            model.closed()
         }
     }
 
@@ -548,6 +563,8 @@ final class SendOnceTests: StubbedAppTestCase {
             write("Yes.", in: model)
             await model.submit()
             XCTAssertEqual(server.sends.last?.body["content"], "Yes.")
+            await settled(model)
+            model.closed()
             return server.saved
         }
         let emptied = await entries { write("", in: $0) }

@@ -198,7 +198,7 @@ struct UnreachableView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .loorePageBackground()
         // The user could not be loaded, so the sign-out deletes every account's
-        // unsent audio (`signOutDeletesUnsentAudio`), and the question says so.
-        .signOutQuestion($signOutQuestion, app.user == nil ? .everyAccount : .signOut)
+        // unsent audio and text (`unsentHere`), and the question says so.
+        .signOutQuestion($signOutQuestion, app.user == nil ? SignOutQuestion.everyAccount : SignOutQuestion.signOut)
     }
 }

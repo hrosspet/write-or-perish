@@ -670,6 +670,8 @@ Draft `streaming_status` values: `"recording"` → `"finalizing"` → `"complete
 
 #### 2.3.1 Drafts (typed-text autosave)
 
+Since A.246 (2026-12-25) these routes also take and answer `form_key`, `revision`, `version` and more: `docs/DRAFTS.md`.
+
 A "draft" is the server copy of unsent form text, keyed by `(user, node_id)` when editing a node, or `(user, parent_id)` / `(user, top-level)` when composing. Drafts that belong to agent proposals (labels `todo_pending`, `github_issue_pending`, `feedback_pending`, `share_pending`) are never returned or touched by these three routes.
 
 ##### `GET /api/drafts/`

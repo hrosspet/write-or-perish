@@ -22,6 +22,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
         let server = DraftServer()
         self.server = server
         StubURLProtocol.install { server.respond($0) }
+        app.writings.again = 60
         app.useForTesting(api: app.api, user: try decode(CurrentUser.self, """
         {"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"plan":"alpha","craft_mode":true,
          "default_privacy_level":"public","default_ai_usage":"chat","timezone":"UTC"}
@@ -61,7 +62,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
 
     private func form(_ config: NodeFormConfig = WriteNewEntrySheet.config(craftMode: true)) -> NodeFormModel {
         NodeFormModel(config: config, app: app, defaults: defaults,
-                      saveDelay: 60, saveInterval: 60, lookInterval: 0.02, now: { [unowned self] in Date() + later })
+                      saveDelay: 60, firstRetry: 60, lookInterval: 0.02, now: { [unowned self] in Date() + later })
     }
 
     private func open(_ config: NodeFormConfig = WriteNewEntrySheet.config(craftMode: true)) async -> NodeFormModel {
@@ -69,6 +70,15 @@ final class LeftRecordingTests: StubbedAppTestCase {
         await model.start()
         return model
     }
+
+    /// The form is closed. What the next one has comes from the server then.
+    private func close(_ model: NodeFormModel) async {
+        model.closed()
+        await arrived(model)
+    }
+
+    /// What is on its way to the server from there has arrived.
+    private func arrived(_ model: NodeFormModel) async { await app.writings.arrived(at: model.writing.place) }
 
     private func type(_ text: String, in model: NodeFormModel) {
         let old = model.content
@@ -173,7 +183,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
                 XCTAssertEqual(model!.content, before, what)
 
                 let saves = calls.filter { $0 == "POST /api/drafts/" }.count
-                await model!.drafts.suspend()
+                await model!.writing.suspend()
                 XCTAssertEqual(calls.filter { $0 == "POST /api/drafts/" }.count, saves + 1, what)
                 let saved = body(of: "POST /api/drafts/")
                 XCTAssertEqual(saved?["content"] as? String, "Typed before.", what)
@@ -183,7 +193,9 @@ final class LeftRecordingTests: StubbedAppTestCase {
                 switch way {
                 case "it goes on elsewhere": status("recording", "One two three.", more: #","live":true"#)
                 case "it is gone": server.answer(look, 404)
-                case "the form is closed": model = nil
+                case "the form is closed":
+                    await close(model!)
+                    model = nil
                 default: later += 301
                 }
                 guard let model else { continue }
@@ -195,10 +207,11 @@ final class LeftRecordingTests: StubbedAppTestCase {
                 // Its own again: they can be changed, and are saved as chosen.
                 type("Typed before. And after.", in: model)
                 model.chooseAIUsage(.train)
-                await model.drafts.flush()
+                await model.writing.flush()
                 XCTAssertEqual(body(of: "POST /api/drafts/")?["content"] as? String, "Typed before. And after.", what)
                 XCTAssertEqual(body(of: "POST /api/drafts/")?["ai_usage"] as? String, "train", what)
                 XCTAssertFalse(calls.contains(choice), what)
+                await close(model)
             }
         }
     }
@@ -217,10 +230,10 @@ final class LeftRecordingTests: StubbedAppTestCase {
         await model.offerTask?.value
         XCTAssertEqual(model.content, "Typed.\n\nOne. Two.")
         XCTAssertEqual(shown(model), "private none")
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server[""], Row(content: "Typed.\n\nOne. Two.", privacy: "private", aiUsage: "none"))
         model.chooseAIUsage(.chat)
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server[""]?.aiUsage, "chat")
         XCTAssertEqual(shown(model), "private chat")
     }
@@ -245,6 +258,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertFalse(calls.contains(choice))
             model.chooseAIUsage(.chat)
             XCTAssertEqual(shown(model), "private chat", "ended: \(ended)")
+            await close(model)
         }
     }
 
@@ -261,6 +275,24 @@ final class LeftRecordingTests: StubbedAppTestCase {
         await model.submit()
         XCTAssertTrue(calls.contains(sendIt))
         XCTAssertNil(model.offerProblem)
+    }
+
+    /// Nothing is written beside it: the server names it once more, as a dictation that ended without a
+    /// text, and it isn't offered to the form that has it. Its sound can be discarded there.
+    func testARecordingWithoutWordsIsNotOfferedAgainAndCanBeDiscarded() async {
+        leftBehind("")
+        status("completed", "")
+        let model = await open()
+        await recover(model)
+        XCTAssertEqual(calls.last, place)
+        XCTAssertEqual(model.streamingSessionId, "s1")
+        XCTAssertNil(model.offer)
+        XCTAssertTrue(model.hasDraft, "\"Discard draft\" is there")
+        model.discardDraft()
+        await wait("deleted") { server[""] == nil }
+        XCTAssertNil(model.offer)
+        XCTAssertNil(model.offerProblem)
+        XCTAssertFalse(model.hasDraft)
     }
 
     // MARK: Another device holds it
@@ -334,21 +366,21 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertNil(model.offer)
     }
 
-    /// The recording hid it, and the next letter would have been saved over it.
+    /// The recording hid it. What was typed since stays, and it is offered below.
     func testTheTypedDraftARecordingHidIsShownAfterDiscard() async {
-        server.answer(discard, 200, "{}")
         for typed in ["", "Typed now."] {
             leftBehind()
             let model = await open()
             if !typed.isEmpty { type(typed, in: model) }
-            server[""] = Row(content: "Typed yesterday.", privacy: "private")
-            server.add([:], to: "")
+            server.put(Row(content: "Typed yesterday.", privacy: "private"), at: "")
             model.dismissRecording()
             await model.offerTask?.value
             XCTAssertNil(model.offer)
             XCTAssertEqual(model.content, typed.isEmpty ? "Typed yesterday." : typed)
             XCTAssertEqual(shown(model), typed.isEmpty ? "private chat" : "public chat")
+            XCTAssertEqual(model.olderDraft?.content, typed.isEmpty ? nil : "Typed yesterday.")
             XCTAssertNil(model.streamingSessionId)
+            await close(model)
         }
     }
 
@@ -364,12 +396,14 @@ final class LeftRecordingTests: StubbedAppTestCase {
 
     /// An entry has the audio of one recording.
     func testAnotherOneWaitsUntilTheTextOfTheFirstIsSentOrDiscarded() async {
-        leftBehind("")
+        server[""] = Row(content: "")
+        server.add(["session_id": "s2", "has_stored_chunks": true, "note": "This part came late."], to: "")
+        server.put(Row(content: ""), at: "")
+        server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
+        server.answer(ask, 200, "{}")
         status("completed", "Spoken.")
         let model = await open()
-        model.takeRecording()
-        server.add(["session_id": "s1", "interrupted": ["id": 9, "session_id": "s2", "note": "This part came late."]], to: "")
-        await model.offerTask?.value
+        await recover(model)
         XCTAssertEqual(model.streamingSessionId, "s1")
         XCTAssertNil(model.offer)
         model.discardDraft()
@@ -378,10 +412,10 @@ final class LeftRecordingTests: StubbedAppTestCase {
 
     /// The newest text beside a recording can be that of another one, which is all text already.
     func testTheTextOfAnotherRecordingIsHeldAsThatRecordingsText() async {
-        server[""] = Row(content: "Spok")
-        server.add(["session_id": "s2", "has_stored_chunks": true, "older_draft":
-                    ["id": 4, "content": "Spoken before.", "session_id": "s1", "note": "This part came late.",
-                     "privacy_level": "private"]], to: "")
+        server[""] = Row(content: "Spoken before.", privacy: "private")
+        server.add(["session_id": "s1", "note": "This part came late."], to: "")
+        server.put(Row(content: "Spok"), at: "")
+        server.add(["session_id": "s2", "has_stored_chunks": true], to: "")
         server.answer(sendIt, 201, #"{"id":20}"#)
         let model = await open()
         XCTAssertEqual(model.content, "Spoken before.")
@@ -390,23 +424,22 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertNil(model.offer, "an entry has the audio of one recording")
         await model.submit()
         XCTAssertTrue(calls.contains(sendIt))
-        XCTAssertNotNil(model.offer)
+        await close(model)
+        let next = await open()
+        XCTAssertEqual(next.content, "")
+        XCTAssertNotNil(next.offer)
     }
 
     // MARK: A typed text and a recording in one place (#1027)
 
     /// Typed, then dictated, and the app was ended before Stop.
     private func typedAndLeftBehind(recordingIsNewer: Bool) {
-        if recordingIsNewer {
-            server[""] = Row(content: "Spok", privacy: "private")
-            server.add(["session_id": "s1", "has_stored_chunks": true, "older_draft":
-                        ["id": 4, "content": "Typed.", "updated_at": "2026-12-24T09:00:00Z", "ai_usage": "none"]], to: "")
-        } else {
-            server[""] = Row(content: "Typed.", aiUsage: "none")
-            server.add(["interrupted": ["id": 8, "session_id": "s1", "chunk_count": 2, "privacy_level": "private"]], to: "")
+        server[""] = nil
+        for isRecording in [!recordingIsNewer, recordingIsNewer] {
+            server.put(isRecording ? Row(content: "Spok", privacy: "private") : Row(content: "Typed.", aiUsage: "none"), at: "")
+            if isRecording { server.add(["session_id": "s1", "has_stored_chunks": true], to: "") }
         }
         server.answer(ask, 200, "{}")
-        server.answer(discard, 200, "{}")
         server.answer(choice, 200, "{}")
         status("completed", "Spoken.")
     }
@@ -428,6 +461,8 @@ final class LeftRecordingTests: StubbedAppTestCase {
             let sent = body(of: choice)
             XCTAssertNil(sent?["privacy_level"])
             XCTAssertEqual(sent?["ai_usage"] as? String, "none", "chosen for the entry the two become")
+            XCTAssertEqual(server.texts(""), ["Typed.\n\nSpoken."], "one draft")
+            await close(model)
         }
     }
 
@@ -436,13 +471,14 @@ final class LeftRecordingTests: StubbedAppTestCase {
             typedAndLeftBehind(recordingIsNewer: recordingIsNewer)
             let model = await open()
             type("Typed. And more.", in: model)
-            server[""] = Row(content: "Typed.", aiUsage: "none")
-            server.add([:], to: "")
             model.dismissRecording()
             await model.offerTask?.value
             XCTAssertNil(model.offer)
+            XCTAssertNil(model.olderDraft, "it is what the text goes on with")
             XCTAssertEqual(model.content, "Typed. And more.")
             XCTAssertEqual(shown(model), "public none")
+            await close(model)
+            XCTAssertEqual(server.texts(""), ["Typed. And more."])
         }
         XCTAssertFalse(calls.contains("DELETE /api/drafts/"))
     }
@@ -458,32 +494,6 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertEqual(other.strictest(with: some), holds)
         }
         XCTAssertEqual(some.strictest(with: nil), some)
-    }
-
-    /// Only then: a draft the server answers to a form without a name is that form's to go on in and to delete.
-    func testTheFormNamesItselfOnlyToAskWhatLiesUnderARecording() async {
-        /// The questions for the draft so far, and how many of them named the form.
-        func asked() -> [Int] {
-            let asked = StubURLProtocol.requests.filter { $0.httpMethod == "GET" && $0.url?.path(percentEncoded: true) == "/api/drafts/" }
-            return [asked.count, asked.filter { $0.url?.query()?.contains("form_key=") == true }.count]
-        }
-        server[""] = Row(content: "Typed.")
-        _ = await open()
-        XCTAssertEqual(asked(), [1, 0])
-        typedAndLeftBehind(recordingIsNewer: false)
-        _ = await open()
-        XCTAssertEqual(asked(), [2, 0])
-        typedAndLeftBehind(recordingIsNewer: true)
-        let model = await open()
-        XCTAssertEqual(asked(), [4, 1])
-        type("Typed. And more.", in: model)
-        await model.drafts.flush()
-        model.discardDraft()
-        await model.drafts.delete()
-        let others = StubURLProtocol.requests.filter { $0.httpMethod != "GET" }
-        XCTAssertFalse(others.isEmpty)
-        XCTAssertFalse(others.contains { $0.url?.query()?.contains("form_key") == true })
-        XCTAssertNil(body(of: "POST /api/drafts/")?["form_key"])
     }
 
     // MARK: The text doesn't come
@@ -531,6 +541,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertEqual(model.offerProblem, words, why)
             XCTAssertEqual(model.content, "Typed.", why)
             XCTAssertNil(model.offer, why)
+            await close(model)
         }
     }
 
@@ -596,6 +607,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
         weak var closed = model
         model?.takeRecording()
         await wait("looks") { calls.filter { $0 == look }.count > 1 }
+        model?.closed()
         model = nil
         await wait("gone") { closed == nil }
         try? await Task.sleep(nanoseconds: 100_000_000)
@@ -680,10 +692,12 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertNotNil(model.error, "\(code)")
             XCTAssertEqual(model.content, "Spoken.")
             XCTAssertEqual(model.streamingSessionId, lets ? nil : "s1", "\(code)")
-            guard lets else { continue }
-            await model.submit()
-            XCTAssertNil(model.error, "\(code)")
-            XCTAssertEqual(self.body(of: "POST /api/textmode/start")?["content"] as? String, "Spoken.")
+            if lets {
+                await model.submit()
+                XCTAssertNil(model.error, "\(code)")
+                XCTAssertEqual(self.body(of: "POST /api/textmode/start")?["content"] as? String, "Spoken.")
+            }
+            await close(model)
         }
     }
 
@@ -695,6 +709,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertNil(model.recordingNote)
         XCTAssertNil(model.streamingSessionId)
         await wait("deleted") { server[""] == nil }
+        await close(model)
 
         leftBehind("")
         status("completed", "")
@@ -736,7 +751,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
         model.dictationFinished(sessionId: "s1", transcript: "One.\n\nTwo.\n\nThree.")
         XCTAssertEqual(model.content, "Typed before.\n\nOne, corrected.\n\nTwo.\n\nThree.")
         XCTAssertNil(model.recordingNote)
-        await model.drafts.suspend()
+        await model.writing.suspend()
         XCTAssertEqual(server[""]?.content, model.content)
     }
 
@@ -787,15 +802,17 @@ final class LeftRecordingTests: StubbedAppTestCase {
         await openTheEntryAbove(model)
         XCTAssertEqual(shown(model), "private chat")
         type("Spoken. And typed.", in: model)
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server["parent_id=7"], Row(content: "Spoken. And typed.", privacy: "private", aiUsage: "chat"),
                        "each save names both")
         model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
         XCTAssertEqual(shown(model), "private chat")
 
         // Opened again later: its draft says so. And one that was saved without them has what the thread has then.
+        await close(model)
         let again = await open(reply)
         XCTAssertEqual(shown(again), "private chat")
+        await close(again)
         server.set(["privacy_level": "private", "ai_usage": "chat"], of: 7)
         server["parent_id=7"] = Row(content: "Spoken.")
         server.add(["session_id": "s1"], to: "parent_id=7")
@@ -813,10 +830,10 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertEqual(shown(model), "public chat")
             model.dictationFinished(sessionId: "s1", transcript: "Spoken.\n\nAnd more.")
             XCTAssertEqual(shown(model), "public chat")
-            await model.drafts.flush()
+            await model.writing.flush()
             XCTAssertEqual(server["parent_id=7"], Row(content: "Spoken.\n\nAnd more.", privacy: "public", aiUsage: "chat"))
             model.discardDraft()
-            await model.drafts.delete()
+            await close(model)
         }
     }
 
@@ -826,14 +843,14 @@ final class LeftRecordingTests: StubbedAppTestCase {
         type("Typed.", in: model)
         await openTheEntryAbove(model)
         XCTAssertEqual(shown(model), "public train")
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server["parent_id=7"], Row(content: "Typed."))
 
         model.dictationTranscript("Spoken.")
         XCTAssertEqual(model.content, "Typed.\n\nSpoken.")
         XCTAssertEqual(shown(model), "private chat", "what it was spoken under")
         model.discardDraft()
-        await model.drafts.delete()
+        await arrived(model)
         XCTAssertEqual(shown(model), "public train")
         model.dictationTranscript("Spoken.\n\nAnd more.")
         XCTAssertEqual(model.content, "Spoken.\n\nAnd more.", "all of it")
@@ -844,20 +861,20 @@ final class LeftRecordingTests: StubbedAppTestCase {
         type("Spoken.", in: model)
         model.dictationFailed("no", spendCapped: false)
         XCTAssertEqual(shown(model), "private chat")
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server["parent_id=7"], Row(content: "Spoken.", privacy: "private", aiUsage: "chat"))
         type("", in: model)
         XCTAssertEqual(shown(model), "public train")
         // The draft still has them, and Undo brings them back.
         model.chooseAIUsage(.off)
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server["parent_id=7"], Row(content: "Spoken.", privacy: "private", aiUsage: "none"))
         type("Spoken.", in: model)
         XCTAssertEqual(shown(model), "private none")
         type("", in: model)
         type("Typed anew.", in: model)
         XCTAssertEqual(shown(model), "public none")
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server["parent_id=7"], Row(content: "Typed anew.", aiUsage: "none"))
     }
 

@@ -1,0 +1,602 @@
+import XCTest
+@testable import Loore
+
+/// A form that writes, and the server whose answers take their time (docs/DRAFTS.md).
+@MainActor
+class WritingFormTestCase: StubbedAppTestCase {
+    typealias Row = DraftServer.Row
+    var server: DraftServer!
+    /// What the hosts were given: the page goes on, or it stays for what was written since.
+    var goesOn: [NodeFormResult] = []
+    var stays: [NodeFormResult] = []
+
+    struct Place {
+        let name: String, config: NodeFormConfig, start: String, send: String
+    }
+
+    static let newEntry = Place(name: "", config: WriteNewEntrySheet.config(craftMode: true), start: "", send: "POST /api/nodes/")
+    static let reply = Place(name: "parent_id=7", config: NodeFormConfig(parentId: 7), start: "", send: "POST /api/nodes/")
+    static let edit = Place(name: "node_id=9",
+                            config: NodeFormConfig(edit: .init(nodeId: 9, initialContent: "An entry.", initialPrivacy: .public,
+                                                               initialAIUsage: .chat)),
+                            start: "An entry.", send: "PUT /api/nodes/9")
+    let places = [newEntry, reply, edit]
+
+    override func setUp() async throws {
+        try await super.setUp()
+        (goesOn, stays) = ([], [])
+        let server = DraftServer()
+        self.server = server
+        StubURLProtocol.install { server.respond($0) }
+        defaults.set("true", forKey: DefaultsKey.publicReplyAck)
+        defaults.set(false, forKey: DefaultsKey.agenticReply)
+        defaults.set(false, forKey: DefaultsKey.autoGenerate)
+        app.writings.again = 60
+        try signIn()
+    }
+
+    func signIn(_ account: Int = 5) throws {
+        server.account = account
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, """
+        {"id":\(account),"username":"seowriter","approved":true,"terms_up_to_date":true,"plan":"alpha","craft_mode":true,
+         "default_privacy_level":"public","default_ai_usage":"chat","timezone":"UTC"}
+        """))
+    }
+
+    /// Long pauses: what a test sees saved was saved because of what it did, not because time passed.
+    func form(_ place: Place, asksAgainAfter: TimeInterval = 60) -> NodeFormModel {
+        let model = NodeFormModel(config: place.config, app: app, defaults: defaults, saveDelay: 60,
+                                  firstRetry: asksAgainAfter, lookInterval: 0.02)
+        model.onSuccess = { [unowned self] in goesOn.append($0) }
+        model.onSavedMeanwhile = { [unowned self] in stays.append($0) }
+        return model
+    }
+
+    func open(_ place: Place, asksAgainAfter: TimeInterval = 60) async -> NodeFormModel {
+        let model = form(place, asksAgainAfter: asksAgainAfter)
+        await model.start()
+        return model
+    }
+
+    func close(_ model: NodeFormModel) async {
+        model.closed()
+        await arrived(model)
+    }
+
+    func arrived(_ model: NodeFormModel) async { await app.writings.arrived(at: model.writing.place) }
+
+    func eventually(_ what: String, _ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting: \(what)")
+    }
+
+    /// Send, and what happens before its answer is there.
+    func send(_ model: NodeFormModel, _ place: Place, meanwhile: () async -> Void = {}) async {
+        server.delay(place.send, 0.4)
+        let before = calls.filter { $0 == place.send }.count
+        let sending = Task { await model.submit() }
+        await eventually("sent") { calls.filter { $0 == place.send }.count > before }
+        await meanwhile()
+        await sending.value
+        await arrived(model)
+        server.delay(place.send, 0)
+    }
+
+    func bodies(_ call: String) -> [[String: Any]] {
+        StubURLProtocol.requests.filter { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" == call }
+            .compactMap { $0.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+    }
+
+    func sentTexts(_ place: Place) -> [String] { bodies(place.send).compactMap { $0["content"] as? String } }
+
+    func shown(_ model: NodeFormModel) -> String { "\(model.privacy.rawString) \(model.aiUsage.rawString)" }
+}
+
+/// The answer to Send is for what was sent. What was written since stays, in the form and as a draft (#1014).
+final class ChangedAfterSendTests: WritingFormTestCase {
+    func testMoreIsTypedInTheSameFormItStaysToBeSentOnItsOwn() async {
+        for place in places {
+            (goesOn, stays) = ([], [])
+            let model = await open(place)
+            write("First.", in: model)
+            await model.writing.suspend()
+            await send(model, place) { write("First. And more.", in: model) }
+            XCTAssertEqual(model.content, "First. And more.", place.name)
+            XCTAssertFalse(model.isGone)
+            XCTAssertFalse(model.loading)
+            XCTAssertNotNil(model.savedMeanwhile, place.name)
+            XCTAssertEqual([goesOn.count, stays.count], [0, 1], "the page stays where it is")
+            await eventually("only what was typed since is a draft") { server.texts(place.name) == ["First. And more."] }
+            await eventually("the key goes with what was sent") {
+                SendKeys.copy(parentId: place.config.parentId, defaults: defaults) == nil
+            }
+
+            await send(model, place)
+            XCTAssertEqual(sentTexts(place).suffix(2), ["First.", "First. And more."])
+            XCTAssertTrue(model.isGone)
+            XCTAssertNil(model.savedMeanwhile)
+            XCTAssertEqual([goesOn.count, stays.count], [1, 1], place.name)
+            XCTAssertEqual(server.texts(place.name), [], place.name)
+            let sent = bodies(place.send).suffix(2)
+            if place.config.isEdit {
+                XCTAssertEqual(sent.map { $0["base_content"] as? String }, ["An entry.", "First."])
+            } else {
+                XCTAssertEqual(Set(sent.map { $0["send_key"] as? String }).count, 2, "an entry of its own")
+            }
+            await close(model)
+        }
+    }
+
+    /// The first form is closed by then. The answer finds the one that was opened after it.
+    func testClosedOpenedAgainAndChangedItStays() async {
+        for place in places {
+            (goesOn, stays) = ([], [])
+            let first = await open(place)
+            write("First.", in: first)
+            var second: NodeFormModel!
+            await send(first, place) {
+                first.closed()
+                second = await open(place)
+                XCTAssertEqual(second.content, "First.")
+                write("First. And more.", in: second)
+            }
+            XCTAssertEqual(second.content, "First. And more.", place.name)
+            XCTAssertNotNil(second.savedMeanwhile, place.name)
+            XCTAssertEqual([goesOn.count, stays.count], [0, 1], place.name)
+            await eventually("a draft") { server.texts(place.name) == ["First. And more."] }
+            await close(second)
+        }
+    }
+
+    func testClosedAndOpenedAgainUnchangedOrEmptiedThePageGoesOn() async {
+        for place in places {
+            for text in ["First.", ""] {
+                (goesOn, stays) = ([], [])
+                let first = await open(place)
+                write("First.", in: first)
+                var second: NodeFormModel!
+                await send(first, place) {
+                    first.closed()
+                    second = await open(place)
+                    write(text, in: second)
+                }
+                XCTAssertEqual([goesOn.count, stays.count], [1, 0], "\(place.name) \(text)")
+                XCTAssertEqual(second.content, place.config.isEdit ? "First." : "", "it lets go of it, for an edit it is the entry's text")
+                XCTAssertNil(second.savedMeanwhile)
+                XCTAssertEqual(server.texts(place.name), [], "\(place.name) \(text)")
+                await close(second)
+                XCTAssertEqual(server.texts(place.name), [], "\(place.name) \(text)")
+                server.set(["content": "An entry."], of: 9)
+            }
+        }
+    }
+
+    func testChangedAndClosedBeforeTheAnswerItIsThereAtTheNextOpening() async {
+        for place in places {
+            (goesOn, stays) = ([], [])
+            let first = await open(place)
+            write("First.", in: first)
+            await send(first, place) {
+                write("First. And more.", in: first)
+                first.closed()
+            }
+            XCTAssertEqual([goesOn.count, stays.count], [1, 0], "nothing is open there any more")
+            await eventually("a draft") { server.texts(place.name) == ["First. And more."] }
+            if place.config.isEdit { server.set(["content": "First."], of: 9) }
+            let next = await open(place)
+            XCTAssertEqual(next.content, "First. And more.", place.name)
+            await close(next)
+        }
+    }
+
+    func testRefusedNothingIsSaidToBeSavedAndTheChangedTextStays() async {
+        for place in places {
+            server.answer(place.send, 500)
+            let model = await open(place)
+            write("First.", in: model)
+            await send(model, place) { write("First. And more.", in: model) }
+            XCTAssertNotNil(model.error)
+            XCTAssertNil(model.savedMeanwhile)
+            XCTAssertEqual(model.content, "First. And more.")
+            XCTAssertFalse(calls.contains("DELETE /api/drafts/"))
+            await close(model)
+            XCTAssertEqual(server.texts(place.name), ["First. And more."])
+            server.answersAgain(place.send)
+        }
+    }
+
+    func testDiscardDraftThenTakesOnlyTheChangedText() async {
+        for place in places {
+            let model = await open(place)
+            write("First.", in: model)
+            await send(model, place) { write("First. And more.", in: model) }
+            await eventually("a draft") { server.texts(place.name) == ["First. And more."] }
+            model.discardDraft()
+            await arrived(model)
+            XCTAssertEqual(model.content, place.config.isEdit ? "First." : "", "what was sent is the entry's text now")
+            XCTAssertNil(model.savedMeanwhile)
+            XCTAssertEqual(server.texts(place.name), [])
+            await close(model)
+        }
+    }
+
+    /// The same words under another setting are another entry; a space is not, nor a choice taken back.
+    func testWhatIsAnotherText() async {
+        let changes: [(String, (NodeFormModel) -> Void, Bool)] = [
+            ("a setting", { $0.chooseAIUsage(.off) }, true),
+            ("a space", { [unowned self] in write("First. ", in: $0) }, false),
+            ("a setting taken back", { $0.chooseAIUsage(.off); $0.chooseAIUsage(.chat) }, false),
+        ]
+        for (what, change, isAnother) in changes {
+            (goesOn, stays) = ([], [])
+            let model = await open(Self.newEntry)
+            write("First.", in: model)
+            await send(model, Self.newEntry) { change(model) }
+            XCTAssertEqual([goesOn.count, stays.count], isAnother ? [0, 1] : [1, 0], what)
+            if isAnother {
+                XCTAssertEqual(shown(model), "public none")
+                await eventually("a draft") { server[""] == Row(content: "First.", aiUsage: "none") }
+                model.discardDraft()
+            }
+            await close(model)
+            XCTAssertEqual(server.texts(""), [], what)
+        }
+    }
+
+    /// Its next Save asks nothing about the replies again: the settings are the entry's by now.
+    func testAnEditThatStaysGoesOnFromTheSettingsJustSaved() async {
+        var config = Self.edit.config
+        config.edit?.hasChildren = true
+        let place = Place(name: "node_id=9", config: config, start: "An entry.", send: "PUT /api/nodes/9")
+        let model = await open(place)
+        write("First.", in: model)
+        model.choosePrivacy(.private)
+        await model.submit()
+        XCTAssertTrue(model.showScopeDialog)
+        server.delay(place.send, 0.4)
+        model.answerScope(true)
+        await eventually("sent") { calls.contains(place.send) }
+        write("First. And more.", in: model)
+        await model.dialogSubmit?.value
+        XCTAssertEqual(shown(model), "private chat")
+        XCTAssertEqual(bodies(place.send).last?["apply_to_descendants"] as? Bool, true)
+
+        await model.submit()
+        XCTAssertNil(model.dialog)
+        XCTAssertEqual(bodies(place.send).last?["privacy_level"] as? String, "private")
+        XCTAssertNil(bodies(place.send).last?["apply_to_descendants"])
+        XCTAssertTrue(model.isGone)
+    }
+
+    /// Sent from the form that was opened after it, before the first answer: each has its own entry.
+    func testTheChangedTextIsSentBeforeTheFirstAnswer() async {
+        let first = await open(Self.newEntry)
+        write("First.", in: first)
+        var second: NodeFormModel!
+        await send(first, Self.newEntry) {
+            first.closed()
+            second = await open(Self.newEntry)
+            write("First. And more.", in: second)
+            await second.submit()
+        }
+        await arrived(second)
+        XCTAssertEqual(sentTexts(Self.newEntry), ["First.", "First. And more."])
+        XCTAssertTrue(second.isGone)
+        XCTAssertEqual(server.texts(""), [])
+        XCTAssertEqual(goesOn.count + stays.count, 2)
+        await eventually("no key is left") { SendKeys.copy(parentId: nil, defaults: defaults) == nil }
+    }
+
+    /// The deletion of what was sent takes long: what was typed since is saved meanwhile, and stays.
+    func testASlowDeletionLeavesWhatWasTypedSince() async {
+        let model = await open(Self.newEntry)
+        write("First.", in: model)
+        await model.writing.suspend()
+        server.delay("DELETE /api/drafts/", 0.5)
+        await send(model, Self.newEntry) { write("First. And more.", in: model) }
+        await model.writing.flush()
+        XCTAssertEqual(server.texts(""), ["First. And more."])
+        // The next form asks once the deletion was answered.
+        server.delay("DELETE /api/drafts/", 0)
+        await close(model)
+        let next = await open(Self.newEntry)
+        XCTAssertEqual(next.content, "First. And more.")
+    }
+
+    /// Another device's text lies under the one shown: neither Send nor "Discard draft" takes it.
+    func testTheDraftUnderTheOneShownStays() async {
+        for sends in [true, false] {
+            server[""] = Row(content: "Written elsewhere.")
+            server.put(Row(content: "Shown here."), at: "")
+            let model = await open(Self.newEntry)
+            XCTAssertEqual(model.content, "Shown here.")
+            XCTAssertEqual(model.olderDraft?.content, "Written elsewhere.")
+            XCTAssertFalse(model.canUseOlderDraft, "to copy from, or to discard")
+            if sends { await model.submit() } else { model.discardDraft() }
+            await arrived(model)
+            XCTAssertEqual(server.texts(""), ["Written elsewhere."])
+            await close(model)
+
+            let next = await open(Self.newEntry)
+            XCTAssertEqual(next.content, "Written elsewhere.")
+            await close(next)
+        }
+        // "Discard" at the one on offer takes only that one.
+        server.put(Row(content: "Shown here."), at: "")
+        let model = await open(Self.newEntry)
+        model.discardOlderDraft()
+        await arrived(model)
+        XCTAssertNil(model.olderDraft)
+        XCTAssertEqual(server.texts(""), ["Shown here."])
+        XCTAssertEqual(model.content, "Shown here.")
+    }
+
+    // MARK: A recording's text
+
+    private let saveAsNode = "POST /api/drafts/streaming/s1/save-as-node"
+
+    private func dictated(_ words: String) async -> NodeFormModel {
+        server.answer(saveAsNode, 201, #"{"id":20}"#)
+        server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
+        let model = await open(Self.newEntry)
+        model.dictationStarted()
+        model.dictationSession("s1")
+        model.dictationFinished(sessionId: "s1", transcript: words)
+        return model
+    }
+
+    /// The sound belongs to the entry that was made of it.
+    func testMoreIsTypedAfterADictatedTextWasSentItIsATypedText() async {
+        let place = Place(name: "", config: Self.newEntry.config, start: "", send: saveAsNode)
+        let model = await dictated("Said aloud.")
+        await send(model, place) { write("Said aloud. And typed.", in: model) }
+        XCTAssertNil(model.streamingSessionId)
+        XCTAssertNil(model.recordingNote)
+        XCTAssertNotNil(model.savedMeanwhile)
+        await eventually("a draft") { server.texts("") == ["Said aloud. And typed."] }
+        XCTAssertNil(bodies("POST /api/drafts/").last?["session_id"])
+        await model.submit()
+        XCTAssertEqual(sentTexts(Self.newEntry), ["Said aloud. And typed."])
+        XCTAssertEqual(calls.filter { $0 == saveAsNode }.count, 1)
+        XCTAssertEqual(bodies(saveAsNode).last?["form_key"] as? String, model.writing.key)
+        XCTAssertNotNil(bodies(saveAsNode).last?["revision"] as? Int)
+    }
+
+    /// A dictation begun in the form that was opened after Send: the answer leaves it alone.
+    func testADictationBegunMeanwhileGoesOn() async {
+        let first = await open(Self.newEntry)
+        write("First.", in: first)
+        var second: NodeFormModel!
+        await send(first, Self.newEntry) {
+            first.closed()
+            second = await open(Self.newEntry)
+            second.dictationStarted()
+            second.dictationSession("s1")
+            second.dictationTranscript("Said")
+        }
+        XCTAssertTrue(second.isRecording)
+        XCTAssertNotNil(second.savedMeanwhile)
+        XCTAssertEqual([goesOn.count, stays.count], [0, 1])
+        second.dictationFinished(sessionId: "s1", transcript: "Said aloud.")
+        XCTAssertEqual(second.content, "First.\n\nSaid aloud.")
+        XCTAssertEqual(second.streamingSessionId, "s1")
+        await close(second)
+        XCTAssertEqual(server.texts(""), ["First.\n\nSaid aloud."])
+    }
+
+    // MARK: An audio file
+
+    private func file() throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sent-\(UUID().uuidString).m4a")
+        try Data(repeating: 1, count: 2_048).write(to: file)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        return file
+    }
+
+    /// The text beside a file isn't in it. "Remove" brings it back, and it stays a draft when the file is sent.
+    func testATextBesideAFileStays() async throws {
+        server.answer("GET /api/nodes/20/transcription-status", 200, #"{"status":"completed","progress":100,"node_id":20}"#)
+        let model = await open(Self.newEntry)
+        write("Typed.", in: model)
+        await model.writing.suspend()
+        model.pickFile(try file())
+        XCTAssertEqual(model.content, "")
+        model.uploadedFile = nil
+        XCTAssertEqual(model.content, "Typed.")
+        model.pickFile(try file())
+        await model.submit()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(goesOn.count, 1)
+        await arrived(model)
+        XCTAssertEqual(server.texts(""), ["Typed."])
+        XCTAssertFalse(calls.contains("DELETE /api/drafts/"))
+        await close(model)
+        let next = await open(Self.newEntry)
+        XCTAssertEqual(next.content, "Typed.")
+    }
+
+    /// Chosen in the form opened after Send: that one stays with it.
+    func testAFileChosenMeanwhileStays() async throws {
+        let sound = try file()
+        let first = await open(Self.newEntry)
+        write("First.", in: first)
+        var second: NodeFormModel!
+        await send(first, Self.newEntry) {
+            first.closed()
+            second = await open(Self.newEntry)
+            second.pickFile(sound)
+        }
+        XCTAssertNotNil(second.uploadedFile)
+        XCTAssertEqual([goesOn.count, stays.count], [0, 1])
+        second.uploadedFile = nil
+        XCTAssertEqual(second.content, "", "the text was sent")
+        XCTAssertEqual(server.texts(""), [])
+    }
+
+    // MARK: Two forms on the screen
+
+    /// Text mode stays open behind "Write New Entry". They have one text, and what is chosen for it in
+    /// one is sent by the other.
+    func testTwoFormsOfOnePlaceHaveOneText() async {
+        var textMode = NodeFormConfig(parentId: nil)
+        textMode.submitOverride = { [app = app!, defaults = defaults!] in
+            try await TextModeView.submit($0, app: app, defaults: defaults)
+        }
+        let behind = await open(Place(name: "", config: textMode, start: "", send: ""))
+        write("One text.", in: behind)
+        let inFront = await open(Self.newEntry)
+        XCTAssertEqual(inFront.content, "One text.")
+        inFront.chooseAIUsage(.off)
+        write("One text, changed.", in: inFront)
+        XCTAssertEqual(behind.content, "One text, changed.")
+        XCTAssertEqual(shown(behind), "public none")
+        await close(inFront)
+        await behind.submit()
+        XCTAssertFalse(calls.contains("POST /api/textmode/start"))
+        let sent = bodies("POST /api/nodes/").last
+        XCTAssertEqual(sent?["content"] as? String, "One text, changed.")
+        XCTAssertEqual(sent?["ai_usage"] as? String, "none")
+        await arrived(behind)
+        XCTAssertEqual(server.texts(""), [])
+    }
+}
+
+/// The question for the place's draft gets no answer, or a late one (#1024).
+final class DraftNotLoadedTests: WritingFormTestCase {
+    func testWithoutAnAnswerItSaysSoAsksAgainAndShowsTheDraft() async {
+        for place in places {
+            server[place.name] = Row(content: "Yesterday.")
+            server.answer("GET /api/drafts/", 503)
+            let model = await open(place, asksAgainAfter: 0.05)
+            XCTAssertTrue(model.draftNotChecked, place.name)
+            XCTAssertEqual(model.content, place.start)
+            XCTAssertTrue(model.ready, "it can be written in")
+            server.answersAgain("GET /api/drafts/")
+            await eventually("asked again") { !model.draftNotChecked }
+            XCTAssertEqual(model.content, "Yesterday.", place.name)
+            XCTAssertNil(model.olderDraft)
+            await close(model)
+        }
+    }
+
+    func testWhatIsTypedMeanwhileIsADraftOfItsOwn() async {
+        for place in places {
+            server[place.name] = Row(content: "Yesterday.")
+            server.answer("GET /api/drafts/", 503)
+            let model = await open(place, asksAgainAfter: 0.05)
+            write("Today.", in: model)
+            await model.writing.suspend()
+            server.answersAgain("GET /api/drafts/")
+            await eventually("asked again") { !model.draftNotChecked }
+            XCTAssertEqual(model.content, "Today.")
+            XCTAssertEqual(model.olderDraft?.content, "Yesterday.", place.name)
+            XCTAssertEqual(server.texts(place.name), ["Today.", "Yesterday."])
+            await close(model)
+        }
+    }
+
+    /// Something was begun before the draft is in: it is offered below, and never comes into the box.
+    func testADraftThatComesLateIsOffered() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("late-\(UUID().uuidString).m4a")
+        try Data(repeating: 1, count: 2_048).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let begun: [(String, (NodeFormModel) -> Void)] = [
+            ("typed", { [unowned self] in write("Today.", in: $0) }),
+            ("Record", { $0.dictationStarted() }),
+            ("a file", { $0.pickFile(file) }),
+        ]
+        for (what, begin) in begun {
+            server[""] = Row(content: "Yesterday.")
+            server.delay("GET /api/drafts/", 0.3)
+            let model = form(Self.newEntry)
+            let opening = Task { await model.start() }
+            let asked = calls.filter { $0 == "GET /api/drafts/" }.count
+            await eventually("asked") { calls.filter { $0 == "GET /api/drafts/" }.count > asked }
+            begin(model)
+            await opening.value
+            XCTAssertEqual(model.olderDraft?.content, "Yesterday.", what)
+            XCTAssertNotEqual(model.content, "Yesterday.", what)
+            server.delay("GET /api/drafts/", 0)
+            if what == "Record" { model.dictationFinished(sessionId: "s1", transcript: "Today.") }
+            model.uploadedFile = nil
+            if what == "a file" { write("Today.", in: model) }
+            XCTAssertEqual(model.content, "Today.", what)
+            await close(model)
+            XCTAssertEqual(server.texts(""), ["Today.", "Yesterday."], what)
+        }
+    }
+
+    func testSendPressedBeforeTheDraftIsInDoesNotDeleteIt() async {
+        server[""] = Row(content: "Yesterday.")
+        server.delay("GET /api/drafts/", 0.2)
+        let model = form(Self.newEntry)
+        let opening = Task { await model.start() }
+        await eventually("asked") { calls.contains("GET /api/drafts/") }
+        write("Today.", in: model)
+        await send(model, Self.newEntry) { await opening.value }
+        XCTAssertEqual(sentTexts(Self.newEntry), ["Today."])
+        XCTAssertEqual(goesOn.count, 1)
+        XCTAssertEqual(server.texts(""), ["Yesterday."])
+    }
+
+    func testARefusalIsNoReasonToAskAgainAndAClosedFormStopsAsking() async {
+        server.answer("GET /api/drafts/", 403)
+        let refused = await open(Self.newEntry, asksAgainAfter: 0.05)
+        XCTAssertFalse(refused.draftNotChecked)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(calls, ["GET /api/drafts/"])
+
+        server.answer("GET /api/drafts/", 503)
+        let model = await open(Self.reply, asksAgainAfter: 0.05)
+        await close(model)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let asked = calls.count
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(calls.count, asked)
+    }
+
+    func testItAsksAtOnceWhenTheConnectionIsBack() async {
+        server.answer("GET /api/drafts/", 503)
+        let model = await open(Self.newEntry)
+        server.answersAgain("GET /api/drafts/")
+        // Its wait has to have begun.
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        NotificationCenter.default.post(name: NetworkStatus.cameBack, object: nil)
+        await eventually("asked again") { !model.draftNotChecked }
+    }
+
+    /// The last letters of a closed form are there before the next form asks.
+    func testTheNextFormWaitsForTheLastSaveOfTheOneBefore() async {
+        for place in places {
+            let first = await open(place)
+            server.delay("POST /api/drafts/", 0.3)
+            write("The last letter", in: first)
+            await first.writing.suspend()
+            write("The last letters.", in: first)
+            first.closed()
+            let next = await open(place)
+            XCTAssertEqual(next.content, "The last letters.", place.name)
+            let drafts = calls.filter { $0.hasSuffix("/api/drafts/") }
+            XCTAssertEqual(drafts.last, "GET /api/drafts/", place.name)
+            await close(next)
+            XCTAssertEqual(server.texts(place.name), ["The last letters."], "one draft")
+        }
+    }
+
+    /// One draft for a place, and the next save goes into it: both texts are in the box.
+    func testOnAServerFromBeforeATextTypedMeanwhileComesAfterTheDraft() async {
+        server.isFromBefore = true
+        server[""] = Row(content: "Yesterday.", aiUsage: "none")
+        server.delay("GET /api/drafts/", 0.2)
+        let model = form(Self.newEntry)
+        let opening = Task { await model.start() }
+        await eventually("asked") { calls.contains("GET /api/drafts/") }
+        write("Today.", in: model)
+        await opening.value
+        XCTAssertEqual(model.content, "Yesterday.\n\nToday.")
+        XCTAssertEqual(shown(model), "public none")
+        XCTAssertNil(model.olderDraft)
+        await close(model)
+        XCTAssertEqual(server.texts(""), ["Yesterday.\n\nToday."])
+    }
+}

@@ -577,6 +577,6 @@ struct AboutAndLogoutMenu: View {
         }
         .accessibilityLabel("Menu")
         .accessibilityIdentifier("waitlist.menu")
-        .signOutQuestion($signOutQuestion, .logOut)
+        .signOutQuestion($signOutQuestion, SignOutQuestion.logOut)
     }
 }

@@ -234,7 +234,7 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         }
 
         // A second after the last change the form saves its draft
-        // (`DraftAutosaver`) and says so under the text, which lays a sheet
+        // (`Writing`) and says so under the text, which lays a sheet
         // out again: checked once that is done, as a person who pauses sees it.
         let saves = calls.filter { $0 == "POST /api/drafts/" }.count
         text.insertText("\nOne more typed line of the filler text.")

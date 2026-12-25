@@ -54,12 +54,17 @@ struct NodeFormSubmission {
     var streamingSessionId: String?
     /// Goes along as `send_key`: Send pressed again after a lost answer gets the entry that is there (#1008).
     var sendKey: String?
+    /// Which form saves a recording, and at which change of its text (docs/DRAFTS.md).
+    var formKey: String?
+    var revision: Int?
 }
 
 /// What the form hands to its host after a successful send (the web's `onSuccess(data)`).
 struct NodeFormResult {
     /// The node to open (for an audio upload: the transcribed node).
     var id: Int?
+    /// The saved entry, where `id` is the reply to it.
+    var entryId: Int?
     /// A pending reply to watch (`?awaitLlm=`).
     var awaitLLM: Int?
     var userNodeId: Int?
@@ -111,19 +116,34 @@ final class NodeFormModel {
     @ObservationIgnored private let app: AppState
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var onSuccess: (NodeFormResult) -> Void = { _ in }
+    /// Called instead when a form at this place stays open, because something else was written there
+    /// after Send (#1014): the host does what the saved entry needs and stays where it is.
+    @ObservationIgnored var onSavedMeanwhile: (NodeFormResult) -> Void = { _ in }
 
-    var content: String
+    /// What the app has at this place: the text, what was chosen for it, its draft. Every form that
+    /// is open here shows the same (`Writing`).
+    private(set) var writing: Writing
+    /// What was sent, once it is saved: the form goes on showing it, its settings too, until its host
+    /// has closed or replaced it. Nothing can be written in it or sent from it any more.
+    private var gone: (sent: SentText, showsSelectors: Bool)?
+    var isGone: Bool { gone != nil }
+    /// The form went away for good (`closed`).
+    @ObservationIgnored private var isClosed = false
+
+    /// The text in the box. Beside a file it is empty: "Remove" brings back what was there.
+    var content: String {
+        get { gone?.sent.content ?? (isBesideFile ? "" : writing.content) }
+        set { if gone == nil, !isBesideFile { writing.content = newValue } }
+    }
     var error: String?
     var loading = false
-    var hasDraft = false
+    /// A recording without words is one too: "Discard draft" deletes its sound.
+    var hasDraft: Bool { gone == nil && (writing.text != nil || writing.sessionId != nil) }
     /// What the person chose, else what the form starts with, or the settings of the recordings whose
     /// words are in the box where these are stricter (A.247).
     var privacy: PrivacyLevel { settings.privacy ?? .private }
     var aiUsage: AIUsage { settings.aiUsage ?? .off }
-    private var settings: ChosenSettings { sent?.settings ?? drafts.settings }
-    /// After Send the form goes on showing the settings it was sent with, until its host replaces it or
-    /// something new is written in it.
-    private var sent: (settings: ChosenSettings, showsSelectors: Bool)?
+    private var settings: ChosenSettings { gone?.sent.settings ?? writing.settings }
     /// The parent's privacy (replying): a public parent of someone else's makes
     /// the reply public.
     private(set) var parentPrivacy: PrivacyLevel?
@@ -137,15 +157,15 @@ final class NodeFormModel {
     /// The person changed the privacy / AI usage selector, here or when they wrote
     /// the draft (A.245): the parent's settings arriving later (the form's request
     /// for the parent, an edit of the parent) leave that choice alone (the user's
-    /// edit wins). It belongs to the draft, which carries it (`drafts.chosen`).
-    var privacyChosen: Bool { drafts.chosen.privacy != nil }
-    var aiUsageChosen: Bool { drafts.chosen.aiUsage != nil }
+    /// edit wins). It belongs to the draft, which carries it (`Writing.chosen`).
+    var privacyChosen: Bool { writing.chosen.privacy != nil }
+    var aiUsageChosen: Bool { writing.chosen.aiUsage != nil }
     /// The simplified form has no selectors, except for a draft that brings a setting (A.245) and for
     /// words spoken under a stricter one than the form starts with (A.247): the person sees what will
     /// be used and can change it.
     var showsSelectors: Bool {
-        sent?.showsSelectors ?? (!config.hidePowerFeatures || drafts.chosen != ChosenSettings()
-            || drafts.unlessChosen != drafts.start)
+        gone?.showsSelectors ?? (!config.hidePowerFeatures || writing.chosen != ChosenSettings()
+            || writing.unlessChosen != writing.start)
     }
     /// The account's Default AI usage is None (read when the form opens).
     private(set) var accountAIOff = false
@@ -153,7 +173,7 @@ final class NodeFormModel {
     /// entry's): with the selector hidden, Account is where it changes
     /// (`audioDisabledReason`).
     var aiUsageIsAccountDefault: Bool { !aiUsageChosen && startsAtAccountAIUsage }
-    /// What the form starts with is (`DraftAutosaver.start`).
+    /// What the form starts with is (`Writing.start`).
     private var startsAtAccountAIUsage = false
     var useAgenticPrompt: Bool {
         didSet { if config.allowAgenticPrompt { defaults.set(useAgenticPrompt, forKey: DefaultsKey.agenticReply) } }
@@ -163,44 +183,47 @@ final class NodeFormModel {
     }
 
     // Audio upload (craft) and recorded transcripts (M3 dictation).
-    var uploadedFile: PickedAudioFile?
+    var uploadedFile: PickedAudioFile? {
+        didSet { fileChangedAt = Writing.moment() }
+    }
+    @ObservationIgnored private var fileChangedAt = Date.distantPast
+    /// A file is chosen: it is sent, and the text beside it isn't.
+    private var isBesideFile: Bool { !config.isEdit && uploadedFile != nil }
     private(set) var isUploading = false
     private(set) var uploadProgress = 0
     private(set) var transcriptionStatus: TaskStatus?
     private(set) var transcriptionProgress = 0
     /// Set when a recording's transcript is in the form (saved through `save-as-node`).
-    var streamingSessionId: String?
+    var streamingSessionId: String? { writing.sessionId }
+    /// What the server says about the recording whose text is in the box.
+    var recordingNote: String? { writing.recordingNote }
     /// True while the dictation recorder runs (M3).
-    var isRecording = false
+    var isRecording: Bool { writing.isRecording }
     /// The text of a recording on offer is on its way into the box.
-    private(set) var isRecoveringAudio = false
+    var isRecoveringAudio: Bool { writing.isRecovering }
     /// A recording's text is still coming into the box: nothing can be sent, recorded or discarded.
-    var isRecordingBusy: Bool { isRecording || isRecoveringAudio }
+    var isRecordingBusy: Bool { writing.isRecordingBusy }
 
-    /// A recording that waits in this place (#389, A.247): left behind (the app was closed, the
-    /// form went away), or held by another tab or device that sends no audio. The person is asked
-    /// first: its text comes into the box, or it is discarded, or left where it is.
-    private var recordingOnOffer: InterruptedDraft?
-    /// Not offered again in this form ("Leave it there").
-    @ObservationIgnored private var leftThere: Set<String> = []
-    /// What became of the last press there, when it did not work.
+    /// What became of the last press at a recording on offer, when it did not work.
     private(set) var offerProblem: String?
     private(set) var isDiscardingRecording = false
-    /// What the server says about the recording whose text is in the box.
-    private(set) var recordingNote: String?
     /// The recording's text, or its discard, on its way; tests await it.
     @ObservationIgnored private(set) var offerTask: Task<Void, Never>?
-    /// The recording whose text comes into the box, dictated here or on offer before.
-    @ObservationIgnored private var spoken = SpokenText(after: "")
+    /// The recording whose text this form has asked for.
+    @ObservationIgnored private var recovers: InterruptedDraft?
     /// The view's way to make a change of the text that isn't the person's while they may be writing
     /// in it. The change says where a place in the older text is in the newer one.
     @ObservationIgnored var whileWriting: (_ change: () -> (Int) -> Int) -> Void = { _ = $0() }
     @ObservationIgnored private let leftRecording: LeftRecording
 
-    /// Not while another recording's text is in the box, or on its way: an entry has the audio of one.
+    /// A recording that waits in this place (#389, A.247): left behind (the app was closed, the
+    /// form went away), or held by another tab or device that sends no audio. The person is asked
+    /// first: its text comes into the box, or it is discarded, or left where it is. Not while another
+    /// recording's text is in the box, or on its way: an entry has the audio of one.
     var offer: RecordingOffer? {
-        guard let recordingOnOffer, !isRecordingBusy, streamingSessionId == nil, uploadedFile == nil else { return nil }
-        return RecordingOffer(recordingOnOffer, inForm: true)
+        guard gone == nil, let recording = writing.recordingOnOffer, !isRecordingBusy, streamingSessionId == nil,
+              uploadedFile == nil else { return nil }
+        return RecordingOffer(recording, inForm: true)
     }
 
     // Dialog chain (TTS → apply-to-replies → split → public reply), and the
@@ -223,15 +246,25 @@ final class NodeFormModel {
     /// The submit a dialog answer started; tests await it.
     @ObservationIgnored private(set) var dialogSubmit: Task<Void, Never>?
 
-    let drafts: DraftAutosaver
     @ObservationIgnored private var started = false
-    /// An edit draft last saved before the entry changed (#761): offered beside
-    /// the form's text (use, copy, discard) until the person chooses. The
-    /// server keeps it meanwhile, also when they type in the entry's text
-    /// (#766: that typing gets a row of its own).
-    private(set) var olderDraft: Draft.OlderEdit?
+    /// Another draft that lies at this place (#1014), offered below the box: copied or discarded, never
+    /// loaded by itself. An edit that was written before the entry changed (#761) can be used while the
+    /// form shows the entry's text.
+    var olderDraft: Draft.OlderEdit? { gone == nil ? writing.older : nil }
     /// When the entry last changed (the box's words).
-    @ObservationIgnored private(set) var entryChangedAt: Date?
+    var entryChangedAt: Date? { writing.entryChangedAt }
+    /// What was sent from here is saved as this entry, and the text was changed since (#1014).
+    var savedMeanwhile: Writing.SavedMeanwhile? { gone == nil ? writing.savedMeanwhile : nil }
+    /// The server could not say whether the place has a draft. It is asked again, and the form can be
+    /// written in meanwhile (#1024).
+    private(set) var draftNotChecked = false
+    @ObservationIgnored private var asking: Task<Void, Never>?
+    @ObservationIgnored private let firstRetry: TimeInterval
+    /// INTRODUCED HEURISTIC (the web's): asked again after three seconds, then after twice as long
+    /// each time, at most every thirty, and at once when the connection is back.
+    static let longestRetry: TimeInterval = 30
+    /// The phone's copy of the place's key (`SendKeys`) when the form opened.
+    @ObservationIgnored private var keyBefore: String?
     /// The edit's Save was refused: the entry changed since the form was opened
     /// (#799). The form keeps its text; `error` says what to do and the view
     /// offers "Copy my text".
@@ -240,7 +273,7 @@ final class NodeFormModel {
     /// entry as the server has it, read when the form opens (#799 review: the
     /// page that opened it may still show an older text). Its Save sends it
     /// as `base_content`, and its draft is filed under it.
-    private(set) var base: String
+    var base: String { writing.base ?? "" }
     /// False while an edit form reads the entry and its draft: the editor waits,
     /// so no typing lands on the page's older text.
     private(set) var ready: Bool
@@ -271,22 +304,21 @@ final class NodeFormModel {
     static let newerEntryEditMessage =
         "There's a newer version of this entry, so your edit wasn't saved. Your text is still here: copy it, go back and open the entry again, then apply your changes to the newer version."
 
-    /// `saveDelay`, `saveInterval`: the draft's pauses; `lookInterval`: between two looks for the
-    /// text of a recording; `now`: how long they have brought nothing new (tests give others).
+    /// `saveDelay`: the draft's pause; `firstRetry`: before the draft is asked for again; `lookInterval`:
+    /// between two looks for the text of a recording; `now`: how long they have brought nothing new
+    /// (tests give others).
     init(config: NodeFormConfig, app: AppState, defaults: UserDefaults = .standard,
-         saveDelay: TimeInterval = 1, saveInterval: TimeInterval = 3, lookInterval: TimeInterval = 3,
+         saveDelay: TimeInterval = 1, firstRetry: TimeInterval = 3, lookInterval: TimeInterval = 3,
          now: @escaping () -> Date = Date.init) {
         self.config = config
         leftRecording = LeftRecording(api: app.api, uploader: app.audio.uploader, lookAgainAfter: lookInterval, now: now)
         self.app = app
         self.defaults = defaults
-        drafts = DraftAutosaver(api: app.api, nodeId: config.edit?.nodeId,
-                                parentId: config.isEdit ? nil : config.parentId,
-                                base: config.edit?.initialContent,
-                                debounceDelay: saveDelay, autoSaveInterval: saveInterval,
-                                recordingSettings: app.recordingSettings)
-        content = config.edit?.initialContent ?? ""
-        base = config.edit?.initialContent ?? ""
+        self.firstRetry = firstRetry
+        let writing = Writing(at: WritingPlace(nodeId: config.edit?.nodeId, parentId: config.parentId),
+                              account: app.user?.id, base: config.edit?.initialContent, api: app.api, in: app.writings,
+                              saveDelay: saveDelay)
+        self.writing = writing
         ready = !config.isEdit
         openedPrivacy = config.edit?.initialPrivacy
         openedAIUsage = config.edit?.initialAIUsage
@@ -308,8 +340,8 @@ final class NodeFormModel {
         // thread's setting (below): the account's None alone stops every request, and the thread
         // works again once the account allows AI.
         accountAIOff = AccountAI.off(user?.defaultAIUsage)
-        drafts.start = ChosenSettings(privacy: config.edit?.initialPrivacy ?? defaultPrivacy,
-                                      aiUsage: config.edit?.initialAIUsage ?? user?.defaultAIUsage ?? .off)
+        writing.start = ChosenSettings(privacy: config.edit?.initialPrivacy ?? defaultPrivacy,
+                                       aiUsage: config.edit?.initialAIUsage ?? user?.defaultAIUsage ?? .off)
         startsAtAccountAIUsage = config.edit?.initialAIUsage == nil
         func persisted(_ key: String) -> Bool {
             guard config.allowAgenticPrompt else { return false }
@@ -317,70 +349,170 @@ final class NodeFormModel {
         }
         useAgenticPrompt = persisted(DefaultsKey.agenticReply)
         useAutoGenerate = persisted(DefaultsKey.autoGenerate)
+        app.writings.opened(self)
     }
 
     var isOnline: Bool { NetworkStatus.shared.isOnline }
 
-    /// Loads the draft and, for replies, the parent's settings. Call once.
+    /// Goes on with what the phone has here, asks for the place's draft and, for replies, for the
+    /// parent's settings. Call once.
     func start() async {
         guard !started else { return }
         started = true
-        // Before the draft is asked for: an answer that comes meanwhile takes both away (below).
-        let keyBefore = SendKeys.copy(parentId: config.parentId, defaults: defaults)
-        async let draftLoad: Void = drafts.load()
         if let edit = config.edit {
-            await readCurrentEntry(edit)
+            // An edit that waits on the phone is one of a certain text of the entry.
+            if app.writings.hasUnsaved(at: writing.place) {
+                await readCurrentEntry(edit)
+                goOn()
+                answered(await question())
+            } else {
+                async let asked = question()
+                await readCurrentEntry(edit)
+                let answer = await asked
+                if goOn() { answered(await question()) } else { answered(answer) }
+            }
+            ready = true
+            return
         }
-        if config.parentId != nil, !config.isEdit, let known = config.parentPrivacy {
-            parentPrivacyChanged(known)
-        }
-        if config.parentId != nil, !config.isEdit, let owned = config.parentOwned {
-            parentOwned = owned
+        // Before the draft is asked for: an answer that comes meanwhile takes both away.
+        keyBefore = SendKeys.copy(parentId: config.parentId, defaults: defaults)
+        if config.parentId != nil {
+            if let known = config.parentPrivacy { parentPrivacyChanged(known) }
+            if let owned = config.parentOwned { parentOwned = owned }
         }
         if let known = config.parentAIUsage { follow(known) }
-        await readParent()
-        await draftLoad
-        // The key of a text that is no longer there (the app was ended while a saved entry's draft was
-        // being deleted) must not meet the same words written anew. After a press in this form the key
-        // is its own.
-        if drafts.hasNone, ownSendKey == nil { forgetSendKey() }
-        if let draft = drafts.draft, !draft.content.isEmpty {
-            if let edit = config.edit, draft.olderThanEntry {
-                // Saved before the entry changed (a ticked checkbox, an edit on
-                // another device): loaded in place of the entry's text, its
-                // Save would put the older text over the newer one (#761). The
-                // form keeps the entry's text and offers the draft; one with
-                // the entry's own text has nothing to offer.
-                if draft.content != base {
-                    olderDraft = .init(id: draft.id, content: draft.content, updatedAt: draft.updatedAt, chosen: draft.chosen)
-                    entryChangedAt = draft.entryUpdatedAt
-                }
-            } else {
-                show(draft)
-                // The draft comes with its key. Another form may be sending the two right now (Text mode
-                // left and opened again): its answer takes the phone's copy away, and this text stays.
-                if !config.isEdit, ownSendKey == nil {
-                    ownSendKey = SendKeys.copy(parentId: config.parentId, defaults: defaults) ?? keyBefore
-                }
-                // Typed after an older edit was offered, which is still kept.
-                if config.isEdit, let older = draft.olderDraft, older.content != draft.content {
-                    olderDraft = older
-                    entryChangedAt = draft.entryUpdatedAt
-                }
-            }
-        }
-        recordingOnOffer = drafts.recordingOnOffer
-        ready = true
+        goOn()
+        async let parent: Void = readParent()
+        answered(await question())
+        await parent
     }
 
-    /// A draft becomes the form's text. That of a finished recording keeps its session, so that
-    /// Send makes the entry of it, with its audio (A.247).
-    private func show(_ draft: Draft) {
-        drafts.take(allowedHere(draft.chosen), with: draft.content, isRecorded: draft.sessionId != nil)
-        content = draft.content
-        hasDraft = true
-        streamingSessionId = draft.sessionId
-        recordingNote = draft.note
+    /// The form went away for good. What is on its way into it stays with Loore, and a Send goes on.
+    func closed() {
+        guard !isClosed else { return }
+        isClosed = true
+        asking?.cancel()
+        if let recovers { writing.recordingLeft(recovers) }
+        app.writings.closed(self)
+    }
+
+    // MARK: What this place has already
+
+    /// What the app has here that the server doesn't know yet comes first: a text that isn't saved,
+    /// or what another open form has.
+    /// - Returns: whether there is something.
+    @discardableResult
+    private func goOn() -> Bool {
+        guard let next = app.writings.next(insteadOf: writing) else { return false }
+        join(next)
+        return true
+    }
+
+    /// This form goes on with `other`; nothing was written in it yet.
+    private func join(_ other: Writing) {
+        let own = writing
+        writing = other
+        writing.start = own.start
+        if own.chosen != ChosenSettings() { writing.choose(own.chosen) }
+        writing.openAgain()
+        takeKey()
+    }
+
+    /// A text that was here before comes with its key. Another form may be sending the two right now
+    /// (the page left and opened again): its answer takes the phone's copy away, and this text stays.
+    private func takeKey() {
+        guard !config.isEdit, writing.text != nil, writing.sendKey == nil else { return }
+        writing.sendKey = SendKeys.copy(parentId: config.parentId, defaults: defaults) ?? keyBefore
+    }
+
+    private struct Answer {
+        /// nil: the server couldn't be asked.
+        var found: Writing.Found?
+        /// It gave no answer, or can't answer now. A refusal stays one.
+        var isNotNow = false
+        /// What this form had when it asked.
+        var asked: Writing.State
+    }
+
+    /// What the server has here, once what is on its way there has arrived.
+    private func question() async -> Answer {
+        await app.writings.arrived(at: writing.place)
+        let writing = writing
+        let asked = writing.state
+        do {
+            return Answer(found: try await writing.find(), asked: asked)
+        } catch {
+            return Answer(isNotNow: (error as? APIError)?.isNotReached == true, asked: asked)
+        }
+    }
+
+    private func answered(_ answer: Answer) {
+        guard !isClosed, gone == nil else { return }
+        draftNotChecked = answer.isNotNow
+        guard let found = answer.found else {
+            writing.couldNotAsk()
+            guard answer.isNotNow else { return }
+            // Without an answer the text of another form that is open here is the newest there is.
+            if isUntouched, let other = app.writings.other(than: writing, where: { $0.text != nil }) { join(other) }
+            askAgain()
+            return
+        }
+        // On offer in the text that the form goes on with (below).
+        defer {
+            if !isRecordingBusy {
+                writing.recordingOnOffer = found.recording.flatMap { writing.leftThere.contains($0.sessionId) ? nil : $0 }
+            }
+        }
+        guard let draft = found.draft, !draft.content.isEmpty else {
+            // A recording without a text yet can lie over another draft.
+            writing.offer(found.draft?.olderDraft, entryChangedAt: found.draft?.entryUpdatedAt)
+            // The key of a text that is no longer there (the app was ended while a saved entry's draft
+            // was being deleted) must not meet the same words written anew. After a press here the key
+            // is this text's own.
+            if found.isNone, writing.sendKey == nil, !app.writings.isSending(at: writing.place) { forgetSendKey() }
+            return
+        }
+        if writing.goesOn(with: draft, asked: answer.asked) {
+            writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
+        } else if config.isEdit, draft.olderThanEntry {
+            // Saved before the entry changed (a ticked checkbox, an edit on another device): loaded in
+            // place of the entry's text, its Save would put the older text over the newer one (#761).
+            // The form keeps the entry's text and offers the draft.
+            writing.offer(Draft.OlderEdit(draft), entryChangedAt: draft.entryUpdatedAt)
+        } else if isUntouched, let other = app.writings.other(than: writing, where: { $0.goesOn(with: draft) }) {
+            join(other)
+            writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
+        } else if isUntouched || (!hasBegun && writing.content == draft.content) {
+            writing.show(draft, settings: allowedHere(draft.chosen))
+            takeKey()
+            writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
+        } else if draft.version == nil, !config.isEdit, !hasBegun {
+            writing.showBefore(draft, settings: allowedHere(draft.chosen))
+            takeKey()
+        } else {
+            // Something was begun here before the answer came (#1014): both stay.
+            writing.offer(Draft.OlderEdit(draft), entryChangedAt: draft.entryUpdatedAt)
+        }
+    }
+
+    /// A recording was begun here, a file chosen, or Send pressed.
+    private var hasBegun: Bool { isRecordingBusy || writing.sessionId != nil || isBesideFile || writing.sending > 0 }
+
+    /// Nothing is in the box yet either.
+    private var isUntouched: Bool { !writing.isWritten && !hasBegun }
+
+    private func askAgain() {
+        guard asking == nil else { return }
+        asking = Task { [weak self, firstRetry] in
+            var wait = firstRetry
+            repeat {
+                await Poller.sleep(wait, wake: .online)
+                wait = min(wait * 2, Self.longestRetry)
+                guard !Task.isCancelled, let self else { return }
+                self.answered(await self.question())
+            } while self?.draftNotChecked == true
+            self?.asking = nil
+        }
     }
 
     /// An edit form works on the entry as the server has it now (#799 review):
@@ -391,18 +523,14 @@ final class NodeFormModel {
     /// still checked against the stored text).
     private func readCurrentEntry(_ edit: NodeFormConfig.Edit) async {
         guard let fresh = try? await app.api.nodeDetail(edit.nodeId) else { return }
-        if fresh.content != base {
-            if content == base { content = fresh.content }
-            base = fresh.content
-            drafts.base = fresh.content
-        }
+        writing.entryIs(fresh.content)
         // Its privacy and AI usage too (#799 second review): a page left open
         // may still show Public after the entry was made Private elsewhere, and
         // a Save from it would make the newer text public. One the person picked
         // in the selector stays theirs (#797), even when it is the page's value.
         openedPrivacy = fresh.privacyLevel
         openedAIUsage = fresh.aiUsage
-        drafts.start = ChosenSettings(privacy: fresh.privacyLevel, aiUsage: fresh.aiUsage)
+        writing.start = ChosenSettings(privacy: fresh.privacyLevel, aiUsage: fresh.aiUsage)
     }
 
     /// The parent's privacy now (on load, and after it was edited while the form
@@ -418,7 +546,7 @@ final class NodeFormModel {
     private func follow(_ level: PrivacyLevel) {
         guard config.parentId != nil, !config.isEdit else { return }
         parentPrivacy = level
-        drafts.start.privacy = level
+        writing.start.privacy = level
     }
 
     /// The parent's AI usage was changed while the form was open: the reply takes it, unless
@@ -431,7 +559,7 @@ final class NodeFormModel {
 
     private func follow(_ usage: AIUsage) {
         guard config.parentId != nil, !config.isEdit else { return }
-        drafts.start.aiUsage = usage
+        writing.start.aiUsage = usage
         startsAtAccountAIUsage = false
     }
 
@@ -457,8 +585,7 @@ final class NodeFormModel {
     func chooseAIUsage(_ usage: AIUsage) { choose(ChosenSettings(aiUsage: usage)) }
 
     private func choose(_ setting: ChosenSettings) {
-        sent = nil
-        drafts.choose(setting, held: streamingSessionId)
+        if gone == nil { writing.choose(setting) }
     }
 
     /// The draft of a reply whose thread is gone goes on as a new entry's.
@@ -479,18 +606,13 @@ final class NodeFormModel {
         // them again when it allows AI.
         accountAIOff = AccountAI.off(user.defaultAIUsage)
         guard !config.isEdit, config.parentId == nil else { return }
-        drafts.start = ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel),
-                                      aiUsage: user.defaultAIUsage)
+        writing.start = ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel),
+                                       aiUsage: user.defaultAIUsage)
     }
 
-    /// The form left the screen: save the pending draft now (the debounce and the
-    /// retry interval stop until the form is back).
+    /// The form left the screen: what is still in its pause is saved now.
     func formDisappeared() {
-        Task { await drafts.suspend() }
-    }
-
-    func formAppeared() {
-        drafts.resume()
+        Task { await writing.suspend() }
     }
 
     /// Replying under someone else's public node: the reply is public (#228),
@@ -548,7 +670,7 @@ final class NodeFormModel {
     var aiOn: Bool { aiUsage != .off && !accountAIOff }
 
     var canSubmit: Bool {
-        (!content.jsTrimmed.isEmpty || (!config.isEdit && uploadedFile != nil)) && !loading && isOnline && !isRecordingBusy
+        (!content.jsTrimmed.isEmpty || isBesideFile) && !loading && !isGone && isOnline && !isRecordingBusy
     }
 
     /// Why Record / Upload are unavailable (the web's tooltip, #62). With the
@@ -584,9 +706,10 @@ final class NodeFormModel {
 
     /// The text changed (typing or paste). Mirrors the web's onChange/onPaste.
     func contentChanged(from old: String, to new: String) {
+        guard gone == nil else { return }
         // The box is closed while a recording's text comes into it (`isRecoveringAudio`): its words
         // so far are the person's only with all of it and its settings.
-        if isRecoveringAudio, spoken.hasWords {
+        if isRecoveringAudio, writing.spoken.hasWords {
             content = old
             return
         }
@@ -602,17 +725,9 @@ final class NodeFormModel {
             dialog = .split
             return
         }
-        if !new.jsTrimmed.isEmpty {
-            // With an older edit on offer the server saves this in a row of
-            // its own and keeps the older one (#766).
-            drafts.save(new, isAnother: !spoken.isIn(new))
-            hasDraft = true
-            sent = nil
-        } else if !old.jsTrimmed.isEmpty {
-            forgetSendKey()
-            if !isRecordingBusy, streamingSessionId == nil { drafts.boxIsEmptied() }
-        }
-        if !config.isEdit && uploadedFile != nil { uploadedFile = nil }
+        writing.wrote()
+        // Emptied: what comes next is new.
+        if new.jsTrimmed.isEmpty, !old.jsTrimmed.isEmpty { forgetSendKey() }
     }
 
     /// HEURISTIC (A.241): "Discard draft" asks first for a text longer than
@@ -634,67 +749,40 @@ final class NodeFormModel {
 
     /// "Discard draft": the text goes, and with it what was chosen for it. The form shows
     /// what it starts with again. A recording whose text is still to come goes on, and what was
-    /// chosen stays with it: all of its text comes.
+    /// chosen stays with it: all of its text comes. Another draft on offer stays (#766).
     func discardDraft() {
         forgetSendKey()
-        drafts.forget(keepsChoice: isRecordingBusy)
-        spoken = SpokenText(after: config.isEdit ? base : "")
-        // The text of a recording goes with it.
-        streamingSessionId = nil
-        if !isRecordingBusy { letGoOfRecording() }
-        recordingNote = nil
         offerProblem = nil
-        if let older = olderDraft {
-            // Only the text typed here; the older edit stays on offer (#766).
-            Task { await drafts.deleteOwn(keeping: older.id) }
-        } else {
-            Task { await drafts.delete() }
-        }
-        hasDraft = false
-        content = config.isEdit ? base : ""
+        writing.discard()
     }
 
-    // MARK: An older edit draft (#761, #766)
+    // MARK: Another draft on offer (#761, #766, #1014)
 
-    /// The words above the older edit's text.
-    static func olderDraftNotice(_ older: Draft.OlderEdit, entryChangedAt: Date?, formShowsNewerText: Bool,
-                                 timeZone: TimeZone = .current) -> String {
+    /// The words above its text.
+    static func olderDraftNotice(_ older: Draft.OlderEdit, isEdit: Bool, entryChangedAt: Date?,
+                                 formShowsNewerText: Bool, timeZone: TimeZone = .current) -> String {
         let saved = LooreDateFormat.dateTime(older.updatedAt, timeZone: timeZone)
+        let from = saved.isEmpty ? "" : " from \(saved)"
+        if !isEdit { return "An older draft\(from), not sent. Copy what you need into the form." }
+        if !older.olderThanEntry { return "Another unsaved edit\(from). Copy what you need into the form." }
         let changed = entryChangedAt.map { " (\(LooreDateFormat.dateTime($0, timeZone: timeZone)))" } ?? ""
-        return (saved.isEmpty ? "Your unsaved edit." : "Your unsaved edit from \(saved).")
-            + " The entry changed after it\(changed), so the form shows "
+        return "Your unsaved edit\(from). The entry changed after it\(changed), so the form shows "
             + (formShowsNewerText ? "what you typed since." : "the entry as it is now.")
     }
 
-    /// "Use my edit" is offered while the form still shows the entry's text:
-    /// it never replaces text typed here.
-    var canUseOlderDraft: Bool {
-        olderDraft != nil && content == (config.isEdit ? base : "")
-    }
+    /// "Use my edit" is offered for an edit from before the entry changed, while the form still
+    /// shows the entry's text: it never replaces text typed here.
+    var canUseOlderDraft: Bool { olderDraft?.olderThanEntry == true && content == base }
 
-    /// "Use my edit": the older unsaved edit becomes the form's text and the
-    /// entry's newest draft, with what was chosen for it; Send saves it. Its older
-    /// row is deleted once that save landed, so the text is on the server throughout.
+    /// "Use my edit": it becomes the form's text and the entry's newest draft, with what was chosen
+    /// for it; Send saves it.
     func useOlderDraft() {
-        guard canUseOlderDraft, let older = olderDraft else { return }
-        olderDraft = nil
-        content = older.content
-        drafts.take(allowedHere(older.chosen), with: older.content)
-        drafts.save(older.content)
-        hasDraft = true
-        let drafts = drafts
-        Task {
-            await drafts.flush()
-            if !drafts.hasPendingChanges { await drafts.deleteRow(older.id) }
-        }
+        if canUseOlderDraft, let older = olderDraft { writing.use(older) }
     }
 
-    /// "Discard": only the older edit's row goes; the form's text stays.
+    /// "Discard": only the draft on offer goes; the form's text stays.
     func discardOlderDraft() {
-        guard let older = olderDraft else { return }
-        olderDraft = nil
-        let drafts = drafts
-        Task { await drafts.deleteRow(older.id) }
+        if let older = olderDraft { writing.discard(older) }
     }
 
     // MARK: Audio file
@@ -713,7 +801,6 @@ final class NodeFormModel {
         }
         error = nil
         uploadedFile = PickedAudioFile(url: url, name: name, size: size)
-        content = ""
     }
 
     /// A picked file's size. A file outside the app's sandbox (Files, iCloud Drive)
@@ -762,8 +849,7 @@ final class NodeFormModel {
         if let paste = pendingPaste {
             dialog = nil
             content = paste
-            drafts.save(paste)
-            hasDraft = true
+            writing.wrote()
             pendingPaste = nil
         } else {
             dialogSubmit = Task { await submit(splitConfirmed: true) }
@@ -796,9 +882,10 @@ final class NodeFormModel {
 
     func submit(regenerateTts: Bool? = nil, splitConfirmed: Bool = false, publicConfirmed: Bool = false,
                 applyToReplies: Bool? = nil) async {
+        guard gone == nil else { return }
         followAccountDefaults()
         let edit = config.edit
-        if !(edit == nil && uploadedFile != nil) && content.jsTrimmed.isEmpty {
+        if !isBesideFile && content.jsTrimmed.isEmpty {
             dialog = nil
             error = "Content is required."
             return
@@ -835,90 +922,163 @@ final class NodeFormModel {
         loading = true
         error = nil
         newerVersion = false
+        let writing = writing
+        writing.savedMeanwhile = nil
+        // What is sent now: the answer is for this, whatever is written here by then.
+        let sent = SentText(at: Writing.moment(), content: content, settings: writing.settings,
+                            file: isBesideFile ? uploadedFile : nil,
+                            sessionId: isBesideFile ? nil : writing.sessionId,
+                            state: writing.state, older: writing.older,
+                            sendKey: config.isEdit ? nil : sendKey())
+        writing.sending += 1
+        let result: NodeFormResult?
         do {
-            if let result = try await send(regenerateTts: regenerateTts, applyToReplies: applyToReplies) {
-                loading = false
-                if !config.isEdit { app.markHasOwnEntries() }
-                onSuccess(result)
-            }
+            result = try await send(sent, regenerateTts: regenerateTts, applyToReplies: applyToReplies)
+            writing.sending -= 1
         } catch {
-            loading = false
-            isUploading = false
-            uploadProgress = 0
-            // The recording is no longer open, and this press saved nothing (#1008): the server's words
-            // say that the next Send saves the text, as a typed entry.
-            if (error as? APIError)?.code == Self.recordingClosedCode { streamingSessionId = nil }
-            if let refusal = QuotesNotPublic(error) {
-                // Nothing was saved: the form keeps its text and settings.
-                dialog = .quotesNotPublic(refusal)
-            } else if config.isEdit, ContentEditQueue.isContentChanged(error) {
-                // Nothing was saved: the entry changed since the form was opened
-                // (#799). The text stays in the form and on the server (its draft).
-                newerVersion = true
-                self.error = Self.newerEntryEditMessage
-                // Saved as a draft at once, with the form's base: another
-                // device's Save may have deleted this form's draft, and going
-                // back must not lose the text (#799 review). Reopened, the form
-                // offers it beside the entry's current text.
-                // Only typed text: a refused settings-only Save keeps no copy of
-                // the old text as "your unsaved edit" (#799 second review).
-                if content != base {
-                    drafts.save(content)
-                    await drafts.flush()
-                    hasDraft = true
-                }
-            } else if uploadedFile != nil, SpendCap.isSpendCapError(error) {
-                app.toasts.show(SpendCap.toastMessage(.upload), duration: 8)
-            } else if let apiError = error as? APIError {
-                // The recording of this text is gone (sent or discarded elsewhere), or an older
-                // server never ended it (400): the next Send saves the text as a typed one.
-                if apiError.status == 404 || (apiError.status == 400 && apiError.code == nil) { streamingSessionId = nil }
-                self.error = apiError.userMessage(fallback: "Error submitting form.")
-            } else {
-                self.error = error.localizedDescription.isEmpty ? "Error submitting form." : error.localizedDescription
+            writing.sending -= 1
+            await notSaved(sent, error)
+            return
+        }
+        // Without one: an upload that could not be transcribed. It has said so.
+        if let result { saved(sent, result) }
+    }
+
+    /// Nothing was saved: the form keeps its text and settings.
+    private func notSaved(_ sent: SentText, _ error: Error) async {
+        loading = false
+        isUploading = false
+        uploadProgress = 0
+        // The recording is no longer open, and this press saved nothing (#1008): the server's words
+        // say that the next Send saves the text, as a typed entry.
+        if (error as? APIError)?.code == Self.recordingClosedCode { writing.recordingIsGone(sent.sessionId) }
+        if let refusal = QuotesNotPublic(error) {
+            dialog = .quotesNotPublic(refusal)
+        } else if config.isEdit, ContentEditQueue.isContentChanged(error) {
+            // The entry changed since the form was opened (#799). The text stays in the form and on
+            // the server (its draft).
+            newerVersion = true
+            self.error = Self.newerEntryEditMessage
+            // Saved as a draft at once, with the form's base: another device's Save may have deleted
+            // this form's draft, and going back must not lose the text (#799 review). Reopened, the
+            // form offers it beside the entry's current text. Only typed text: a refused settings-only
+            // Save keeps no copy of the old text as "your unsaved edit" (#799 second review).
+            if writing.isWritten {
+                writing.save(writing.content)
+                await writing.suspend()
+            }
+        } else if sent.file != nil, SpendCap.isSpendCapError(error) {
+            app.toasts.show(SpendCap.toastMessage(.upload), duration: 8)
+        } else if let apiError = error as? APIError {
+            // The recording of this text is gone (sent or discarded elsewhere), or an older
+            // server never ended it (400): the next Send saves the text as a typed one.
+            if apiError.status == 404 || (apiError.status == 400 && apiError.code == nil) {
+                writing.recordingIsGone(sent.sessionId)
+            }
+            self.error = apiError.userMessage(fallback: "Error submitting form.")
+        } else {
+            self.error = error.localizedDescription.isEmpty ? "Error submitting form." : error.localizedDescription
+        }
+    }
+
+    /// The text that was sent is saved. Its draft goes, not what was written here since. Before the
+    /// automatic reply is asked for, which can fail.
+    private func draftIsSent(_ sent: SentText) {
+        let deleting = writing.delete(sent.state)
+        guard let key = sent.sendKey else { return }
+        // The key after the draft, never before it: ended in between, the app finds the draft with its
+        // key, or no draft and then forgets the key (`answered`).
+        Task { [app, defaults, config, place = writing.place] in
+            await deleting?.value
+            if SendKeys.copy(parentId: config.parentId, defaults: defaults) == key, !app.writings.isSending(at: place) {
+                SendKeys.forget(parentId: config.parentId, defaults: defaults)
             }
         }
+    }
+
+    /// What was sent is saved as an entry, or as the edit of one. Unless a form at this place holds
+    /// something else by now, this one or one opened since, the host goes on from here.
+    private func saved(_ sent: SentText, _ result: NodeFormResult) {
+        loading = false
+        if !config.isEdit { app.markHasOwnEntries() }
+        let showsSelectors = showsSelectors
+        let own = writing
+        let forms = app.writings.forms(at: own.place)
+        let staying = forms.filter { $0.holdsAnother(than: sent) }
+        let entry = result.entryId ?? result.userNodeId ?? result.id
+        var seen: [Writing] = []
+        for writing in [own] + forms.map(\.writing) where !seen.contains(where: { $0 === writing }) {
+            seen.append(writing)
+            if writing.holdsAnother(than: sent) {
+                writing.stayOpen(after: sent, entry: entry)
+            } else if sent.file == nil,
+                      writing === own || writing.content.jsTrimmed == sent.content.jsTrimmed {
+                writing.letGo(after: sent)
+            }
+        }
+        staying.forEach { $0.stays(after: sent, entry: entry) }
+        if let file = sent.file, uploadedFile == file, fileChangedAt < sent.at { uploadedFile = nil }
+        if !staying.isEmpty {
+            onSavedMeanwhile(result)
+            return
+        }
+        // The form's text was saved over the edit that was on offer (#761).
+        if config.isEdit, let older = sent.older { own.discard(older) }
+        gone = (sent, showsSelectors)
+        onSuccess(result)
+    }
+
+    /// Whether the person has something else here than what was sent.
+    private func holdsAnother(than sent: SentText) -> Bool {
+        writing.holdsAnother(than: sent) || (isBesideFile && fileChangedAt > sent.at)
+    }
+
+    /// The form stays open for that, and says what became of the first one.
+    private func stays(after sent: SentText, entry: Int?) {
+        error = nil
+        newerVersion = false
+        if config.isEdit { (openedPrivacy, openedAIUsage) = (sent.settings.privacy, sent.settings.aiUsage) }
+        writing.savedMeanwhile = Writing.SavedMeanwhile(entry: entry)
     }
 
     /// 409 of `save-as-node`: the recording is no longer open and the press saved nothing (#1008).
     static let recordingClosedCode = "recording_closed"
 
-    /// This form's key since its first press, or since the draft became its text. Another form at the
-    /// same place (Write New Entry beside Text mode, a reply open in two tabs) that is sent or
-    /// discarded takes only the phone's copy away.
-    @ObservationIgnored private var ownSendKey: String?
-
     /// Goes along with every new entry, the same one until an answer says that the entry is saved: a
     /// press after a lost answer gets the entry that is there (#1008, `docs/SEND-ONCE.md`). The server
-    /// compares the text and the settings, the form nothing.
+    /// compares the text and the settings, the form nothing. The text has it since its first press, or
+    /// since the draft became its text.
     private func sendKey() -> String {
-        let key = SendKeys.key(parentId: config.parentId, own: ownSendKey, defaults: defaults)
-        ownSendKey = key
+        let key = SendKeys.key(parentId: config.parentId, own: writing.sendKey, defaults: defaults)
+        writing.sendKey = key
         return key
     }
 
-    /// The entry is saved, the box was emptied or the draft discarded: what is written next is new.
-    /// An edit has no key.
+    /// The box was emptied or the draft discarded: what is written next is new. An edit has no key.
     private func forgetSendKey() {
         guard !config.isEdit else { return }
-        ownSendKey = nil
+        writing.sendKey = nil
         SendKeys.forget(parentId: config.parentId, defaults: defaults)
     }
 
-    /// Returns the result to hand to the host, or nil when the form keeps
-    /// waiting (an upload being transcribed reports through `onSuccess` itself).
-    private func send(regenerateTts: Bool?, applyToReplies: Bool?) async throws -> NodeFormResult? {
+    /// - Returns: what the host gets. nil: an upload that could not be transcribed.
+    private func send(_ sent: SentText, regenerateTts: Bool?, applyToReplies: Bool?) async throws -> NodeFormResult? {
         let api = app.api
-        let privacyLevel = effectivePrivacy
+        let content = sent.content
+        let privacyLevel = lockPrivacy ? .public : sent.settings.privacy ?? .private
+        let aiUsage = sent.settings.aiUsage ?? .off
+        let sendKey = JSONValue.optional(sent.sendKey)
+        // As they are now: the box can be changed while the entry is saved.
+        let (aiOn, autoGenerateOn) = (aiOn, autoGenerateOn)
 
         // Custom submit (Text mode, read replies).
-        if let override = config.submitOverride, !config.isEdit, uploadedFile == nil {
+        if let override = config.submitOverride, !config.isEdit, sent.file == nil {
             let result = try await override(NodeFormSubmission(content: content, parentId: config.parentId,
                                                                privacy: privacyLevel, aiUsage: aiUsage,
-                                                               streamingSessionId: streamingSessionId,
-                                                               sendKey: sendKey()))
-            await clearAfterSend()
-            streamingSessionId = nil
+                                                               streamingSessionId: sent.sessionId,
+                                                               sendKey: sent.sendKey, formKey: writing.key,
+                                                               revision: sent.state.revision))
+            draftIsSent(sent)
             if result.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment, liftsOn: result.spendCapLiftsOn,
                                        freePeriodMessage: result.spendCapFreePeriodMessage)
@@ -932,15 +1092,15 @@ final class NodeFormModel {
 
         // Agentic top-level entry (Write New Entry with Agentic Reply on). An entry above the
         // cap goes here too: the server splits it into parts and puts the reply under the last one.
-        if useAgenticPrompt && !config.isEdit && uploadedFile == nil && streamingSessionId == nil
+        if useAgenticPrompt && !config.isEdit && sent.file == nil && sent.sessionId == nil
             && config.parentId == nil && aiOn {
             let body: JSONValue = .object([
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
                 "ai_usage": .string(aiUsage.rawString), "auto_generate": .bool(autoGenerateOn),
-                "send_key": .string(sendKey()),
+                "send_key": sendKey,
             ])
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
-            await clearAfterSend()
+            draftIsSent(sent)
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
                                        freePeriodMessage: answer.freePeriodCapMessage)
@@ -957,21 +1117,20 @@ final class NodeFormModel {
 
         // A recorded transcript: the streaming draft becomes the node (a file chosen since took
         // the place of its text).
-        if let sid = streamingSessionId, uploadedFile == nil {
+        if let sid = sent.sessionId {
             let topLevelWithAI = config.parentId == nil && aiOn
-            let key = sendKey()
             // The settings the form shows now, which can differ from the ones the recording started with.
             var body: [String: JSONValue] = [
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
-                "ai_usage": .string(aiUsage.rawString), "send_key": .string(key),
+                "ai_usage": .string(aiUsage.rawString), "send_key": sendKey,
+                "form_key": .string(writing.key), "revision": .int(sent.state.revision),
             ]
             // Read together with the key only; the entry goes where the recording was made.
             if let parentId = config.parentId { body["parent_id"] = .int(parentId) }
             if topLevelWithAI && useAgenticPrompt { body["agentic"] = .bool(true) }
             if topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt { body["auto_generate"] = .bool(true) }
             let answer: SaveAsNodeResponse = try await api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
-            await clearAfterSend()
-            streamingSessionId = nil
+            draftIsSent(sent)
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
                                        freePeriodMessage: answer.freePeriodCapMessage)
@@ -984,12 +1143,12 @@ final class NodeFormModel {
             }
             return NodeFormResult(id: answer.id, awaitLLM: answer.llmNodeId, userNodeId: answer.userNodeId,
                                   llmNodeId: answer.llmNodeId, tipId: answer.tipId, spendCapped: answer.spendCapped,
-                                  llmError: answer.llmError, llmErrorCode: answer.llmErrorCode, sendKey: key)
+                                  llmError: answer.llmError, llmErrorCode: answer.llmErrorCode, sendKey: sent.sendKey)
         }
 
         if let edit = config.edit {
             var body: [String: JSONValue] = [
-                "content": .string(content), "privacy_level": .string(privacy.rawString),
+                "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
                 "ai_usage": .string(aiUsage.rawString),
                 // The text the form was opened on (#799): saved only while it is
                 // still the entry's text; untouched text saves only the settings.
@@ -999,26 +1158,26 @@ final class NodeFormModel {
             if regenerateTts == true { body["regenerate_tts"] = .bool(true) }
             if applyToReplies == true { body["apply_to_descendants"] = .bool(true) }
             let answer: NodeUpdateResponse = try await api.put(APIPath.node(edit.nodeId), json: .object(body))
-            await clearAfterSend()
+            draftIsSent(sent)
             return NodeFormResult(id: answer.node.id, editedNode: answer.node,
                                   descendantsUpdated: answer.descendantsUpdated,
                                   keptFromTrain: answer.keptFromTrain, privacy: answer.node.privacyLevel)
         }
 
-        if let file = uploadedFile {
-            let nodeId = try await upload(file, privacy: privacyLevel)
-            try await awaitTranscription(nodeId: nodeId, privacy: privacyLevel)
-            return nil
+        if let file = sent.file {
+            let nodeId = try await upload(file, sent, privacy: privacyLevel)
+            // Saved: the same file sent again after a failed transcription is a new entry (as on the web).
+            forgetSendKey()
+            return try await transcribed(nodeId, privacy: privacyLevel)
         }
 
-        let key = sendKey()
         var body: [String: JSONValue] = [
             "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
-            "ai_usage": .string(aiUsage.rawString), "send_key": .string(key),
+            "ai_usage": .string(aiUsage.rawString), "send_key": sendKey,
         ]
         body["parent_id"] = .optional(config.parentId)
         let created: NodeCreateResponse = try await api.post(APIPath.nodes, json: .object(body))
-        await clearAfterSend()
+        draftIsSent(sent)
         app.signals.post(.nodeCreated(created.id))
 
         // Auto-generate without Agentic Reply (Write New Entry only). A long entry is
@@ -1032,13 +1191,14 @@ final class NodeFormModel {
             && aiOn && !useAgenticPrompt {
             do {
                 let entry = created.tipId ?? created.id
-                let reply = try await ReplyOnce.ask(key, under: entry) {
+                let reply = try await ReplyOnce.ask(sent.sendKey, under: entry) {
                     let answer: LLMRequestResponse = try await api.post(
                         APIPath.nodeLLM(entry),
                         json: .object(["source_mode": .string("textmode"), "auto_generate": .bool(true)]))
                     return answer.nodeId
                 }
-                return NodeFormResult(id: reply, awaitLLM: reply, tipId: created.tipId, privacy: entryPrivacy)
+                return NodeFormResult(id: reply, entryId: created.id, awaitLLM: reply, tipId: created.tipId,
+                                      privacy: entryPrivacy)
             } catch {
                 switch error as? APIError {
                 case .subscriptionRequired?:
@@ -1050,35 +1210,12 @@ final class NodeFormModel {
                 }
             }
         }
-        return NodeFormResult(id: created.id, tipId: created.tipId, privacy: entryPrivacy, sendKey: key)
-    }
-
-    /// A successful send deletes the place's drafts, an older edit on offer
-    /// included (#761: Save with it on screen keeps the form's text). The form goes
-    /// on showing what was sent, its settings too, until its host replaces it.
-    private func clearAfterSend() async {
-        sent = (drafts.settings, showsSelectors)
-        drafts.forget()
-        letGoOfRecording()
-        if config.isEdit {
-            // Only the rows this form showed: another device's unsaved edit of
-            // the entry stays, to be offered next time (#799 review).
-            await drafts.deleteShown(also: olderDraft?.id)
-        } else {
-            await drafts.delete()
-            // After the draft, never before it: ended in between, the app finds the draft with its key,
-            // or no draft and then forgets the key (`start`).
-            forgetSendKey()
-        }
-        hasDraft = false
-        olderDraft = nil
-        recordingNote = nil
-        offerProblem = nil
+        return NodeFormResult(id: created.id, tipId: created.tipId, privacy: entryPrivacy, sendKey: sent.sendKey)
     }
 
     // MARK: Upload and transcription
 
-    private func upload(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> Int {
+    private func upload(_ file: PickedAudioFile, _ sent: SentText, privacy: PrivacyLevel) async throws -> Int {
         let access = file.url.startAccessingSecurityScopedResource()
         defer { if access { file.url.stopAccessingSecurityScopedResource() } }
         if file.size > PickedAudioFile.chunkedAbove {
@@ -1093,12 +1230,10 @@ final class NodeFormModel {
         let options = uploadReplyOptions
         if options.agentic { form.addField("agentic", "true") }
         if options.autoGenerate { form.addField("auto_generate", "true") }
-        form.addField("send_key", sendKey())
+        if let key = sent.sendKey { form.addField("send_key", key) }
         var request = form.request(.post, APIPath.nodes)
         request.timeout = 300
         let created: NodeCreateResponse = try await app.api.send(request)
-        // Saved: the same file sent again after a failed transcription is a new entry (as on the web).
-        forgetSendKey()
         return created.id
     }
 
@@ -1164,7 +1299,7 @@ final class NodeFormModel {
     }
 
     /// Polls `transcription-status` every 2 s until the node is transcribed.
-    private func awaitTranscription(nodeId: Int, privacy: PrivacyLevel) async throws {
+    private func transcribed(_ nodeId: Int, privacy: PrivacyLevel) async throws -> NodeFormResult? {
         transcriptionStatus = .pending
         let outcome = await Poller.runStatus(options: .init(interval: 2),
             fetch: { [app] in try await app.api.get(APIPath.transcriptionStatus(nodeId), poll: true, as: TranscriptionStatus.self) },
@@ -1174,18 +1309,16 @@ final class NodeFormModel {
             })
         loading = false
         transcriptionStatus = nil
-        if case .finished(let status) = outcome, status.status == .completed {
-            await clearAfterSend()
-            uploadedFile = nil
-            // An uploaded entry's reply (#342): the entry opens waiting for it,
-            // as a typed or recorded one; or the server says why it was skipped.
-            for warning in status.warnings { app.toasts.show(warning, duration: 10) }
-            app.markHasOwnEntries()
-            onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, awaitLLM: status.llmNodeId, tipId: status.tipId,
-                                     privacy: privacy))
-        } else if case .finished(let status) = outcome {
+        guard case .finished(let status) = outcome else { return nil }
+        guard status.status == .completed else {
             error = status.error ?? "Transcription failed"
+            return nil
         }
+        // An uploaded entry's reply (#342): the entry opens waiting for it,
+        // as a typed or recorded one; or the server says why it was skipped.
+        for warning in status.warnings { app.toasts.show(warning, duration: 10) }
+        return NodeFormResult(id: status.nodeId ?? nodeId, awaitLLM: status.llmNodeId, tipId: status.tipId,
+                              privacy: privacy)
     }
 
     static func mimeType(for name: String) -> String {
@@ -1208,16 +1341,14 @@ final class NodeFormModel {
     /// box after what stands there. One that another device holds stops there. While the form is
     /// gone nothing is asked: the recording stays, and is offered again.
     func takeRecording() {
-        guard let recording = recordingOnOffer, !isRecordingBusy, !isDiscardingRecording else { return }
-        recordingOnOffer = nil
+        guard let recording = writing.recordingOnOffer, !isRecordingBusy, !isDiscardingRecording else { return }
         offerProblem = nil
-        isRecoveringAudio = true
-        spoken = SpokenText(after: content)
-        drafts.recoveryStarts(recording.sessionId, has: settings(of: recording))
+        recovers = recording
+        writing.recoveryBegins(recording.sessionId, has: settings(of: recording))
         offerTask = Task { [weak self, leftRecording] in
             let outcome = await leftRecording.text(
-                of: recording, accepted: { await self?.taken(recording) }, onText: { self?.put($0) },
-                isOver: { self == nil })
+                of: recording, accepted: { await self?.taken(recording) }, onText: { self?.recovering($0) },
+                isOver: { self?.isClosed ?? true })
             await self?.recordingAnswered(recording, outcome)
         }
     }
@@ -1225,7 +1356,7 @@ final class NodeFormModel {
     /// What a recording on offer was spoken under: null in the server's answer is what the form
     /// starts with.
     private func settings(of recording: InterruptedDraft) -> ChosenSettings {
-        allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: recording.chosen)).after(drafts.start)
+        allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: recording.chosen)).after(writing.start)
     }
 
     /// The recording is this form's now.
@@ -1233,66 +1364,45 @@ final class NodeFormModel {
         // Chosen where it was held, maybe since it was offered here.
         var now: InterruptedDraft?
         if recording.liveElsewhere {
-            now = (try? await drafts.find())?.recording.flatMap { $0.sessionId == recording.sessionId ? $0 : nil }
+            now = (try? await writing.find())?.recording.flatMap { $0.sessionId == recording.sessionId ? $0 : nil }
         }
-        drafts.recoveryGoesOn(has: now.map(settings(of:)))
+        if !isClosed { writing.recoveryGoesOn(has: now.map(settings(of:))) }
+    }
+
+    private func recovering(_ words: String) {
+        if !isClosed { inTheBox { writing.recovering(words) } }
     }
 
     private func recordingAnswered(_ recording: InterruptedDraft, _ outcome: LeftRecording.Outcome) async {
-        isRecoveringAudio = false
+        guard !isClosed else { return }
+        recovers = nil
         switch outcome {
-        case .text(let text):
-            // Its settings come with it, and with its sound alone too.
-            put(text)
-            drafts.recordingArrives()
-            streamingSessionId = recording.sessionId
-            recordingNote = recording.note
-            if text.isEmpty {
-                // Nothing may be saved here with a choice made from now on.
-                drafts.recordingFailed()
-                offerProblem = LeftRecording.noWords
-            } else {
-                drafts.recordingEnds(recording.sessionId)
-            }
-            if !content.jsTrimmed.isEmpty {
-                drafts.save(content)
-                hasDraft = true
-                await drafts.flush()
-            }
+        case .text(let words):
+            inTheBox { writing.recovered(words, note: recording.note) }
+            if words.isEmpty { offerProblem = LeftRecording.noWords }
+            await writing.flush()
             // Another one is offered once this one is sent or discarded.
-            await lookAgain()
+            answered(await question())
         case .stays(let problem):
-            content = spoken.without(in: content)
-            drafts.recordingFailed()
+            writing.recordingLeft(recording)
             offerProblem = problem
-            recordingOnOffer = recording
         case .notHere(let problem):
-            content = spoken.without(in: content)
-            drafts.recordingEnds(recording.sessionId)
+            writing.recordingLeft()
             offerProblem = problem
-            await lookAgain()
+            answered(await question())
         case .formGone:
-            drafts.recordingEnds(recording.sessionId)
+            writing.recordingLeft(recording)
         }
-    }
-
-    /// Sent or discarded: what is chosen from now on is for the form's next text. A recording that is
-    /// still on offer here keeps what was chosen for it.
-    private func letGoOfRecording() {
-        if let offered = recordingOnOffer, let its = drafts.settings(of: offered.sessionId) {
-            recordingOnOffer?.chosen = its
-        }
-        drafts.recordingEnds()
     }
 
     /// "Discard", or "Leave it there" at one that another device holds, which deletes nothing.
     func dismissRecording() {
-        guard let recording = recordingOnOffer, !isDiscardingRecording else { return }
+        guard let recording = writing.recordingOnOffer, !isDiscardingRecording else { return }
         offerProblem = nil
         if recording.liveElsewhere {
-            drafts.recordingEnds(recording.sessionId)
-            leftThere.insert(recording.sessionId)
-            recordingOnOffer = nil
+            writing.recordingEnds(recording.sessionId)
+            writing.leftThere.insert(recording.sessionId)
+            writing.recordingOnOffer = nil
             return
         }
         isDiscardingRecording = true
@@ -1300,26 +1410,10 @@ final class NodeFormModel {
             offerProblem = await leftRecording.discard(recording.sessionId)
             isDiscardingRecording = false
             guard offerProblem == nil else { return }
-            drafts.recordingEnds(recording.sessionId)
-            recordingOnOffer = nil
-            await lookAgain()
-        }
-    }
-
-    /// The recording is not on offer here any more: what else waits in this place. It hid the draft
-    /// of a typed text, which the next letter would be saved over. Text in the box stays.
-    private func lookAgain() async {
-        let before = content
-        guard let found = try? await drafts.find() else { return }
-        recordingOnOffer = found.recording.flatMap {
-            leftThere.contains($0.sessionId) || $0.sessionId == streamingSessionId ? nil : $0
-        }
-        // An empty box: not one whose text was sent or discarded meanwhile, nor that of a
-        // recording without words.
-        if before.jsTrimmed.isEmpty, content.jsTrimmed.isEmpty, streamingSessionId == nil,
-           let draft = found.draft, !draft.content.isEmpty {
-            drafts.hold(draft)
-            show(draft)
+            writing.recordingEnds(recording.sessionId)
+            writing.recordingOnOffer = nil
+            // What else waits in this place. The recording hid the draft of a typed text.
+            answered(await question())
         }
     }
 
@@ -1328,56 +1422,37 @@ final class NodeFormModel {
     /// M3's recorder calls these while dictating into the form (text-mode path:
     /// finalize without the Voice label, then `save-as-node` on Send).
     func dictationStarted() {
-        spoken = SpokenText(after: content)
-        if recordingNote == SpokenText.atTheEnd { recordingNote = nil }
         offerProblem = nil
-        sent = nil
-        isRecording = true
-        drafts.recordingStarts()
+        writing.dictationBegins()
     }
 
-    /// The recording's text so far goes into the box, which the person may have changed (A.247).
-    private func put(_ text: String) {
+    /// Words of a recording come into the box, which the person may be writing in (A.247).
+    private func inTheBox(_ put: () -> Void) {
         whileWriting {
-            content = spoken.put(text, into: content)
-            return spoken.caret
+            put()
+            return writing.spoken.caret
         }
-        if spoken.isMoved { recordingNote = SpokenText.atTheEnd }
     }
 
     /// The server has the recording's session.
-    func dictationSession(_ sessionId: String) { drafts.recordingStarted(sessionId) }
+    func dictationSession(_ sessionId: String) { writing.dictationStarted(sessionId) }
 
-    func dictationTranscript(_ transcript: String) {
-        put(transcript)
-        if spoken.hasWords { drafts.recordingArrives() }
-    }
+    func dictationTranscript(_ transcript: String) { inTheBox { writing.dictated(transcript) } }
 
     func dictationFinished(sessionId: String, transcript: String) {
-        isRecording = false
         loading = false
-        put(transcript)
-        drafts.recordingArrives()
-        drafts.recordingEnds(sessionId)
-        streamingSessionId = sessionId
-        recordingNote = spoken.isMoved ? SpokenText.atTheEnd : nil
-        drafts.save(content)
-        hasDraft = true
+        inTheBox { writing.dictated(all: transcript, in: sessionId) }
     }
 
     /// Over without a text and without an error: nothing was recorded, or the form left the
     /// screen while it ran.
-    func dictationLeft() {
-        isRecording = false
-        drafts.recordingEnds()
-    }
+    func dictationLeft() { writing.recordingLeft() }
 
     /// Another device goes on with the recording, or ended it: it isn't this form's any more.
-    func dictationOver() { drafts.recordingEnds() }
+    func dictationOver() { writing.recordingEnds() }
 
     func dictationFailed(_ message: String?, spendCapped: Bool) {
-        drafts.recordingFailed()
-        isRecording = false
+        writing.recordingFailed()
         loading = false
         if !spendCapped { error = message ?? "Streaming transcription failed" }
     }

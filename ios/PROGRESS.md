@@ -109,7 +109,8 @@ ios/Loore/Features/Updates/     UpdatesSheet
 ios/Loore/Features/More/        MoreView (the ⋮ menu), CraftModeDialog, ShareSheet
 ios/Loore/Features/Thread/      ThreadView/ThreadModel/ThreadSheets (+NodeAudioControls), Bubble (BubbleView,
                                 BubbleData, BubblePreview, KebabMenu, NodeFooterView), ModelPicker (+ModelCatalog)
-ios/Loore/Features/Write/       NodeFormView/NodeFormModel, DraftAutosaver, PrivacySelector (+SelectField,
+ios/Loore/Features/Write/       NodeFormView/NodeFormModel, Writing (a place's text), Writings (all of them),
+                                UnsavedText (on the phone), SpokenText, LeftRecording, PrivacySelector (+SelectField,
                                 FieldLabel, LabeledPillToggle), WritingDialogs, TextModeView (+WriteNewEntrySheet)
 ios/Loore/Features/Proposals/   ProposalParser (ProposalInline.js port), ProposalCard (compact in threads, roomy on Voice)
 ios/Loore/Features/Log/         LogView
@@ -1991,7 +1992,7 @@ first of two Voice pages went on in the second one's conversation.
 - For the server a recording without a new piece for 45 s was left behind: it gives its draft to the form of that
   place and lists it as unfinished, and a form that takes it has it closed, so the piece still on its way is refused.
   Everything that takes or offers an open recording asks `VoiceRecorder.hasInHand` first (recorded, paused, left with
-  its last piece on the way, or being sent, in Voice and in dictation): `DraftAutosaver.load` (every form: reply,
+  its last piece on the way, or being sent, in Voice and in dictation): `Writing.find` (every form: reply,
   Write, Text Mode, edit) and `VoiceView.checkInterrupted`.
 - Back from the Voice page, or Home tapped on it, still ends a recording that runs and keeps it (#753).
 - `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
@@ -2003,20 +2004,20 @@ first of two Voice pages went on in the second one's conversation.
 ## A form opened again keeps the settings chosen with its draft (2026-12-25, A.245)
 
 The privacy level and the AI usage a person chose by hand for a new entry, a reply or an edit belong to the draft, as on
-the web. `DraftAutosaver.chosen` (`ChosenSettings`) holds them, nil for one not chosen, and every save carries the chosen
+the web. `Writing.chosen` (`ChosenSettings`) holds them, nil for one not chosen, and every save carries the chosen
 ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is left out.
 
 - A choice counts at once: it is saved with the draft's text, also after the last letter, during a save on its way (then
-  after it) and over an emptied box, whose draft still has its text (`DraftAutosaver.choose`). A save that fails is tried
+  after it) and over an emptied box, whose draft still has its text (`Writing.choose`). A save that fails is tried
   again as for the text. Without a draft there is nothing to keep: the first text takes the choice along.
 - Opened again, the form takes over what `GET /api/drafts/` answers, as if it had been chosen in it
-  (`DraftAutosaver.take`); null leaves the form's own start (`DraftAutosaver.start`: the account's defaults, the thread's
+  (`Writing.show`); null leaves the form's own start (`Writing.start`: the account's defaults, the thread's
   or the entry's settings, as they are now). The server has already taken the stricter one where the entry, the thread or the
   account changed since. A choice made in the form before its draft arrives stays, and is saved with the draft's text. An
   older edit brings its settings when it is used ("Use my edit"), a recording with its recovered text.
 - While a dictation runs, or a recording's text is still to come (also one being recovered), a choice goes to the
   recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen since it began;
-  `DraftAutosaver.recordingStarts`, `recordingStarted`, `recordingEnds`), so it is there when the form is left before the
+  `Writing.dictationBegins`, `dictationStarted`, `recordingEnds`), so it is there when the form is left before the
   text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. The request is made
   again every 3 s until the server has the choice or refuses it (any 4xx; 404 is an entry already, a discarded one or an
   older server), also when the form has let go of the recording by then or was closed: it is the app's
@@ -2033,7 +2034,7 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   made then goes to the recording only.
 - Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
   chosen while it runs (`StreamingMicButton`). What is said is still turned into text; the entry is None from then on.
-- "Discard draft" and Send forget the choice with the draft (`DraftAutosaver.forget`); after "Discard draft" the form
+- "Discard draft" and Send forget the choice with the draft (`Writing.forgetChoice`); after "Discard draft" the form
   shows its start again. From then on the form's saves say null for what is not chosen, so nothing of the discarded draft
   stays, also where its DELETE did not get through; the same in a form that could not read its draft. While a recording's
   text is still to come, "Discard draft" takes only what is typed: the recording goes on with what was chosen.
@@ -2083,16 +2084,14 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   that goes on or was ended elsewhere takes none (`DictationController.Callbacks.over`). Once the text is in and saved,
   and after "Discard", the form asks what else waits: there may be another recording.
 - A typed text and a recording in one place (#1027): whichever is newer, the text stands in the box and the recording is
-  offered (`older_draft`, `interrupted`). `older_draft` comes only to a request with a `form_key`, so the form asks a second
-  time with one when a recording lies on top; its other requests stay without, as they mean the drafts without a key.
-  "Discard" at the offer leaves the text. The newest text can also be that of another recording, which is all text
+  offered (`older_draft`, `interrupted`). "Discard" at the offer leaves the text. The newest text can also be that of another recording, which is all text
   already: it is held as that one's, with its note, and the other is offered once this one is sent or discarded.
 - What the person has in the box stays, also while a dictation's text is still coming, up to minutes after Stop
   (`SpokenText`, a port of the web's `utils/lateWords.js` with its tests). Each new paragraph is added at its place in the
   recording. Where the person changed the text on both sides of that place it goes to the end, and a sentence above the
   box says so. The caret stays at its letter (`UITextView.looreChange`). The draft is saved with all of it.
 - A recording's words never stand in a form, or in its draft, with more open settings than the recording has: what it
-  began with, and what was chosen for it since (`DraftAutosaver.recorded`, `recordingArrives`). In a dictation that is
+  began with, and what was chosen for it since (`Writing.recorded`, `recordingArrives`). In a dictation that is
   from the first words on; after Recover with all of its text. For each of the two settings the stricter one of it and the
   form's holds, the selectors show it (in the simplified form too, where it is stricter than what the form starts with),
   and each save names both. It stays so when the entry above is made public later. A choice made since the recording
@@ -2108,6 +2107,39 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
 - Tests: `RecordingsKeptTests`, `SignsOfLifeTests`, `RecordingsQueueInTheAppTests`, `RecordingOfferTests`,
   `LeftRecordingTests`, `SpokenTextTests`; changed: `ChunkUploaderTests`, `VoiceTurnTests`, `DraftSettingsTests`,
   `DictationSettingsTests`, `VoiceRefusalSpeechTests`.
+
+## What a person writes stays until they send or discard it (2026-12-25, A.246)
+
+The iPhone's half of #1014, #1024 and #1029. `docs/DRAFTS.md` has the rules, the cases and the sentences for all apps.
+
+- **`Writing` is what the app has at one place** (a new entry, the reply under an entry, the edit of one): the text in
+  the box, what was chosen for it, the recording it is the text of, its draft on the server. Every form that is open at
+  the place shows the same one, so for the server they are one form (`form_key`, `revision`, `version`): Text mode behind
+  "Write New Entry", a thread's reply form left and opened again. `NodeFormModel` is one form: Send, the dialogs, a file.
+- **The answer to Send is for what was sent** (`SentText`: text, settings, `revision`, `version`). Only that draft is
+  deleted. What was changed meanwhile stays in the form and as a draft: "What you sent is saved as an entry. Send saves
+  this text as a new one." The host then stays where it is (`onSavedMeanwhile`), and a reply to the entry is asked for all
+  the same. The same for a recording begun or a file chosen meanwhile. Otherwise the host goes to the entry as always;
+  the sent text stays visible, closed for writing, until the host has replaced the form.
+- **A draft that comes in after something was begun** (a text, Record, a file, Send) is offered below the box, and so is a
+  second draft of the place in a new entry and a reply, as in an edit before. "Use my edit" is there only for an edit from
+  before the entry changed.
+- **When Loore can't say whether there is a draft** (no answer, or a 5xx), the form says so, can be written in, and asks
+  again after 3, 6, 12, 24 and then every 30 s, and at once when the connection is back (`askAgain`).
+- **What isn't saved stays** (`Writings`, `UnsavedText`): it is saved when its form closes, tried again every 3 s and when
+  the connection is back, and the next form at the place goes on with it at once. The phone's storage has it before each
+  try and when the app leaves the screen, so an app that has ended has it at the next start: one file each in Application
+  Support, with the protection of recorded audio that waits, in no backup. It goes when the server has it, with Send and
+  with "Discard draft". A refusal (4xx; not 401, 408 and 429) ends the tries by itself, not the text.
+- **It is its account's alone.** Another account is neither shown it nor does it send it, and each save names the account
+  (`user_id`). A sign-out by the server keeps it for the next sign-in, a deleted account's goes with the account's audio.
+  "Sign out" tries once more to save (at most 5 s) and asks one question about text and audio (`SignOutQuestion`,
+  `UnsentHere`).
+- An uploaded file deletes no draft; "Remove" brings the text beside it back. A save in a server from before keeps one
+  draft at a place: a draft that comes in after something was typed is put before it in the box there.
+- Tests: `ChangedAfterSendTests`, `DraftNotLoadedTests`, `UnsavedTextTests`, `WritingSaveTests` (with `DraftServer`, a
+  stand-in that keeps drafts as the server does); changed: `SendOnceTests`, `DraftSettingsTests`, `LeftRecordingTests`,
+  `StaleSaveTests`.
 
 ## A thread's rows stand in a plain stack (2026-12-24)
 
@@ -2181,7 +2213,7 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
 
 `docs/SEND-ONCE.md` says what a client sends and gets. In the iPhone app:
 
-- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`; a form that opens
+- `SendKeys` makes the key at the first press of Send. The form keeps it (`Writing.sendKey`; a form that opens
   with the draft takes the draft's key, because another form may be sending both at that moment), and
   `UserDefaults` has a copy per place (`loore_send_key:new`, `loore_send_key:<parent id>`), so it is there again when the
   app was ended and the draft comes back.
@@ -2189,7 +2221,7 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
   gleaning (`ThreadModel.submitReadReply`), a dictated entry of each (with `parent_id`, the entry it was recorded under)
   and a file up to 10 MB. The form compares nothing. An edit has no key, nor has a file above 10 MB.
 - Forgotten when the entry is saved (after its draft is deleted, not before), when the box is emptied or the draft
-  discarded, and when a form opens and the server says that there is no draft (`DraftAutosaver.hasNone`: only a 404).
+  discarded, and when a form opens and the server says that there is no draft (`Writing.Found.isNone`: only a 404).
   An uploaded file's key goes as soon as the server has the file.
 - Where the app itself asks for the automatic reply after the save (Write New Entry with Agentic Reply off, a reply in a
   thread), it asks once for each press (`ReplyOnce`): two forms can get the entry of the same press.
