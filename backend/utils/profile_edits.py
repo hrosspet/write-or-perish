@@ -96,15 +96,18 @@ class Versions:
             return []
         return self.in_order(self.rounds(newest.id) + [newest.id])
 
-    def contained(self, *version_ids):
+    def contained(self, *version_ids, merged_before=None):
         """The ids of everything these versions contain, their own ids
-        included."""
+        included. ``merged_before``: without what was merged only after
+        that version was saved."""
         found, to_read = set(), list(version_ids)
         while to_read:
             row = self.rows.get(to_read.pop())
             if row is not None and row.id not in found:
                 found.add(row.id)
-                to_read += self.merged(row)
+                if merged_before is None or (
+                        self.saved(row.id) < self.saved(merged_before)):
+                    to_read += self.merged(row)
                 if not _names_all(row):
                     to_read.append(row.parent_profile_id)
         return found
@@ -345,8 +348,9 @@ def apart(user, base_id, ids):
     Else (lead, contained, others, later). ``lead``: the version that has
     seen the most of them, one of the base's or the oldest when several
     have; it is read whole. ``contained``: the ids of what it contains.
-    ``others``: the saves it has not seen, and what it contains that is
-    newer than one of those: they are read by what the user changed there.
+    ``others``: the saves it has not seen, what it contains without a part
+    of it (see below), and what it contains that is newer than one of
+    those: they are read by what the user changed there.
     Among them ``later`` (ids): the saves that wait still, made on a text
     that contains one of these edits; of them only what the user removed is
     read. Each is (the version it was saved from, the save), oldest
@@ -361,7 +365,17 @@ def apart(user, base_id, ids):
     held = now.contained(base_id)
     lead = max(every, key=lambda i: (
         len(seen[i].intersection(every)), i in held, -every.index(i)))
-    first = next(k for k, i in enumerate(every) if i not in seen[lead])
+    # An edit merged while a later one that was made on it waited already
+    # was read without the lines the later one changed again (#421), and in
+    # a profile a line is often a paragraph. The later one was to bring
+    # them, and now it is read by its own changes only.
+    in_part = set()
+    for i in every:
+        if i not in seen[lead]:
+            in_part |= seen[i] & seen[lead] - now.versions.contained(
+                lead, merged_before=i)
+    first = next(k for k, i in enumerate(every)
+                 if i not in seen[lead] or i in in_part)
     later = [i for i in now.saves if i not in every
              and not now.versions.contained(i).isdisjoint(every)]
     others = now.versions.in_order([*every[first:], *later])

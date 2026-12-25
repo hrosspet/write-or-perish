@@ -477,6 +477,9 @@ profile is often a whole paragraph, and the two edits may have changed
 different sentences of it. The list also says what the user removed in edits
 that wait still: a chain merges the older edit first, in the words it had,
 and a model may have put its sentence in other words before they removed it.
+And it has the edits that were merged while a later one waited that was made on
+them: that merge left the lines the later one changed again to the later one,
+often a whole paragraph, and now the later one is read by its own changes only.
 The same list follows the versions of a chain that holds such edits when the
 chain is integrated. Once the user has edited a profile that holds them all,
 merges are as before.

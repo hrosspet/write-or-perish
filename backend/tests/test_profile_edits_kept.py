@@ -101,6 +101,15 @@ STORIES = {
     "two sentences of one paragraph":
         [edit("river", "rewrite"), edit("cello", "rewrite", of=1), REST,
          writing_from(60), REST],
+    # Two sentences of one paragraph, the second corrected in a text with
+    # the first. The merge of the first leaves the paragraph to the second,
+    # and while that one waits they edit the rebuild's unfinished step.
+    "the second of two edits of one paragraph waits still":
+        [edit("novel", "rewrite"), ("rebuild", {}), REST,
+         edit("garden", "rewrite"), ("rebuild", {}),
+         ("run", {"during": (7, *edit("sister", "rewrite"))}), ("hour", {}),
+         ("collect", {}), ("collect", {}), edit("sister", "rewrite"), REST,
+         writing_from(60), REST],
     # The second edit corrects the line of the first without having seen it;
     # the third, in the form with the first, is about another line.
     "a form with a line that was corrected in another form":
