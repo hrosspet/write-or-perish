@@ -82,6 +82,7 @@ celery_worker_units() {
 # refs/deploy/running, written below, is the commit of the version that runs;
 # --keep never overwrites a file that somebody changed on the server.
 NEW_VERSION_RUNS=0  # 1: its web process runs; 2: its workers and its beat too
+NOT_APPLIED=""      # the migration this deploy wrote, until it is applied
 leave_as_found() {
     set +e
     [ "$NEW_VERSION_RUNS" -lt 2 ] && cd "$PROJECT_DIR" || return
@@ -92,6 +93,7 @@ leave_as_found() {
         sudo systemctl restart $CELERY_WORKER_UNITS write-or-perish-celery-beat
         return
     fi
+    [ -z "$NOT_APPLIED" ] || rm -f "$NOT_APPLIED"
     git rev-parse -q --verify refs/deploy/running >/dev/null || return
     if ! git reset -q --keep refs/deploy/running >> "$LOG_FILE" 2>&1; then
         warn "The code of the version before could not be put back; the reason is in deployment.log on the VM"
@@ -316,9 +318,9 @@ if [ -d "migrations" ]; then
     # Auto-generate migrations if models changed (services stay up)
     log "Checking for model changes..."
     MIGRATE_STATUS=0
-    MIGRATION_COMMITTED=0
-    NOT_PUSHED=$(git ls-files --others --exclude-standard migrations/versions)
+    WAITING=$(git ls-files --others --exclude-standard "migrations/versions/*.py")
     MIGRATION_OUTPUT=$(flask db migrate -m "auto-generated migration from deployment" 2>&1) || MIGRATE_STATUS=$?
+    NOT_APPLIED=$(git ls-files --others --exclude-standard "migrations/versions/*.py" | grep -vxF "$WAITING" || true)
     # Kept on the VM only (see LOG_FILE); the lines below say what it did.
     echo "$MIGRATION_OUTPUT" >> "$LOG_FILE"
     if [ "$MIGRATE_STATUS" -ne 0 ]; then
@@ -358,19 +360,10 @@ if [ -d "migrations" ]; then
         # A second look, at what was written: the rule above reaches alembic
         # through migrations/env.py, which is not in git, and the VM's copy
         # may not hand it on.
-        MIGRATION_FILE=$(git ls-files --others --exclude-standard migrations/versions | grep -vxF "$NOT_PUSHED" || true)
-        if ! DELETES=$(deletes_unasked "$MIGRATION_FILE" 2>> "$LOG_FILE") || [ -n "$DELETES" ]; then
-            rm -f "$MIGRATION_FILE"
+        if ! DELETES=$(deletes_unasked "$NOT_APPLIED" 2>> "$LOG_FILE") || [ -n "$DELETES" ]; then
             error "The migration written for this deploy would delete ${DELETES:-something this script could not read}, and nobody asked for that. Its file is gone again; nothing was changed, stopped or restarted. The rule that a deploy never deletes did not reach alembic: look at migrations/env.py on the VM (docs/RUNBOOKS.md, \"Deleting a column or a table\")"
         fi
-        log "New migration generated, committing to git..."
-        git add migrations/versions/*.py
-        if git commit -m "Auto-generated migration from deployment [skip ci]"; then
-            log "Migration committed; it goes to GitHub once it is applied"
-            MIGRATION_COMMITTED=1
-        else
-            log "No changes to commit"
-        fi
+        log "New migration generated; it goes to GitHub once this version runs"
     else
         log "No model changes detected"
     fi
@@ -397,15 +390,7 @@ if [ -d "migrations" ]; then
                 error "The schema was not changed, because something is working in the database: a backup, or a script or a shell on the server. Let it end, or close it"
             fi
         fi
-        # Only now does its file go to GitHub: one that can't be applied would
-        # wait there for every later deploy, a Revert's too. Nothing is
-        # printed before this: that ends the script when the connection is
-        # lost. One that is not pushed stays here as a new file beside main's
-        # own, so the next pull goes well and the next migration takes it along.
-        if [ "$MIGRATION_COMMITTED" -eq 1 ] && ! timeout 30 git push origin main >> "$LOG_FILE" 2>&1; then
-            git reset -q HEAD~1
-            warn "The migration could not be pushed to GitHub: its file stays on the VM and is pushed with the next one"
-        fi
+        NOT_APPLIED=""
         NEW_REV=$( (flask db current 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
         log "Database now at ${NEW_REV:-unknown}"
     else
@@ -704,6 +689,22 @@ sudo systemctl stop write-or-perish-celery-beat 2>/dev/null || true
 rm -f "$PROJECT_DIR"/celerybeat-schedule "$PROJECT_DIR"/celerybeat-schedule.* "$PROJECT_DIR"/celery-beat.pid
 sudo systemctl restart write-or-perish-celery-beat || error "Failed to restart Celery beat service"
 NEW_VERSION_RUNS=2
+
+# Only now does a new migration's file go to GitHub: one that can't be applied
+# would wait there for every later deploy, a Revert's too. Until it is pushed
+# it lies here as a new file beside main's own: the next pull goes well, no
+# deploy that ends early takes it away, and the next one tries again.
+if [ -n "$(git ls-files --others --exclude-standard "migrations/versions/*.py")" ]; then
+    PULLED=$(git rev-parse HEAD)
+    if { git add migrations/versions/*.py &&
+         git commit -q -m "Auto-generated migration from deployment [skip ci]" &&
+         timeout 30 git push origin main; } >> "$LOG_FILE" 2>&1; then
+        git update-ref refs/deploy/running HEAD || true
+    else
+        git reset -q "$PULLED"
+        warn "The migration could not be pushed to GitHub: its file stays on the VM and goes with the next deploy"
+    fi
+fi
 
 # Wait for Celery services to start
 sleep 3

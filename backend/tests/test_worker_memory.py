@@ -90,7 +90,7 @@ def test_deploy_reloads_systemd_after_copying_a_worker_unit():
     assert 'sudo cp "$src" "$dst"' in split
     assert "sudo systemctl daemon-reload" in split
     # The restart that applies the new limits comes after both.
-    assert text.index("sudo systemctl restart $CELERY_WORKER_UNITS") > \
+    assert text.rindex("sudo systemctl restart $CELERY_WORKER_UNITS") > \
         text.index("# Install/update Celery beat service")
 
 

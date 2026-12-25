@@ -8,6 +8,7 @@ where the version before runs and the new one has been pulled; `flask`,
 """
 import os
 import re
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -55,7 +56,8 @@ CELERY_WORKER_UNITS="interactive background"
 
 
 def _script(end=None):
-    """The schema step, or *end* in its place."""
+    """The schema step, or *end* in its place, and what comes once the
+    new version runs."""
     text = DEPLOY.read_text()
     parts = ["set -e", re.search(r"^LOG_FILE=.*$", text, re.M).group(0)]
     for fn in ("log", "error", "warn", "leave_as_found",
@@ -66,11 +68,18 @@ def _script(end=None):
                                re.M | re.S).group(0))
     parts += [_FAKES, "NEW_VERSION_RUNS=0", "SERVICES_STOPPED=0",
               re.search(r"^trap leave_as_found EXIT$", text, re.M).group(0),
-              end or re.search(
-                  r'^log "Running database migrations\.\.\."$.*?'
-                  r'skipping migrations"\nfi$', text, re.M | re.S).group(0),
-              "NEW_VERSION_RUNS=2", 'echo "the deploy went on"']
+              end or _schema_step(text),
+              "git update-ref refs/deploy/running HEAD",
+              re.search(r"^NEW_VERSION_RUNS=2\n.*?^fi$", text,
+                        re.M | re.S).group(0),
+              'echo "the deploy went on"']
     return "\n".join(parts)
+
+
+def _schema_step(text):
+    return re.search(r'^log "Running database migrations\.\.\."$.*?'
+                     r'skipping migrations"\nfi$', text,
+                     re.M | re.S).group(0)
 
 
 def _git(server, *args):
@@ -226,7 +235,7 @@ def test_a_connection_lost_once_the_new_version_runs_brings_its_workers(
     assert "version before" not in printed
 
 
-def test_a_migration_goes_to_github_once_it_is_applied(server, tmp_path):
+def test_a_migration_goes_to_github_once_its_version_runs(server, tmp_path):
     file = _migration(tmp_path)
     status, printed, _ = _deploy(server, writes=file)
 
@@ -234,6 +243,9 @@ def test_a_migration_goes_to_github_once_it_is_applied(server, tmp_path):
     assert _on_github(server) == ["migrations/versions/column.py",
                                   "migrations/versions/first.py"]
     assert _git(server, "status", "-sb", "-uno") == "## main"
+    # What a later deploy that fails goes back to has the file, too.
+    assert _git(server, "rev-parse", "refs/deploy/running") == _git(
+        server, "rev-parse", "HEAD")
 
 
 def test_one_that_can_not_be_applied_leaves_nothing_behind(
@@ -252,15 +264,16 @@ def test_one_that_can_not_be_applied_leaves_nothing_behind(
     assert "The version before runs" in printed.splitlines()[-1]
 
 
-def test_one_that_can_not_be_pushed_goes_with_the_next_one(server, tmp_path):
-    """A merge that deploys nothing came in between. The database has this
-    migration: its file must not be lost, and the next pull goes well. That
-    it deleted something, on purpose, is not looked at again."""
+@pytest.fixture
+def waits(server, tmp_path):
+    """A merge that deploys nothing came in during a deploy, so its
+    migration (one that deletes something on purpose) is not on GitHub.
+    The database has it, and what it needs next is its file. Then the next
+    version is pulled."""
     other = tmp_path / "other"
     _git(tmp_path, "clone", "-q", "github", "other")
-    (other / "README.md").write_text("docs")
-    _git(other, "add", ".")
-    _git(other, "commit", "-qm", "docs")
+    (other / "code.py").write_text("newer")
+    _git(other, "commit", "-qam", "newer")
     _git(other, "push", "-q", "origin", "main")
     status, printed, _ = _deploy(
         server, writes=_migration(tmp_path, does="op.drop_table('old')"),
@@ -268,18 +281,58 @@ def test_one_that_can_not_be_pushed_goes_with_the_next_one(server, tmp_path):
     assert status == 0, printed
     assert "could not be pushed" in printed
     assert _on_github(server) == ["migrations/versions/first.py"]
-
     _git(server, "pull", "-q", "--ff-only", "origin", "main")
-    status, printed, _ = _deploy(server, writes=_migration(tmp_path, "next"))
+    return server / "migrations" / "versions" / "column.py"
+
+
+@pytest.mark.parametrize("also", ["", "next"])
+def test_one_that_can_not_be_pushed_goes_with_the_next_deploy(
+        server, tmp_path, waits, also):
+    status, printed, _ = _deploy(
+        server, writes=also and _migration(tmp_path, also),
+        at="aaaa1111" if also else "bbbb2222")
     assert status == 0, printed
-    assert _on_github(server) == [f"migrations/versions/{name}.py"
-                                  for name in ("column", "first", "next")]
+    assert waits.exists()
+    names = ["column", "first"] + ([also] if also else [])
+    assert _on_github(server) == [
+        f"migrations/versions/{name}.py" for name in names]
+
+
+@pytest.mark.parametrize("lost_at", [
+    None, "        stop_services_for_upgrade\n"])
+def test_one_that_waits_is_not_taken_away_when_the_next_deploy_fails(
+        server, tmp_path, waits, lost_at):
+    """Its upgrade fails, or the connection is lost before it."""
+    step = _schema_step(DEPLOY.read_text())
+    assert lost_at is None or step.count(lost_at) == 1
+    status, printed, _ = _deploy(
+        server, writes=_migration(tmp_path, "next"), upgrade_exit=1,
+        end=lost_at and step.replace(lost_at, "exit 141\n"))
+    assert status != 0
+    assert (server / "code.py").read_text() == "new"
+    assert waits.exists()
+    assert not (waits.parent / "next.py").exists()
+
+
+def test_one_that_is_applied_stays_when_its_deploy_fails_later(
+        server, tmp_path):
+    step = _schema_step(DEPLOY.read_text())
+    status, printed, _ = _deploy(server, writes=_migration(tmp_path),
+                                 end=step + "\nexit 141")
+    assert status == 141
+    assert (server / "code.py").read_text() == "before"
+    assert (server / "migrations" / "versions" / "column.py").exists()
+    assert _on_github(server) == ["migrations/versions/first.py"]
 
 
 @pytest.fixture(params=["", "render_as_batch=True"])
-def written_without_the_rule(tmp_path, request):
+def written_without_the_rule(tmp_path, request, monkeypatch):
     """What alembic writes after a release was taken back when
     migrations/env.py doesn't hand it the app's options."""
+    # env.py calls it, and it switches off every logger there is already,
+    # also for the tests after this one.
+    monkeypatch.setattr("logging.config.fileConfig", lambda *args: None)
+    logger = logging.getLogger("of another test")
     app = Flask("small")
     app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{tmp_path}/site.db"
     db = SQLAlchemy(app, metadata=sa.MetaData())
@@ -298,6 +351,7 @@ def written_without_the_rule(tmp_path, request):
         assert env.read_text().count("**conf_args") == 1
         env.write_text(env.read_text().replace("**conf_args", request.param))
         flask_migrate.migrate(str(folder))
+    assert not logger.disabled
     file, = (folder / "versions").glob("*.py")
     assert ("batch_op.drop_column" in file.read_text()) == bool(request.param)
     return file
