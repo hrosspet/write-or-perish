@@ -172,7 +172,7 @@ struct TermsView: View {
         Task {
             defer { exporting = false }
             do {
-                let target = try await DataExport.download(app.api)
+                guard let target = try await DataExport.download(app) else { return }
                 exportFile = ExportFile(url: target)
                 exportOnDisk = target
             } catch {
