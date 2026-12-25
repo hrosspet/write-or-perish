@@ -48,6 +48,9 @@ SAIL, TEACH, BUILD = [e.key for e in ie.parse(LIST)]
 
 @pytest.fixture
 def ann(pg_app):  # noqa: F811
+    # Loaded here: a run that is to be first would otherwise load it when its
+    # clock has begun, and come second on a slow machine.
+    from backend.tasks import intentions  # noqa: F401
     with pg_app.app_context():
         pg_app.config["SHARE_V1"] = True
         user = User(username="ann", approved=True, plan="alpha",
