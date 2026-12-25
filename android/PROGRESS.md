@@ -2176,6 +2176,13 @@ Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
   a setting chosen in the one counts in the other before it sends. Also while
   the text isn't saved yet: the form that changes or discards it takes over what
   is to be saved from the one it was written in (`UnsavedDrafts.takeOver`).
+- **A text stays under what it was written under:** two pages can have different
+  copies of one entry, and without a connection nobody knows which one is older.
+  A reply or an edit that another form goes on with starts there with the
+  stricter one of what was shown when it was written and of what this page has
+  (`Writing.under`, on the phone too), unless something was chosen by hand. A
+  form that couldn't read the entry when it opened does so once the server
+  answers about its draft, and takes the settings where they are stricter.
 - **An older server** names no `version` and keeps one draft for a new entry and
   for each reply. A draft that comes in late goes before what was typed there,
   because the next save would replace it (`showBefore`); each deletion names

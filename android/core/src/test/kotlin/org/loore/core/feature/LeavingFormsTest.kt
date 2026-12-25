@@ -3,6 +3,7 @@ package org.loore.core.feature
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +12,7 @@ import org.junit.Test
 import org.loore.core.model.AIUsage
 import org.loore.core.model.ChosenSettings
 import org.loore.core.model.DeletedAccount
+import org.loore.core.model.PrivacyLevel
 import org.loore.core.state.UnsentHere
 import org.loore.core.state.UnsentText
 import org.loore.core.state.UnsentTexts
@@ -410,6 +412,163 @@ class LeavingFormsTest : DraftFormsTest() {
         }
     }
 
+    // Two pages with different copies of the entry
+
+    /** The reply under the entry, or its edit, from a page that has these settings of it. */
+    private fun page(isEdit: Boolean, privacy: PrivacyLevel, aiUsage: AIUsage) = if (isEdit) {
+        Place("edit 7", NodeFormConfig(edit = NodeFormConfig.Edit(7, server.text, privacy, aiUsage)), server.text)
+    } else {
+        Place("reply 7", NodeFormConfig(parentId = 7, parentPrivacy = privacy, replyAIUsage = aiUsage, parentOwned = true))
+    }
+
+    private val none = "private" to "none"
+    private fun JsonObject.settings() = field("privacy_level") to field("ai_usage")
+
+    /** The entry has None; the second page has an older copy, and nothing was chosen by hand. */
+    @Test
+    fun whatIsWrittenUnderNoneStaysThereOnAnOlderPage() = test {
+        for (isEdit in listOf(false, true)) for (case in listOf("closed", "the app ended", "both open")) {
+            val what = "$case, edit $isEdit"
+            appStarts()
+            connection(false)
+            server.instead["GET /api/nodes/7"] = {
+                json(200, """{"id":7,"content":"${server.text}","user":{"id":5,"username":"seowriter"},"privacy_level":"private","ai_usage":"none"}""")
+            }
+            val first = open(page(isEdit, PrivacyLevel.PRIVATE, AIUsage.OFF))
+            first.type("Written.")
+            if (case == "closed") first.close()
+            if (case == "the app ended") {
+                app.unsentTexts!!.of(5)
+                appStarts()
+            }
+            val second = open(page(isEdit, PrivacyLevel.PUBLIC, AIUsage.CHAT))
+            if (case == "both open") {
+                server.isOffline = false
+                first.drafts.flush()
+            } else {
+                assertEquals(what, "Written." to none, second.content to second.shown)
+            }
+            connection(true)
+            becomes("Written." to none, what) { second.content to second.shown }
+            send(second).reaches(second)
+            assertEquals(what, listOf(none), if (isEdit) server.edits.map { it.settings() } else server.entries.map { it.settings })
+            second.close()
+            forgetAll()
+        }
+    }
+
+    /** The page has None and the entry something more open by now: what is written here stays under None, until the page changes. */
+    @Test
+    fun anAnswerThatComesLateOpensNothing() = test {
+        for (isEdit in listOf(false, true)) {
+            connection(false)
+            val form = open(page(isEdit, PrivacyLevel.PRIVATE, AIUsage.OFF))
+            form.type("Written.")
+            connection(true)
+            val read = "GET /api/nodes/7"
+            val before = backend.seen.count { it.call == read }
+            assertTrue(eventually { backend.seen.count { it.call == read } > before })
+            aWhile()
+            assertEquals(none, form.shown)
+            if (!isEdit) {
+                form.replyAIUsageChanged(AIUsage.CHAT)
+                assertEquals("private" to "chat", form.shown)
+            }
+            form.close()
+            forgetAll()
+        }
+    }
+
+    /** Chosen by hand in the first form it counts in the second, whatever the two pages have. */
+    @Test
+    fun whatWasChosenInTheFirstFormWinsOverThePages() = test {
+        val pages = listOf(PrivacyLevel.PRIVATE to AIUsage.OFF, PrivacyLevel.PUBLIC to AIUsage.CHAT)
+        for (isEdit in listOf(false, true)) for (one in pages) for (other in pages) for (isClosed in listOf(true, false)) {
+            val what = "$one, then $other, edit $isEdit, closed $isClosed"
+            connection(false)
+            val first = open(page(isEdit, one.first, one.second))
+            first.type("Written.")
+            first.choosePrivacy(PrivacyLevel.CIRCLES)
+            first.chooseAIUsage(AIUsage.TRAIN)
+            if (isClosed) first.close()
+            val second = open(page(isEdit, other.first, other.second))
+            if (!isClosed) {
+                server.isOffline = false
+                first.drafts.flush()
+                app.online.value = true
+            }
+            becomes("Written." to ("circles" to "train"), what) { second.content to second.shown }
+            connection(true)
+            send(second).reaches(second)
+            val sent = if (isEdit) server.edits.map { it.settings() } else server.entries.map { it.settings }
+            assertEquals(what, listOf("circles" to "train"), sent)
+            if (!isClosed) first.close()
+            second.close()
+            forgetAll()
+        }
+    }
+
+    /** The other way round: written on the older page, it goes on under what the present one has. */
+    @Test
+    fun whatIsWrittenOnAMoreOpenPageStartsUnderThePresentOnes() = test {
+        for (isEdit in listOf(false, true)) for (isClosed in listOf(true, false)) {
+            connection(false)
+            val first = open(page(isEdit, PrivacyLevel.PUBLIC, AIUsage.CHAT))
+            first.type("Written.")
+            if (isClosed) first.close()
+            val second = open(page(isEdit, PrivacyLevel.PRIVATE, AIUsage.OFF))
+            if (!isClosed) {
+                server.isOffline = false
+                first.drafts.flush()
+                app.online.value = true
+            }
+            becomes("Written." to none, "edit $isEdit, closed $isClosed") { second.content to second.shown }
+            second.type("Written. More.")
+            assertEquals(none, second.shown)
+            if (!isClosed) first.close()
+            second.close()
+            forgetAll()
+        }
+    }
+
+    /** Going on there can still be under what the person chooses, and stays so after Save. */
+    @Test
+    fun chosenByHandItCanBeMoreOpenAgain() = test {
+        for (isEdit in listOf(false, true)) {
+            connection(false)
+            val first = open(page(isEdit, PrivacyLevel.PRIVATE, AIUsage.OFF))
+            first.type("Written.")
+            first.close()
+            val second = open(page(isEdit, PrivacyLevel.PUBLIC, AIUsage.CHAT))
+            assertEquals(none, second.shown)
+            second.chooseAIUsage(AIUsage.CHAT)
+            connection(true)
+            val answer = send(second)
+            if (isEdit) second.type("Written. More.")
+            answer.reaches(second)
+            assertEquals(listOf("private" to "chat"), if (isEdit) server.edits.map { it.settings() } else server.entries.map { it.settings })
+            if (isEdit) assertEquals("Written. More." to ("private" to "chat"), second.content to second.shown)
+            second.close()
+            forgetAll()
+        }
+    }
+
+    @Test
+    fun discardedItLeavesThePageItsOwnSettings() = test {
+        for (isEdit in listOf(false, true)) {
+            connection(false)
+            val first = open(page(isEdit, PrivacyLevel.PRIVATE, AIUsage.OFF))
+            first.type("Written.")
+            first.close()
+            val second = open(page(isEdit, PrivacyLevel.PUBLIC, AIUsage.CHAT))
+            assertEquals(none, second.shown)
+            second.discardDraft()
+            assertEquals("public" to "chat", second.shown)
+            second.close()
+            forgetAll()
+        }
+    }
+
     @Test
     fun withoutAFormItIsSavedOnceTheAccountIsSignedIn() = test {
         for (place in places) {
@@ -529,6 +688,7 @@ class LeavingFormsTest : DraftFormsTest() {
         val whole = UnsentText(
             5, 7, null, "key", 4, "One\n\"Two\" – ü", ChosenSettings(aiUsage = AIUsage.TRAIN), "The entry.", "s1",
             "12-abc", 12, Instant.ofEpochMilli(1_800_000_000_123), Instant.ofEpochMilli(1_800_000_000_456),
+            ChosenSettings(PrivacyLevel.PRIVATE, AIUsage.OFF),
         )
         phone.keep(whole)
         assertEquals(listOf(whole), phone.of(5))

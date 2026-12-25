@@ -202,6 +202,7 @@ class DraftAutosaver(
         unsavedDrafts.together(writing) {
             writing.text = draft.content
             writing.settings = draft.chosen
+            writing.under = ChosenSettings()
             writing.sessionId = draft.sessionId
             writing.note = draft.note
             writing.recorded = draft.recorded
@@ -216,15 +217,17 @@ class DraftAutosaver(
 
     /**
      * The form's text, or a setting chosen for it, is another one now. [its]: what each save says of the two settings
-     * (null: not chosen, the server keeps what the draft has). Saved after a pause in the typing, or at once.
+     * (null: not chosen, the server keeps what the draft has); [under]: what the form shows. Saved after a pause in the
+     * typing, or at once.
      */
-    fun save(content: String, its: ChosenSettings = ChosenSettings(), atOnce: Boolean = false) {
+    fun save(content: String, its: ChosenSettings = ChosenSettings(), atOnce: Boolean = false, under: ChosenSettings = ChosenSettings()) {
         debounce?.cancel()
         if (isTaken) return
         unsavedDrafts.takeOver(this)
         unsavedDrafts.together(writing) {
             writing.text = content
             writing.settings = its
+            if (place != FormPlace(null, null)) writing.under = under
             // While the text has words of a recording, [its] are both, and what was chosen since is in them.
             writing.recorded = null
             writing.revision += 1

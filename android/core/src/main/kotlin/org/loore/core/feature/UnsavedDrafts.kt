@@ -54,6 +54,9 @@ internal class Writing(
     /** What each save says of the two settings (A.245); null: nothing. */
     var settings = ChosenSettings()
 
+    /** A reply or an edit: what its form showed when the text was changed last, also where nobody had chosen anything. */
+    var under = ChosenSettings()
+
     /** An edit: the entry's text that this is an edit of (#799). */
     var base: String? = null
 
@@ -98,6 +101,7 @@ internal class Writing(
     fun takeFrom(other: Writing) {
         text = other.text
         settings = other.settings
+        under = other.under
         sessionId = other.sessionId
         note = other.note
         recorded = other.recorded
@@ -110,6 +114,7 @@ internal class Writing(
     fun empty() {
         text = null
         settings = ChosenSettings()
+        under = ChosenSettings()
         sessionId = null
         note = null
         recorded = null
@@ -264,7 +269,7 @@ class UnsavedDrafts(
                 UnsentText(
                     writing.account, writing.place.nodeId, writing.place.parentId, writing.key, writing.revision, text,
                     writing.settings, writing.base, writing.sessionId, writing.version, writing.row, writing.savedAt,
-                    changedAt = Instant.now(),
+                    changedAt = Instant.now(), under = writing.under,
                 ),
             )
         }
@@ -289,6 +294,7 @@ class UnsavedDrafts(
                     revision = left.revision
                     text = left.text
                     settings = left.settings
+                    under = left.under
                     base = left.base
                     sessionId = left.sessionId
                     version = left.version

@@ -303,6 +303,15 @@ class NodeFormModel(
     /** What a reply starts with, from the thread: as the host has it, then as the form has read it. */
     private var threadAIUsage: AIUsage? = null
 
+    /**
+     * What the text was written under in another form ([Writing.under]): their pages can have different copies of the
+     * entry. Where nothing was chosen by hand, it goes on with nothing more open.
+     */
+    private var writtenUnder: ChosenSettings? = null
+
+    /** A reply or an edit: whether the form could read the entry itself; null: not known yet. */
+    private var entryIsRead: Boolean? = null
+
     /** The values the host last gave for the entry above: its privacy, and what replies under it start with. */
     private var hostPrivacy: PrivacyLevel? = null
     private var hostAIUsage: AIUsage? = null
@@ -444,6 +453,8 @@ class NodeFormModel(
                 drafts.open(entryRead) { hasBegun }?.let(::show)
                 drafts.askUntilAnswered { found ->
                     entryRead.join()
+                    // There was no connection when it opened: this page's copy of the entry can be an older one.
+                    if (entryIsRead == false) entrysSettings()?.let(::startUnder)
                     arrived(found)
                 }
             }
@@ -461,6 +472,7 @@ class NodeFormModel(
                 } catch (e: ApiError) {
                     null
                 }
+                entryIsRead = parent != null
                 if (parent != null) {
                     // An AI reply belongs to the user who asked for it.
                     val ownerId = if (parent.nodeType == NodeType.LLM) parent.parentUserId else parent.user?.id
@@ -474,6 +486,30 @@ class NodeFormModel(
             opening.join()
         }
         _state.update { it.copy(ready = true) }
+    }
+
+    /** What a reply or an edit starts with, as the server has it now; null: a new entry, or it doesn't say. */
+    private suspend fun entrysSettings(): ChosenSettings? {
+        val id = config.edit?.nodeId ?: config.parentId ?: return null
+        return try {
+            ThreadModel.fetch(app.api, id).let { ChosenSettings(it.privacyLevel, it.aiUsage.takeIf { config.isEdit } ?: it.replyAIUsage ?: it.aiUsage) }
+        } catch (e: ApiError) {
+            null
+        }
+    }
+
+    /** Nothing more open than [now] any more, until this page's copy of the entry changes. */
+    private fun startUnder(now: ChosenSettings) {
+        entryIsRead = true
+        val aiUsage = now.strictestWith(ChosenSettings(aiUsage = startAIUsage)).aiUsage
+        if (config.isEdit) {
+            openedPrivacy = now.strictestWith(ChosenSettings(openedPrivacy)).privacy
+            openedAIUsage = aiUsage
+        } else {
+            _state.update { it.copy(parentPrivacy = now.strictestWith(ChosenSettings(it.parentPrivacy)).privacy) }
+            threadAIUsage = aiUsage
+        }
+        showSettings()
     }
 
     /** Whether something was written here, or is on its way into the box or to the server: a draft doesn't take its place. */
@@ -552,6 +588,7 @@ class NodeFormModel(
             it.copy(content = draft.content, hasDraft = true, streamingSessionId = draft.sessionId, recordingNote = draft.note)
         }
         val chosenHere = chosen
+        writtenUnder = drafts.writing.under
         takeSettings(draft)
         // Chosen here before the draft was in, or not at its recording yet: saved with its text now.
         if (chosenHere.strictestWith(draft.newest(draft.chosen)) != draft.chosen) saveChoice()
@@ -562,6 +599,7 @@ class NodeFormModel(
         val fresh = try {
             ThreadModel.fetch(app.api, edit.nodeId)
         } catch (e: ApiError) {
+            entryIsRead = false
             return
         }
         if (fresh.content != base) {
@@ -572,6 +610,7 @@ class NodeFormModel(
         // A setting the person already changed here stays theirs (#797, #799 second review).
         openedPrivacy = fresh.privacyLevel
         openedAIUsage = fresh.aiUsage
+        entryIsRead = true
         showSettings()
     }
 
@@ -679,11 +718,11 @@ class NodeFormModel(
     /** What the form shows where nothing was chosen: the entry's, the thread's or the account's settings, as they are now. */
     private val startPrivacy: PrivacyLevel get() = openedPrivacy ?: parentPrivacy ?: accountPrivacy(app.user.value)
     private val startAIUsage: AIUsage get() = openedAIUsage ?: threadAIUsage ?: app.user.value?.defaultAIUsage ?: AIUsage.OFF
-    private val startsAt: ChosenSettings get() = ChosenSettings(startPrivacy, startAIUsage)
+    private val startsAt: ChosenSettings get() = ChosenSettings(startPrivacy, startAIUsage).strictestWith(writtenUnder)
 
     /** Saves [text] with the settings chosen by hand for it, and with both while it has words of a recording. */
     private fun saveDraft(text: String = content, atOnce: Boolean = false) =
-        drafts.save(text, if (recorded == null) chosen else ChosenSettings(privacy, aiUsage), atOnce)
+        ChosenSettings(privacy, aiUsage).let { drafts.save(text, if (recorded == null) chosen else it, atOnce, under = it) }
 
     /**
      * A choice counts at once: it is saved with the draft's text, also when no letter follows it. While there is none,
@@ -876,6 +915,7 @@ class NodeFormModel(
     /** What was chosen by hand goes with the text it was for, and what its recording had. */
     private fun forgetSettings() {
         recorded = null
+        writtenUnder = null
         chosen = ChosenSettings()
         _state.update { it.copy(draftHasSettings = false) }
         showSettings()
@@ -1104,6 +1144,7 @@ class NodeFormModel(
                 drafts.base = saved
                 openedPrivacy = sent.settings.privacy
                 openedAIUsage = sent.settings.aiUsage
+                writtenUnder = null
                 chosen = ChosenSettings(
                     chosen.privacy.takeIf { it != openedPrivacy }, chosen.aiUsage.takeIf { it != openedAIUsage },
                 )

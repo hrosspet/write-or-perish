@@ -33,6 +33,7 @@ internal data class UnsentText(
     val row: Int?,
     val savedAt: Instant?,
     val changedAt: Instant,
+    val under: ChosenSettings = ChosenSettings(),
 ) {
     fun encode(): String = buildJsonObject {
         put("account", account)
@@ -43,6 +44,8 @@ internal data class UnsentText(
         put("content", text)
         settings.privacy?.let { put("privacy_level", it.raw) }
         settings.aiUsage?.let { put("ai_usage", it.raw) }
+        under.privacy?.let { put("under_privacy_level", it.raw) }
+        under.aiUsage?.let { put("under_ai_usage", it.raw) }
         base?.let { put("base_content", it) }
         sessionId?.let { put("session_id", it) }
         version?.let { put("version", it) }
@@ -60,6 +63,7 @@ internal data class UnsentText(
                 o.string("content")!!, ChosenSettings(o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage)),
                 o.string("base_content"), o.string("session_id"), o.string("version"), o.int("id"),
                 o.long("saved_at")?.let(Instant::ofEpochMilli), Instant.ofEpochMilli(o.long("changed_at")!!),
+                ChosenSettings(o.string("under_privacy_level")?.let(::PrivacyLevel), o.string("under_ai_usage")?.let(::AIUsage)),
             )
         }.getOrNull()
     }
