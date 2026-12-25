@@ -687,7 +687,7 @@ object PrivacyOptions {
 
     fun privacyDescription(p: PrivacyLevel) = when (p) {
         PrivacyLevel.PRIVATE -> "This note is private. No other user can see it."
-        PrivacyLevel.CIRCLES -> "This note will be shared with your selected circles (feature coming soon)."
+        PrivacyLevel.CIRCLES -> "Circles is coming soon. Until then no other user can see this note."
         PrivacyLevel.PUBLIC -> "This note will be visible to all users."
         else -> ""
     }

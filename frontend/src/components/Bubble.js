@@ -78,8 +78,8 @@ const Bubble = ({
   footer = null,
   tag = null,
   // The viewer's own private AI reply under a node others can read
-  // (utils/sharedThread onlyYouSeeReply): a small "Only you see this
-  // reply" tag.
+  // (utils/sharedThread onlyYouSeeReply): a small "No other user sees
+  // this reply" tag.
   privateNote = false,
 }) => {
   // The People glean's tag names its source only for a viewer who has
