@@ -194,12 +194,14 @@ def _row_for_base(node, base):
     the newest row written on that text; else the row GET loads as
     current (_current_edit_draft), when a client that sends no base saved
     it (the form loaded it, so its typing continues it, even when an older
-    row was saved after it: #799 second review); else None (a new row)."""
-    for row in _edit_drafts(node.id):
+    row was saved after it: #799 second review); else None (a new row).
+    Never one with a key (_unnamed_draft)."""
+    for row in _edit_drafts(node.id).filter(Draft.form_key.is_(None)):
         if row.get_base_content() == base:
             return row
     current = _current_edit_draft(node)
-    if current is not None and current.get_base_content() is None:
+    if (current is not None and current.form_key is None
+            and current.get_base_content() is None):
         return current
     return None
 
@@ -448,6 +450,8 @@ def get_draft():
         ).count()
         response_data["has_stored_chunks"] = stored_count > 0
 
+    if form is None:
+        draft_forms.hand_over(draft, older)
     return jsonify(response_data), 200
 
 
@@ -621,48 +625,31 @@ def save_draft():
     # which is then the newest.
     rows = _input_drafts(node_id, parent_id).filter(
         _no_session_in_progress_clause())
-    if form is not None:
-        draft = draft_forms.save(rows, form, content, settings, base,
-                                 current_user, node=node, parent=parent)
-        return _saved(draft, form)
-    draft = rows.first()
-
-    if draft and node_id and draft.session_id is None:
-        # A typed edit draft: the row written on this form's text (see
-        # _row_for_base), else a new one. Another row is never deleted
-        # here: it may hold typing the person has not seen yet (#799
-        # review). From a client that sends no base: the newest row, unless
-        # it is older than the entry (#761, #766: the typing on the newer
-        # text gets a row of its own and the older edit is kept).
-        if base is not None:
-            draft = _row_for_base(node, base)
-        elif _older_than_entry(draft, node):
-            draft = None
-
-    if draft:
-        # Update existing draft
-        draft.set_content(content)
-        if base is not None and draft.get_base_content() is None:
-            # A row saved before its form sent a base: the form that loaded
-            # it as current says what it is written on.
-            draft.set_base_content(base)
-    else:
-        # Create new draft
-        draft = Draft(
-            user_id=current_user.id,
-            node_id=node_id,
-            parent_id=parent_id
-        )
-        draft.set_content(content)
-        draft.set_base_content(base)
-        db.session.add(draft)
-    store_settings(draft, settings, current_user, node=node, parent=parent)
-    # Whichever form had it before: this text isn't that form's.
-    draft.form_key = draft.form_revision = None
-    return _saved(draft)
+    draft = draft_forms.save(
+        rows, form, content, settings, base, current_user, node=node,
+        parent=parent, unnamed=lambda: _unnamed_draft(rows, node, base))
+    return _saved(draft, form)
 
 
-def _saved(draft, form=None):
+def _unnamed_draft(rows, node, base):
+    """The draft a save goes into when the client doesn't name its form, or
+    None (a new one): the newest of *rows* without a key; it was given no
+    other one (draft_forms.hand_over).
+
+    A typed edit draft: the row written on this form's text (_row_for_base).
+    Another row is never overwritten: it may hold typing the person has not
+    seen yet (#799 review). From a client that sends no base: the newest row,
+    unless it is older than the entry (#761, #766: the typing on the newer
+    text gets a row of its own and the older edit is kept)."""
+    draft = rows.filter(Draft.form_key.is_(None)).first()
+    if draft is None or node is None or draft.session_id is not None:
+        return draft
+    if base is not None:
+        return _row_for_base(node, base)
+    return None if _older_than_entry(draft, node) else draft
+
+
+def _saved(draft, form):
     """Commit a save; its answer."""
     db.session.commit()
 
@@ -723,19 +710,18 @@ def delete_draft():
         if not draft_forms.delete(query, form, edit=bool(node_id)):
             return jsonify({"error": "No draft found"}), 404
         return jsonify({"message": "Draft deleted"}), 200
+    # A draft with a key was never given to this client, or changed since
+    # (draft_forms.hand_over).
+    query = query.filter(Draft.form_key.is_(None))
     if draft_ids:
         query = query.filter(Draft.id.in_(draft_ids))
     drafts = query.all()
-    if not draft_ids:
-        # The newest is what GET answered. One below it that a form of
-        # another client wrote was never shown here: it stays.
-        drafts = drafts[:1] + [d for d in drafts[1:] if d.form_key is None]
 
     if not drafts:
         return jsonify({"error": "No draft found"}), 404
 
     for draft in drafts:
-        db.session.delete(draft)
+        draft_forms.remove(draft_forms.seen(draft))
     db.session.commit()
 
     return jsonify({"message": "Draft deleted"}), 200

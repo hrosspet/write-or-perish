@@ -51,6 +51,7 @@ const openForm = async (props) => {
   const inside = within(container);
   return {
     ...went,
+    container,
     mic: mockMics.last,
     close: unmount,
     inside,
@@ -103,6 +104,64 @@ test('the changed text keeps what was chosen for it, also at the next opening', 
     ['Good morning.', 'private', 'none'], ['Good morning. It snows.', 'private', 'none']]);
 });
 
+// Nothing of it comes back as a draft at the next opening.
+test.each([
+  ['a space is typed', async (form) => { form.write('Good morning. '); }],
+  ['a setting is chosen and taken back', async (form) => {
+    form.choose('none', 'none');
+    await settle();
+    form.choose('none', 'chat');
+    await settle();
+  }],
+])('%s after Send: it is still the same text, and goes', async (_name, change) => {
+  const form = await openForm();
+  form.write('Good morning.');
+  await pass(1000);
+  await form.send();
+  await change(form);
+  await arrives();
+  await pass(5000);
+  expect(form.on).toHaveBeenCalledTimes(1);
+  expect(form.notice()).toBeNull();
+  expect(form.box()).toHaveValue('');
+  form.close();
+  await settle();
+  expect(drafts()).toEqual([]);
+});
+
+test('a space typed after Send in a form that is closed then: nothing is left either', async () => {
+  const form = await openForm();
+  form.write('Good morning.');
+  await pass(1000);
+  await form.send();
+  form.write('Good morning. ');
+  form.close();
+  await settle();
+  expect(drafts()).toEqual(['Good morning. ']);
+  await arrives();
+  expect(drafts()).toEqual([]);
+});
+
+test('an edit that stays goes on from the settings just saved', async () => {
+  const form = await openForm({
+    editMode: true, nodeId: 7, initialContent: 'The entry.',
+    initialPrivacyLevel: 'private', initialAiUsage: 'chat',
+  });
+  form.choose('public', 'public');
+  form.write('The entry, longer.');
+  await form.send();
+  form.write('The entry, longer still.');
+  await arrives();
+  form.choose('none', 'none');
+  await settle();
+  await form.send();
+  expect(server.edits).toMatchObject([
+    { content: 'The entry, longer.', privacy_level: 'public', ai_usage: 'chat' },
+    { content: 'The entry, longer still.', base_content: 'The entry, longer.',
+      privacy_level: 'public', ai_usage: 'none' },
+  ]);
+});
+
 test('two forms open side by side: each one stays with its own text', async () => {
   const [left, right] = [await openForm(), await openForm()];
   left.write('On the left.');
@@ -138,6 +197,14 @@ test('the changed text is sent before the first answer: two entries, each answer
     ['Good morning.', 'Good morning. It snows.']);
   expect(localStorage.getItem('loore_send_key:new')).toBeNull();
   expect(drafts()).toEqual([]);
+});
+
+test('a form goes on in the draft it shows', async () => {
+  leftDraft('Yesterday.');
+  const form = await openForm();
+  form.write('Yesterday. And today.');
+  await pass(1000);
+  expect(drafts()).toEqual(['Yesterday. And today.']);
 });
 
 test('Send and "Discard draft" leave the draft that lies under the one shown', async () => {
@@ -229,6 +296,20 @@ describe('an audio file', () => {
     expect(form.box()).toHaveValue('');
     fireEvent.click(form.inside.getByRole('button', { name: 'Remove' }));
     expect(form.box()).toHaveValue('Typed before.');
+  });
+
+  test('sent beside another form: what was typed and emptied there stays a draft', async () => {
+    const other = await openForm();
+    other.write('Typed there.');
+    await pass(1000);
+    other.write('');
+    const form = await openForm();
+    fireEvent.change(form.container.querySelector('input[type=file]'), { target: { files: [file()] } });
+    await form.send();
+    await arrives();
+    await pass(2000);
+    expect(form.on).toHaveBeenCalledTimes(1);
+    expect(drafts()).toEqual(['Typed there.']);
   });
 
   test('sent: the text typed before it stays a draft', async () => {

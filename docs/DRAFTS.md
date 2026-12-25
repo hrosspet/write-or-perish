@@ -39,8 +39,8 @@ two tabs, two devices. Each of them has its own draft.
 | `POST /api/drafts/streaming/<session>/save-as-node` | `form_key`, `revision` | |
 | `DELETE /api/drafts/streaming/<session>/discard` | `form_key`, `revision`, when the form discards the text with its recording | |
 
-All of it is optional, and a request without `form_key` is handled as before. A
-field that isn't what it should be: 400, and nothing is done.
+All of it is optional; for a request without `form_key` see the end of this page.
+A field that isn't what it should be: 400, and nothing is done.
 
 **A save goes** into the draft of the recording whose text the form holds, unless
 another form has written there; else into the form's own draft; else into the
@@ -81,7 +81,9 @@ a form has changed that text since, the text stays, as a typed draft.
      a new entry with a new key ([SEND-ONCE.md](SEND-ONCE.md)). The app doesn't go
      to the first entry. An automatic reply to it is asked for all the same.
    - **None does:** a form with the same text lets go of it, and the app goes to
-     the entry as always.
+     the entry as always. What such a form saved since (a space, a setting chosen
+     and taken back) is deleted with its present `revision`, also when the form
+     was closed by then. Nothing is deleted beside an uploaded file.
 6. **Send gets no answer, or is refused.** Nothing is deleted. Text and key stay.
 7. **"Discard draft"** deletes what this form shows, by the present `revision`
    and `version`. An older draft on offer stays. **"Discard"** at that one sends
@@ -135,9 +137,13 @@ An edit written on an older version of the entry says what it said before.
 
 ## A client or a server from before
 
-- **Without `form_key`** a save goes into the newest draft of the place and a
-  deletion takes what it took, except a draft that a form with a key wrote and
-  that lies under the newest one: the client has never shown it.
+- **Without `form_key`** a client has the drafts of the place that have no key,
+  as before: a save goes into the newest of them, a deletion takes them all.
+  `GET` answers the newest draft of the place, whoever wrote it, and takes its
+  key away (and that of an `older_draft` it offers beside it). So the client goes
+  on in what it was given, and never writes over or deletes a text it wasn't
+  given. The form that wrote the draft goes on in it too, by its `version`, until
+  the client has changed it.
 - **A server from before** ignores the new fields and answers no `version`. The
   form then goes on as it did. An app that can meet one goes on sending
   `draft_id` with the deletion of an edit; with `form_key` it isn't read.

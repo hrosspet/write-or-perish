@@ -626,7 +626,7 @@ const NodeForm = forwardRef(
       },
       // It doesn't: the same text goes here too.
       letGo: (sent) => {
-        if (content.trim() !== sent.content.trim()) return;
+        if (sent.file || content.trim() !== sent.content.trim()) return;
         deleteDraft();
         clear();
       },
@@ -650,6 +650,9 @@ const NodeForm = forwardRef(
       staying.forEach((form) => form.current.stayOpen(sent, entryId));
       forms.filter((form) => form !== formRef && !staying.includes(form))
         .forEach((form) => form.current.letGo(sent));
+      // What was changed here since without being another text (a space) goes
+      // too, also when this form was closed by then. Not beside a file.
+      if (!sent.file && !formRef.current.holdsAnother(sent)) deleteDraft();
       if (!staying.includes(formRef)) clear();
       if (staying.length) {
         if (onSavedMeanwhile) onSavedMeanwhile(data, sendKey);

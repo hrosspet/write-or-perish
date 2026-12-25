@@ -512,6 +512,7 @@ def attach_streaming_audio_to_node(session_id, node, user_id):
 
     # Clean up the draft
     from backend.utils import draft_forms
-    draft_forms.end_recording(session_id, user_id, sent=node.get_content())
+    draft_forms.end_recording(session_id, user_id, draft_forms.NO_FORM,
+                              node.get_content())
 
     db.session.commit()

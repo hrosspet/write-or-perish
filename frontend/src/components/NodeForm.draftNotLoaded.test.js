@@ -115,6 +115,30 @@ test('back online, it asks at once; no draft there: the line goes', async () => 
   expect(box()).toHaveValue('');
 });
 
+test('a server that cannot answer now is asked again', async () => {
+  leftDraft('Yesterday.');
+  server.onOpening = () => refuse(503);
+  await openForm();
+  expect(notice()).toBeInTheDocument();
+  server.onOpening = (now) => now();
+  await pass(FIRST_RETRY_MS);
+  expect(notice()).toBeNull();
+  expect(box()).toHaveValue('Yesterday.');
+});
+
+test('a recording left behind is offered in its banner, the draft under it below the form', async () => {
+  const under = leftDraft('Typed before.');
+  server.onOpening = () => Promise.resolve({ data: {
+    id: 90, content: '', version: '90-', updated_at: '2026-12-25T01:00:00Z',
+    session_id: 's9', has_stored_chunks: true,
+    older_draft: { ...under, version: '1-', updated_at: '2026-12-25T01:00:00Z' },
+  } });
+  await openForm();
+  expect(screen.getByRole('button', { name: 'Recover' })).toBeInTheDocument();
+  expect(box()).toHaveValue('');
+  expect(older()).toHaveValue('Typed before.');
+});
+
 test('a refusal is no reason to ask again', async () => {
   let asked = 0;
   server.onOpening = () => { asked += 1; return refuse(403); };

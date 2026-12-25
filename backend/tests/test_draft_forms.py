@@ -714,13 +714,15 @@ def test_the_voice_screen_leaves_a_text_a_form_has_changed(
     assert not Draft.query.filter(Draft.session_id.isnot(None)).count()
 
 
-@pytest.mark.parametrize("written", [False, True])
+@pytest.mark.parametrize("written", [
+    None, ("a form", 1), (None, 1), (None, 0)])
 @pytest.mark.parametrize("batch", [False, True])
 def test_what_is_transcribed_late_never_goes_over_a_forms_text(
         st, batch, written):  # noqa: F811
+    # By a form; the same, given to an installed app since; by that app.
     draft = _stored_recording(st._test_user, "s1", [0], st._test_root)
     if written:
-        draft.form_key = "a form"
+        draft.form_key, draft.form_revision = written
         draft.set_content("Said aloud. Changed.")
         _db.session.commit()
     if batch:
@@ -752,25 +754,170 @@ def test_discarding_a_recording_leaves_a_text_a_form_has_made_of_it(
 
 # ── Installed apps, which send none of it ────────────────────────────────
 
-def test_a_client_without_the_fields_writes_and_deletes_as_before(client):
-    it = Form(client, "it")
-    first = it.save("Typed here.")
-    old = client.post("/drafts/", json={"content": "Typed on the phone."})
-    assert old.get_json()["id"] == first
-    assert "version" not in old.get_json()
-    # The draft is no form's now, so this one keeps its text apart.
-    it.save("Typed here. Longer.")
-    assert _texts() == ["Typed here. Longer.", "Typed on the phone."]
-    assert client.delete("/drafts/").status_code == 200
+class OldForm:
+    """The form of an app that doesn't name it."""
+
+    def __init__(self, client, **place):
+        self.client, self.place = client, place
+
+    def open(self):
+        got = self.client.get("/drafts/", query_string=self.place)
+        assert "version" not in got.get_json()
+        return got.get_json()
+
+    def save(self, text):
+        got = self.client.post("/drafts/", json={"content": text, **self.place})
+        assert got.status_code == 200 and "version" not in got.get_json()
+        return got.get_json()["id"]
+
+    def delete(self, *ids):
+        return self.client.delete("/drafts/", query_string={
+            **self.place, "draft_id": list(ids)}).status_code == 200
+
+
+@pytest.fixture
+def phone(client, form):
+    """An installed app's form at the place of `form`."""
+    return OldForm(client, **form("place").place)
+
+
+def test_an_installed_app_goes_on_in_the_draft_it_is_given(form, phone):
+    first = form("web").save("Typed on the web.")
+    assert phone.open()["content"] == "Typed on the web."
+    assert phone.save("Typed on the web. Longer.") == first
+    assert phone.save("Longer, on the phone.") == first
+    assert phone.delete()
     assert _texts() == []
 
 
-def test_a_deletion_without_the_fields_leaves_a_forms_draft_it_never_saw(
-        client):
-    Form(client, "web").save("Under it.")
-    Form(client, "web 2").save("On top.")
-    assert client.delete("/drafts/").status_code == 200
+def test_an_installed_app_sends_the_draft_it_is_given_as_it_is(form, phone):
+    form("web").save("Typed on the web.")
+    phone.open()
+    assert phone.delete()
+    assert _texts() == []
+
+
+def test_an_installed_app_never_writes_over_a_draft_it_was_not_given(
+        form, phone):
+    # Its form was open before the other one wrote.
+    web = form("web")
+    web.save("Typed on the web.")
+    phone.save("Typed on the phone.")
+    phone.save("Typed on the phone. Longer.")
+    assert _texts() == ["Typed on the phone. Longer.", "Typed on the web."]
+    web.save("Typed on the web. Longer.")
+    assert phone.delete()
+    assert _texts() == ["Typed on the web. Longer."]
+    assert not phone.delete()
+
+
+def test_an_installed_app_leaves_the_draft_under_the_one_it_is_given(
+        form, phone):
+    form("web").save("Under it.")
+    form("web 2").save("On top.")
+    assert phone.open()["content"] == "On top."
+    assert phone.delete()
     assert _texts() == ["Under it."]
+
+
+def test_a_form_goes_on_in_the_draft_an_installed_app_was_given(form, phone):
+    web = form("web")
+    first = web.save("Typed on the web.")
+    phone.open()
+    assert web.save("Typed on the web. Longer.") == first
+    # The app has the text before that, so its own goes beside it.
+    assert phone.save("Typed on the web. And on the phone.") != first
+    assert phone.delete()
+    assert _texts() == ["Typed on the web. Longer."]
+    assert web.delete()
+    assert _texts() == []
+
+
+def test_a_form_never_writes_over_what_an_installed_app_made_of_it(
+        form, phone):
+    web = form("web")
+    web.save("Typed on the web.")
+    phone.open()
+    phone.save("Typed on the phone.")
+    web.save("Typed on the web. Longer.")
+    assert _texts() == ["Typed on the phone.", "Typed on the web. Longer."]
+
+
+def test_what_a_form_writes_while_an_installed_app_is_given_its_draft(
+        form, phone, monkeypatch):
+    web = form("web")
+    web.save("Typed on the web.")
+    hand_over = draft_forms.hand_over
+
+    def overtaken(*args):
+        states = [draft and draft_forms.seen(draft) for draft in args]
+        web.save("Typed on the web. Longer.")
+        monkeypatch.setattr(draft_forms, "seen", lambda draft: states[0])
+        hand_over(*args)
+        monkeypatch.undo()
+    monkeypatch.setattr(draft_forms, "hand_over", overtaken)
+    assert phone.open()["content"] == "Typed on the web."
+    phone.save("Typed on the phone.")
+    assert _texts() == ["Typed on the phone.", "Typed on the web. Longer."]
+
+
+@pytest.mark.parametrize("step,act", [
+    ("write", lambda phone: phone.save("Typed on the phone.")),
+    ("remove", lambda phone: phone.delete())])
+def test_what_a_form_writes_while_an_installed_app_saves_or_deletes(
+        form, phone, monkeypatch, step, act):
+    web = form("web")
+    web.save("Typed on the web.")
+    phone.open()
+    real = getattr(draft_forms, step)
+
+    def overtaken(*args):
+        monkeypatch.setattr(draft_forms, step, real)
+        web.save("Typed on the web. Longer.")
+        return real(*args)
+    monkeypatch.setattr(draft_forms, step, overtaken)
+    act(phone)
+    assert "Typed on the web. Longer." in _texts()
+
+
+def test_two_installed_apps_have_one_draft_as_before(form, phone):
+    other = OldForm(phone.client, **phone.place)
+    first = phone.save("Typed on the phone.")
+    assert other.save("Typed on the tablet.") == first
+    assert phone.save("Typed on the phone. Longer.") == first
+    assert other.delete()
+    assert _texts() == []
+
+
+def test_the_draft_an_installed_app_is_given_is_no_newer_for_it(
+        form, phone):
+    form("web").save("Typed on the web.")
+    was = Draft.query.one().updated_at
+    phone.open()
+    _db.session.expire_all()
+    assert Draft.query.one().updated_at == was
+
+
+def test_an_installed_app_that_sends_no_base_leaves_a_forms_edit(
+        client, ines):
+    entry = _entry(ines)
+    web = Form(client, "web", node_id=entry.id, base_content="An entry.")
+    web.save("An entry, on the web.")
+    OldForm(client, node_id=entry.id).save("An entry, on the phone.")
+    assert _texts() == ["An entry, on the phone.", "An entry, on the web."]
+
+
+def test_an_installed_app_can_use_and_discard_the_older_edit(client, ines):
+    entry = _entry(ines, "An entry, changed.")
+    place = {"node_id": entry.id}
+    older = Form(client, "a", **place).save("Older.", base_content="An entry.")
+    newer = Form(client, "b", **place).save(
+        "Newer.", base_content="An entry, changed.")
+    phone = OldForm(client, **place)
+    got = phone.open()
+    assert (got["id"], got["older_draft"]["id"]) == (newer, older)
+    assert phone.delete(older)
+    assert _texts() == ["Newer."]
 
 
 def test_a_draft_from_before_goes_on_in_a_form(client):
@@ -782,12 +929,59 @@ def test_a_draft_from_before_goes_on_in_a_form(client):
     assert _texts() == []
 
 
-def test_a_recording_saved_without_the_fields_leaves_no_draft(client, ines):
-    # An installed app takes up a dictation begun on the web and sends it.
+def test_a_recording_an_installed_app_saves_leaves_no_draft(client, ines):
+    # It takes up a dictation begun on the web and sends it.
     _recording(ines)
     Form(client, "web").save("Said aloud. Changed.", session_id="s1")
-    assert client.get("/drafts/").get_json()["session_id"] == "s1"
+    phone = OldForm(client)
+    assert phone.open()["session_id"] == "s1"
     _save_as_entry(client, text="Said aloud. Changed. On the phone.")
+    assert _texts() == []
+
+
+def test_a_recordings_text_an_installed_app_has_rewritten(client, ines):
+    recording = _recording(ines)
+    phone = OldForm(client)
+    phone.open()
+    assert phone.save("Said aloud. On the phone.") == recording.id
+    # Its last letters were not saved when it was sent.
+    _save_as_entry(client, text="Rewritten on the phone.")
+    assert _texts() == []
+
+
+def test_the_voice_screen_leaves_what_an_installed_app_has_rewritten(
+        client, ines):
+    from backend.utils.audio_storage import attach_streaming_audio_to_node
+    _recording(ines, label="Voice")
+    phone = OldForm(client)
+    phone.open()
+    phone.save("Rewritten on the phone.")
+    attach_streaming_audio_to_node(
+        "s1", _entry(ines, "Said aloud. And more."), ines.id)
+    assert _texts() == ["Rewritten on the phone."]
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_an_installed_app_changes_the_text_of_a_recording(
+        client, ines, given):
+    _recording(ines)
+    first, again = Form(client, "first"), Form(client, "again")
+    first.save("Said aloud.", session_id="s1")
+    phone = OldForm(client)
+    if given:                   # what a third form has made of it
+        again.open()
+        again.save("Said aloud. Changed.")
+        phone.open()
+    else:
+        phone.open()
+        phone.save("Said aloud. Changed.")
+    # The form that dictated it knows nothing of that.
+    first.save("Said aloud. And typed.", session_id="s1")
+    assert _texts() == ["Said aloud. And typed.", "Said aloud. Changed."]
+    _save_as_entry(client, first, "Said aloud. And typed.")
+    first.delete()
+    assert _texts() == ["Said aloud. Changed."]
+    assert phone.delete()
     assert _texts() == []
 
 

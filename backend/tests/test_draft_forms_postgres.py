@@ -83,6 +83,17 @@ class Form:
             "shown": self.version or []})
 
 
+class OldForm(Form):
+    """The form of an installed app, which doesn't name it."""
+
+    def open(self):
+        self.client.get("/drafts/")
+
+    def save(self, text):
+        got = self.client.post("/drafts/", json={"content": text})
+        assert got.status_code == 200, got.get_json()
+
+
 @pytest.fixture
 def forms(app):
     """The draft "Sent." of a form whose answer is still out, and two forms
@@ -154,6 +165,24 @@ def test_two_deletions(app, forms, monkeypatch):
     _look_together(monkeypatch, "remove")
     _both(first.delete, here.delete)
     assert _texts(app) == []
+
+
+def test_a_form_and_an_installed_app_save_at_once(app, forms, monkeypatch):
+    _, here, _ = forms
+    phone = OldForm(app, None)
+    phone.open()
+    _look_together(monkeypatch, "write")
+    _both(lambda: here.save("Sent. Here."), lambda: phone.save("The phone."))
+    assert _texts(app) == ["Sent. Here.", "The phone."]
+
+
+def test_two_installed_apps_save_at_once(app, forms, monkeypatch):
+    # They share one draft, as before.
+    phone, tablet = OldForm(app, None), OldForm(app, None)
+    phone.open()
+    _look_together(monkeypatch, "write")
+    _both(lambda: phone.save("The phone."), lambda: tablet.save("The tablet."))
+    assert _texts(app) in (["The phone."], ["The tablet."])
 
 
 def test_many_saves_and_deletions_at_once(app, forms):

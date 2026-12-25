@@ -1713,8 +1713,10 @@ class Draft(db.Model):
     base_content = db.Column(db.Text, nullable=True)
 
     # The writing form that wrote this draft last (a random key of its own)
-    # and the revision of its text then (A.246). NULL: written by a client
-    # that doesn't send them, or by none. See backend/utils/draft_forms.py.
+    # and the revision of its text then (A.246). No key: a client that
+    # doesn't name its form wrote it, or was given it. No revision: no form
+    # has written there since A.246, only a recording's transcription has.
+    # See backend/utils/draft_forms.py.
     form_key = db.Column(db.String(64), nullable=True)
     form_revision = db.Column(db.Integer, nullable=True)
 

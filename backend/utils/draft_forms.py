@@ -9,7 +9,8 @@ clients.
 - ``form_key``: a random key the form makes when it is opened. A draft
   belongs to the form that wrote it last (``Draft.form_key``).
 - ``revision``: a number the form raises with each change of its text or of
-  a chosen setting. A draft keeps the one it was written with.
+  a chosen setting. A draft keeps the one it was written with
+  (``Draft.form_revision``; null: no form has written there).
 - ``version``: what GET and a save answer for a draft; it stands for the row
   and for the text and the chosen settings it holds then. The form sends it
   back as ``continues`` (a save: the draft it goes on with) and as ``shown``
@@ -30,8 +31,8 @@ From these follow:
   a form has changed since (end_recording), and what is transcribed of it
   never goes over a form's text (put_transcript).
 
-A request without ``form_key`` is from a client that doesn't know this; for
-it routes/drafts goes on as before.
+A request without ``form_key`` is from a client that doesn't know this. The
+drafts without a key are its own; the one it is given loses its key (hand_over).
 """
 import hashlib
 import hmac
@@ -57,6 +58,8 @@ _TRIES = 3
 _VERSION_CONTEXT = b"loore-draft-version:"
 
 Form = namedtuple("Form", "key revision versions session_id")
+# Who ends a recording without being a writing form: the Voice screen.
+NO_FORM = Form("", 0, [], None)
 Seen = namedtuple("Seen", "id updated_at")
 
 
@@ -136,8 +139,8 @@ def _of_version(rows, named):
 
 
 def seen(draft):
-    """The row's state now, for write() and remove(). Whatever writes a draft
-    changes its time."""
+    """The row's state now, for write() and remove(). Whatever changes a
+    draft's text or settings changes its time."""
     return Seen(draft.id, draft.updated_at)
 
 
@@ -191,13 +194,27 @@ def older_draft(rows, draft, entry_text=None):
     return None
 
 
+def hand_over(*drafts):
+    """These go to a client that doesn't name its form: its saves and its
+    deletions (routes/drafts) mean the drafts without a key. The form that
+    wrote one goes on in it by its version until the client has changed it.
+    One that was changed since it was looked at stays that form's."""
+    given = [seen(draft) for draft in drafts
+             if draft is not None and draft.form_key is not None]
+    for state in given:
+        write(state, {"form_key": None, "updated_at": state.updated_at})
+    db.session.commit()
+
+
 # ── A save ───────────────────────────────────────────────────────────────
 
-def save(rows, form, content, settings, base, user, node=None, parent=None):
+def save(rows, form, content, settings, base, user, node=None, parent=None,
+         unnamed=None):
     """Keep *content* and *settings* (draft_settings.chosen_settings) of
     *form* and return its draft; the caller commits. *rows*: the drafts of
     the place that no recording is writing to. *base*: the entry's text an
-    edit is written on, or None."""
+    edit is written on, or None. *unnamed*: looks for the row when *form* is
+    None, a client that doesn't name it."""
     encrypted = encrypt_content(content)
     rows = rows.populate_existing()
 
@@ -209,26 +226,27 @@ def save(rows, form, content, settings, base, user, node=None, parent=None):
         values = {
             "privacy_level": kept.privacy_level, "ai_usage": kept.ai_usage,
             "started_ai_usage": kept.started_ai_usage, "content": encrypted,
-            "form_key": form.key, "form_revision": form.revision}
+            "form_key": form and form.key,
+            "form_revision": form.revision if form else 0}
         if base is not None and draft.get_base_content() != base:
             values["base_content"] = encrypt_content(base)
         return values
 
     for _ in range(_TRIES):
-        draft = _row_for(rows, form)
+        draft = _row_for(rows, form) if form else unnamed()
         if draft is None:
             break
         state = seen(draft)
-        if draft.form_key == form.key and draft.form_revision > form.revision:
+        if form and _is_later(draft, form):
             return draft  # an earlier state of the text, arriving late
         if write(state, columns(draft)):
             # The form's text was in another row before (typed, then
             # dictated).
-            for row in rows.filter(Draft.form_key == form.key,
-                                   Draft.form_revision <= form.revision,
-                                   Draft.id != draft.id):
-                remove(seen(row))
+            for row in _own(rows, form):
+                if row.id != draft.id and not _is_later(row, form):
+                    remove(seen(row))
             return draft
+        db.session.expire(draft)
     draft = Draft(user_id=user.id, node_id=node.id if node else None,
                   parent_id=parent.id if parent else None)
     for column, value in columns(draft).items():
@@ -237,16 +255,27 @@ def save(rows, form, content, settings, base, user, node=None, parent=None):
     return draft
 
 
+def _own(rows, form):
+    """The drafts *form* wrote last, the latest first."""
+    return rows.filter(Draft.form_key == form.key).order_by(None).order_by(
+        Draft.form_revision.desc(), Draft.id.desc()) if form else []
+
+
+def _is_later(draft, form):
+    """Whether *form* wrote this after the revision its request names."""
+    return draft.form_key == form.key and form.revision is not None \
+        and draft.form_revision > form.revision
+
+
 def _row_for(rows, form):
     """The row a save of *form* goes into, None: a new one. The recording
-    whose text the form holds, unless another form has it; else the form's
-    own; else the one it continues, unless that was changed."""
-    own = Draft.form_key == form.key
+    whose text the form holds, unless another form has written there; else
+    the form's own; else the one it continues, unless that was changed."""
     recorded = form.session_id and rows.filter(
         Draft.session_id == form.session_id,
-        db.or_(own, Draft.form_key.is_(None))).first()
-    return recorded or rows.filter(own).order_by(None).order_by(
-        Draft.form_revision.desc(), Draft.id.desc()).first() \
+        db.or_(Draft.form_key == form.key,
+               Draft.form_revision.is_(None))).first()
+    return recorded or _own(rows, form).first() \
         or _of_version(rows, form.versions[0])
 
 
@@ -257,11 +286,9 @@ def delete(rows, form, edit=False):
     commit. Returns whether there was anything."""
     named = [_of_version(rows, one) for one in form.versions]
     if form.revision is not None:
-        named += rows.filter(Draft.form_key == form.key)
-    # Of the form's own, only what is not newer than the revision.
-    named = {draft.id: draft for draft in named if draft is not None and not (
-        draft.form_key == form.key and form.revision is not None
-        and draft.form_revision > form.revision)}
+        named += _own(rows, form)
+    named = {draft.id: draft for draft in named
+             if draft is not None and not _is_later(draft, form)}
     gone = [draft for draft in named.values() if remove(seen(draft))]
     # Earlier states of the same text (the last save of a form that was
     # closed) go too, but no recording: its sound is more than its text. Not
@@ -282,15 +309,17 @@ def put_transcript(draft, text):
     """What is transcribed of a recording so far, into its draft, unless a
     form has written there: then the text is that form's. The caller
     commits."""
-    Draft.query.filter(Draft.id == draft.id, Draft.form_key.is_(None)).update(
+    Draft.query.filter(
+        Draft.id == draft.id, Draft.form_revision.is_(None)).update(
         {"content": encrypt_content(text)}, synchronize_session=False)
 
 
-def end_recording(session_id, user_id, form=None, sent=None):
+def end_recording(session_id, user_id, form, sent=None):
     """The draft of a recording whose sound belongs to an entry now, or is
-    deleted. It goes too, unless it holds a text that a form has changed
-    since: that one stays, as a typed draft. *form*: who saved or discarded
-    the recording; *sent*: the text it was saved with. The caller commits."""
+    deleted. It goes too, unless it holds a text that another form has made
+    of it, or this one since: that one stays, as a typed draft. *form*: who
+    saved or discarded the recording (None: a client that doesn't name it);
+    *sent*: the text it was saved with. The caller commits."""
     row = Draft.query.populate_existing().filter_by(
         session_id=session_id, user_id=user_id)
     for _ in range(_TRIES):
@@ -298,9 +327,9 @@ def end_recording(session_id, user_id, form=None, sent=None):
         if draft is None:
             return
         state = seen(draft)
-        over = draft.form_key is None or (
-            form is not None and draft.form_key == form.key
-            and draft.form_revision <= (form.revision or 0)) or (
+        own = draft.form_key == form.key and draft.form_revision <= (
+            form.revision or 0) if form else draft.form_key is None
+        over = own or draft.form_revision is None or (
             sent is not None and _holds(sent, draft.get_content()))
         if over and remove(state) or not over and write(state, {
                 "session_id": None, "streaming_status": None,
