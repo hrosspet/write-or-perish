@@ -891,7 +891,7 @@ final class AppState {
 
     /// Raised when a sign-in ends on this phone and when one begins, so a
     /// sign-out that waited sees whether it is still about the same one.
-    @ObservationIgnored private(set) var signIns = 0
+    @ObservationIgnored private(set) var signIns = 0 { didSet { api.asks(for: signIns) } }
 
     /// A file of the signed-in person on its way to `tmp/` (the export, an
     /// entry's audio). Nil when that sign-in ended meanwhile: the sign-out
@@ -1027,21 +1027,26 @@ final class AppState {
     // MARK: API events
 
     private func installEventHandler() {
-        api.setEventHandler { [weak self] event in
-            Task { @MainActor in self?.handle(event) }
+        api.asks(for: signIns)
+        api.setEventHandler { [weak self] event, signIn in
+            Task { @MainActor in self?.handle(event, askedBy: signIn) }
         }
     }
 
-    func handle(_ event: APIEvent) {
+    /// - Parameter signIn: the sign-in whose request was answered so (nil: the present one). For
+    ///   another one it says nothing.
+    func handle(_ event: APIEvent, askedBy signIn: Int? = nil) {
+        let isOfThisSignIn = signIn ?? signIns == signIns
         switch event {
         case .unauthorized(let deleted):
-            guard phase == .signedIn else {
+            guard isOfThisSignIn, phase == .signedIn else {
                 // Signed out already, or while one is under way: what the
                 // answer says about a deleted account still applies (#777).
                 if let deleted { audio.uploader.accountDeleted(deleted) }
                 return
             }
             Task { await signOutLocally(deleted: deleted) }
+        case _ where !isOfThisSignIn: break
         case .spendCapped(let message):
             spendCapped = true
             spendCapBannerMessage = message

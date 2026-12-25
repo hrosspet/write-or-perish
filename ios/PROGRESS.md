@@ -2064,7 +2064,8 @@ For an account that signed up without an invitation (`free_period.source` "signu
 - With payments on every return reads the whole user, as before.
 - Only the answer to the newest request counts, and only if nothing of the user was changed here since it was asked for;
   otherwise the account is read once more (`askForUser`, `readUserAgain`).
-- An answer that sets the user or a part of it counts only for the sign-in that asked for it (`forThisSignIn`).
+- An answer that sets the user or a part of it counts only for the sign-in that asked for it (`forThisSignIn`). So does
+  a refusal: one for an ended sign-in no longer signs out the one that follows (`AppState.handle(_:askedBy:)`).
 - An open form follows them where nothing was picked (`followAccountDefaults`). A form that holds text, a recording or an
   audio file takes only what is stricter (`AccountDefaults.followed`); where it then differs from the account's default, the
   form without craft mode shows its two selectors until "Discard draft" or Send.

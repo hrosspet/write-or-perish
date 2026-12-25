@@ -88,8 +88,13 @@ class ApiClient(
 
     private val clientsByTimeout = ConcurrentHashMap<Long, OkHttpClient>()
 
+    /** Hears of each [ApiEvent], and which [signIn] had asked. */
     @Volatile
-    var eventHandler: ((ApiEvent) -> Unit)? = null
+    var eventHandler: ((ApiEvent, Int) -> Unit)? = null
+
+    /** Which sign-in of the app asks now: the answer is for that one, also when it comes after another began. */
+    @Volatile
+    var signIn: () -> Int = { 0 }
 
     val origin: String get() = originOverride ?: environment.backendOrigin
 
@@ -151,6 +156,7 @@ class ApiClient(
 
     private suspend fun execute(request: ApiRequest, streamed: okhttp3.RequestBody?): ApiResponse {
         val client = clientFor(request)
+        val asked = signIn()
         var okRequest = buildRequest(request, streamed)
         var hops = 0
         while (true) {
@@ -172,7 +178,7 @@ class ApiClient(
             }
             if (status in 200..399) return ApiResponse(status, headers, text, okRequest.url)
             val error = ApiError.from(status, headers["Content-Type"], text)
-            emitFor(error)
+            emitFor(error, asked)
             throw error
         }
     }
@@ -182,6 +188,7 @@ class ApiClient(
      * it in memory (the data export). A failure leaves no partial file.
      */
     suspend fun download(request: ApiRequest, target: java.io.File) {
+        val asked = signIn()
         val (response, refusal) = try {
             clientFor(request).newCall(buildRequest(request)).answer { r ->
                 r to if (r.code in 200..299) { r.body.saveTo(target); null } else r.body.string()
@@ -191,7 +198,7 @@ class ApiClient(
         }
         if (refusal != null) {
             val error = ApiError.from(response.code, response.headers["Content-Type"], refusal)
-            emitFor(error)
+            emitFor(error, asked)
             throw error
         }
     }
@@ -240,7 +247,7 @@ class ApiClient(
         return b.build()
     }
 
-    private fun emitFor(error: ApiError) {
+    private fun emitFor(error: ApiError, asked: Int) {
         val event = when {
             error is ApiError.Unauthorized -> ApiEvent.Unauthorized(error.deleted)
             error is ApiError.SpendCapReached -> ApiEvent.SpendCapped(error.text)
@@ -250,7 +257,7 @@ class ApiClient(
             error.isFreePeriodNotStarted -> ApiEvent.FreePeriodNotStarted
             else -> null
         }
-        if (event != null) eventHandler?.invoke(event)
+        if (event != null) eventHandler?.invoke(event, asked)
     }
 
     /** Sends [request] and reads the answer as a JSON object with [read]. */

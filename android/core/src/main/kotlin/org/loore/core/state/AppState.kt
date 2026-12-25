@@ -220,7 +220,8 @@ class AppState(
     private var timezoneJob: Job? = null
 
     init {
-        api.eventHandler = { event -> scope.launch { handle(event) } }
+        api.signIn = { signIns }
+        api.eventHandler = { event, asked -> scope.launch { handle(event, asked) } }
     }
 
     // Derived state
@@ -852,12 +853,14 @@ class AppState(
 
     // API events
 
-    suspend fun handle(event: ApiEvent) {
+    /** [asked]: the sign-in whose request was answered so. For another one it says nothing. */
+    suspend fun handle(event: ApiEvent, asked: Int = signIns) {
+        if (asked != signIns && event !is ApiEvent.Unauthorized) return
         when (event) {
             is ApiEvent.Unauthorized -> {
                 // Signed out already, or while a sign-in is under way: what the
                 // answer says about a deleted account still applies (#777).
-                if (_phase.value == Phase.SignedIn) signOutLocally(event.deleted)
+                if (asked == signIns && _phase.value == Phase.SignedIn) signOutLocally(event.deleted)
                 else event.deleted?.let { recordingHooks?.accountDeleted(it) }
             }
             is ApiEvent.SpendCapped -> {

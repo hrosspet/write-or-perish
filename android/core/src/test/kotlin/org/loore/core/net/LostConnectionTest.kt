@@ -64,7 +64,7 @@ class LostConnectionTest {
     @Test
     fun anAnswerCutShortIsALostConnection(): Unit = runBlocking {
         var event: ApiEvent? = null
-        backend.client.eventHandler = { event = it }
+        backend.client.eventHandler = { it, _ -> event = it }
         for (status in listOf(200, 401, 402, 500)) {
             backend.enqueue(cut(status))
             assertLost("execute, $status") { backend.client.execute(ApiRequest("GET", "/api/dashboard/")) }

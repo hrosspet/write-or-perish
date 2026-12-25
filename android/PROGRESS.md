@@ -1976,7 +1976,8 @@ For an account that signed up without an invitation (`free_period.source`
   was changed here since it was asked for; otherwise the account is read once
   more (`askForUser`, `readUserAgain`).
 - An answer that sets the user or a part of it counts only for the sign-in that
-  asked for it (`forThisSignIn`).
+  asked for it (`forThisSignIn`). So does a refusal: one for an ended sign-in no
+  longer signs out the one that follows (`AppState.handle`, `asked`).
 - An open form follows them where nothing was picked (`followAccountDefaults`).
   A form that holds text or a recording takes only what is stricter
   (`AccountDefaults.followedBy`); where it then differs from the account's

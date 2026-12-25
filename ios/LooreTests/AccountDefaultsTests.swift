@@ -12,6 +12,7 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         var id = 5
         /// Hold the next answers back, the one asked for first with the first of these.
         var held: [DispatchSemaphore] = []
+        var refusal = StubResponse.json(401, #"{"error":"Unauthorized"}"#)
         func holding(_ response: StubResponse) -> StubResponse {
             var response = response
             if !held.isEmpty { response.held = held.removeFirst() }
@@ -44,6 +45,8 @@ final class AccountDefaultsTests: StubbedAppTestCase {
                 return server.holding(.json(200, #"{"status":"scheduled","purge_at":"2027-01-12T10:00:00Z"}"#))
             case "/api/terms/accept":
                 return server.holding(.json(200, "{}"))
+            case "/api/log":
+                return server.holding(server.refusal)
             case "/api/textmode/start":
                 return .json(202, #"{"conversation_id":1,"user_node_id":2,"llm_node_id":3}"#)
             default:
@@ -446,6 +449,39 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         await app.refreshDataDeletion()
         XCTAssertEqual(app.user?.dataDeletion?.status, "scheduled")
         await old.arrives()
+    }
+
+    /// And so do the refusals, the one that ends a sign-in and a spent budget.
+    func testARefusalCountsOnlyForTheSignInThatAsked() async throws {
+        let app = app!
+        let log: @MainActor () async -> Void = { _ = try? await app.api.data(for: APIRequest(.get, "/api/log")) }
+        let spent = StubResponse.json(402, #"{"error":"monthly_spend_limit_reached","message":"capped"}"#)
+        let refused = server.refusal
+        for (what, answer) in [("refused", refused), ("spent", spent)] {
+            for next in [9, 5] {
+                server.id = 5
+                try await load("public", "chat")
+                server.refusal = answer
+                let old = try await asks(log)
+                await app.signOutLocally()
+                server.id = next
+                await app.signInCompleted()
+                await old.arrives()
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(app.phase, .signedIn, "\(what), then \(next)")
+                XCTAssertEqual(app.user?.id, next, "\(what), then \(next)")
+                XCTAssertFalse(app.spendCapped, "\(what), then \(next)")
+            }
+        }
+        // The present one's.
+        await log()
+        for _ in 0..<100 where !app.spendCapped { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(app.spendCapped)
+        server.refusal = refused
+        await log()
+        for _ in 0..<100 where app.phase != .signedOut { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(app.phase, .signedOut)
+        XCTAssertNil(app.user)
     }
 
     /// With payments on every return reads the whole user: something bought on the web shows.

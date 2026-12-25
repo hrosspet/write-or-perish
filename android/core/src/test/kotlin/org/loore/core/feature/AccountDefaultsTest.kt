@@ -1,6 +1,7 @@
 package org.loore.core.feature
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.buildJsonObject
@@ -14,9 +15,11 @@ import org.junit.Test
 import org.loore.core.Seen
 import org.loore.core.StubbedAppTest
 import org.loore.core.model.AIUsage
+import org.loore.core.model.DeletedAccount
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.state.AppState
 import org.loore.core.state.Phase
+import org.loore.core.state.RecordingHooks
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -38,6 +41,7 @@ class AccountDefaultsTest : StubbedAppTest() {
     @Volatile private var more = ""
     @Volatile private var connected = true
     private var beforeTheAnswer: () -> Unit = {}
+    @Volatile private var refusal = 401 to UNAUTHORIZED
 
     /** Holds the next answers back, the one asked for first with the first of these. */
     private val held = ConcurrentLinkedQueue<CountDownLatch>()
@@ -61,6 +65,10 @@ class AccountDefaultsTest : StubbedAppTest() {
             "/api/terms/accept" -> {
                 held.poll()?.await(5, TimeUnit.SECONDS)
                 json(200, "{}")
+            }
+            "/api/log" -> {
+                held.poll()?.await(5, TimeUnit.SECONDS)
+                refusal.let { (status, body) -> json(status, body) }
             }
             "/api/textmode/start" -> json(202, """{"conversation_id":1,"user_node_id":2,"llm_node_id":3}""")
             else -> json(404, """{"error":"No draft"}""")
@@ -452,6 +460,47 @@ class AccountDefaultsTest : StubbedAppTest() {
         old.arrives()
     }
 
+    /** And so do the refusals, the one that ends a sign-in and a spent budget. */
+    @Test
+    fun aRefusalCountsOnlyForTheSignInThatAsked() = test {
+        val ended = mutableListOf<Int>()
+        here.recordingHooks = object : RecordingHooks {
+            override fun signedIn(account: Int) = Unit
+            override fun signedOutByPerson(account: Int?) = Unit
+            override fun signedOutBySystem(deleted: DeletedAccount?) = Unit
+            override fun accountDeleted(deleted: DeletedAccount) { ended += deleted.account }
+        }
+        val log: suspend () -> Unit = { runCatching { here.api.get("/api/log") { it } } }
+        val spent = 402 to """{"error":"monthly_spend_limit_reached","message":"capped"}"""
+        val gone = 401 to """{"error":"Unauthorized","code":"account_deleted","user_id":5,"delete_on":null,"restorable":false}"""
+        for (answer in listOf(401 to UNAUTHORIZED, gone, spent)) for (next in listOf(9, 5)) {
+            id = 5
+            stub()
+            here.loadUser()
+            refusal = answer
+            val old = asks(log)
+            here.signOutLocally()
+            id = next
+            here.signInCompleted()
+            val signedIn = here.user.value
+            old.arrives()
+            delay(50)
+            assertEquals("$answer, then $next", Phase.SignedIn, here.phase.value)
+            assertEquals("$answer, then $next", signedIn, here.user.value)
+            assertFalse("$answer, then $next", here.spendCapped.value)
+        }
+        assertEquals("what it says about a deleted account counts for that one's recordings", listOf(5, 5), ended)
+
+        // The present one's.
+        refusal = spent
+        log()
+        assertTrue(eventually { here.spendCapped.value })
+        refusal = 401 to UNAUTHORIZED
+        log()
+        assertTrue(eventually { here.phase.value == Phase.SignedOut })
+        assertEquals(null, here.user.value)
+    }
+
     /** With payments on every return reads the whole user: something bought on the web shows. */
     @Test
     fun withPaymentsOnTheWholeUserIsRead() = test {
@@ -470,6 +519,7 @@ class AccountDefaultsTest : StubbedAppTest() {
     }
 
     private companion object {
+        const val UNAUTHORIZED = """{"error":"Unauthorized"}"""
         const val PAYING = ""","payments_enabled":true,"subscription":{"state":"active","status":"active","ai_replies":true}"""
     }
 }
