@@ -245,6 +245,8 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertFalse(calls.contains(choice))
             model.chooseAIUsage(.chat)
             XCTAssertEqual(shown(model), "private chat", "ended: \(ended)")
+            // Its save is not to arrive after the next one's draft is there.
+            await model.drafts.flush()
         }
     }
 

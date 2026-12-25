@@ -45,7 +45,7 @@ final class SignsOfLife {
         var againIn = SignsOfLife.againIn
         /// The server wants no sign before the next piece or Resume.
         var enough = false
-        /// The round of signs under way, and whether it waits for an answer.
+        /// The round of signs under way, and whether it has one to give or waits for its answer.
         var round = 0
         var signs: Task<Void, Never>?
         var asking = false
@@ -116,7 +116,9 @@ final class SignsOfLife {
         guard var state = held[sessionId] else { return }
         state.signs?.cancel()
         state.round += 1
-        state.asking = false
+        // Resume's sign, or the one before the app sleeps: `wake` in the same moment leaves it to be
+        // given, and doesn't begin a round without it.
+        state.asking = first != nil
         let round = state.round
         state.signs = Task { [weak self] in
             if let first { await self?.give(sessionId, first, round) }

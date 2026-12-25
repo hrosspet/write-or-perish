@@ -104,10 +104,10 @@ final class DraftAutosaver {
         startInterval()
         do {
             let found = try await find()
+            hasNone = found.hasNone
             recordingOnOffer = found.recording
             if let draft = found.draft { hold(draft) }
         } catch {
-            hasNone = (error as? APIError)?.isNotFound == true
             draft = nil
             clearsUnchosen = true
         }
@@ -117,15 +117,15 @@ final class DraftAutosaver {
     /// box, and a recording that waits for the person, whose text so far is not loaded as if it
     /// were all of it (#389, A.247): what was typed before it is (#1027). The device's key says
     /// which recordings are this phone's. One that this phone records or still sends is left alone.
-    func find() async throws -> (draft: Draft?, recording: InterruptedDraft?) {
+    func find() async throws -> (draft: Draft?, recording: InterruptedDraft?, hasNone: Bool) {
         let query = query + [URLQueryItem(name: "device_key", value: RecordingDevice.key)]
         do {
             let found: Draft = try await api.get(APIPath.drafts, query: query)
             let isInHand = found.sessionId.map(VoiceRecorder.hasInHand) ?? false
             return (isInHand || found.isUnfinishedRecording ? await typedBefore(query) : found,
-                    found.recordingOnOffer.flatMap { VoiceRecorder.hasInHand($0.sessionId) ? nil : $0 })
+                    found.recordingOnOffer.flatMap { VoiceRecorder.hasInHand($0.sessionId) ? nil : $0 }, false)
         } catch APIError.server(status: 404, body: let body) {
-            return (nil, InterruptedDraft(heldElsewhere: body?.extra["live_elsewhere"]))
+            return (nil, InterruptedDraft(heldElsewhere: body?.extra["live_elsewhere"]), true)
         }
     }
 
