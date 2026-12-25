@@ -64,21 +64,6 @@ enum ThreadRows {
     /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
     /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
     static let mostAbove = 30
-
-    /// The page, as it was when the thread was opened (`ThreadModel.isLong`).
-    @ViewBuilder
-    static func page<Rows: View>(long: Bool, @ViewBuilder _ rows: () -> Rows) -> some View {
-        if long {
-            LazyVStack(alignment: .leading, spacing: 0) { rows() }
-        } else {
-            VStack(alignment: .leading, spacing: 0) { rows() }
-        }
-    }
-
-    @ViewBuilder
-    static func below<Rows: View>(long: Bool, @ViewBuilder _ rows: () -> Rows) -> some View {
-        if long { rows() } else { LazyVStack(alignment: .leading, spacing: 0) { rows() } }
-    }
 }
 
 private struct ThreadContent: View {
@@ -98,6 +83,69 @@ private struct ThreadContent: View {
         model.openThread(id, awaitLLM: nil)
     }
 
+    /// The page's rows (`ThreadRows`). The long page has to stay what it was: every row of it a
+    /// child of the one lazy stack.
+    @ViewBuilder
+    private func rows(_ node: NodeDetail) -> some View {
+        if model.isLong {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                header(node)
+                rowsAbove(node)
+                focalLine(node)
+                approvalsLine
+                focalSection(node)
+                HairlineDivider().padding(.vertical, 8)
+                rowsBelow(node)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                header(node)
+                rowsAbove(node)
+                focalLine(node)
+                approvalsLine
+                focalSection(node)
+                HairlineDivider().padding(.vertical, 8)
+                LazyVStack(alignment: .leading, spacing: 0) { rowsBelow(node) }
+            }
+        }
+    }
+
+    private func rowsAbove(_ node: NodeDetail) -> some View {
+        ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
+            BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
+                       userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
+                       deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
+                openNode(ancestor.id)
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func focalLine(_ node: NodeDetail) -> some View {
+        HairlineDivider().padding(.top, node.ancestors.isEmpty ? 0 : 2)
+            .id("focal")
+    }
+
+    private var approvalsLine: some View {
+        ToolApprovalsLine(model: model.approvals)
+            .padding(.leading, 8)
+            .padding(.top, 8)
+    }
+
+    private func rowsBelow(_ node: NodeDetail) -> some View {
+        ForEach(ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)) { row in
+            ChildRowView(row: row) { child in
+                AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
+                                   actions: actions(model.target(child), userId: child.userId,
+                                                    parentUserId: child.parentUserId, nodeType: child.nodeType,
+                                                    deleted: child.deleted,
+                                                    isSystemPrompt: child.systemPrompt.isSystemPrompt)) {
+                    openNode(child.id)
+                })
+            }
+        }
+    }
+
     var body: some View {
         if model.loading {
             LoadingLine(text: "Loading node...")
@@ -106,37 +154,7 @@ private struct ThreadContent: View {
         } else if let node = model.node {
             ScrollViewReader { proxy in
                 ScrollView {
-                    ThreadRows.page(long: model.isLong) {
-                        header(node)
-                        ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
-                            BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
-                                       userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
-                                       deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
-                                openNode(ancestor.id)
-                            }
-                            .padding(.vertical, 8)
-                        }
-                        HairlineDivider().padding(.top, node.ancestors.isEmpty ? 0 : 2)
-                            .id("focal")
-                        ToolApprovalsLine(model: model.approvals)
-                            .padding(.leading, 8)
-                            .padding(.top, 8)
-                        focalSection(node)
-                        HairlineDivider().padding(.vertical, 8)
-                        ThreadRows.below(long: model.isLong) {
-                            ForEach(ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)) { row in
-                                ChildRowView(row: row) { child in
-                                    AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
-                                                       actions: actions(model.target(child), userId: child.userId,
-                                                                        parentUserId: child.parentUserId, nodeType: child.nodeType,
-                                                                        deleted: child.deleted,
-                                                                        isSystemPrompt: child.systemPrompt.isSystemPrompt)) {
-                                        openNode(child.id)
-                                    })
-                                }
-                            }
-                        }
-                    }
+                    rows(node)
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                     .padding(.bottom, 48)
