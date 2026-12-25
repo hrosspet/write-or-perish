@@ -90,8 +90,8 @@ NOTHING_TO_READ = ("There is no private entry of yours here that AI may "
 ENTRY_GONE = "This entry isn't here any more."
 ENTRY_NONE = ("The AI usage of this entry is None, so Loore doesn't read "
               "it. You can change that in the entry's settings.")
-ENTRY_NOT_PRIVATE = ("Loore looks only through entries nobody else reads. "
-                     "This one is shared already.")
+ENTRY_NOT_PRIVATE = ("Loore looks only through entries that no other user can "
+                     "read. This one is shared already.")
 ENTRY_NOT_YOURS = ("Loore looks only through what you wrote yourself, here "
                    "or in notes you imported.")
 ENTRY_PUT_AWAY = ("What Loore would propose from this entry is close to "

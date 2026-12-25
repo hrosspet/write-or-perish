@@ -313,7 +313,7 @@ test('keeping is no publishing: who gets it is a step of its own', async () => {
   open('/share/suggestions/7');
   await press('Keep as a draft');
   expect(posted()).toEqual(['/share-suggestions/7/keep']);
-  expect(screen.getByText('Kept as a draft. Nobody else sees it.')).toBeInTheDocument();
+  expect(screen.getByText('Kept as a draft. No other user sees it.')).toBeInTheDocument();
   expect(screen.queryByRole('radio', { name: 'People I choose' })).not.toBeInTheDocument();
   await press('Everybody', 'radio');
   expect(screen.getByText(/Whoever has read it by then has read it/)).toBeInTheDocument();
@@ -427,7 +427,7 @@ test('a refusal of the server stands under the button', async () => {
 
 // ── Who can read it now: the server says it, never the page's memory ────
 
-const NOBODY = 'Kept as a draft. Nobody else sees it.';
+const NOBODY = 'Kept as a draft. No other user sees it.';
 const UNKNOWN = 'Loore could not find out who can read it now.';
 const lost = new Error('Network Error');
 const sharesNow = (share) => shares(share ? [share] : [], { can_give_to_people: true });
@@ -458,7 +458,7 @@ test('the answer is lost after the server gave it: the page says who reads it', 
   answers['post /share/41/revoke'] = () => { answers['get /share'] = sharesNow({ ...DRAFT, status: 'revoked' }); return lost; };
   await press('Take it back');
   await press('Take it back');
-  expect(await screen.findByText('You took it back. Nobody else can read it here.')).toBeInTheDocument();
+  expect(await screen.findByText('You took it back. No other user can read it here.')).toBeInTheDocument();
 });
 
 test('a press that did nothing says so, and who reads it stays right', async () => {
@@ -509,9 +509,9 @@ test('the same on the Share page', async () => {
 test.each([
   [OUT, 'Published on December 30, 2026. Everybody can read it.'],
   [{ ...GIVEN, read_by: 'everybody' }, 'Shared on December 30, 2026. Everybody can read it now.'],
-  [{ ...OUT, read_by: 'only_you' }, 'Published on December 30, 2026. Its entry is private now, so nobody else can read it.'],
-  [{ ...GIVEN, read_by: 'gone' }, 'Shared on December 30, 2026. Its entry is deleted, so nobody else can read it.'],
-  [{ ...GIVEN, readers: [] }, 'Nobody is in the circle you gave it to, so nobody else can read it now.'],
+  [{ ...OUT, read_by: 'only_you' }, 'Published on December 30, 2026. Its entry is private now, so no other user can read it.'],
+  [{ ...GIVEN, read_by: 'gone' }, 'Shared on December 30, 2026. Its entry is deleted, so no other user can read it.'],
+  [{ ...GIVEN, readers: [] }, 'Nobody is in the circle you gave it to, so no other user can read it now.'],
   [{ ...OUT, read_by: undefined }, UNKNOWN],
 ])('who can read it follows the entry %#', async (share, sentence) => {
   answers['get /share'] = sharesNow(share);

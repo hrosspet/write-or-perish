@@ -338,7 +338,7 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
     <section className="year-foot">
       <p className="year-small">
         Loore wrote this on {formatDateTime(review.made_at)} from your entries. Each quote is looked
-        up in its entry whenever you open this page. Only you can see it.
+        up in its entry whenever you open this page. No other user can see it.
       </p>
       {review.in_part && (
         <p className="year-small">

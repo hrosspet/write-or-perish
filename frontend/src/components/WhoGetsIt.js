@@ -118,7 +118,7 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
         {takingBack ? (
           <>
             <p className="share-note">
-              Nobody else can read it here after this. Whoever has read it has read it, and may have
+              No other user can read it here after this. Whoever has read it has read it, and may have
               copied it. The text stays yours, and you can give it again.
             </p>
             <div className="share-row">
@@ -150,7 +150,7 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
     <div className="share-who">
       <p className="share-note">
         {share.status === 'revoked'
-          ? 'You took it back. Nobody else can read it here.' : 'Kept as a draft. Nobody else sees it.'}
+          ? 'You took it back. No other user can read it here.' : 'Kept as a draft. No other user sees it.'}
       </p>
       {(canPeople || canPublish) && (
         <div className="share-row" role="radiogroup" aria-label="Who gets it?">

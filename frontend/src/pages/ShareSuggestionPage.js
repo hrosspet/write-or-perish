@@ -311,7 +311,7 @@ export default function ShareSuggestionPage() {
           <h2 id="stays-here">What stays with you</h2>
           {sources.length > 0 && (
             <p className="share-note">
-              The entries it was made from. Only you see them. What is{' '}
+              The entries it was made from. No other user sees them. What is{' '}
               <span className="share-used">underlined</span> stands in the text in the same words.
               {stays && <> What is <mark className="share-stays">marked</mark> should stay with you.</>}
               {' '}The rest was left out or put into other words.
