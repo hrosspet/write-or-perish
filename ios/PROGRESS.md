@@ -2027,8 +2027,8 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   the recording's text is in the box does a later one follow it, so that the newest arrives last.
 - A recording that ended without its text (it failed, or could not be recovered) is still there, and its text may come
   later. What is chosen in the form from then on may be for another text, so the recording takes a stricter choice and
-  never a more open one (`recordingFailed`, `ChosenSettings.stricter`). A recovered one's settings stand in the form also
-  when its text can't be made then: Send would send it.
+  never a more open one (`recordingFailed`, `ChosenSettings.stricter`). A recovered one's settings come into the form with
+  its text (A.247 below).
 - The first part of a recording's text, shown while the rest is still turned into text, is no draft of its own: a choice
   made then goes to the recording only.
 - Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
@@ -2089,6 +2089,11 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   alone holds, and the recording's own draft gets it too (`ChosenSettings.joined`).
 - The text of a recording, dictated or recovered, goes after what stands in the box and never replaces what was typed
   meanwhile (`SpokenText`); the draft is saved with both.
+- A recording's words never stand in a form, or in its draft, with more open settings than the recording has
+  (`NodeFormModel.together`). While one is turned into text the box is closed: the words so far are shown in it, and no
+  draft gets them. With all of its text its settings come into the form, or the stricter ones where a text is there
+  already or something was chosen before; a choice made then counts as any other. When the text doesn't come its words go,
+  and the form has the text and the settings it had.
 - A form that loads the text of a finished recording keeps its session, so the entry gets the audio. When that session is
   gone at Send, the form says so and the next Send saves the text as a typed one.
 - Heuristics: a form gives up on a text when the server has answered for 5 min without anything new (the web's); at a

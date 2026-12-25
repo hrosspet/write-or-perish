@@ -770,30 +770,6 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertEqual(sent("POST /api/drafts/streaming/s1/save-as-node"), "private none")
     }
 
-    /// Of a recording left behind that is turned into text: with the settings it was recorded with.
-    func testDiscardingTheTypedTextDuringARecoveryKeepsTheRecordingsSettings() async {
-        server[""] = Row(content: "", aiUsage: "none")
-        server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
-        server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 200, "{}")
-        server.answer("GET /api/drafts/streaming/s1/status", 200,
-                      #"{"session_id":"s1","streaming_status":"completed","content":"Spoken.","completed_chunks":1,"failed_chunks":0,"chunks":[]}"#)
-        server.delay("GET /api/drafts/streaming/s1/status", 0.5)
-        let model = await open(newEntry)
-        let recovering = Task { await recover(model) }
-        let taken = await eventually { shown(model) == "public none" }
-        XCTAssertTrue(taken)
-        type("Typed.", in: model)
-        model.discardDraft()
-        XCTAssertEqual(shown(model), "public none")
-        XCTAssertEqual(model.content, "")
-        await recovering.value
-        XCTAssertEqual(model.content, "Spoken.")
-        XCTAssertEqual(shown(model), "public none")
-        await leave(model)
-        XCTAssertEqual(server[""], Row(content: "Spoken.", aiUsage: "none"))
-        XCTAssertEqual(saves.map(settings), ["- none"], "its own None is not cleared")
-    }
-
     func testAChoiceStillOnItsWayArrivesWhenTheFormIsClosed() async {
         server.answer("POST /api/drafts/streaming/s1/settings", 503)
         app.recordingSettings.again = 0.05
@@ -926,12 +902,12 @@ final class DraftSettingsTests: StubbedAppTestCase {
         let recovering = Task { await recover(model) }
         let come = await eventually { model.content == "The first part" }
         XCTAssertTrue(come)
-        XCTAssertEqual(shown(model), "private chat")
+        XCTAssertEqual(shown(model), "public chat")
         model.chooseAIUsage(.off)
         await leave(model)
         await app.recordingSettings.arrived()
         XCTAssertEqual(saves.count, 0)
-        XCTAssertEqual(recordingSaves, ["private none"])
+        XCTAssertEqual(recordingSaves, ["- none"])
         server.answer("GET /api/drafts/streaming/s1/status", 200,
                       #"{"session_id":"s1","streaming_status":"completed","content":"The first part, and the rest.","chunks":[]}"#)
         await recovering.value
@@ -1020,7 +996,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.chooseAIUsage(.off)
         await opening.value
         await recover(model)
-        XCTAssertEqual(recordingSaves, ["private none"], "with what the recording brought")
+        XCTAssertEqual(recordingSaves, ["- none"], "it has the other one itself")
         XCTAssertEqual(model.content, "Spoken.")
         XCTAssertEqual(shown(model), "private none")
         await leave(model)

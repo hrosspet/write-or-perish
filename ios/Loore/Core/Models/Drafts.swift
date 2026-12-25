@@ -17,12 +17,12 @@ struct ChosenSettings: Equatable, Sendable {
     /// These are of a text that goes into one entry with the text a form has already: of what the
     /// form would show for each alone, the stricter holds (#1027). nil where that is what it shows.
     /// - Parameters:
-    ///   - shown: what the form shows for the text it has.
+    ///   - shown: what the form shows for the text it has; nil: it has nothing to compare with.
     ///   - start: what it shows where nothing was chosen.
-    func joined(with shown: (privacy: PrivacyLevel, aiUsage: AIUsage),
-                start: (privacy: PrivacyLevel, aiUsage: AIUsage)) -> ChosenSettings {
-        func joined<Level>(_ own: Level?, _ start: Level, _ shown: Level, _ openness: (Level) -> Int) -> Level? {
-            if openness(own ?? start) < openness(shown) { return own ?? start }
+    func joined(with shown: ChosenSettings, start: ChosenSettings) -> ChosenSettings {
+        func joined<Level>(_ own: Level?, _ start: Level?, _ shown: Level?, _ openness: (Level) -> Int) -> Level? {
+            guard let shown, let has = own ?? start else { return own }
+            if openness(has) < openness(shown) { return has }
             return own == nil ? nil : shown
         }
         return ChosenSettings(privacy: joined(privacy, start.privacy, shown.privacy, \.openness),

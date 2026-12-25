@@ -28,6 +28,9 @@ struct SpokenText {
         return shown
     }
 
+    /// Whether words of the recording have come.
+    var hasWords: Bool { !spoken.isEmpty }
+
     /// - Returns: the text for the box when the form doesn't get the recording after all: as the
     ///   person last left it.
     func without(in box: String) -> String { box == shown ? written : box }

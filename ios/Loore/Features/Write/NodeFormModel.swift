@@ -141,6 +141,7 @@ final class NodeFormModel {
     /// A new entry's follows a later change of the defaults, and so does a value
     /// still equal to it and not picked in the selector (`followAccountDefaults`).
     @ObservationIgnored private var startsAt = Start(privacy: .private, aiUsage: .off, aiUsageIsAccountDefault: false)
+    private var startSettings: ChosenSettings { ChosenSettings(privacy: startsAt.privacy, aiUsage: startsAt.aiUsage) }
     /// The draft brought a setting (A.245): the simplified form shows its two
     /// selectors then, so the person sees what will be used and can change it.
     private var draftHasSettings = false
@@ -265,11 +266,12 @@ final class NodeFormModel {
         "There's a newer version of this entry, so your edit wasn't saved. Your text is still here: copy it, go back and open the entry again, then apply your changes to the newer version."
 
     /// `saveDelay`, `saveInterval`: the draft's pauses; `lookInterval`: between two looks for the
-    /// text of a recording (tests give others).
+    /// text of a recording; `now`: how long they have brought nothing new (tests give others).
     init(config: NodeFormConfig, app: AppState, defaults: UserDefaults = .standard,
-         saveDelay: TimeInterval = 1, saveInterval: TimeInterval = 3, lookInterval: TimeInterval = 3) {
+         saveDelay: TimeInterval = 1, saveInterval: TimeInterval = 3, lookInterval: TimeInterval = 3,
+         now: @escaping () -> Date = Date.init) {
         self.config = config
-        leftRecording = LeftRecording(api: app.api, uploader: app.audio.uploader, lookAgainAfter: lookInterval)
+        leftRecording = LeftRecording(api: app.api, uploader: app.audio.uploader, lookAgainAfter: lookInterval, now: now)
         self.app = app
         self.defaults = defaults
         drafts = DraftAutosaver(api: app.api, nodeId: config.edit?.nodeId,
@@ -379,11 +381,11 @@ final class NodeFormModel {
     /// A draft becomes the form's text. That of a finished recording keeps its session, so that
     /// Send makes the entry of it, with its audio (A.247).
     private func show(_ draft: Draft) {
+        takeChoice(draft.chosen, with: draft.content, ofRecording: draft.sessionId != nil)
         content = draft.content
         hasDraft = true
         streamingSessionId = draft.sessionId
         recordingNote = draft.note
-        takeChoice(draft.chosen, with: draft.content)
     }
 
     /// An edit form works on the entry as the server has it now (#799 review):
@@ -459,31 +461,41 @@ final class NodeFormModel {
 
     /// The person picked a level in the selector: saved with the draft at once.
     func choosePrivacy(_ level: PrivacyLevel) {
-        drafts.choose(ChosenSettings(privacy: level, aiUsage: drafts.chosen.aiUsage), held: streamingSessionId)
+        drafts.choose(ChosenSettings(privacy: level), held: streamingSessionId)
         showChoice()
     }
 
     /// The person picked an AI usage in the selector: saved with the draft at once.
     func chooseAIUsage(_ usage: AIUsage) {
-        drafts.choose(ChosenSettings(privacy: drafts.chosen.privacy, aiUsage: usage), held: streamingSessionId)
+        drafts.choose(ChosenSettings(aiUsage: usage), held: streamingSessionId)
         showChoice()
     }
 
     /// A draft comes into the form, and with it what was chosen for it (A.245), as if
-    /// it had been chosen here. A choice the person has already made here stays. Where a
-    /// recording's text (`text` nil) goes after one in the box, the stricter holds.
-    private func takeChoice(_ settings: ChosenSettings, with text: String?) {
-        var settings = settings
-        if !config.isEdit, config.parentId == nil {
-            // The draft of a reply whose thread is gone goes on as a new entry's.
-            settings.privacy = settings.privacy.map(Self.newEntryDefaultPrivacy)
-        }
-        if text == nil, !content.jsTrimmed.isEmpty {
-            settings = settings.joined(with: (privacy, aiUsage), start: (startsAt.privacy, startsAt.aiUsage))
-            drafts.take(settings, with: nil, wins: true)
-        } else {
-            drafts.take(settings, with: text)
-        }
+    /// it had been chosen here. A choice the person has already made here stays.
+    /// - Parameter ofRecording: the text is a recording's (`together`).
+    private func takeChoice(_ settings: ChosenSettings, with text: String, ofRecording: Bool = false) {
+        let its = allowedHere(settings)
+        drafts.take(ofRecording ? together(with: its) : drafts.chosen.after(its), with: text, saved: its)
+        choiceCame()
+    }
+
+    /// The draft of a reply whose thread is gone goes on as a new entry's.
+    private func allowedHere(_ settings: ChosenSettings) -> ChosenSettings {
+        guard !config.isEdit, config.parentId == nil else { return settings }
+        return ChosenSettings(privacy: settings.privacy.map(Self.newEntryDefaultPrivacy), aiUsage: settings.aiUsage)
+    }
+
+    /// A recording's words never stand in the form with more open settings than the recording has:
+    /// where they go into one entry with a text in the box, or something was chosen here before
+    /// they came, the stricter holds (#1027). A choice made once they are in counts as any other.
+    private func together(with its: ChosenSettings) -> ChosenSettings {
+        let boxIsEmpty = spoken.without(in: content).jsTrimmed.isEmpty
+        let here = boxIsEmpty ? drafts.chosen : ChosenSettings(privacy: privacy, aiUsage: aiUsage)
+        return its.joined(with: here, start: startSettings).after(drafts.chosen)
+    }
+
+    private func choiceCame() {
         draftHasSettings = drafts.chosen != ChosenSettings()
         showChoice()
     }
@@ -619,6 +631,12 @@ final class NodeFormModel {
 
     /// The text changed (typing or paste). Mirrors the web's onChange/onPaste.
     func contentChanged(from old: String, to new: String) {
+        // The box is closed while a recording's text comes into it (`isRecoveringAudio`): its words
+        // so far are the person's only with all of it and its settings.
+        if isRecoveringAudio, spoken.hasWords {
+            content = old
+            return
+        }
         // A paste that pushes the entry over the cap is intercepted (the web's
         // onPaste); typing one character past it is left to the submit check.
         if new.jsLength > nodeCharCap && new.jsLength - old.jsLength > 1 {
@@ -1253,21 +1271,23 @@ final class NodeFormModel {
         }
     }
 
-    /// The recording is this form's now: what was chosen for it comes along, and what was chosen
-    /// in the form before is for its text too (A.245).
+    /// The recording is this form's now. What was chosen for it comes into the form with its text.
     private func taken(_ recording: InterruptedDraft) async {
-        var chosen = recording.chosen
+        var its = drafts.settings(of: recording.sessionId) ?? recording.chosen
         // Chosen where it was held, maybe since it was offered here.
         if recording.liveElsewhere, let now = try? await drafts.find().recording, now.sessionId == recording.sessionId {
-            chosen = now.chosen
+            its = now.chosen
         }
-        chosen = app.recordingSettings.newest(for: recording.sessionId, over: chosen)
-        takeChoice(chosen, with: nil)
-        drafts.recordingStarts(recording.sessionId, unsaved: drafts.chosen == chosen ? nil : drafts.chosen)
+        its = app.recordingSettings.newest(for: recording.sessionId, over: its)
+        drafts.recoveryStarts(recording.sessionId, has: allowedHere(its), start: startSettings)
     }
 
     private func recordingAnswered(_ recording: InterruptedDraft, _ outcome: LeftRecording.Outcome) async {
         isRecoveringAudio = false
+        if case .text = outcome, let its = drafts.settings(of: recording.sessionId) {
+            drafts.take(together(with: its), with: nil, saved: drafts.chosen)
+            choiceCame()
+        }
         switch outcome {
         // Without its text it is still what this form offers, or sends with what is written here.
         case .stays, .text(""): recordingFailed()

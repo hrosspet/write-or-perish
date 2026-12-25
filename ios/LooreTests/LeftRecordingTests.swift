@@ -13,6 +13,8 @@ final class LeftRecordingTests: StubbedAppTestCase {
     private let look = "GET /api/drafts/streaming/s1/status"
     private let discard = "DELETE /api/drafts/streaming/s1/discard"
     private let sendIt = "POST /api/drafts/streaming/s1/save-as-node"
+    /// Added to the forms' clock.
+    private var later: TimeInterval = 0
 
     override func setUp() async throws {
         try await super.setUp()
@@ -31,8 +33,8 @@ final class LeftRecordingTests: StubbedAppTestCase {
     }
 
     /// In the form's place, nobody ended it.
-    private func leftBehind(_ textSoFar: String = "The first part.", privacy: String? = nil) {
-        server[""] = Row(content: textSoFar, privacy: privacy)
+    private func leftBehind(_ textSoFar: String = "The first part.", privacy: String? = nil, aiUsage: String? = nil) {
+        server[""] = Row(content: textSoFar, privacy: privacy, aiUsage: aiUsage)
         server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
         server.answer(ask, 200, "{}")
     }
@@ -58,7 +60,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
 
     private func form() -> NodeFormModel {
         NodeFormModel(config: WriteNewEntrySheet.config(craftMode: true), app: app, defaults: defaults,
-                      saveDelay: 60, saveInterval: 60, lookInterval: 0.02)
+                      saveDelay: 60, saveInterval: 60, lookInterval: 0.02, now: { [unowned self] in Date() + later })
     }
 
     private func open() async -> NodeFormModel {
@@ -106,7 +108,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertNil(model.offerProblem)
     }
 
-    func testItsTextGoesAfterWhatIsTypedBeforeAndMeanwhile() async {
+    func testItsTextGoesAfterWhatIsTyped() async {
         leftBehind("")
         status("finalizing", "One.")
         let model = await open()
@@ -119,10 +121,9 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertFalse(model.canSubmit)
         XCTAssertEqual(model.audioDisabledReason, NodeFormModel.recovering)
 
-        type("Typed before.\n\nOne. Typed meanwhile.", in: model)
         status("completed", "One. Two.")
         await model.offerTask?.value
-        XCTAssertEqual(model.content, "Typed before.\n\nOne. Typed meanwhile.\n\nTwo.")
+        XCTAssertEqual(model.content, "Typed before.\n\nOne. Two.")
         XCTAssertTrue(model.canSubmit)
         XCTAssertNil(model.audioDisabledReason)
 
@@ -131,8 +132,119 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertEqual(server[""]?.content, model.content)
         server.answer(sendIt, 201, #"{"id":20}"#)
         await model.submit()
-        XCTAssertEqual(body(of: sendIt)?["content"] as? String, "Typed before.\n\nOne. Typed meanwhile.\n\nTwo.")
+        XCTAssertEqual(body(of: sendIt)?["content"] as? String, "Typed before.\n\nOne. Two.")
         XCTAssertNil(model.error)
+    }
+
+    /// The last correction of the keyboard, which goes down with the press.
+    func testALetterThatComesAfterThePressIsKept() async {
+        leftBehind("")
+        status("completed", "One.")
+        let model = await open()
+        type("Typed befor", in: model)
+        model.takeRecording()
+        type("Typed before.", in: model)
+        await model.offerTask?.value
+        XCTAssertEqual(model.content, "Typed before.\n\nOne.")
+    }
+
+    // MARK: Its words and its settings
+
+    /// Kept under None and Private, taken into a form at Chat and Public. Its words so far stand in
+    /// the closed box and nowhere else, whatever is tried there. When the rest doesn't come they go,
+    /// and the form is as before.
+    func testWordsWithoutTheirRestLeaveNothingBehind() async {
+        let before = "Typed before.\n\nOne two three."
+        let changes: [(name: String, text: String)] = [
+            ("none", before), ("in the middle", "Typed before.\n\nOne 2 three."), ("below", before + " Typed below."),
+        ]
+        for way in ["nothing new for five minutes", "it goes on elsewhere", "it is gone", "the form is closed"] {
+            for change in changes {
+                let what = "\(way), change: \(change.name)"
+                leftBehind("", privacy: "private", aiUsage: "none")
+                status("finalizing", "One two three.")
+                var model: NodeFormModel? = await open()
+                type("Typed before.", in: model!)
+                model!.takeRecording()
+                await wait("the words so far") { model!.content == before }
+                XCTAssertEqual(shown(model!), "public chat", what)
+                type(change.text, in: model!)
+                XCTAssertEqual(model!.content, before, what)
+
+                let saves = calls.filter { $0 == "POST /api/drafts/" }.count
+                await model!.drafts.suspend()
+                XCTAssertEqual(calls.filter { $0 == "POST /api/drafts/" }.count, saves + 1, what)
+                let saved = body(of: "POST /api/drafts/")
+                XCTAssertEqual(saved?["content"] as? String, "Typed before.", what)
+                XCTAssertNil(saved?["ai_usage"], what)
+
+                leftBehind("", privacy: "private", aiUsage: "none")
+                switch way {
+                case "it goes on elsewhere": status("recording", "One two three.", more: #","live":true"#)
+                case "it is gone": server.answer(look, 404)
+                case "the form is closed": model = nil
+                default: later += 301
+                }
+                guard let model else { continue }
+                await model.offerTask?.value
+                XCTAssertEqual(model.content, "Typed before.", what)
+                XCTAssertEqual(shown(model), "public chat", what)
+                XCTAssertNil(model.streamingSessionId, what)
+                XCTAssertNotNil(model.offerProblem, what)
+                // Its own again: they can be changed, and are saved as chosen.
+                type("Typed before. And after.", in: model)
+                model.chooseAIUsage(.train)
+                await model.drafts.flush()
+                XCTAssertEqual(body(of: "POST /api/drafts/")?["content"] as? String, "Typed before. And after.", what)
+                XCTAssertEqual(body(of: "POST /api/drafts/")?["ai_usage"] as? String, "train", what)
+                XCTAssertFalse(calls.contains("POST /api/drafts/streaming/s1/settings"), what)
+            }
+        }
+    }
+
+    /// All of it is there: the form has the stricter of the two settings, and so has its draft. A choice
+    /// made then counts as any other.
+    func testTheSettingsComeWithTheWholeText() async {
+        leftBehind("", privacy: "private", aiUsage: "none")
+        status("finalizing", "One.")
+        let model = await open()
+        type("Typed.", in: model)
+        model.takeRecording()
+        await wait("the text so far") { model.content == "Typed.\n\nOne." }
+        XCTAssertEqual(shown(model), "public chat")
+        status("completed", "One. Two.")
+        await model.offerTask?.value
+        XCTAssertEqual(model.content, "Typed.\n\nOne. Two.")
+        XCTAssertEqual(shown(model), "private none")
+        await model.drafts.flush()
+        XCTAssertEqual(server[""], Row(content: "Typed.\n\nOne. Two.", privacy: "private", aiUsage: "none"))
+        model.chooseAIUsage(.chat)
+        await model.drafts.flush()
+        XCTAssertEqual(server[""]?.aiUsage, "chat")
+        XCTAssertEqual(shown(model), "private chat")
+    }
+
+    /// What was chosen here before its words came can make them stricter, never more open. Also those of
+    /// a recording that ended, which are the form's draft.
+    func testAChoiceMadeBeforeItsWordsCameOpensNothing() async {
+        status("completed", "Spoken.")
+        for ended in [false, true] {
+            leftBehind(ended ? "Spoken." : "", privacy: "private", aiUsage: "none")
+            if ended { server.add(["session_id": "s1"], to: "") }
+            let model = form()
+            model.choosePrivacy(.public)
+            model.chooseAIUsage(.train)
+            await model.start()
+            if !ended {
+                XCTAssertEqual(shown(model), "public train")
+                await recover(model)
+            }
+            XCTAssertEqual(model.content, "Spoken.")
+            XCTAssertEqual(shown(model), "private none", "ended: \(ended)")
+            XCTAssertFalse(calls.contains("POST /api/drafts/streaming/s1/settings"))
+            model.chooseAIUsage(.chat)
+            XCTAssertEqual(shown(model), "private chat", "ended: \(ended)")
+        }
     }
 
     func testNoWordsWereHeard() async {
@@ -296,8 +408,8 @@ final class LeftRecordingTests: StubbedAppTestCase {
             XCTAssertEqual(shown(model), "private none", "the stricter of the two")
             await app.recordingSettings.arrived()
             let sent = body(of: "POST /api/drafts/streaming/s1/settings")
-            XCTAssertEqual(sent?["privacy_level"] as? String, "private")
-            XCTAssertEqual(sent?["ai_usage"] as? String, "none")
+            XCTAssertNil(sent?["privacy_level"])
+            XCTAssertEqual(sent?["ai_usage"] as? String, "none", "chosen for the entry the two become")
         }
     }
 
@@ -326,16 +438,19 @@ final class LeftRecordingTests: StubbedAppTestCase {
             (nil, .public, .public, nil), (nil, .private, .public, nil), (nil, .public, .private, .private),
         ]
         for (own, shown, start, holds) in levels {
-            let settings = ChosenSettings(privacy: own).joined(with: (shown, .chat), start: (start, .chat))
+            let settings = ChosenSettings(privacy: own).joined(with: ChosenSettings(privacy: shown), start: ChosenSettings(privacy: start))
             XCTAssertEqual(settings, ChosenSettings(privacy: holds), "\(String(describing: own)) \(shown) \(start)")
         }
         let usages: [(AIUsage?, AIUsage, AIUsage, AIUsage?)] = [
             (.off, .train, .chat, .off), (.chat, .off, .train, .off), (nil, .train, .chat, .chat), (nil, .off, .chat, nil),
         ]
         for (own, shown, start, holds) in usages {
-            let settings = ChosenSettings(aiUsage: own).joined(with: (.private, shown), start: (.private, start))
+            let settings = ChosenSettings(aiUsage: own).joined(with: ChosenSettings(aiUsage: shown), start: ChosenSettings(aiUsage: start))
             XCTAssertEqual(settings, ChosenSettings(aiUsage: holds), "\(String(describing: own)) \(shown) \(start)")
         }
+        // The form has no text and nothing was chosen in it.
+        let its = ChosenSettings(privacy: .public, aiUsage: nil)
+        XCTAssertEqual(its.joined(with: ChosenSettings(), start: ChosenSettings(privacy: .private, aiUsage: .off)), its)
     }
 
     /// Only then: a draft the server answers to a form without a name is that form's to go on in and to delete.

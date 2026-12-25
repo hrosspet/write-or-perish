@@ -232,8 +232,9 @@ private struct NodeFormBody: View {
             .foregroundStyle(LooreColor.textPrimary)
             .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
-            // An edit form waits until it has read the entry (#799 review).
-            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
+            // An edit form waits until it has read the entry (#799 review), and the box for the text
+            // of a recording that is being recovered.
+            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready || model.isRecoveringAudio)
             .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
                                                                     lineHeight: lineHeight, boxMinHeight: boxMinHeight),
                    // This frame fills the box: a text shorter than it starts at the top.
