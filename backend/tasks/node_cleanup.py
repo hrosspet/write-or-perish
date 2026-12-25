@@ -235,6 +235,10 @@ def finalize_deleted_nodes(now=None):
         .order_by(Node.deleted_at.asc(), Node.id.asc())
     )]
 
+    # What the database has of an entry and the models don't know: a
+    # change was taken back (utils/kept_rows.py).
+    from backend.utils.kept_rows import KeptRows
+    kept = KeptRows()
     purged = 0
     wiped = 0
     errors = 0
@@ -255,11 +259,13 @@ def finalize_deleted_nodes(now=None):
                 continue
             child_count = Node.query.filter_by(parent_id=node.id).count()
             if child_count == 0:
+                kept.delete_of_entry(node, stays=False)
                 audio = _full_purge(node)
                 purged += 1
             elif node.content is not None or any(
                     getattr(node, name) is not None
                     for name in _KEPT_TEXT_COLUMNS):
+                kept.delete_of_entry(node, stays=True)
                 audio = _wipe_content_and_versions(node)
                 wiped += 1
             else:

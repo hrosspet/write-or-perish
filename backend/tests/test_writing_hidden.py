@@ -1055,9 +1055,10 @@ def test_the_admin_views_and_undo_with_an_old_description_record(
     assert UserDataPurgeHidden.query.count() == 0
 
 
-def test_a_purge_clears_a_description_the_migration_missed(app, world, stubs):
-    """The fallback in the purge (#538): had the deploy's migration not
-    dropped the column, the purge still clears the user's description,
+def test_a_purge_clears_a_description_that_stayed_in_the_database(
+        app, world, stubs):
+    """A column that is gone from the models stays in the database (#538,
+    utils/kept_rows.py): the purge still clears the user's description,
     and only hers. Every other purge test runs it without the column."""
     from sqlalchemy import text
     a, b = world.alice.id, world.bob.id
@@ -1077,4 +1078,4 @@ def test_a_purge_clears_a_description_the_migration_missed(app, world, stubs):
     rows = dict(_db.session.execute(text(
         'SELECT id, description FROM "user" WHERE id IN (:a, :b)'),
         {"a": a, "b": b}).all())
-    assert rows == {a: "", b: "an old bio"}
+    assert rows == {a: None, b: "an old bio"}

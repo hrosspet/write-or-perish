@@ -263,22 +263,19 @@ chmod +x /home/hrosspet/write-or-perish/deploy.sh
 
 ## Rolling Back
 
-If a deployment causes issues:
+**A deploy that fails before its version runs** goes back by itself: the
+version before keeps running, or is started again if it was stopped for a
+schema upgrade, and its code is on the server again. The last lines of the
+failed step say why. When the cause is gone, press "Re-run failed jobs" on
+the deploy's page.
 
-1. **Revert Git Commit**:
-```bash
-git revert HEAD
-git push origin main
-```
-This will trigger a new deployment with the previous code.
-
-2. **Manual Rollback on VM**:
-```bash
-cd /home/hrosspet/write-or-perish
-git log  # Find previous commit hash
-git checkout <previous-commit-hash>
-bash deploy.sh
-```
+**A version that runs and causes issues**: press "Revert" on its pull request
+and merge the pull request this makes. The deploy that follows runs the
+version before. It deletes nothing the newer version had added to the
+database, and names it in one line; when that version comes back, everything
+is still there (`docs/RUNBOOKS.md`, "Deleting a column or a table"). Settings
+that came with the newer version may have to be taken out of the VM's
+environment file first.
 
 ---
 
