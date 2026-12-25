@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -25,6 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.voice.VoiceScreen
@@ -434,7 +436,10 @@ class VoiceScreenTest {
         compose.onNodeWithText("Unfinished Voice recording").assertIsDisplayed()
         // Nothing here reaches a server: the recording stays on offer, and the person is told.
         compose.onNodeWithTag("voice.recovery.discard").performClick()
-        compose.waitUntil(10_000) { model.screen.value.discardProblem != null }
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.onAllNodesWithTag("voice.recovery.problem").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("voice.recovery.problem").assertIsDisplayed()
         compose.onNodeWithTag("voice.recovery.discard").assertIsEnabled()
         compose.onNodeWithTag("voice.record").assertDoesNotExist()
