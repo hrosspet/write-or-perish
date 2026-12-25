@@ -140,8 +140,14 @@ def feed():
             logger.warning("Commons feed: node %s could not be read (%s); "
                            "left out", node.id, describe_exception(e))
             continue
+        # Other people's: the viewer's own reply, or a model's reply they
+        # asked for and published, is no news to them (A.241).
         reply_count = _public_alive(
-            Node.query.filter(public_children_filter(node.id))).count()
+            Node.query.filter(
+                public_children_filter(node.id),
+                func.coalesce(Node.human_owner_id, Node.user_id)
+                != current_user.id,
+            )).count()
         items.append({
             "id": node.id,
             "username": _author_name(node),

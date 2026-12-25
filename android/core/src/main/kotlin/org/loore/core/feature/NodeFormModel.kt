@@ -154,6 +154,7 @@ class NodeFormModel(
         data object Scope : Dialog
         data object Split : Dialog
         data object PublicReply : Dialog
+        data object Discard : Dialog
         data class QuotesRefused(val refusal: QuotesNotPublic) : Dialog
     }
 
@@ -553,6 +554,20 @@ class NodeFormModel(
         } else {
             forgetSendKey()
         }
+    }
+
+    /** "Discard draft": asks first for a text longer than [ASK_BEFORE_DISCARD_CHARS]. */
+    fun discardPressed() {
+        if (JsText.trim(_state.value.content).length > ASK_BEFORE_DISCARD_CHARS) {
+            _state.update { it.copy(dialog = Dialog.Discard) }
+        } else {
+            discardDraft()
+        }
+    }
+
+    fun answerDiscard() {
+        cancelDialog()
+        discardDraft()
     }
 
     fun discardDraft() {
@@ -1004,6 +1019,9 @@ class NodeFormModel(
     companion object {
         /** 409 of `save-as-node`: the recording is no longer open and the press saved nothing (#1008). */
         const val RECORDING_CLOSED_CODE = "recording_closed"
+
+        /** HEURISTIC (A.241): the web's `ASK_BEFORE_DISCARD_CHARS`. */
+        const val ASK_BEFORE_DISCARD_CHARS = 200
 
         /**
          * The privacy levels every route a new top-level entry may go to takes:
