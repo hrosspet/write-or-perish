@@ -703,6 +703,21 @@ class TestGone:
         assert listed[0]["session_id"] == body["session_id"]
         assert listed[0]["recovered"] is True
 
+    def test_an_installed_app_sends_beside_the_late_part(self, world, phone):
+        # The late part became text for a form that was closed then. What an
+        # app sends that was open beside it, and deletes then, is not that
+        # text.
+        _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        own = phone.send_one().get_json()["session_id"]
+        phone.release(own)
+        form = Form(world, key="form-closed")
+        assert form.open()["session_id"] == own
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        assert Form(world).discard_text().status_code == 404
+        assert _words(world.draft(own).text) == ["w2"]
+
     def test_the_part_that_came_late_becomes_text(self, world, phone,
                                                   laptop):
         _left_with_one_unsent(world, phone)

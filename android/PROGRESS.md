@@ -2083,7 +2083,8 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   the form's own start. What is chosen in the form before the draft arrives
   stays and is saved with the draft's text. An older edit brings its settings
   when it is used ("Use my edit").
-- Discard draft returns both selectors to the form's start. After Send the
+- Discard draft returns both selectors to the form's start, and what is
+  written next is a typed text, also where a recording's was. After Send the
   next entry starts from the account's defaults.
 - Without craft mode the form shows its two selectors for a draft that brings
   one of the two, until Discard draft or Send, so that the person sees what
@@ -2091,7 +2092,9 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   the same on the web and the iPhone). For any other draft it shows none.
 - A reply's AI usage follows the entry above it, as its privacy does: the
   page gives the form what replies there start with (`reply_ai_usage`), when
-  it is opened and after an edit on the same page. A value chosen by hand for
+  it is opened and after an edit on the same page. What the page has said since
+  the form asked for the entry itself goes before that answer, for the privacy
+  too, and the same value again is no change. A value chosen by hand for
   the reply stays. When the answer to a saved edit does not name it (an older
   server), the page is loaded again, and until that has answered the entry's
   own value counts. Tests: core `NodeFormModelTest`, `ThreadPageTest`; app

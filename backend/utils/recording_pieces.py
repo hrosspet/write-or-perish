@@ -637,6 +637,7 @@ def own_recording(user, piece, draft, memory, why):
     pieces at once make one recording. Commits."""
     from backend.models import Draft
     from backend.utils import recording_limits as limits
+    from backend.utils.draft_forms import APART
     from backend.utils.subscriptions import refuse_billed_call
     import uuid
 
@@ -675,6 +676,7 @@ def own_recording(user, piece, draft, memory, why):
         streaming_heartbeat_at=now,
         streaming_audio_at=now,
         streaming_device_key=piece.writer_key,
+        form_key=APART,
         parent_id=parent_id,
         label=_label_with(source.label, left.ai_usage),
         ai_usage=left.ai_usage,

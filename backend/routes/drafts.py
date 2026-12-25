@@ -217,9 +217,20 @@ def _current_edit_draft(node, form=None):
     from a client that sends no base, not saved before its last change),
     or None."""
     for row in _edit_drafts(node.id, form):
-        if not _older_than_entry(row, node):
+        if not _older_than_entry(row, node) and not (
+                form and _is_the_entry(row, node)):
             return row
     return None
+
+
+def _is_the_entry(draft, node):
+    """An edit draft with the text and the settings its entry has: a change
+    that was taken back, or a Save whose answer was lost. There is nothing to
+    offer in it, and it must not hide another one (#1024)."""
+    return (draft.session_id is None
+            and draft.privacy_level in (None, node.privacy_level)
+            and draft.ai_usage in (None, node.ai_usage)
+            and draft.get_content() == (node.get_content() or ""))
 
 
 def _kept_older_edit(node, newest):
@@ -414,8 +425,10 @@ def get_draft():
     # A recording made for pieces that came late never hides a draft that is
     # there already. One that goes to nobody before the person takes it up
     # is offered by Voice's list only.
-    draft = (query.filter(~recording_pieces.recovered_clause()).first()
-             or _first_not_held(query))
+    late = recording_pieces.recovered_clause()
+    draft = (next((row for row in query.filter(~late) if not (
+        node_id and form and _is_the_entry(row, node))), None)
+             or _first_not_held(query.filter(late)))
 
     if not draft:
         body = {"error": "No draft found"}
@@ -791,7 +804,8 @@ def save_draft():
         _no_session_in_progress_clause())
     draft = draft_forms.save(
         rows, form, content, settings, base, current_user, node=node,
-        parent=parent, unnamed=lambda: _unnamed_draft(rows, node, base))
+        parent=parent, unnamed=lambda: draft_forms.unnamed_row(
+            rows, content, _unnamed_draft(rows, node, base)))
     is_new = draft.id is None
     answer = _saved(draft, form)
     if form and is_new:
@@ -800,17 +814,18 @@ def save_draft():
 
 
 def _unnamed_draft(rows, node, base):
-    """The draft a save goes into when the client doesn't name its form, or
-    None (a new one): the newest of *rows* without a key; it was given no
-    other one (draft_forms.hand_over).
+    """The typed draft a save goes into when the client doesn't name its
+    form, or None (a new one): the newest of *rows* without a key; it was
+    given no other one (draft_forms.hand_over).
 
-    A typed edit draft: the row written on this form's text (_row_for_base).
+    An edit draft: the row written on this form's text (_row_for_base).
     Another row is never overwritten: it may hold typing the person has not
     seen yet (#799 review). From a client that sends no base: the newest row,
     unless it is older than the entry (#761, #766: the typing on the newer
     text gets a row of its own and the older edit is kept)."""
-    draft = rows.filter(Draft.form_key.is_(None)).first()
-    if draft is None or node is None or draft.session_id is not None:
+    draft = rows.filter(
+        Draft.form_key.is_(None), Draft.session_id.is_(None)).first()
+    if draft is None or node is None:
         return draft
     if base is not None:
         return _row_for_base(node, base)
@@ -946,7 +961,6 @@ def discard_streaming_draft(session_id):
     recording_pieces.say_how_it_ended(
         draft, recording_pieces.DISCARDED,
         device_key if valid_device_key(device_key) else None)
-    draft_id = draft.id
     draft_forms.end_recording(session_id, current_user.id, form)
     db.session.commit()
 
@@ -1146,6 +1160,7 @@ def init_streaming():
         streaming_heartbeat_at=datetime.utcnow(),
         streaming_audio_at=datetime.utcnow(),
         streaming_device_key=device_key,
+        form_key=draft_forms.APART,
     )
     draft.set_content("")  # Will be populated as chunks are transcribed
     # Counted under the account's lock right before the insert, so two
