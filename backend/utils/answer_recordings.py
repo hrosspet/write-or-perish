@@ -3,8 +3,9 @@ with (utils/fix_requests, docs/FIX-COPIES.md, "What people see").
 
 The words go into the answer and to nobody before it is sent. Such a
 recording carries a label with the request's number, so one that was never
-sent comes back on that request's page, and never as the draft of an entry
-or in Voice.
+sent comes back on that request's page, and not as the draft of an entry or
+in Voice. Once the request takes no answer any more it is there like every
+other recording, so that the words can always be reached, or discarded.
 """
 from flask import current_app
 
@@ -24,8 +25,14 @@ def is_answer(label):
 
 
 def not_answer_clause():
-    """Every Draft but the recordings of answers."""
-    return db.or_(Draft.label.is_(None), Draft.label.notlike(f"{_LABEL}%"))
+    """Every Draft but the recordings of answers that can still be sent."""
+    if not current_app.config.get("FIX_REQUESTS_V1"):
+        return db.true()
+    from backend.utils.fix_requests import ANSWERABLE
+    return ~db.exists().where(
+        FixRequest.user_id == Draft.user_id,
+        FixRequest.state.in_(ANSWERABLE),
+        Draft.label == db.literal(_LABEL) + db.cast(FixRequest.id, db.String))
 
 
 def may_record(user, label):
@@ -40,13 +47,12 @@ def may_record(user, label):
 
 def left(user_id, request_id):
     """What *user_id* dictated for an answer to this request and never sent,
-    the newest first: its text is there or can still be made. None that
-    somebody is recording now."""
+    the newest first: its text is there or can still be made, or no word was
+    heard in it and only its sound is there. None that somebody is recording
+    now."""
     return Draft.query.filter(
         Draft.user_id == user_id, Draft.label == label_of(request_id),
-        db.or_(Draft.content != "", db.and_(
-            Draft.streaming_status.in_(("recording", "finalizing")),
-            db.exists().where(
-                NodeTranscriptChunk.session_id == Draft.session_id))),
+        db.or_(Draft.content != "", db.exists().where(
+            NodeTranscriptChunk.session_id == Draft.session_id)),
         db.or_(Draft.streaming_status != "recording", not_live_clause()),
     ).order_by(Draft.updated_at.desc(), Draft.id.desc()).all()

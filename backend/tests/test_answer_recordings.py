@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from backend.models import FixRequest, User
+from backend.models import Draft, FixRequest, User
 from backend.tests.recording_world import Device, World, db
 
 
@@ -21,7 +21,7 @@ def world(tmp_path, monkeypatch):
         db.session.add(other)
         db.session.flush()
         rows = [FixRequest(user_id=user, issue_number=n, filed_issue_number=n,
-                           title="Something")
+                           title="Something", state="ready")
                 for n, user in ((901, world.user_id), (902, other.id))]
         db.session.add_all(rows)
         db.session.commit()
@@ -108,6 +108,68 @@ def test_stop_works_when_requests_are_switched_off_meanwhile(world):
     assert device.stop().status_code < 300
     world.work_off()
     assert world.draft(session).text == "w1 w2"
+
+
+def _in_voice(world):
+    return [one["session_id"] for one in world.interrupted("laptop-key-0002")]
+
+
+@pytest.mark.parametrize("over", ["live", "declined", "switched off"])
+def test_when_no_answer_can_be_sent_any_more_it_is_a_recording_like_others(
+        world, over):
+    label = f"Answer {world.asked}"
+    said, left = _dictate(world, label), _dictate(world, label, stop=False)
+    assert sorted(_left(world)) == sorted([said, left])
+    assert _in_voice(world) == []
+    with world.app.app_context():
+        if over == "switched off":
+            world.app.config["FIX_REQUESTS_V1"] = False
+        else:
+            db.session.get(FixRequest, world.asked).state = over
+            db.session.commit()
+    assert _in_voice(world) == [left]
+    found = [one.get_json() for one in _new_entry(world)]
+    assert said in str(found) and left in str(found)
+
+
+def test_one_without_a_word_can_be_discarded(world):
+    session = _dictate(world, f"Answer {world.asked}")
+    with world.app.app_context():
+        row = Draft.query.filter_by(session_id=session).one()
+        row.set_content("")
+        db.session.commit()
+    assert _left(world) == [session]
+    assert world.client.delete(
+        f"/api/drafts/streaming/{session}/discard").status_code == 200
+    assert _left(world) == []
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_a_part_that_comes_too_late_waits_in_voice(world, sent):
+    # The device that recorded it had no connection; on another one the
+    # answer was taken up meanwhile, or sent.
+    phone = Device(world, "phone-key-0001")
+    laptop = Device(world, "laptop-key-0002")
+    assert phone.start(label=f"Answer {world.asked}").status_code == 201
+    session = phone.rec.session
+    phone.say("w1", "w2")
+    phone.send_one()
+    world.pass_time(hours=1)
+    assert _left(world) == [session]
+    assert world.client.post(f"/api/drafts/streaming/{session}"
+                             "/transcribe-remaining").status_code < 300
+    world.work_off()
+    # The laptop has its words now.
+    assert world.client.get(f"/api/drafts/streaming/{session}/status"
+                            ).get_json()["content"] == "w1"
+    if sent:
+        assert laptop.discard(session).status_code == 200
+    phone.send()
+    late, = [one for one in world.drafts() if one != session]
+    world.pass_time(hours=1)
+    assert _left(world) == ([] if sent else [session])
+    assert _in_voice(world) == [late]
+    assert any("open Voice" in text for text in phone.told)
 
 
 def test_the_download_has_it_with_its_place(world):
