@@ -1012,7 +1012,8 @@ final class NodeFormModel {
             if writing.holdsAnother(than: sent) {
                 writing.stayOpen(after: sent, entry: entry)
             } else if sent.file == nil,
-                      writing === own || writing.content.jsTrimmed == sent.content.jsTrimmed {
+                      // Also one that shows the sent text's draft and has emptied the box.
+                      writing === own || (writing.text ?? writing.content).jsTrimmed == sent.content.jsTrimmed {
                 writing.letGo(after: sent)
             }
         }

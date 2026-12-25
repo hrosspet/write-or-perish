@@ -67,6 +67,8 @@ final class Writings {
         let next = left.first { $0.base == own.base }
             ?? other(than: own) { $0.text == nil || $0.isRecordingBusy }
         for other in left where other !== next && !isOpen(other) { saveClosed(other) }
+        // One that was refused is tried again now that a form has it.
+        if !left.isEmpty { startTries() }
         return next
     }
 
