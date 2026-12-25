@@ -1021,8 +1021,10 @@ class DraftSettingsTest : StubbedAppTest() {
         model.type("Another text.")
         model.choosePrivacy(PrivacyLevel.PUBLIC)
         model.chooseAIUsage(AIUsage.TRAIN)
-        assertTrue(eventually { told.last() == "private" to "chat" })
-        assertTrue("$told", told.none { it.first == "public" || it.second == "train" })
+        delay(100)
+        assertEquals("what is more open is for the other text only", listOf("private" to null), told)
+        model.chooseAIUsage(AIUsage.OFF)
+        assertTrue("$told", eventually { told == listOf("private" to null, null to "none") })
         leave(model)
     }
 
@@ -1044,9 +1046,8 @@ class DraftSettingsTest : StubbedAppTest() {
         model.choosePrivacy(PrivacyLevel.PUBLIC)
         model.chooseAIUsage(AIUsage.TRAIN)
         assertTrue(eventually { saves.lastOrNull()?.settings() == "public" to "train" })
-        assertTrue("$told", eventually { told.lastOrNull() == "private" to "none" })
         delay(100)
-        assertTrue("$told", told.none { it.first == "public" || it.second in listOf("chat", "train") })
+        assertTrue("$told", told.isEmpty())
         leave(model)
     }
 
@@ -1124,11 +1125,12 @@ class DraftSettingsTest : StubbedAppTest() {
         delay(50)
         assertTrue("it is not this form's yet: $told", told.isEmpty())
         model.takeRecording()
-        assertTrue(eventually { told == listOf(null to "chat") })
+        assertTrue(eventually { calls.contains("GET /api/drafts/streaming/s1/status") })
         assertTrue(model.isRecoveringAudio)
+        assertTrue("Train is more open than the Chat it was made with: $told", told.isEmpty())
         assertEquals("its own settings come with its text", PrivacyLevel.PUBLIC to AIUsage.TRAIN, model.shown)
         model.chooseAIUsage(AIUsage.OFF)
-        assertTrue(eventually { told.last() == null to "none" })
+        assertTrue(eventually { told == listOf(null to "none") })
         assertTrue(saves.isEmpty())
         status.set("""{"streaming_status":"completed","content":"Said aloud."}""")
         model.offerJob!!.join()
@@ -1136,7 +1138,7 @@ class DraftSettingsTest : StubbedAppTest() {
         model.drafts.flush()
         assertEquals("Said aloud.", saves.single().str("content"))
         assertEquals("private" to "none", saves.single().settings())
-        assertEquals(2, told.size)
+        assertEquals(1, told.size)
         leave(model)
     }
 

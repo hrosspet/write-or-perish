@@ -205,7 +205,7 @@ class DictationControllerTest : StubbedAppTest() {
         assertNull("no Voice label: the server only transcribes", init["label"])
         assertEquals(listOf("start d1 from 0"), recorder.calls)
         assertEquals("/api/sse/drafts/d1/transcription-stream", streams.opened.single().first)
-        assertEquals(listOf("device_key" to "KEY"), streams.opened.single().second)
+        assertEquals(listOf("device_key" to "KEY", "keeps_audio" to "1"), streams.opened.single().second)
         assertSame(d, platform.recording)
         assertEquals(listOf("activate"), platform.events)
         assertEquals(1, permissions.microphoneAsked)
