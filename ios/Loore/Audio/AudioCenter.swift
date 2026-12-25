@@ -339,6 +339,7 @@ final class AudioCenter {
     /// temporary files (dictation, exports, downloads; M2). Recorded audio not
     /// yet on the server is kept or deleted as `unsentAudio` says (#763).
     func signedOut(unsentAudio: UnsentAudio) {
+        voiceController?.stopSending()
         voiceController?.tearDown()
         voiceController = nil
         voiceApprovals = nil
