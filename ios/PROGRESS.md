@@ -2123,7 +2123,10 @@ The iPhone's half of #1014, #1024 and #1029. `docs/DRAFTS.md` has the rules, the
   the sent text stays visible, closed for writing, until the host has replaced the form.
 - **A draft that comes in after something was begun** (a text, Record, a file, Send) is offered below the box, and so is a
   second draft of the place in a new entry and a reply, as in an edit before. "Use my edit" is there only for an edit from
-  before the entry changed.
+  before the entry changed; only such a one goes with a Save. A text copied from a draft on offer gets the form's
+  settings, so the line above it says which stricter ones it had: "It was set to Private and AI usage None."
+- After a Send the deletion names the entry (`entry_id`), and the server also deletes an earlier state of its text. After
+  "Discard draft" that one stays: its words may be nowhere else.
 - **When Loore can't say whether there is a draft** (no answer, or a 5xx), the form says so, can be written in, and asks
   again after 3, 6, 12, 24 and then every 30 s, and at once when the connection is back (`askAgain`).
 - **What isn't saved stays** (`Writings`, `UnsavedText`): it is saved when its form closes, tried again every 3 s and when

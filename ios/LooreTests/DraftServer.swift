@@ -33,6 +33,8 @@ final class DraftServer: @unchecked Sendable {
     private var stored: [Stored] = []
     private var lastId = 4
     private var lastEntry = 19
+    /// The texts of the entries made here.
+    private var entries: [Int: String] = [:]
     private var answers: [String: StubResponse] = [:]
     private var delays: [String: TimeInterval] = [:]
     private var nodes: [Int: [String: Any]] = [
@@ -136,7 +138,7 @@ final class DraftServer: @unchecked Sendable {
             return locked {
                 delete(at: asked, form: named("form_key"), upTo: named("revision").flatMap { Int($0) },
                        shown: query.filter { $0.name == "shown" }.compactMap(\.value), session: named("session_id"),
-                       row: named("draft_id").flatMap { Int($0) })
+                       row: named("draft_id").flatMap { Int($0) }, entry: named("entry_id").flatMap { Int($0) })
             }
         case "DELETE /api/drafts/streaming/s1/discard":
             locked { stored.removeAll { $0.session == "s1" && $0.revision == nil } }
@@ -145,8 +147,14 @@ final class DraftServer: @unchecked Sendable {
         case "GET /api/nodes/9": return json(200, locked { nodes[9]! })
         case "PUT /api/nodes/9": return json(200, ["node": ["id": 9, "content": sent["content"] ?? ""], "descendants_updated": 0])
         case "POST /api/nodes/":
-            return json(201, ["id": locked { () -> Int in lastEntry += 1; return lastEntry }])
-        case "POST /api/textmode/start": return json(202, ["conversation_id": 1, "user_node_id": 2, "llm_node_id": 3])
+            return json(201, ["id": locked { () -> Int in
+                lastEntry += 1
+                entries[lastEntry] = sent["content"] as? String
+                return lastEntry
+            }])
+        case "POST /api/textmode/start":
+            locked { entries[2] = sent["content"] as? String }
+            return json(202, ["conversation_id": 1, "user_node_id": 2, "llm_node_id": 3])
         default: return json(404, ["error": "unexpected \(call)"])
         }
     }
@@ -213,7 +221,7 @@ final class DraftServer: @unchecked Sendable {
     }
 
     private func delete(at place: String, form: String?, upTo revision: Int?, shown: [String], session: String?,
-                        row: Int?) -> StubResponse {
+                        row: Int?, entry: Int?) -> StubResponse {
         let gone: [Stored]
         if _isFromBefore {
             gone = stored.filter { $0.place == place && (row == nil || $0.id == row) }
@@ -225,9 +233,11 @@ final class DraftServer: @unchecked Sendable {
                     || (session != nil && draft.session == session && draft.form == nil)))
             }
         }
+        // An earlier state of what was sent goes too: all of it is in the entry.
+        let sent = gone.isEmpty || _isFromBefore ? nil : entry.flatMap { entries[$0] }
         stored.removeAll { draft in
-            gone.contains { $0.id == draft.id || (!place.hasPrefix("node_id") && draft.place == place
-                && draft.session == nil && !_isFromBefore && $0.row.content.hasPrefix(draft.row.content)) }
+            gone.contains { $0.id == draft.id }
+                || (draft.place == place && draft.session == nil && sent?.hasPrefix(draft.row.content) == true)
         }
         return gone.isEmpty ? json(404, ["error": "No draft found"]) : json(200, ["message": "Draft deleted"])
     }

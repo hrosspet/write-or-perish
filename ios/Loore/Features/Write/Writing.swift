@@ -620,11 +620,14 @@ final class Writing {
     var state: State { State(revision: revision, version: version, savedId: savedId) }
 
     /// The draft of the text as it was at `state` goes: it was sent, or is discarded.
-    /// - Parameter session: the recording it is the text of, which is discarded with it. One that
-    ///   was sent is part of the entry already.
+    /// - Parameters:
+    ///   - session: the recording it is the text of, which is discarded with it. One that was sent is
+    ///     part of the entry already.
+    ///   - entry: the entry that a new text was saved as. The server then also deletes an earlier state
+    ///     of it that lies here.
     /// - Returns: the deletion on its way.
     @discardableResult
-    func delete(_ state: State, discarding session: String? = nil) -> Task<Void, Never>? {
+    func delete(_ state: State, discarding session: String? = nil, sentAs entry: Int? = nil) -> Task<Void, Never>? {
         // Nothing was written since the last deletion, or at all, and no draft was taken over.
         guard state.revision != deleted || state.version != nil || state.savedId != nil || session != nil else { return nil }
         deleted = state.revision
@@ -639,6 +642,7 @@ final class Writing {
         var more = [URLQueryItem(name: "revision", value: String(state.revision))]
         if let version = state.version { more.append(URLQueryItem(name: "shown", value: version)) }
         if let session { more.append(URLQueryItem(name: "session_id", value: session)) }
+        if let entry { more.append(URLQueryItem(name: "entry_id", value: String(entry))) }
         let deleting = Task { [request, more] in
             // A save on its way could land after the deletion and bring the draft back.
             await request?.value
@@ -660,8 +664,9 @@ final class Writing {
 
     private func remove(_ more: [URLQueryItem], row: Int?) async {
         var query = query(more)
-        // For a server from before, which would take every edit of the entry, also another device's.
-        if place.isEdit { query.append(URLQueryItem(name: "draft_id", value: String(row ?? 0))) }
+        // For a server from before, which would take every draft of the place, also another device's.
+        // An edit without a row takes none.
+        if let row = row ?? (place.isEdit ? 0 : nil) { query.append(URLQueryItem(name: "draft_id", value: String(row))) }
         _ = try? await api.delete(APIPath.drafts, query: query, as: EmptyResponse.self)
     }
 

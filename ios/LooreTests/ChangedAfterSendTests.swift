@@ -331,6 +331,55 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         XCTAssertEqual(model.content, "Shown here.")
     }
 
+    private var deletions: [[String: String]] {
+        StubURLProtocol.requests.filter { $0.httpMethod == "DELETE" && $0.url?.path(percentEncoded: true) == "/api/drafts/" }
+            .map { request in
+                let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                return Dictionary(items.map { ($0.name, $0.value ?? "") }) { first, _ in first }
+            }
+    }
+
+    /// After a Send the deletion names the entry, and an earlier state of the text goes with it. After a
+    /// discard its words may be nowhere else: the one that was copied stays.
+    func testOnlyTheDeletionAfterASendTakesAnEarlierStateOfTheText() async {
+        for place in [Self.newEntry, Self.reply] {
+            for sends in [true, false] {
+                server[place.name] = Row(content: "Written elsewhere.", aiUsage: "none")
+                server.put(Row(content: "Shown here."), at: place.name)
+                let model = await open(place)
+                XCTAssertEqual(model.olderDraft?.content, "Written elsewhere.", place.name)
+                XCTAssertEqual(model.olderDraftNote?.hasSuffix(" Copy what you need into the form. It was set to AI usage None."),
+                               true, model.olderDraftNote ?? "")
+                model.chooseAIUsage(.off)
+                XCTAssertEqual(model.olderDraftNote?.hasSuffix(" Copy what you need into the form."), true, "the form shows it too")
+                write("Written elsewhere. And here.", in: model)
+                await model.writing.suspend()
+                if sends { await model.submit() } else { model.discardDraft() }
+                await arrived(model)
+                XCTAssertEqual(server.texts(place.name), sends ? [] : ["Written elsewhere."], place.name)
+                XCTAssertEqual(deletions.last?["entry_id"] != nil, sends, place.name)
+                XCTAssertNotNil(deletions.last?["draft_id"], "for a server from before")
+                await close(model)
+            }
+        }
+        XCTAssertEqual(deletions.compactMap { $0["entry_id"] }, ["20", "21"])
+    }
+
+    /// Another edit on the entry's text of now is one of its own. One from before the entry changed goes
+    /// with the Save (`StaleSaveTests`).
+    func testASaveOfAnEditLeavesAnotherOneOnThePresentText() async {
+        server["node_id=9"] = Row(content: "An entry, changed elsewhere.")
+        server.put(Row(content: "An entry, changed here."), at: "node_id=9")
+        let model = await open(Self.edit)
+        XCTAssertEqual(model.content, "An entry, changed here.")
+        XCTAssertEqual(model.olderDraft?.content, "An entry, changed elsewhere.")
+        await model.submit()
+        await arrived(model)
+        XCTAssertTrue(model.isGone)
+        XCTAssertEqual(server.texts("node_id=9"), ["An entry, changed elsewhere."])
+        XCTAssertFalse(deletions.contains { $0["entry_id"] != nil })
+    }
+
     // MARK: A recording's text
 
     private let saveAsNode = "POST /api/drafts/streaming/s1/save-as-node"
@@ -401,8 +450,9 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         await model.writing.suspend()
         model.pickFile(try file())
         XCTAssertEqual(model.content, "")
+        model.pickFile(try file())
         model.uploadedFile = nil
-        XCTAssertEqual(model.content, "Typed.")
+        XCTAssertEqual(model.content, "Typed.", "also when another file was chosen in between")
         model.pickFile(try file())
         await model.submit()
         XCTAssertNil(model.error)

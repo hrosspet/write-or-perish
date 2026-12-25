@@ -665,6 +665,16 @@ final class NodeFormModelTests: StubbedAppTestCase {
                        "Another unsaved edit from 2026/11/20 14:03. Copy what you need into the form.")
         XCTAssertEqual(NodeFormModel.olderDraftNotice(other, isEdit: false, entryChangedAt: nil, formShowsNewerText: true, timeZone: utc),
                        "An older draft from 2026/11/20 14:03, not sent. Copy what you need into the form.")
+        // A text copied from it gets the form's settings (A.246): it says which stricter ones it had.
+        func said(_ privacy: PrivacyLevel?, _ aiUsage: AIUsage?) -> String {
+            var older = other
+            older.chosen = ChosenSettings(privacy: privacy, aiUsage: aiUsage)
+            return NodeFormModel.olderDraftSettings(older, formShows: ChosenSettings(privacy: .public, aiUsage: .chat))
+        }
+        XCTAssertEqual(said(.private, .train), " It was set to Private.")
+        XCTAssertEqual(said(nil, .off), " It was set to AI usage None.")
+        XCTAssertEqual(said(.private, .off), " It was set to Private and AI usage None.")
+        XCTAssertEqual(said(.public, .chat) + said(nil, nil), "")
         let plain = try decode(Draft.self, #"{"id":4,"content":"x"}"#)
         XCTAssertFalse(plain.olderThanEntry)
         XCTAssertNil(plain.entryUpdatedAt)

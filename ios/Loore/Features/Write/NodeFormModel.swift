@@ -758,7 +758,26 @@ final class NodeFormModel {
 
     // MARK: Another draft on offer (#761, #766, #1014)
 
-    /// The words above its text.
+    /// The words above its text; nil: there is none.
+    var olderDraftNote: String? {
+        olderDraft.map {
+            Self.olderDraftNotice($0, isEdit: config.isEdit, entryChangedAt: entryChangedAt, formShowsNewerText: hasDraft)
+                + Self.olderDraftSettings($0, formShows: settings)
+        }
+    }
+
+    /// What was chosen for it, where that is stricter than what the form shows: a text copied from it
+    /// gets the form's settings.
+    static func olderDraftSettings(_ older: Draft.OlderEdit, formShows shown: ChosenSettings) -> String {
+        let its = older.chosen.stricter(than: shown)
+        let stricter = [its.privacy.flatMap { privacyNames[$0] }, its.aiUsage.flatMap { aiUsageNames[$0] }].compactMap { $0 }
+        return stricter.isEmpty ? "" : " It was set to \(stricter.joined(separator: " and "))."
+    }
+
+    private static let privacyNames: [PrivacyLevel: String] = [.private: "Private", .circles: "Circles"]
+    private static let aiUsageNames: [AIUsage: String] = [.off: "AI usage None", .chat: "AI usage Chat"]
+
+    /// When it was written, and what to do with it.
     static func olderDraftNotice(_ older: Draft.OlderEdit, isEdit: Bool, entryChangedAt: Date?,
                                  formShowsNewerText: Bool, timeZone: TimeZone = .current) -> String {
         let saved = LooreDateFormat.dateTime(older.updatedAt, timeZone: timeZone)
@@ -983,8 +1002,9 @@ final class NodeFormModel {
 
     /// The text that was sent is saved. Its draft goes, not what was written here since. Before the
     /// automatic reply is asked for, which can fail.
-    private func draftIsSent(_ sent: SentText) {
-        let deleting = writing.delete(sent.state)
+    /// - Parameter entry: the entry it was saved as; nil for an edit.
+    private func draftIsSent(_ sent: SentText, as entry: Int?) {
+        let deleting = writing.delete(sent.state, sentAs: entry)
         guard let key = sent.sendKey else { return }
         // The key after the draft, never before it: ended in between, the app finds the draft with its
         // key, or no draft and then forgets the key (`answered`).
@@ -1014,6 +1034,7 @@ final class NodeFormModel {
             } else if sent.file == nil,
                       // Also one that shows the sent text's draft and has emptied the box.
                       writing === own || (writing.text ?? writing.content).jsTrimmed == sent.content.jsTrimmed {
+                forgetKey(of: writing, after: sent)
                 writing.letGo(after: sent)
             }
         }
@@ -1023,8 +1044,9 @@ final class NodeFormModel {
             onSavedMeanwhile(result)
             return
         }
-        // The form's text was saved over the edit that was on offer (#761).
-        if config.isEdit, let older = sent.older { own.discard(older) }
+        // The form's text was saved over the edit that was on offer (#761). Another edit on the entry's
+        // text of now is one of its own: it is offered the next time.
+        if config.isEdit, let older = sent.older, older.olderThanEntry { own.discard(older) }
         gone = (sent, showsSelectors)
         onSuccess(result)
     }
@@ -1062,6 +1084,15 @@ final class NodeFormModel {
         SendKeys.forget(parentId: config.parentId, defaults: defaults)
     }
 
+    /// Another form lets go of its text, because the same one was sent from here. The key it was once
+    /// pressed with goes too, else the same words written there again would be taken for that press.
+    /// Not while a Send here is on its way; and the sent text's own key goes after its draft (`draftIsSent`).
+    private func forgetKey(of other: Writing, after sent: SentText) {
+        guard !config.isEdit, let key = other.sendKey, key != sent.sendKey, !app.writings.isSending(at: other.place),
+              SendKeys.copy(parentId: config.parentId, defaults: defaults) == key else { return }
+        SendKeys.forget(parentId: config.parentId, defaults: defaults)
+    }
+
     /// - Returns: what the host gets. nil: an upload that could not be transcribed.
     private func send(_ sent: SentText, regenerateTts: Bool?, applyToReplies: Bool?) async throws -> NodeFormResult? {
         let api = app.api
@@ -1079,7 +1110,7 @@ final class NodeFormModel {
                                                                streamingSessionId: sent.sessionId,
                                                                sendKey: sent.sendKey, formKey: writing.key,
                                                                revision: sent.state.revision))
-            draftIsSent(sent)
+            draftIsSent(sent, as: result.entryId ?? result.userNodeId ?? result.id)
             if result.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment, liftsOn: result.spendCapLiftsOn,
                                        freePeriodMessage: result.spendCapFreePeriodMessage)
@@ -1101,7 +1132,7 @@ final class NodeFormModel {
                 "send_key": sendKey,
             ])
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
-            draftIsSent(sent)
+            draftIsSent(sent, as: answer.userNodeId)
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
                                        freePeriodMessage: answer.freePeriodCapMessage)
@@ -1131,7 +1162,7 @@ final class NodeFormModel {
             if topLevelWithAI && useAgenticPrompt { body["agentic"] = .bool(true) }
             if topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt { body["auto_generate"] = .bool(true) }
             let answer: SaveAsNodeResponse = try await api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
-            draftIsSent(sent)
+            draftIsSent(sent, as: answer.userNodeId ?? answer.id)
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
                                        freePeriodMessage: answer.freePeriodCapMessage)
@@ -1159,7 +1190,7 @@ final class NodeFormModel {
             if regenerateTts == true { body["regenerate_tts"] = .bool(true) }
             if applyToReplies == true { body["apply_to_descendants"] = .bool(true) }
             let answer: NodeUpdateResponse = try await api.put(APIPath.node(edit.nodeId), json: .object(body))
-            draftIsSent(sent)
+            draftIsSent(sent, as: nil)
             return NodeFormResult(id: answer.node.id, editedNode: answer.node,
                                   descendantsUpdated: answer.descendantsUpdated,
                                   keptFromTrain: answer.keptFromTrain, privacy: answer.node.privacyLevel)
@@ -1178,7 +1209,7 @@ final class NodeFormModel {
         ]
         body["parent_id"] = .optional(config.parentId)
         let created: NodeCreateResponse = try await api.post(APIPath.nodes, json: .object(body))
-        draftIsSent(sent)
+        draftIsSent(sent, as: created.id)
         app.signals.post(.nodeCreated(created.id))
 
         // Auto-generate without Agentic Reply (Write New Entry only). A long entry is

@@ -306,10 +306,9 @@ private struct NodeFormBody: View {
     /// discard. An edit older than the entry's last change (#761) can also be used, while the
     /// form's text is untouched.
     @ViewBuilder private var olderDraftBox: some View {
-        if let older = model.olderDraft {
+        if let older = model.olderDraft, let note = model.olderDraftNote {
             VStack(alignment: .leading, spacing: 8) {
-                Text(NodeFormModel.olderDraftNotice(older, isEdit: config.isEdit, entryChangedAt: model.entryChangedAt,
-                                                    formShowsNewerText: model.hasDraft))
+                Text(note)
                     .font(LooreFont.sans(12.8, .light))
                     .foregroundStyle(LooreColor.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
