@@ -358,8 +358,10 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         await form.submit()
         XCTAssertNotNil(opened, "the entry opens")
         XCTAssertNil(form.error)
+        // A Voice page of an earlier test may still ask for its reply's state here.
         let requests = StubURLProtocol.requests.filter {
-            !($0.url?.path(percentEncoded: true) ?? "").hasPrefix("/api/drafts")
+            let path = $0.url?.path(percentEncoded: true) ?? ""
+            return !path.hasPrefix("/api/drafts") && !path.hasSuffix("/llm-status")
         }
         return Sent(
             calls: requests.map { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" },
