@@ -11,6 +11,7 @@ final class VoiceOpeningTests: StubbedAppTestCase {
     private let backend = FakeVoiceBackend()
     private let audio = FakeAudio()
     private var turn: VoiceTurnController!
+    private var pagesShown = 0
     private let question = FirstQuestion(text: "What brought you here?", audio: "/api/free-period/question.mp3?v=k", nodeId: 12)
 
     override func setUp() async throws {
@@ -195,12 +196,17 @@ final class VoiceOpeningTests: StubbedAppTestCase {
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
         window.overrideUserInterfaceStyle = .dark
-        // A Voice page begins only where it is the one on top (#1002).
-        if let page = view as? VoiceView {
-            app.router.setPath([.voice(parentId: page.parentId, resumeLLMId: page.resumeLLMId, glean: page.glean)],
-                               for: .reflect)
+        var shown = AnyView(view)
+        // A Voice page begins only where it is the one on top (#1002), and each has a number
+        // of its own: the page shown before can still be going, and would begin with this one.
+        if var page = view as? VoiceView {
+            pagesShown += 1
+            page.opening = pagesShown
+            app.router.setPath([.voice(parentId: page.parentId, resumeLLMId: page.resumeLLMId, glean: page.glean,
+                                       opening: page.opening)], for: .reflect)
+            shown = AnyView(page)
         }
-        window.rootViewController = UIHostingController(rootView: view.environment(app))
+        window.rootViewController = UIHostingController(rootView: shown.environment(app))
         window.isHidden = false
         defer {
             // Closed as Back does: a page still in its stack would begin again, and ask for
