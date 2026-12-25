@@ -363,4 +363,24 @@ class DictationFormTest : StubbedAppTest() {
         assertEquals("Typed.", model.content)
         assertNull(model.streamingSessionId)
     }
+
+    /** What is written after "Discard draft" is no recording's text: it goes the way of a typed entry. */
+    @Test
+    fun afterDiscardDraftTheNextTextIsSentAsTyped() = test {
+        backend.stub { r ->
+            when (r.call) {
+                "POST /api/textmode/start" -> json(202, """{"conversation_id":1,"user_node_id":2,"llm_node_id":3}""")
+                else -> json(200, """{"id":12,"content":"x","updated_at":"2026-12-11T10:00:00Z"}""")
+            }
+        }
+        val model = writeNewEntry(agentic = true)
+        model.dictationStarted()
+        model.dictationFinished("s1", "Said aloud.")
+        model.discardDraft()
+        assertNull(model.streamingSessionId)
+        model.contentChanged("", "Typed.")
+        model.submit()
+        assertEquals("Typed.", body("POST /api/textmode/start")?.str("content"))
+        assertFalse("$calls", calls.contains(saveAsNode))
+    }
 }
