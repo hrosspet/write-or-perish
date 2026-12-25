@@ -1997,4 +1997,6 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   the person sees what will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic, the same on the web
   and Android). For any other draft it shows none.
 - A new entry is never sent as Circles: where a draft brings it (a reply's, whose thread is gone), Private stands.
+- A reply form follows its entry's AI usage when that is changed on the page, as it follows its privacy: at once as the
+  page shows it, then as the server names it for a reply (`reply_ai_usage`). One chosen in the form stays.
 - Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).

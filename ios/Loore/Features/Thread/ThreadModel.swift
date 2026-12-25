@@ -1174,6 +1174,8 @@ final class ThreadModel {
             self.node?.content = edited.content
             self.node?.privacyLevel = edited.privacyLevel
             self.node?.aiUsage = edited.aiUsage
+            // The answer doesn't name it: the reply form asks once it sees the new AI usage.
+            self.node?.replyAIUsage = edited.replyAIUsage
             self.node?.updatedAt = edited.updatedAt
             self.node?.pinnedAt = edited.pinnedAt
             self.node?.hasTTS = edited.hasTTS

@@ -79,8 +79,10 @@ final class ThreadReplyModelTests: StubbedAppTestCase {
     }
 
     func testAnEditsAutomaticReplyNamesNoModel() async throws {
-        let model = await loadedModel(entryJSON)
+        let model = await loadedModel(entryJSON.replacingOccurrences(of: #""ai_usage":"chat""#,
+                                                                     with: #""ai_usage":"chat","reply_ai_usage":"train""#))
         let node = try XCTUnwrap(model.node)
+        XCTAssertEqual(node.replyAIUsage, .train)
         model.beginEdit(model.target(focal: node))
         let edited = try decode(NodeDetail.self, """
             {"id":10,"content":"entry, rewritten","node_type":"user","privacy_level":"private","ai_usage":"chat"}
@@ -89,6 +91,7 @@ final class ThreadReplyModelTests: StubbedAppTestCase {
         let sent = body(of: "POST /api/nodes/10/llm")
         XCTAssertEqual(sent?["auto_generate"] as? Bool, true)
         XCTAssertNil(sent?["model"])
+        XCTAssertNil(model.node?.replyAIUsage, "from before the edit: the reply form follows the entry's own")
     }
 
     func testARepliesTypedOrRecordedUnderAGleanReplyNameNoModel() async throws {
