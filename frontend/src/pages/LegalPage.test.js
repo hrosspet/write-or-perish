@@ -62,6 +62,9 @@ test('the page and the dialog show the same Terms; only the dialog has the sente
 
 test('/privacy shows the Privacy Policy, every section with an anchor', () => {
   renderAt('/privacy');
+  // Who can read private writing: no other user (never "only you").
+  expect(screen.getByText(/No other user can read it, unless you make an entry public/)).toBeInTheDocument();
+  expect(JSON.stringify(privacy)).not.toMatch(/only you can (read|see)/i);
   expect(screen.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeTruthy();
   for (const block of privacy.blocks.filter((b) => b.type === 'sectionTitle')) {
     const heading = screen.getByRole('heading', { level: 2, name: block.text });

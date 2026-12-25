@@ -37,7 +37,7 @@ two tabs, two devices. Each of them has its own draft.
 
 | Request | What the form adds | What the answer adds |
 |---|---|---|
-| `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`, for the text of a recording its `session_id`). What this form wrote itself is in neither. For a recording see below. |
+| `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`, for the text of a recording its `session_id`). What this form wrote itself is in neither, nor an edit's draft that says what the entry says, with its settings. For a recording see below. |
 | `POST /api/drafts/` | `form_key`, `revision`, `continues`, `session_id`, `user_id` | `version` |
 | `DELETE /api/drafts/` | `form_key`, `revision`, `shown`, `session_id`. Without `revision`: only the drafts in `shown`. | 404: there was nothing to delete. |
 | `POST /api/drafts/streaming/<session>/save-as-node` | `form_key`, `revision` | |
@@ -88,6 +88,9 @@ sound is still there. `/status` answers it with its own words, if it has any.
    becomes the text, and the recording is offered above Send; else `interrupted`
    is, else `live_elsewhere`. Not while the form holds the text of another
    recording: an entry has the audio of one.
+   If something was begun before the draft is in (a text typed, Record pressed, a
+   file chosen, Send pressed), the draft is offered below and never comes into the
+   box.
 2. **The question gets no answer, or a 5xx.** The form says so in one line and
    can be written in. It asks again after three seconds, then after twice as
    long each time, at most every thirty, and at once when the connection is
@@ -138,8 +141,8 @@ sound is still there. `/status` answers it with its own words, if it has any.
 
 **An edit** does the same. What was sent is the entry's text now, so the form
 that stays open sends that as `base_content` from then on, and no automatic
-reply is asked for before its own Save. When the edit is done, the older edit on
-offer is deleted too.
+reply is asked for before its own Save. When the edit is done, the older edit that
+was on offer when Save was pressed is deleted too.
 
 **A recording's text** that was sent and changed since is a typed text from then
 on: the form leaves out `session_id`, because the sound belongs to the entry.
@@ -194,7 +197,8 @@ of the recording and adds the paragraphs that are new in it:
 The cursor stays at its letter. When the last words are in, the form saves the box
 as it is, with the `session_id` of the recording (`utils/lateWords.js`).
 
-**An uploaded file** deletes no draft: a text typed before it isn't in it.
+**An uploaded file** is sent alone and deletes no draft: a text typed or dictated
+before it isn't in it.
 
 ## What the server doesn't have yet
 
@@ -251,6 +255,8 @@ gets.
 | Two forms go on with the same draft, on two devices or in two tabs | The first save goes on in it, the other form gets a draft of its own. Two drafts, however often each of them saves. The next form gets the newest and is offered the other. |
 | Two forms with different texts, one is sent or discarded | The other one keeps its text and its draft |
 | The draft could not be loaded, and the person writes | A draft of its own. Once the question is answered, the older one is offered below. |
+| Record, a file or Send comes before the draft is in | The same: the draft is offered below and stays |
+| A dictated text waits unsent, and somebody types in a form that was open before | Two drafts, the dictated one with its sound |
 | Typed, then dictated in the same form | One draft, the recording's, with both |
 | Typed, and a recording left there doesn't become text | Two drafts. The form has the typed text, which can be written on and sent, and the recording is offered again. |
 | "Discard draft" while a dictation runs | The typed text goes. The dictation's text comes, with what was chosen for it. |
@@ -290,6 +296,12 @@ An edit written on an older version of the entry says what it said before.
   on in what it was given, and never writes over or deletes a text it wasn't
   given. The form that wrote the draft goes on in it too, by its `version`, until
   the client has changed it.
+- **Such a client and a dictated text.** It doesn't say whether its form holds the
+  text of a recording or was open beside it, so the server tells that from the
+  texts. A save goes into the draft that differs least from it: into a recording's
+  only if at least half of that text is still there, and before any typed one if
+  all of it is. Otherwise the dictated text stays as it is, the client's next
+  deletion leaves it, and it is answered at the next opening.
 - **A server from before** ignores the new fields and answers no `version`. The
   form then goes on as it did. An app that can meet one goes on sending
   `draft_id` with the deletion of an edit; with `form_key` it isn't read.
@@ -297,6 +309,9 @@ An edit written on an older version of the entry says what it said before.
 ## Not covered
 
 - A deletion that doesn't get through leaves the draft of a text that was sent.
+- Two clients without `form_key`: one has dictated, the other sends a text it
+  typed before that and hasn't changed since. Its deletion takes the dictated
+  one too, as before.
 - On the web, what isn't saved goes with the page when the connection is gone and
   the person leaves in spite of the browser's question, or when a phone's browser
   ends the page: that one asks nothing. The same for more than 64 KB, which no

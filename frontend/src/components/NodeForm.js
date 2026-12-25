@@ -386,7 +386,6 @@ const NodeForm = forwardRef(
     const showDraft = useCallback((loaded) => {
       takeKey();
       setContent(loaded.content);
-      dictationRef.current.typed = loaded.content;
       holdRecording(loaded);
       setHasDraft(true);
       holdDraft(loaded);
@@ -549,17 +548,20 @@ const NodeForm = forwardRef(
     useEffect(() => {
       if (!isDraftLoaded || !draft) return;
       const typed = contentRef.current;
-      const typedHere = !!typed.trim() && typed !== (entryText || "");
+      // Something was begun here before the draft was in (#1014): a text, a
+      // recording, a file, or a Send that waits. Both stay.
+      const isBusy = (typed.trim() && typed !== (entryText || "") && typed !== draft.content)
+        || isRecording() || uploadedFile || sendingRef.current;
       if (editMode && draft.older_than_entry) {
         // Written on an older version of the entry (#761, #799): loaded,
         // its Save would put the older text over the newer one. The form
         // keeps the entry's text and offers the draft below it.
         if (draft.content !== (entryText || "")) setOlderDraft(draft);
-      } else if (typedHere && typed !== draft.content) {
-        // Something was typed before the draft was in (#1014): both stay.
+      } else if (draft.content && isBusy) {
         setOlderDraft(draft);
-      } else if (draft.content) {
-        showDraft(draft);
+      } else {
+        // Without a text it is a recording whose text isn't there yet.
+        if (draft.content) showDraft(draft);
         // Under it lies another one, not sent and not discarded.
         setOlderDraft(draft.older_draft || null);
       }
