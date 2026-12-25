@@ -23,7 +23,8 @@ From these follow:
   that its form hasn't shown.
 - **A deletion** takes the form's own draft up to the revision that was sent
   or discarded, and the drafts it has shown while they are unchanged. The
-  answer to a Send never takes a text that was changed since.
+  answer to a Send never takes a text that was changed since. It also takes
+  what is the beginning of the entry (``entry_id``): an earlier state of it.
 - **Two requests at once**: each one writes or deletes a row only as it was
   when it was looked at (``Seen``), and otherwise looks again. What the new
   text needs from elsewhere (its encryption) is done before that.
@@ -32,9 +33,10 @@ From these follow:
   never goes over a form's text (put_transcript).
 
 A request without ``form_key`` is from a client that doesn't know this. The
-drafts without a key are its own; the one it is given loses its key (hand_over).
-A recording's draft is APART until then, or until such a client saves a text
-that goes on with the recording's (unnamed_row).
+drafts without a key are its own; the one it is given loses its key, and what
+it had before is APART then (hand_over). A recording's draft is APART until it
+is given to such a client, or until one saves a text that goes on with the
+recording's (unnamed_row).
 """
 import hashlib
 import hmac
@@ -47,7 +49,7 @@ from types import SimpleNamespace
 from flask import abort, current_app, jsonify, make_response
 
 from backend.extensions import db
-from backend.models import Draft
+from backend.models import Draft, Node
 from backend.utils.draft_settings import settings_for_form, store_settings
 from backend.utils.encryption import encrypt_content
 
@@ -63,8 +65,9 @@ _VERSION_CONTEXT = b"loore-draft-version:"
 Form = namedtuple("Form", "key revision versions session_id")
 # Who ends a recording without being a writing form: the Voice screen.
 NO_FORM = Form("", 0, [], None)
-# The ``form_key`` of a recording's draft that no form has written, and no
-# client without a key has either, nor was it given it.
+# The ``form_key`` of a draft that no form has written, and that no client
+# without a key has open either: a recording's that nobody was given yet, or
+# one of such a client from before it was given another.
 APART = "-"
 Seen = namedtuple("Seen", "id updated_at")
 
@@ -99,6 +102,19 @@ def of_query(args):
         if revision is None:
             _refuse("revision")
     return Form(key, revision, args.getlist("shown"), args.get("session_id"))
+
+
+def sent_text(args, user_id):
+    """The text of the entry a deletion follows (``entry_id``, after a Send),
+    or None."""
+    if "entry_id" not in args:
+        return None
+    number = _integer(args["entry_id"])
+    if number is None:
+        _refuse("entry_id")
+    entry = Node.query.filter_by(
+        id=number, user_id=user_id, deleted_at=None).first()
+    return entry and entry.get_content()
 
 
 def _key(value):
@@ -208,19 +224,27 @@ def older_draft(rows, draft, entry_text=None):
             continue
         if not text.strip() or text in (shown, entry_text):
             continue
+        if entry_text is not None and text == row.get_base_content():
+            continue  # a change that was taken back
         return row
     return None
 
 
-def hand_over(*drafts):
-    """These go to a client that doesn't name its form: its saves and its
-    deletions (routes/drafts) mean the drafts without a key. The form that
-    wrote one goes on in it by its version until the client has changed it.
-    One that was changed since it was looked at stays that form's."""
-    given = [seen(draft) for draft in drafts
-             if draft is not None and draft.form_key is not None]
-    for state in given:
-        write(state, {"form_key": None, "updated_at": state.updated_at})
+def hand_over(rows, *drafts):
+    """*drafts*, of *rows* (as for save), go to a client that doesn't name its
+    form: its saves and its deletions (routes/drafts) mean the drafts without
+    a key. The others that have none are APART from now on: it had them in a
+    form before this one. The form that wrote one of *drafts* goes on in it by
+    its version until the client has changed it. One that was changed since it
+    was looked at stays as it is."""
+    given = [draft for draft in drafts if draft is not None]
+    before = rows.filter(Draft.form_key.is_(None),
+                         Draft.id.notin_([draft.id for draft in given]))
+    states = [(seen(draft), None) for draft in given
+              if draft.form_key is not None]
+    states += [(seen(draft), APART) for draft in before]
+    for state, key in states:
+        write(state, {"form_key": key, "updated_at": state.updated_at})
     db.session.commit()
 
 
@@ -355,9 +379,10 @@ def _recorded(rows, form):
 
 # ── A deletion ───────────────────────────────────────────────────────────
 
-def delete(rows, form, edit=False):
+def delete(rows, form, sent=None):
     """Delete what *form* sent or discarded, among *rows* (as for save), and
-    commit. Returns whether there was anything."""
+    commit. *sent*: the text of the entry it is now (sent_text), else None.
+    Returns whether there was anything."""
     named = [_of_version(rows, one) for one in form.versions]
     if form.revision is not None:
         # A dictated text can be discarded before its first save.
@@ -365,14 +390,13 @@ def delete(rows, form, edit=False):
     named = {draft.id: draft for draft in named
              if draft is not None and not _is_later(draft, form)}
     gone = [draft for draft in named.values() if remove(seen(draft))]
-    # Earlier states of the same text (the last save of a form that was
-    # closed) go too, but no recording: its sound is more than its text. Not
-    # in an edit, see older_draft.
-    if gone and not edit:
+    # An earlier state of what was sent (the last save of a form that was
+    # closed) goes too: all of it is in the entry. No recording: its sound is
+    # more than its text. After a discard its words are nowhere else.
+    if gone and sent is not None:
         for row in rows.filter(Draft.id.notin_(list(named)),
                                Draft.session_id.is_(None)):
-            text = row.get_content()
-            if any(_holds(draft.get_content(), text) for draft in gone):
+            if _holds(sent, row.get_content()):
                 remove(seen(row))
     db.session.commit()
     return bool(gone)
