@@ -75,8 +75,6 @@ export function useDraft(options = {}) {
   const autoSaveTimerRef = useRef(null);
   // Promise of the autosave request currently on the wire (null if none)
   const inFlightSaveRef = useRef(null);
-  // Promise of a deleteDraft until its DELETE has completed, else null
-  const deletingRef = useRef(null);
   // The revision that was deleted last.
   const deletedRef = useRef(0);
   // The text of this form's draft, null while it has none: what a setting
@@ -155,8 +153,8 @@ export function useDraft(options = {}) {
   // so deleteDraft can wait for it: a save that reaches the server after the
   // DELETE would recreate the draft with the text that was just sent.
   const saveDraftToServer = useCallback((content) => {
-    // One save at a time, and none while a delete is waiting to go out.
-    if (inFlightSaveRef.current || deletingRef.current) return inFlightSaveRef.current;
+    // One save at a time.
+    if (inFlightSaveRef.current) return inFlightSaveRef.current;
 
     setIsSaving(true);
     const request = (async () => {
@@ -224,12 +222,9 @@ export function useDraft(options = {}) {
     };
   }, [autoSaveInterval, saveDraftToServer]);
 
-  // Saves what isn't saved yet, after a save or a deletion on the wire.
+  // Saves what isn't saved yet, after a save on the wire.
   const savePending = useCallback(async () => {
     clearTimeout(debounceTimerRef.current);
-    if (deletingRef.current) {
-      await deletingRef.current;
-    }
     if (inFlightSaveRef.current) {
       await inFlightSaveRef.current;
     }
@@ -327,14 +322,11 @@ export function useDraft(options = {}) {
           console.error('Error deleting draft:', err);
         }
       }
-      if (deletingRef.current === request) deletingRef.current = null;
       if (unchanged()) {
         setDraft(null);
         setLastSaved(null);
       }
     })();
-    // No new autosave starts while we wait above.
-    deletingRef.current = request;
     putUnderWay(place, request);
     return request;
   }, [buildParams, place, present]);

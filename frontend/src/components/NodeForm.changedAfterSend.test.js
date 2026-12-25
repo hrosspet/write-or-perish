@@ -226,6 +226,19 @@ test('the changed text is sent too and its answer is lost: pressed again, it is 
     ['Good morning.', 'Good morning. It snows.']);
 });
 
+test('the deletion of what was sent takes long: the changed text is saved meanwhile', async () => {
+  const form = await openForm();
+  form.write('Good morning.');
+  await pass(1000);
+  const { api } = jest.requireActual('../draftServerHarness');
+  const slow = jest.spyOn(api, 'delete').mockReturnValue(new Promise(() => {}));
+  await form.send();
+  form.write('Good morning. It snows.');
+  await arrives();
+  expect(drafts()).toEqual(['Good morning. It snows.']);
+  slow.mockRestore();
+});
+
 test('the next form asks for a draft after the deletion of what was sent', async () => {
   const form = await openForm();
   form.write('Good morning.');
@@ -298,6 +311,7 @@ describe('a dictation', () => {
     await arrives();
     expect(entries().map(([content]) => content)).toEqual(
       ['Said aloud.', 'Said aloud. And typed.']);
+    expect(server.entries[1]).not.toHaveProperty('form_key');
     expect(drafts()).toEqual([]);
   });
 
