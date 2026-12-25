@@ -301,7 +301,7 @@ export default function ShareSuggestionPage() {
                   Not this
                 </button>
               </div>
-              <p className="share-note">A draft is still only yours. Who gets it is the next step.</p>
+              <p className="share-note">No other user sees a draft. Who gets it is the next step.</p>
             </div>
           )}
           {error && <p className="share-note share-warn" role="alert">{error}</p>}
