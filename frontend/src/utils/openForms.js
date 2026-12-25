@@ -48,3 +48,5 @@ export function underWayAt(place) {
     underWay.get(place).then(() => { clearTimeout(timer); resolve(); });
   });
 }
+
+export const forgetUnderWayForTests = () => underWay.clear();

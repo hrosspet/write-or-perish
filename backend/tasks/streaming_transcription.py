@@ -987,17 +987,23 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
             raise
 
 
-def _header_written_down(draft, number, chunk_dir):
-    """The header of the stream chunk *number* belongs to, from what was
-    written down with the chunk that opened it (recording_pieces), as a
-    temp file; None when none was. Needed when that chunk lies in another
-    recording: in the first one, or in a recording of its own."""
+def _known_header(draft, number):
+    """What was written down with the chunk that opened the stream chunk
+    *number* belongs to (recording_pieces.header_for), or None."""
     memory = recording_pieces.memory_of(draft.user_id, draft.session_id)
     source = draft.session_id
     if (memory is not None and memory.recovered_from is not None
             and recording_pieces.stretch_of(number) < memory.own_from):
         source = memory.recovered_from
-    known = recording_pieces.header_for(draft.user_id, source, number)
+    return recording_pieces.header_for(draft.user_id, source, number)
+
+
+def _header_written_down(draft, number, chunk_dir):
+    """The header of the stream chunk *number* belongs to, from what was
+    written down with the chunk that opened it, as a temp file; None when
+    none was. Needed when that chunk lies in another recording: in the first
+    one, or in a recording of its own."""
+    known = _known_header(draft, number)
     if known is None:
         return None
     _start, content, ext = known
@@ -1308,6 +1314,9 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             # Chunks of the parts left for a follow-up run of this task
             # (TASK_AUDIO_BUDGET_SECONDS): kept as they are, still waiting.
             later = []
+            # Parts that could not be read because the chunk that opened
+            # their stream, with its header, hasn't come.
+            without_header = []
             budget = _LocalBudget()
             transcribed_before = recording_limits.transcribed_seconds(
                 session_id=session_id)
@@ -1320,6 +1329,7 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                     later.extend(sub_indices)
                     continue
                 merge_report = {}
+                init_path = None
                 before = merged_before.get(tuple(sub_indices))
                 deadline_token = audio_work_deadline.set(budget.deadline())
                 try:
@@ -1327,9 +1337,10 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                         if before is not None:
                             merged_path = _copy_of(before)
                         else:
+                            init_path = _resolve_init(sub_indices)
                             merged_path = concat_fragmented_media(
                                 [paths_by_idx[i] for i in sub_indices],
-                                init_segment_path=_resolve_init(sub_indices),
+                                init_segment_path=init_path,
                                 output_suffix=ext,
                                 report=merge_report,
                             )
@@ -1343,6 +1354,14 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                     else:
                         untranscribed.update(
                             {idx: reason for idx in sub_indices})
+                    continue
+                except Exception:
+                    if (before is not None or init_path is not None
+                            or sub_indices[0] == 0):
+                        raise
+                    # The batch's other parts don't fail with it.
+                    without_header.append(sub_indices)
+                    budget.parts_done += 1
                     continue
                 finally:
                     audio_work_deadline.reset(deadline_token)
@@ -1411,8 +1430,9 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             # chunks as completed, and the ones kept without their text as
             # failed with the reason (the finalize then waits for them no
             # longer and notes them).
+            unread = {idx for part in without_header for idx in part}
             for idx in chunk_indices:
-                if idx in later:
+                if idx in later or idx in unread:
                     continue
                 chunk_record = NodeTranscriptChunk.query.filter_by(
                     session_id=session_id,
@@ -1486,6 +1506,23 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                                 logger.warning(
                                     f"Failed to remove {p}: {e}"
                                 )
+
+            # A header that came while this run was at work: a follow-up run
+            # reads its part. Else the audio is kept without its text, until
+            # the header comes (recording_pieces.header_has_come). Asked
+            # last, so that little time passes before the commit.
+            for part in without_header:
+                if (follow_up < MAX_FOLLOW_UP_RUNS
+                        and _known_header(draft, part[0]) is not None):
+                    later.extend(part)
+                    continue
+                untranscribed.update({idx: recording_limits.UNREADABLE
+                                      for idx in part})
+                recording_limits.mark_untranscribed(
+                    NodeTranscriptChunk.query.filter(
+                        NodeTranscriptChunk.session_id == session_id,
+                        NodeTranscriptChunk.chunk_index.in_(part)).all(),
+                    recording_limits.UNREADABLE)
 
             db.session.commit()
             cost_recorded = True

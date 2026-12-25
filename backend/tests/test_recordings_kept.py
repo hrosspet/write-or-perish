@@ -8,6 +8,9 @@ with are at the end there.
 """
 import hashlib
 import io
+import os
+import re
+import shutil
 import uuid
 
 import pytest
@@ -16,7 +19,7 @@ from backend.tests.recording_world import (
     Device, Form, Piece, World, db, head, piece_bytes,
 )
 from backend.models import (
-    Draft, Node, StreamingPiece, StreamingRecording, User,
+    Draft, Node, NodeTranscriptChunk, StreamingPiece, StreamingRecording, User,
 )
 
 
@@ -666,6 +669,14 @@ def _saved_by_a_form(world):
     return form.send().get_json()["id"]
 
 
+def _in_use(world, session):
+    """Whether the clean-up of files (utils/audio_sweep) leaves the
+    recording's, however old they are."""
+    from backend.utils.audio_sweep import _sessions_in_use
+    with world.app.app_context():
+        return _sessions_in_use({session}, None) == {session}
+
+
 class TestGone:
     def test_sent_elsewhere(self, world, phone):
         session = _left_with_one_unsent(world, phone)
@@ -809,6 +820,92 @@ class TestGone:
         assert answer.status_code == 404
         assert answer.get_json()["code"] == "session_discarded"
         assert phone.queue == [] and world.drafts() == []
+
+    def test_a_discarded_text_leaves_its_files_to_nobody(self, world, phone):
+        """No draft and no entry has them, and what Loore remembers of the
+        recording is enough for what still comes of it."""
+        session = _left_with_one_unsent(world, phone)
+        held = Piece(session, 0, "w1", piece_bytes(1, 0, "w1"))
+        form = Form(world)
+        form.open()
+        world.work_off()
+        assert form.poll()["content"] == "w1"
+        assert _in_use(world, session)
+        assert form.discard_text().status_code == 200
+        assert world.folder(session) == ["w1"]
+        assert not _in_use(world, session)
+        # A month later a clean-up has taken them.
+        world.pass_time(days=31)
+        world.clean_up()
+        shutil.rmtree(world.root / "drafts" / str(world.user_id) / session)
+        with world.app.app_context():
+            NodeTranscriptChunk.query.filter_by(session_id=session).delete()
+            db.session.commit()
+
+        # A piece it had: nothing new. One it didn't have goes to nobody
+        # before the person takes it up, and can be read then.
+        assert phone.post(held).status_code == 200
+        assert world.drafts() == []
+        assert phone.send_one().status_code == 202
+        own, = world.drafts()
+        assert world.allowed(own).held
+        assert phone.claim(own).status_code == 200
+        phone.stop()
+        assert _words(_finished(world, own)) == ["w2"]
+
+    def test_one_that_never_ended_keeps_its_files(self, world, phone):
+        # Its draft went in a bulk deletion: the daily clean-up ends it.
+        session = _left_with_one_unsent(world, phone)
+        with world.app.app_context():
+            Draft.query.delete()
+            db.session.commit()
+        assert _in_use(world, session)
+        world.clean_up()
+        assert not _in_use(world, session)
+
+    @pytest.mark.parametrize("step", ["_stored_chunk_size_error",
+                                      "stage_encrypted_file"])
+    def test_discarded_while_a_piece_is_being_stored(
+            self, world, phone, laptop, monkeypatch, step):
+        # Its folder goes from under the piece, which then gets a place of
+        # its own, as if it had come a moment later.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send_one()
+        session = phone.rec.session
+        world.pass_time(minutes=4)
+
+        real, discarded = getattr(world.routes, step), []
+
+        def meanwhile(*args):
+            if not discarded:
+                discarded.append(laptop.discard(session).status_code)
+            return real(*args)
+        monkeypatch.setattr(world.routes, step, meanwhile)
+        answer = phone.send_one()
+        assert discarded == [200] and answer.status_code == 202
+        own = answer.get_json()["session_id"]
+        assert own != session and world.drafts() == [own]
+        assert world.folders() == {
+            f"drafts/{world.user_id}/{own}": ["w2"]}
+
+    def test_a_file_put_into_the_folder_while_it_is_deleted(
+            self, world, phone, monkeypatch):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        folder = world.root / "drafts" / str(world.user_id) / session
+        real, put = os.rmdir, []
+
+        def rmdir(*args, **kwargs):
+            if not put:
+                put.append(folder / "upload-1.webm")
+                put[0].write_bytes(b"w2")
+            return real(*args, **kwargs)
+        monkeypatch.setattr(os, "rmdir", rmdir)
+        assert phone.discard(session).status_code == 200
+        assert put and not folder.exists() and world.drafts() == []
 
     def test_no_discard_while_somebody_speaks(self, world, phone, laptop):
         phone.start()
@@ -1162,6 +1259,59 @@ class TestTheWorker:
         world.pass_time(minutes=16)
         assert _words(_finished(world, session)) == ["w1", "w2"]
         assert world.folder(session) == ["w1", "w2"]
+
+    # The first piece of a stream carries what its others need to be read. A
+    # phone that sends again what it couldn't may send it last.
+    def _the_first_one_missing(self, world, phone):
+        phone.start(label="Voice")
+        phone.say("w1", "w2", "w3")
+        first = phone.queue.pop(0)
+        phone.send()
+        session = phone.rec.session
+        phone.release(session)
+        assert world.client.post(phone._url(
+            session, "transcribe-remaining")).status_code == 202
+        return session, first
+
+    def test_pieces_that_came_before_the_first_one(self, world, phone):
+        session, first = self._the_first_one_missing(world, phone)
+        world.work_off()
+        assert world.rows(session) == {1: "failed", 2: "failed"}
+        assert world.failed_tasks == []
+        assert phone.post(first).status_code == 202
+        assert set(world.rows(session).values()) == {"processing"}
+        assert phone.finalize(total=3).status_code == 202
+        assert _finished(world, session) == "w1 w2 w3"
+        assert world.entries()
+
+    def test_the_first_one_comes_while_the_others_are_tried(
+            self, world, phone, monkeypatch):
+        session, first = self._the_first_one_missing(world, phone)
+        real, came = world.tasks.concat_fragmented_media, []
+
+        def join(*args, **kwargs):
+            if not came:
+                came.append(phone.post(first).status_code)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(world.tasks, "concat_fragmented_media", join)
+        world.work_off()
+        assert came == [202]
+        assert world.rows(session) == dict.fromkeys(range(3), "completed")
+
+    def test_the_other_parts_of_the_batch_get_their_text(
+            self, world, phone, laptop):
+        session, _first = self._the_first_one_missing(world, phone)
+        world.queue.clear()
+        assert laptop.claim(session, take_over=True).status_code == 200
+        laptop.say("w4")
+        laptop.send()
+        with world.app.app_context():
+            NodeTranscriptChunk.query.update({"status": "stored"})
+            db.session.commit()
+        assert laptop.finalize().status_code == 202
+        text = _finished(world, session)
+        assert "w4" in _words(text) and "could not be read" in text
+        assert world.rows(session)[10000] == "completed"
 
     def test_a_long_wait_does_not_hold_the_worker(self, world, old_phone):
         old_phone.start()
@@ -1622,3 +1772,257 @@ class TestLists:
         words = [f"w{n}" for n in range(30)]
         assert world.draft(form.session).text.split() == words
         assert form.poll()["content"].split() == words
+
+
+class TestATextBesideIt:
+    """A place can have a typed text and a recording that nobody ended: the
+    page or the app closed before Stop (#1027). A form gets both, whichever
+    is newer (docs/DRAFTS.md)."""
+
+    def _dictated(self, world, device, *words, **start):
+        """A recording left behind. Its session."""
+        device.start(**start)
+        device.say(*words)
+        device.send()
+        session, device.rec = device.rec.session, None
+        device.release(session)
+        return session
+
+    def _typed(self, world, text="Typed.", key="form-typed", **settings):
+        form = Form(world, key=key)
+        assert form.write(text, **settings).status_code == 200
+        return form
+
+    def _texts(self, world):
+        with world.app.app_context():
+            return [(d.get_content(), d.session_id is not None)
+                    for d in Draft.query.order_by(Draft.id)]
+
+    def test_typed_then_dictated(self, world, laptop):
+        typed = self._typed(world, ai_usage="none")
+        session = self._dictated(world, laptop, "w1", "w2")
+
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert (body["session_id"], body["has_stored_chunks"]) == (
+            session, True)
+        assert "interrupted" not in body
+        older = body["older_draft"]
+        assert (older["content"], older["version"], older["ai_usage"]) == (
+            "Typed.", typed.version, "none")
+
+        # Recover: the text is the form's, and the words come after it.
+        form.version = older["version"]
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        both = f"Typed.\n\n{form.text}"
+        assert form.write(both, ai_usage="none").status_code == 200
+        entry = form.send()
+        assert entry.status_code == 201
+        assert world.entries()[entry.get_json()["id"]] == "Typed.\n\nw1 w2"
+        form.discard_text()     # what the answer to Send deletes
+        assert self._texts(world) == []
+
+    def test_the_recording_is_discarded(self, world, laptop):
+        typed = self._typed(world)
+        session = self._dictated(world, laptop, "w1")
+        form = Form(world, key="form-again")
+        form.open()
+        assert laptop.discard(session).status_code == 200
+        body = form.open()
+        assert (body["content"], body["version"]) == (
+            "Typed.", typed.version)
+        assert "older_draft" not in body and "interrupted" not in body
+
+    def test_dictated_then_typed(self, world, laptop):
+        session = self._dictated(world, laptop, "w1", "w2", ai_usage="train")
+        with world.app.app_context():
+            Draft.query.update({"privacy_level": "private"})
+            db.session.commit()
+        self._typed(world)
+        body = Form(world, key="form-again").open()
+        assert (body["content"], body.get("session_id")) == ("Typed.", None)
+        assert "older_draft" not in body
+        beside = body["interrupted"]
+        assert (beside["session_id"], beside["chunk_count"],
+                beside["streaming_mime_type"]) == (session, 2, "audio/webm")
+        # As the draft would have them: null where the form's own start is
+        # at least as strict.
+        assert (beside["privacy_level"], beside["ai_usage"]) == (None, None)
+        assert "note" not in beside
+        # Its text and the typed one stay apart until a form joins them.
+        assert laptop.discard(session).status_code == 200
+        body = Form(world, key="form-more").open()
+        assert body["content"] == "Typed." and "interrupted" not in body
+
+    def test_its_settings_come_with_it(self, world, phone, laptop):
+        session = self._dictated(world, laptop, "w1")
+        with world.app.app_context():
+            Draft.query.update({"ai_usage": "none"})
+            db.session.commit()
+        self._typed(world)
+        beside = Form(world, key="form-again").open()["interrupted"]
+        assert (beside["session_id"], beside["ai_usage"]) == (session, "none")
+        # Of one that is held on another device too.
+        phone.start()
+        phone.say("w9")
+        phone.send()
+        phone.pause()
+        with world.app.app_context():
+            Draft.query.filter_by(session_id=phone.rec.session).update(
+                {"ai_usage": "none"})
+            db.session.commit()
+        world.pass_time(minutes=1)
+        phone.alive()
+        held = Form(world, key="form-last").open()["live_elsewhere"]
+        assert (held["session_id"], held["ai_usage"]) == (
+            phone.rec.session, "none")
+
+    def test_the_text_is_there_also_when_the_recording_begins_with_it(
+            self, world, laptop):
+        # Nobody has seen the recording's text in the form.
+        self._typed(world, "w1")
+        session = self._dictated(world, laptop, *[
+            f"w{n}" for n in range(1, 22)])
+        world.work_off()
+        body = Form(world, key="form-again").open()
+        assert body["session_id"] == session
+        assert body["content"].startswith("w1")
+        assert body["older_draft"]["content"] == "w1"
+
+    def test_a_part_that_came_late_is_offered_beside_a_text(
+            self, world, phone, laptop):
+        first = _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        own = phone.send_one().get_json()["session_id"]
+        self._typed(world)
+        world.pass_time(minutes=1)
+        beside = Form(world, key="form-again").open()["interrupted"]
+        assert (beside["session_id"], beside["recovered"],
+                beside["note"]) == (
+            own, True,
+            "This part of a recording reached Loore after it had ended.")
+        # Not one that waits for the person: that is in Voice's list.
+        with world.app.app_context():
+            from datetime import datetime
+            Node.query.update({"deleted_at": datetime.utcnow()})
+            db.session.commit()
+        assert world.allowed(own).held and first != own
+        assert "interrupted" not in Form(world, key="form-last").open()
+
+    def test_a_finished_dictation_that_was_not_sent(self, world, laptop):
+        # The text is the form's, as the text of its recording: Send makes
+        # the entry of it, with its audio, and the other one is offered then.
+        laptop.start()
+        laptop.say("w1")
+        laptop.send()
+        done = laptop.rec.session
+        assert laptop.stop().status_code == 202
+        world.work_off()
+        left = self._dictated(world, laptop, "w2")
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert body["session_id"] == left
+        older = body["older_draft"]
+        assert (older["session_id"], "w1" in older["content"]) == (done, True)
+
+        form.session, form.text, form.version = (
+            done, older["content"], older["version"])
+        assert form.send().status_code == 201
+        assert [d for d in world.drafts()] == [left]
+        body = Form(world, key="form-more").open()
+        assert body["session_id"] == left and "older_draft" not in body
+
+    def _stopped(self, world, device, *words, label=None):
+        """Stop was pressed, and the worker hasn't done anything yet. The
+        recording."""
+        device.start(label=label)
+        device.say(*words)
+        device.send()
+        session = device.rec.session
+        assert device.stop().status_code == 202
+        return session
+
+    def test_a_form_opened_while_it_is_being_finished(
+            self, world, laptop, monkeypatch):
+        """Half of the text is no text for the form: what is saved of it
+        would go over the rest."""
+        from backend.utils import recording_limits
+        monkeypatch.setattr(recording_limits, "BATCH_CHUNKS", 2)
+        self._typed(world)
+        session = self._stopped(world, laptop, "w1", "w2", "w3", "w4")
+        while "w1" not in (world.draft(session).text or ""):
+            world.work()
+        assert "w4" not in world.draft(session).text
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert (body["session_id"], body["has_stored_chunks"]) == (
+            session, True)
+        assert body["older_draft"]["content"] == "Typed."
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        assert re.findall(r"w\d", form.text) == ["w1", "w2", "w3", "w4"]
+
+    def test_a_piece_that_its_stop_announced_is_waited_for(
+            self, world, laptop):
+        session = self._stopped(world, laptop, "w1", "w2")
+        with world.app.app_context():
+            Draft.query.filter_by(session_id=session).update(
+                {"streaming_end_index": 3})
+            db.session.commit()
+        world.work_off()
+        assert world.draft(session).streaming_status == "finalizing"
+        assert Form(world, key="form-again").open()["has_stored_chunks"]
+
+    def test_all_of_it_is_text_and_only_the_end_is_missing(
+            self, world, laptop):
+        """What the form saves of it stays, also when the end of the Stop
+        comes after that."""
+        session = self._stopped(world, laptop, "w1", "w2")
+        with world.app.app_context():
+            from backend.utils.encryption import encrypt_content
+            NodeTranscriptChunk.query.update({"status": "completed"})
+            for chunk in NodeTranscriptChunk.query:
+                chunk.text = encrypt_content(f"w{chunk.chunk_index + 1}")
+            db.session.commit()
+        assert not world.draft(session).text
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert (body["has_stored_chunks"], body["content"]) == (
+            False, "w1\n\nw2")
+        assert form.write("w1\n\nw2, typed").status_code == 200
+        world.work_off()
+        assert world.draft(session).streaming_status == "completed"
+        assert form.write("w1\n\nw2, typed on").status_code == 200
+        assert self._texts(world) == [("w1\n\nw2, typed on", True)]
+        entry = form.send().get_json()["id"]
+        assert world.entries()[entry] == "w1\n\nw2, typed on"
+        assert world.folder(session) == [] and self._texts(world) == []
+
+    def test_a_voice_turn_being_finished_is_no_draft_to_wait_for(
+            self, world, laptop):
+        # It becomes an entry by itself.
+        self._stopped(world, laptop, "w1", label="Voice")
+        world.queue[:] = [one for one in world.queue
+                          if one[0].name == "finalize_draft_streaming"]
+        with world.app.app_context():
+            NodeTranscriptChunk.query.update({"status": "processing"})
+            db.session.commit()
+        assert not Form(world, key="form-again").open().get(
+            "has_stored_chunks")
+
+    def test_one_recording_at_a_time(self, world, phone, laptop):
+        one = self._dictated(world, phone, "w1")
+        two = self._dictated(world, laptop, "w2")
+        form = Form(world, key="form-again")
+        assert form.open()["session_id"] == two
+        assert laptop.discard(two).status_code == 200
+        assert form.open()["session_id"] == one
+
+    def test_an_installed_app_gets_the_newer_one_as_before(
+            self, world, laptop):
+        self._typed(world)
+        session = self._dictated(world, laptop, "w1")
+        body = Form(world).open()
+        assert body["session_id"] == session
+        assert "older_draft" not in body
