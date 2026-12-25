@@ -1893,10 +1893,13 @@ change.
   time, as soon as the recording has its id. Without an answer or with a 5xx
   it goes again after 3 s, also when the form is gone; a refusal (4xx: an
   entry already, or discarded) is final, and the choice stays in the form. The
-  same while a recording left behind is turned into text. Once the recording
-  failed, continues on another device, or its draft was discarded or sent, the
-  next choice is for the next text. What was chosen before still goes to the
-  recording, also when the form was closed meanwhile. Text typed before the
+  same while a recording left behind is turned into text. After a failure the
+  recording waits in this place, so a later choice still reaches it, but never
+  makes it more open: the form may hold another text by then. Once it
+  continues on another device, or was discarded or sent, the next choice is
+  for the next text. What was chosen before still goes to the recording, also
+  when the form was closed meanwhile. "Discard draft" while its text is still
+  to come takes the typed text alone. Text typed before the
   dictation has its own draft, which takes the choice too. None chosen
   meanwhile is for the text: the recording goes on to its end. AI usage None
   locks only the start: Stop, Resume, "Stop & save" and Retry always work.

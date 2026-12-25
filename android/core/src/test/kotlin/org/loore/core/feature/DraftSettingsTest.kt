@@ -694,13 +694,12 @@ class DraftSettingsTest : StubbedAppTest() {
     }
 
     /**
-     * It failed, nothing was said, or another device goes on with it: what is chosen from now on is for the next
-     * text. What was chosen before still goes to it.
+     * Another device goes on with it, or nothing was said: what is chosen from now on is for the next text. What was
+     * chosen before still goes to it.
      */
     @Test
-    fun aRecordingThatFailedTakesNoLaterChoice() = test {
+    fun aRecordingThatIsGoneTakesNoLaterChoice() = test {
         val endings = listOf<Pair<String, suspend (NodeFormModel) -> Unit>>(
-            "failed" to { recorder.onFatal!!("The recording could not be saved.") },
             "elsewhere" to { recorder.onFatal!!(RecordingDevice.TAKEN_OVER_MESSAGE) },
             "nothing said" to { model ->
                 recorder.outcome = UploadOutcome(produced = 0, stored = 0, failed = emptyList())
@@ -727,6 +726,59 @@ class DraftSettingsTest : StubbedAppTest() {
         }
     }
 
+    /**
+     * Its text did not come and it waits in this place: a choice is for it too, but one made for another text never
+     * makes it more open.
+     */
+    @Test
+    fun aRecordingThatFailedTakesAStricterChoiceOnly() = test {
+        val failures = listOf<Pair<String, suspend (NodeFormModel) -> Unit>>(
+            "not transcribed" to { it.dictationPressed(FakePermissions()) },
+            "not uploaded" to { model ->
+                recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1))
+                model.dictationPressed(FakePermissions())
+            },
+            "not readable" to { recorder.onFatal!!("The recording could not be processed.") },
+        )
+        instead["GET /api/drafts/streaming/s1/status"] = { json(200, """{"streaming_status":"failed","content":""}""") }
+        for ((name, fail) in failures) {
+            backend.seen.clear()
+            val model = dictating(newEntry)
+            model.record()
+            fail(model)
+            assertTrue(name, eventually { model.dictation!!.state == DictationController.State.ERROR })
+            model.choosePrivacy(PrivacyLevel.PRIVATE)
+            model.chooseAIUsage(AIUsage.OFF)
+            assertTrue("$name: $told", eventually { told.lastOrNull() == "private" to "none" })
+
+            model.type("Another text.")
+            model.choosePrivacy(PrivacyLevel.PUBLIC)
+            model.chooseAIUsage(AIUsage.TRAIN)
+            assertTrue(name, eventually { rows[""]?.privacy == "public" && rows[""]?.aiUsage == "train" })
+            delay(100)
+            assertEquals("$name: $told", "private" to "none", told.last())
+            assertTrue("$name: $told", told.none { it.first == "public" || it.second == "train" })
+            leave(model)
+        }
+    }
+
+    /** Chosen while it still recorded, it stays after the failure too; what was not chosen for it stays as it began. */
+    @Test
+    fun aFailedRecordingKeepsWhatItHad() = test {
+        val model = dictating(newEntry)
+        model.record()
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        assertTrue(eventually { told == listOf("private" to null) })
+        recorder.onFatal!!("The recording could not be processed.")
+        assertTrue(eventually { !model.isRecording })
+        model.type("Another text.")
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        model.chooseAIUsage(AIUsage.TRAIN)
+        assertTrue(eventually { told.last() == "private" to "chat" })
+        assertTrue("$told", told.none { it.first == "public" || it.second == "train" })
+        leave(model)
+    }
+
     /** The text came before a choice had reached the recording: it still does, and is not the last there when another follows. */
     @Test
     fun aChoiceStillOnItsWayWhenTheTextArrivesReachesTheRecording() = test {
@@ -750,15 +802,25 @@ class DraftSettingsTest : StubbedAppTest() {
         leave(model)
     }
 
-    /** While it still records, "Discard draft" takes the typed text only: what is chosen next is for what is being said. */
+    /** While it still records, "Discard draft" takes the typed text only: what was and is chosen is for what is being said. */
     @Test
     fun discardDraftWhileItRecordsKeepsTheRecordingsChoices() = test {
+        instead["GET /api/drafts/streaming/s1/status"] = { json(200, """{"streaming_status":"completed","content":"Said aloud."}""") }
+        instead[SAVE_AS_NODE] = { json(201, """{"id":20}""") }
         val model = dictating(newEntry)
         model.type("Typed first.")
         model.record()
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
         model.discardDraft()
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.CHAT, model.shown)
         model.chooseAIUsage(AIUsage.OFF)
-        assertTrue(eventually { told == listOf(null to "none") })
+        assertTrue(eventually { told.lastOrNull() == "private" to "none" })
+        model.dictationPressed(FakePermissions())
+        assertTrue(eventually { !model.isRecording })
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
+        model.submit()
+        assertNull(model.error)
+        assertEquals("private" to "none", sent(SAVE_AS_NODE))
         leave(model)
     }
 
@@ -819,36 +881,46 @@ class DraftSettingsTest : StubbedAppTest() {
         leave(model)
     }
 
-    /** A recording left behind whose text does not come, or whose draft was discarded or sent: as after a failure. */
+    /**
+     * A recording left behind is this form's until it is sent: "Discard draft" before its text is here, or no text at
+     * all, changes nothing for it.
+     */
     @Test
-    fun aRecordingWithoutItsTextTakesNoLaterChoice() = test {
+    fun aRecordingLeftBehindTakesTheChoicesUntilItIsSent() = test {
         instead["GET /api/drafts/"] = {
-            json(200, draft(Row(5, "", "private"), """"session_id":"s1","has_stored_chunks":true"""))
+            json(200, draft(Row(5, "The first part.", "private", "none"), """"session_id":"s1","has_stored_chunks":true"""))
         }
         instead["POST /api/drafts/streaming/s1/transcribe-remaining"] = { json(202, "{}") }
-        instead["POST /api/drafts/streaming/s1/save-as-node"] = { json(201, """{"id":20}""") }
+        instead[SAVE_AS_NODE] = { json(201, """{"id":20}""") }
         instead[SETTINGS] = { json(200, "{}") }
-        val endings = listOf<Pair<String, suspend (NodeFormModel) -> Unit>>(
-            """{"streaming_status":"failed","content":""}""" to { },
-            """{"streaming_status":"recording","content":""}""" to { it.discardDraft() },
-            "" to { model ->
-                model.type("Another text.")
-                model.submit()
-                assertNull(model.error)
-            },
+        val endings = listOf(
+            """{"streaming_status":"completed","content":"The first part. And the second."}""" to "The first part. And the second.",
+            """{"streaming_status":"failed","content":""}""" to "",
         )
-        for ((status, end) in endings) {
+        for ((ending, content) in endings) {
             backend.seen.clear()
-            instead["GET /api/drafts/streaming/s1/status"] = { if (status.isEmpty()) noAnswer() else json(200, status) }
+            val status = java.util.concurrent.atomic.AtomicReference("""{"streaming_status":"recording","content":""}""")
+            instead["GET /api/drafts/streaming/s1/status"] = { json(200, status.get()) }
             val model = form(newEntry)
             val start = launch { model.start() }
-            assertTrue(eventually { calls.contains("GET /api/drafts/streaming/s1/status") })
-            if ("recording" !in status) start.join()
-            end(model)
+            assertTrue(eventually { model.isRecoveringAudio && model.hasDraft })
+            model.discardDraft()
+            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
+            model.chooseAIUsage(AIUsage.CHAT)
+            assertTrue(eventually { told == listOf("private" to "chat") })
+            status.set(ending)
+            start.join()
+            assertEquals(content, model.content)
             model.chooseAIUsage(AIUsage.OFF)
+            if (content.isEmpty()) assertTrue(eventually { told.last() == "private" to "none" })
+            model.type("$content Typed after it.")
+            model.submit()
+            assertNull(model.error)
+            assertEquals("private" to "none", sent(SAVE_AS_NODE))
+            val sofar = told.size
+            model.chooseAIUsage(AIUsage.TRAIN)
             delay(100)
-            assertTrue("$status: $told", told.isEmpty())
-            start.cancel()
+            assertEquals("sent: the next choice is for the next text", sofar, told.size)
             leave(model)
         }
     }
@@ -939,5 +1011,6 @@ class DraftSettingsTest : StubbedAppTest() {
 
         const val INIT = "POST /api/drafts/streaming/init"
         const val SETTINGS = "POST /api/drafts/streaming/s1/settings"
+        const val SAVE_AS_NODE = "POST /api/drafts/streaming/s1/save-as-node"
     }
 }

@@ -22,7 +22,8 @@ import org.loore.core.net.ApiRequest
  * without an answer, or with a 5xx, goes again after [intervalMs], also when
  * the form has let go of the recording by then or was closed ([scope] is the
  * session's). Once the text is in the form its own draft takes the choices
- * ([NodeFormModel]).
+ * ([NodeFormModel]). A recording whose text did not come is offered in this
+ * place again, so a choice still reaches it ([failed]).
  */
 internal class RecordingSettings(private val api: ApiClient, private val scope: CoroutineScope, private val intervalMs: Long) {
     private class Recording(var sessionId: String?) {
@@ -32,6 +33,9 @@ internal class RecordingSettings(private val api: ApiClient, private val scope: 
 
         /** Its text is in the form. */
         var hasText = false
+
+        /** The strictest settings it has had, once it failed. */
+        var strictest: Pair<PrivacyLevel, AIUsage>? = null
     }
 
     private var recording: Recording? = null
@@ -52,9 +56,12 @@ internal class RecordingSettings(private val api: ApiClient, private val scope: 
         val r = recording ?: return
         // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
         if (r.hasText && r.unsaved == null) return
+        r.strictest = r.strictest?.let { (level, usage) ->
+            minOf(level, privacy ?: level, compareBy { it.openness }) to minOf(usage, aiUsage ?: usage, compareBy { it.openness })
+        }
         r.unsaved = buildJsonObject {
-            privacy?.let { put("privacy_level", it.raw) }
-            aiUsage?.let { put("ai_usage", it.raw) }
+            privacy?.let { put("privacy_level", (r.strictest?.first ?: it).raw) }
+            aiUsage?.let { put("ai_usage", (r.strictest?.second ?: it).raw) }
         }
         send(r)
     }
@@ -65,8 +72,16 @@ internal class RecordingSettings(private val api: ApiClient, private val scope: 
     }
 
     /**
-     * The form is through with the recording (left behind, failed, another device's, discarded, sent): what was
-     * chosen until now still goes to it, later choices are for the next text.
+     * Its text did not come, and it waits for the person with [privacy] and [aiUsage]. What they choose now is for
+     * it too, but the form may hold another text by then: no choice makes the recording more open.
+     */
+    fun failed(privacy: PrivacyLevel, aiUsage: AIUsage) {
+        recording?.strictest = privacy to aiUsage
+    }
+
+    /**
+     * The form is through with the recording (left behind, another device's, discarded, sent): what was chosen
+     * until now still goes to it, later choices are for the next text.
      */
     fun leave() {
         recording = null
