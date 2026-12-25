@@ -20,7 +20,9 @@ const val NODE_CHAR_CAP = 100_000
 
 /**
  * `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
- * recording also carries [sessionId] and [hasStoredChunks].
+ * recording also carries [sessionId] and [hasStoredChunks]. [privacyLevel]
+ * and [aiUsage] (GET only) are what the person chose by hand for it, as it
+ * holds now; null: nothing chosen, the form's own start stands (A.245).
  */
 data class Draft(
     val id: Int,
@@ -39,11 +41,22 @@ data class Draft(
     val entryUpdatedAt: Instant? = null,
     /** An older edit kept beside this newer draft (#766). */
     val olderDraft: OlderEdit? = null,
+    val privacyLevel: PrivacyLevel? = null,
+    val aiUsage: AIUsage? = null,
 ) {
-    /** An edit draft saved before its entry last changed (#761, #766). */
-    data class OlderEdit(val id: Int, val content: String, val updatedAt: Instant?) {
+    /** An edit draft saved before its entry last changed (#761, #766), with the settings chosen for it. */
+    data class OlderEdit(
+        val id: Int,
+        val content: String,
+        val updatedAt: Instant?,
+        val privacyLevel: PrivacyLevel? = null,
+        val aiUsage: AIUsage? = null,
+    ) {
         companion object {
-            fun from(o: JsonObject) = OlderEdit(o.requireInt("id"), o.string("content", ""), o.instant("updated_at"))
+            fun from(o: JsonObject) = OlderEdit(
+                o.requireInt("id"), o.string("content", ""), o.instant("updated_at"),
+                o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage),
+            )
         }
     }
 
@@ -62,6 +75,8 @@ data class Draft(
             olderThanEntry = o.bool("older_than_entry", false),
             entryUpdatedAt = o.instant("entry_updated_at"),
             olderDraft = o.obj("older_draft")?.let { runCatching { OlderEdit.from(it) }.getOrNull() },
+            privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
+            aiUsage = o.string("ai_usage")?.let(::AIUsage),
         )
     }
 }

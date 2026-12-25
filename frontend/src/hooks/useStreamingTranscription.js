@@ -10,7 +10,7 @@ import { isThreadTooLong } from '../utils/threadLength';
 import { isApprovalPendingError } from '../utils/toolApprovals';
 import {
   boundRefusalMessage, finalRefusalMessage, isNotAnnouncedChunk,
-  isStartRefusal, TOO_MANY_RECORDINGS_MESSAGE, untranscribedMessage,
+  isNotReached, startFailureMessage, untranscribedMessage,
 } from '../utils/recordingLimits';
 import { onPageReturn } from '../utils/pageReturn';
 import { playErrorSound } from '../utils/errorSound';
@@ -933,16 +933,16 @@ export function useStreamingTranscription(options = {}) {
         if (onError) onError(err);
         throw err;
       }
-      if (isStartRefusal(err)) {
-        // The account holds several open recordings (the server's limit,
-        // utils/recordingLimits):
-        // refused before any draft existed and before the mic opened. Shown
-        // in the server's words, by the parent as a start that failed.
-        try {
-          err.message = err.response.data.error || TOO_MANY_RECORDINGS_MESSAGE;
-          err.fatal = true;
-        } catch (_) { /* sealed error object */ }
-      }
+      // No answer, a server that can't answer now, or another refusal (the
+      // account holds several open recordings, utils/recordingLimits): no
+      // draft exists that this page knows of, and the mic was never opened.
+      // Shown by the parent as a start that failed, in these words.
+      try {
+        err.notReached = isNotReached(err);
+        err.message = startFailureMessage(err);
+        err.fatal = true;
+        err.startup = true;
+      } catch (_) { /* sealed error object */ }
       setSessionState('error');
       setErrorMessage(err.message);
       if (onError) {

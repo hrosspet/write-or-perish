@@ -375,6 +375,7 @@ private struct ThreadContent: View {
 
     private func inlineConfig(_ node: NodeDetail) -> NodeFormConfig {
         var config = NodeFormConfig(parentId: node.id, parentPrivacy: node.privacyLevel,
+                                    parentAIUsage: node.replyAIUsage ?? node.aiUsage,
                                     hidePowerFeatures: !craftMode, hideAudioUpload: !craftMode, compact: true,
                                     placeholder: model.isReadReply ? "Ask about these picks, or say what you make of them…"
                                         : "Type what's on your mind…")

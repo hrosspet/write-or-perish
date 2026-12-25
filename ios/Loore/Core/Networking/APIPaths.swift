@@ -139,6 +139,7 @@ enum APIPath {
     }
     static func streamingSaveAsNode(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/save-as-node" }
     static func streamingDiscard(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/discard" }
+    static func streamingSettings(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/settings" }
     static func streamingRelease(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/release" }
     static func streamingClaim(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/claim" }
     static let voice = "/api/voice/"

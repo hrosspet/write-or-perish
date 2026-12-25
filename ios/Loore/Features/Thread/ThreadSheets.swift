@@ -12,6 +12,7 @@ struct ThreadSheets: ViewModifier {
             .sheet(item: $model.replyTarget) { target in
                 NodeFormSheet(title: "Reply",
                               config: NodeFormConfig(parentId: target.id, parentPrivacy: target.privacy,
+                                                     parentAIUsage: target.replyAIUsage ?? target.aiUsage,
                                                      hidePowerFeatures: !app.capabilities.craftMode)) { result in
                     model.replyTarget = nil
                     if let id = result.id { model.openThread(id, awaitLLM: nil) }

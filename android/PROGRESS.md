@@ -2069,6 +2069,62 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   the app ended and opened again (Text mode) and the screen turned (a reply)
   between the two presses.
 
+## A form opened again keeps the settings chosen with its draft (2026-12-25)
+
+- The privacy and AI usage chosen by hand belong to the draft (A.245), as on
+  the web. Every save of the draft (`POST /api/drafts/`) carries the chosen
+  ones (`privacy_level`, `ai_usage`); one not chosen is left out.
+- A choice is saved at once with the draft's text, also when no letter
+  follows it, and also over an emptied form, whose draft still has its text
+  (`NodeFormModel.saveChoice`). A save that fails is tried again every 3 s,
+  when the form leaves the screen and at `ON_STOP`, as for the text. While
+  there is no draft (no text yet, or an edit whose text is still the entry's)
+  nothing is saved: the first text takes the choice along.
+- While the form dictates, and until the text is in it, a choice is also saved
+  at once with the recording's own draft (`RecordingSettings`, `POST
+  …/streaming/<id>/settings`): everything chosen so far, one request at a
+  time, as soon as the recording has its id. Without an answer or with a 5xx
+  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  entry already, or discarded) is final, and the choice stays in the form. The
+  same while a recording left behind is turned into text. After a failure the
+  recording waits in this place, so a later choice still reaches it, but never
+  makes it more open: the form may hold another text by then. Once it
+  continues on another device, or was discarded or sent, the next choice is
+  for the next text. What was chosen before still goes to the recording, also
+  when the form was closed meanwhile. "Discard draft" while its text is still
+  to come takes the typed text alone. Text typed before the
+  dictation has its own draft, which takes the choice too. None chosen
+  meanwhile is for the text: the recording goes on to its end. AI usage None
+  locks only the start: Stop, Resume, "Stop & save" and Retry always work.
+- Opened again, the form takes over what the server answers with the draft
+  (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
+  the form's own start. What is chosen in the form before the draft arrives
+  stays and is saved with the draft's text. An older edit brings its settings
+  when it is used ("Use my edit").
+- Discard draft returns both selectors to the form's start. After Send the
+  next entry starts from the account's defaults.
+- Without craft mode the form shows its two selectors for a draft that brings
+  one of the two, until Discard draft or Send, so that the person sees what
+  will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic,
+  the same on the web and the iPhone). For any other draft it shows none.
+- A reply's AI usage follows the entry above it, as its privacy does: the
+  page gives the form what replies there start with (`reply_ai_usage`), when
+  it is opened and after an edit on the same page. A value chosen by hand for
+  the reply stays. When the answer to a saved edit does not name it (an older
+  server), the page is loaded again, and until that has answered the entry's
+  own value counts. Tests: core `NodeFormModelTest`, `ThreadPageTest`; app
+  `ReplyFollowsEntryTest`.
+- **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
+  sheet with its two selectors and Discard draft, with and without craft
+  mode), `DictationButtonTest` (the buttons with
+  None chosen while it records).
+
+## The thread's heading on a narrow screen (2026-12-25)
+
+- On a thread's page the title keeps its line; where Voice Mode or
+  Auto-generate has no room beside it (a phone 360 dp wide, large text), it
+  stands below, at the right. Test: `ThreadHeaderTest`.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
