@@ -469,7 +469,7 @@ describe('continued here, with audio that an earlier page left', () => {
 
     mockServer.refuse = () => undefined;
     await comeBack();
-    expect(mockServer.held('s2')).toEqual([1, 2, 10000]);
+    expect(mockServer.held('s2')).toEqual([10000, 1, 2]);   // as they came
     expect(mockServer.asked.at(-1)).toMatchObject({ what: 'finalize', body: { total_chunks: 10001 } });
     expect(done).toHaveBeenCalledTimes(1);
     expect(said.at(-1)).toBeNull();

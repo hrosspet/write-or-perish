@@ -52,11 +52,11 @@ jest.mock('../api', () => ({
   },
 }));
 
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
 import { audio } from '../testing/fakeRecordingServer';
-import { forgetRecording } from '../utils/unsentAudio';
+import { forgetRecording, isRecordedHere } from '../utils/unsentAudio';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -431,6 +431,8 @@ describe('Continue recording claims the session once the recorder runs', () => {
     const { result } = await startRecording({ onError });
     act(() => { mockSse.opts.onTakenOver({}); });
     expect(onError).toHaveBeenCalledTimes(1);
+    // Not before what it recorded until then has gone.
+    await waitFor(() => expect(isRecordedHere('s1')).toBe(false), { timeout: 4000 });
 
     await act(async () => {
       await result.current.resumeStreaming('s1', 7, 4, 'audio/webm');
