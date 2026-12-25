@@ -389,6 +389,15 @@ class Said:
         self.written |= added
         self.aside -= held
 
+    def may_not_be_undone(self, held, there):
+        """This change arrives while a build is under way whose base
+        contains the versions ``held`` and has the marks ``there``. Of the
+        edits they went back past before, those in it may count again: a
+        copy made by an import looked the same as a return then."""
+        self.gone -= there & set(self.past)
+        self.kept = self.kept.difference(*(
+            self.changes[i][0] for i in self.aside & held))
+
     def went_back_to(self, version_id, new_id, text, known=None):
         """The profile, now ``new_id``, is as it was at ``version_id``:
         what was saved after it is put aside. ``known``, for a version from
@@ -814,9 +823,10 @@ class World:
             for row in rows:
                 row.merged_profile_ids = null()
                 row.waiting_profile_ids = null()
-            could = True
+            could, bases = True, set()
             for job in ProfileBatchJob.query.filter_by(status="pending"):
                 for item in job.items:
+                    bases.add(item.get("base_id"))
                     ids = item.pop("user_version_ids", None)
                     newest = item.get("user_version_id")
                     if ids is not None:
@@ -831,6 +841,11 @@ class World:
                 return "the code before could not have left this"
             db.session.commit()
             self.before_repair = frozenset(row.id for row in rows)
+            for row in rows:
+                if row.id in bases:
+                    self.said.may_not_be_undone(
+                        self._held(self._rows(), row.id),
+                        all_marks(row.get_content()))
 
     # ── the person's own steps ────────────────────────────────────────
 
