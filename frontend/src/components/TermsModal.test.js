@@ -102,6 +102,8 @@ test('another failure leaves the dialog with a retry message', async () => {
 test('without agreeing: export my data, sign out, delete my account', async () => {
   downloadAccountData.mockResolvedValueOnce(true);
   renderModal();
+  expect(screen.getByText('Not ready to agree? You can take your writing with you, delete your '
+    + 'account, or sign out, without agreeing.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Export my data' }));
   await waitFor(() => expect(screen.getByRole('status').textContent)
     .toBe('Your export is downloading.'));
@@ -136,6 +138,9 @@ test('an export that cannot start says so', async () => {
 test('a waitlisted account, which cannot export, is not offered the export', () => {
   mockUser = { ...mockUser, approved: false };
   renderModal();
+  expect(screen.getByText('Not ready to agree? You can delete your account or sign out, without '
+    + 'agreeing.')).toBeTruthy();
+  expect(screen.queryByText(/take your writing with you/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Export my data' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Delete my account…' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Sign out' })).toBeTruthy();

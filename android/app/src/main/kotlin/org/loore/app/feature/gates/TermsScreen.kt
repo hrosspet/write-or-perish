@@ -110,7 +110,7 @@ fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
                         try {
                             app.acceptTerms()
                         } catch (e: ApiError) {
-                            error = if (TermsAcceptance.isOutdated(e)) TermsAcceptance.OUTDATED_MESSAGE
+                            error = if (TermsAcceptance.isOutdated(e)) TermsAcceptance.outdatedMessage(app.user.value?.approved == true)
                             else TermsAcceptance.FAILED_MESSAGE
                         }
                         accepting = false
@@ -132,16 +132,17 @@ fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
 private fun WithoutAgreeing(app: AppState) {
     val c = Loore.colors
     val user by app.user.collectAsState()
+    // A waitlisted account can't export (the server answers 403), so it has no button and isn't told that it can.
+    val exports = user?.approved == true
     val signOut = rememberSignOutRequest(app)
     HairlineDivider(Modifier.padding(top = 32.dp, bottom = 20.dp))
-    Text(TermsAcceptance.NOT_READY, style = LooreType.sans(13.6f).copy(lineHeight = 21.sp), color = c.textSecondary)
+    Text(TermsAcceptance.notReady(exports), style = LooreType.sans(13.6f).copy(lineHeight = 21.sp), color = c.textSecondary)
     FlowRow(
         Modifier.padding(top = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // A waitlisted account can't export (the server answers 403).
-        if (user?.approved == true) {
+        if (exports) {
             val export = rememberExport(app)
             LooreButton(if (export.running) "Exporting…" else "Export my data", export.start, enabled = !export.running,
                 modifier = Modifier.testTag("terms.export"))
