@@ -233,7 +233,8 @@ class NodeFormModel(
     /** What a reply starts with, from the thread: as the host has it, then as the form has read it. */
     private var threadAIUsage: AIUsage? = null
 
-    /** The value the host last gave for it. */
+    /** The values the host last gave for the entry above: its privacy, and what replies under it start with. */
+    private var hostPrivacy: PrivacyLevel? = null
     private var hostAIUsage: AIUsage? = null
 
     /**
@@ -361,7 +362,8 @@ class NodeFormModel(
                 config.parentPrivacy?.let { parentPrivacyChanged(it) }
                 config.parentOwned?.let { owned -> _state.update { it.copy(parentOwned = owned) } }
                 config.replyAIUsage?.let { replyAIUsageChanged(it) }
-                val asked = hostAIUsage
+                val privacyBefore = hostPrivacy
+                val usageBefore = hostAIUsage
                 val parent = try {
                     ThreadModel.fetch(app.api, parentId)
                 } catch (e: ApiError) {
@@ -372,9 +374,9 @@ class NodeFormModel(
                     val ownerId = if (parent.nodeType == NodeType.LLM) parent.parentUserId else parent.user?.id
                     val me = app.user.value?.id
                     _state.update { it.copy(parentOwned = ownerId != null && ownerId == me) }
-                    parentPrivacyChanged(parent.privacyLevel)
-                    // Unless the parent was edited on its page while this answer was on its way.
-                    if (hostAIUsage == asked) followThread(parent.replyAIUsage ?: parent.aiUsage)
+                    // Where the parent was edited on its page since the form asked, this answer is the older word.
+                    if (hostPrivacy == privacyBefore) followPrivacy(parent.privacyLevel)
+                    if (hostAIUsage == usageBefore) followThread(parent.replyAIUsage ?: parent.aiUsage)
                 }
             }
             draftLoad.await()
@@ -441,19 +443,24 @@ class NodeFormModel(
     }
 
     /**
-     * The parent's privacy now: the reply takes it, unless the person chose
-     * the reply's level themselves.
+     * The parent's privacy as its page has it now: a change of it moves the reply's. The same value again
+     * (the page is drawn again) is no change: what the form has read itself since then is newer.
      */
     fun parentPrivacyChanged(level: PrivacyLevel) {
-        if (config.parentId == null || config.isEdit) return
+        if (config.parentId == null || config.isEdit || level == hostPrivacy) return
+        hostPrivacy = level
+        followPrivacy(level)
+    }
+
+    /** The parent's privacy now: the reply takes it, unless the person chose the reply's level themselves. */
+    private fun followPrivacy(level: PrivacyLevel) {
         _state.update { it.copy(parentPrivacy = level) }
         if (!privacyChosen) privacy = level
     }
 
     /**
      * What a reply under the parent starts with, as the parent's page has it now: a change of it moves the
-     * reply's AI usage as the parent's privacy moves the reply's. The same value again is no change: what
-     * the form has read itself since then is newer.
+     * reply's AI usage as the parent's privacy moves the reply's.
      */
     fun replyAIUsageChanged(usage: AIUsage) {
         if (config.parentId == null || config.isEdit || usage == hostAIUsage) return

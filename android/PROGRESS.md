@@ -1916,7 +1916,9 @@ change.
   the same on the web and the iPhone). For any other draft it shows none.
 - A reply's AI usage follows the entry above it, as its privacy does: the
   page gives the form what replies there start with (`reply_ai_usage`), when
-  it is opened and after an edit on the same page. A value chosen by hand for
+  it is opened and after an edit on the same page. What the page has said since
+  the form asked for the entry itself goes before that answer, for the privacy
+  too, and the same value again is no change. A value chosen by hand for
   the reply stays. When the answer to a saved edit does not name it (an older
   server), the page is loaded again, and until that has answered the entry's
   own value counts. Tests: core `NodeFormModelTest`, `ThreadPageTest`; app
