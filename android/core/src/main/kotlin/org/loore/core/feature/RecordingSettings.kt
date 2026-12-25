@@ -78,8 +78,12 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
         /** Its text is in the form. */
         var hasText = false
 
-        /** The strictest settings it has had, where its text may never come into this form: it failed, or was on offer. */
-        var strictest: Pair<PrivacyLevel, AIUsage>? = null
+        /**
+         * Where its text may never come into this form (it failed, or was on offer): what its own draft has, and what
+         * holds where that has none.
+         */
+        var has: ChosenSettings? = null
+        var start = ChosenSettings()
     }
 
     private var recording: Recording? = null
@@ -90,12 +94,18 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
     }
 
     /**
-     * One that waited, and has [privacy] and [aiUsage], is turned into text for this form. Until that is here the form
-     * has another text, or none: no choice makes the recording more open.
+     * One that waited, and [has] these, is turned into text for this form ([start]: what the form shows where nothing
+     * was chosen). Until that is here the form has another text, or none: no choice makes the recording more open.
      */
-    fun recover(sessionId: String, privacy: PrivacyLevel, aiUsage: AIUsage) {
-        recording = Recording(sessionId).apply { strictest = privacy to aiUsage }
+    fun recover(sessionId: String, has: ChosenSettings, start: ChosenSettings) {
+        recording = Recording(sessionId).also {
+            it.has = has
+            it.start = start
+        }
     }
+
+    /** What a recording has by now that this form asked for its text; null: the form is through with it, or never asked. */
+    fun settingsOf(sessionId: String): ChosenSettings? = recording?.takeIf { it.sessionId == sessionId }?.has
 
     fun named(sessionId: String) {
         val r = recording ?: return
@@ -110,20 +120,17 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
         val sessionId = r.sessionId
         // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
         if (r.hasText && (sessionId == null || !choices.isOnTheWay(sessionId))) return
-        r.strictest = r.strictest?.let { (level, usage) ->
-            minOf(level, chosen.privacy ?: level, compareBy { it.openness }) to
-                minOf(usage, chosen.aiUsage ?: usage, compareBy { it.openness })
-        }
-        val forIt = ChosenSettings(
-            chosen.privacy?.let { r.strictest?.first ?: it }, chosen.aiUsage?.let { r.strictest?.second ?: it },
-        )
-        if (sessionId == null) r.unsent = forIt else choices.save(api, sessionId, forIt, intervalMs)
+        val has = r.has
+        val forIt = if (has == null) chosen else chosen.stricterThan(has.after(r.start))
+        if (forIt.isEmpty) return
+        if (has != null) r.has = forIt.after(has)
+        if (sessionId == null) r.unsent = forIt.after(r.unsent ?: forIt) else choices.save(api, sessionId, forIt, intervalMs)
     }
 
     /** The text is in the form. */
     fun end() {
         recording?.hasText = true
-        recording?.strictest = null
+        recording?.has = null
     }
 
     /**
@@ -131,7 +138,7 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
      * it too, but the form may hold another text by then: no choice makes the recording more open.
      */
     fun failed(privacy: PrivacyLevel, aiUsage: AIUsage) {
-        recording?.strictest = privacy to aiUsage
+        recording?.has = ChosenSettings(privacy, aiUsage)
     }
 
     /**

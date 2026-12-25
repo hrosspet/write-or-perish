@@ -29,16 +29,28 @@ data class ChosenSettings(val privacy: PrivacyLevel? = null, val aiUsage: AIUsag
     /**
      * These are of a text that goes into one entry with the text a form has already: of what the form would show
      * for each alone, the stricter holds (#1027). Null where that is what it shows anyway. [shown]: what the form
-     * shows for the text it has; [start]: what it shows where nothing was chosen.
+     * shows for the text it has (null: it has nothing to compare with); [start]: what it shows where nothing was chosen.
      */
-    fun joined(shown: Pair<PrivacyLevel, AIUsage>, start: Pair<PrivacyLevel, AIUsage>): ChosenSettings {
-        fun <T> stricter(own: T?, start: T, shown: T, openness: (T) -> Int): T? =
-            if (openness(own ?: start) < openness(shown)) own ?: start else shown.takeIf { own != null }
+    fun joined(shown: ChosenSettings, start: ChosenSettings): ChosenSettings {
+        fun <T : Any> stricter(own: T?, start: T?, shown: T?, openness: (T) -> Int): T? {
+            val has = own ?: start
+            return when {
+                shown == null || has == null -> own
+                openness(has) < openness(shown) -> has
+                else -> shown.takeIf { own != null }
+            }
+        }
         return ChosenSettings(
-            stricter(privacy, start.first, shown.first, PrivacyLevel::openness),
-            stricter(aiUsage, start.second, shown.second, AIUsage::openness),
+            stricter(privacy, start.privacy, shown.privacy, PrivacyLevel::openness),
+            stricter(aiUsage, start.aiUsage, shown.aiUsage, AIUsage::openness),
         )
     }
+
+    /** Of these only what is stricter than what a recording has. */
+    fun stricterThan(has: ChosenSettings): ChosenSettings = ChosenSettings(
+        privacy?.takeIf { level -> has.privacy?.let { level.openness < it.openness } ?: true },
+        aiUsage?.takeIf { usage -> has.aiUsage?.let { usage.openness < it.openness } ?: true },
+    )
 }
 
 /**

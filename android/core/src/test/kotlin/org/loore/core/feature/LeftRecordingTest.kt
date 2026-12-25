@@ -48,6 +48,10 @@ class LeftRecordingTest : StubbedAppTest() {
     private val hooks = FakeRecordingHooks()
     private val answers = ConcurrentHashMap<String, () -> MockResponse>()
 
+    /** How far the form's clock is ahead: it gives up on a text after five minutes without anything new. */
+    @Volatile
+    private var ahead = 0L
+
     @Before
     fun standIn() {
         app.useForTesting(USER.copy(defaultPrivacyLevel = PrivacyLevel.PUBLIC, defaultAIUsage = AIUsage.CHAT))
@@ -89,7 +93,7 @@ class LeftRecordingTest : StubbedAppTest() {
 
     private fun form() = NodeFormModel(
         WriteNewEntry.config(craftMode = true), app, scope, debounceMs = 60_000, intervalMs = 60_000,
-        leftRecording = LeftRecording(app.api, hooks, lookAgainAfterMs = 20),
+        leftRecording = LeftRecording(app.api, hooks, lookAgainAfterMs = 20) { System.currentTimeMillis() + ahead },
     )
 
     private suspend fun open(): NodeFormModel = form().also {
@@ -142,24 +146,25 @@ class LeftRecordingTest : StubbedAppTest() {
     }
 
     @Test
-    fun itsTextGoesAfterWhatIsTypedBeforeAndMeanwhile() = test {
+    fun itsTextGoesAfterWhatIsTyped() = test {
         leftBehind("")
         status("finalizing", "One.")
         val model = open()
-        model.type("Typed before.")
+        model.type("Typed")
         assertNotNull("typing doesn't take the offer away", model.offer)
         model.takeRecording()
-        assertTrue(eventually { model.content == "Typed before.\n\nOne." })
+        // A letter on its way when the button was pressed.
+        model.type("Typed.")
+        assertTrue(eventually { model.content == "Typed.\n\nOne." })
         assertNull(model.offer)
         assertTrue(model.isRecoveringAudio)
         assertFalse(model.canSubmit)
         assertTrue(model.dictationDisabled)
         assertEquals(NodeFormModel.RECOVERING, model.audioDisabledReason)
 
-        model.type("Typed before.\n\nOne. Typed meanwhile.")
         status("completed", "One. Two.")
         model.offerJob!!.join()
-        assertEquals("Typed before.\n\nOne. Typed meanwhile.\n\nTwo.", model.content)
+        assertEquals("Typed.\n\nOne. Two.", model.content)
         assertTrue(model.canSubmit)
         assertNull(model.audioDisabledReason)
 
@@ -167,7 +172,7 @@ class LeftRecordingTest : StubbedAppTest() {
         model.drafts.flush()
         assertEquals(model.content, body(SAVE)?.str("content"))
         model.submit()
-        assertEquals("Typed before.\n\nOne. Typed meanwhile.\n\nTwo.", body(SEND)?.str("content"))
+        assertEquals("Typed.\n\nOne. Two.", body(SEND)?.str("content"))
         assertNull(model.error)
     }
 
@@ -367,10 +372,12 @@ class LeftRecordingTest : StubbedAppTest() {
             listOf(private, public, public, private), listOf(private, private, public, private),
             listOf(circles, private, public, private), listOf(circles, public, public, circles),
             listOf(null, public, public, null), listOf(null, private, public, null), listOf(null, public, private, private),
+            // Nothing to compare with.
+            listOf(public, null, private, public), listOf(null, null, private, null),
         )
         for (row in levels) {
             val (own, shown, start, holds) = row
-            val joined = ChosenSettings(privacy = own).joined(shown!! to AIUsage.CHAT, start!! to AIUsage.CHAT)
+            val joined = ChosenSettings(privacy = own).joined(ChosenSettings(privacy = shown), ChosenSettings(privacy = start))
             assertEquals("$row", ChosenSettings(privacy = holds), joined)
         }
         val (off, chat, train) = listOf(AIUsage.OFF, AIUsage.CHAT, AIUsage.TRAIN)
@@ -379,7 +386,7 @@ class LeftRecordingTest : StubbedAppTest() {
         )
         for (row in usages) {
             val (own, shown, start, holds) = row
-            val joined = ChosenSettings(aiUsage = own).joined(private to shown!!, private to start!!)
+            val joined = ChosenSettings(aiUsage = own).joined(ChosenSettings(aiUsage = shown), ChosenSettings(aiUsage = start))
             assertEquals("$row", ChosenSettings(aiUsage = holds), joined)
         }
     }
@@ -411,7 +418,96 @@ class LeftRecordingTest : StubbedAppTest() {
         assertTrue(backend.seen.none { "form_key" in it.query.orEmpty() || "form_key" in it.body })
     }
 
+    /** Also where nothing is typed. A choice made with its words in view counts as any other. */
+    @Test
+    fun aChoiceMadeBeforeItsWordsCameDoesNotOpenThem() = test {
+        for (isOver in listOf(true, false)) {
+            backend.seen.clear()
+            val its = arrayOf(privacy("private"), usage("none"))
+            if (isOver) place(draft("Spoken.", ended(), *its)) else leftBehind("", *its)
+            status("completed", "Spoken.")
+            val model = form()
+            model.choosePrivacy(PrivacyLevel.PUBLIC)
+            model.chooseAIUsage(AIUsage.TRAIN)
+            model.start()
+            if (!isOver) recover(model)
+            assertEquals("Spoken.", model.content)
+            assertEquals("private none", model.shown)
+            model.choosePrivacy(PrivacyLevel.PUBLIC)
+            assertEquals("public none", model.shown)
+            model.submit()
+            assertEquals("public" to "none", body(SEND)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        }
+    }
+
     // The text doesn't come
+
+    /**
+     * Its words stand in the person's own text, and in the draft of it, only with all of them and with its settings:
+     * until then the box is closed.
+     */
+    @Test
+    fun nothingOfItStaysWhenItsTextDoesNotCome() = test {
+        val waysOut = mapOf<String, suspend (NodeFormModel) -> Unit>(
+            "nothing new for five minutes" to {
+                ahead += 2 * LeftRecording.NOTHING_NEW_FOR_MS
+                it.offerJob!!.join()
+            },
+            "recorded on elsewhere" to {
+                status("recording", "One. Two.", more = ""","live":true""")
+                it.offerJob!!.join()
+            },
+            "the form is left" to { it.leave() },
+        )
+        for ((why, ends) in waysOut) for (typed in listOf("", "Typed.")) {
+            leftBehind("", privacy("private"), usage("none"))
+            status("finalizing", "One. Two.")
+            val model = open()
+            if (typed.isNotEmpty()) model.type(typed)
+            model.takeRecording()
+            val withItsWords = if (typed.isEmpty()) "One. Two." else "$typed\n\nOne. Two."
+            assertTrue(eventually { model.content == withItsWords })
+            backend.seen.clear()
+            for (change in listOf(withItsWords.replace("One.", "One, corrected."), "$withItsWords\n\nBelow.", "")) {
+                model.type(change)
+                assertEquals(why, withItsWords, model.content)
+            }
+            ends(model)
+            assertEquals(why, typed, model.content)
+            assertEquals(why, "public chat", model.shown)
+            model.type("$typed More.")
+            model.drafts.flush()
+            model.submit()
+            assertTrue("$why: ${backend.seen}", backend.seen.none { "One" in it.body })
+            assertEquals(why, "public" to "chat", body(SEND_TYPED)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        }
+    }
+
+    /** It has that when its text comes in the end, although something else was chosen for what is typed since. */
+    @Test
+    fun aStricterChoiceMadeAfterItDidNotComeHoldsWhenItComes() = test {
+        for (serverSays in listOf(true, false)) {
+            backend.seen.clear()
+            leftBehind("")
+            status("finalizing", "One.")
+            val model = open()
+            model.takeRecording()
+            assertTrue(eventually { model.content == "One." })
+            ahead += 2 * LeftRecording.NOTHING_NEW_FOR_MS
+            model.offerJob!!.join()
+            assertEquals(LeftRecording.NOT_READY, model.problem)
+            model.chooseAIUsage(AIUsage.OFF)
+            assertTrue(eventually { calls.contains(SETTINGS) })
+            if (serverSays) leftBehind("", usage("none")) else answer(PLACE, 503)
+            model.chooseAIUsage(AIUsage.TRAIN)
+            assertEquals("public train", model.shown)
+            status("completed", "One.")
+            recover(model)
+            assertEquals("One.", model.content)
+            assertEquals("public none", model.shown)
+            assertEquals("a more open one never reaches it", 1, calls.count { it == SETTINGS })
+        }
+    }
 
     /** What was chosen for the recording comes with its text: the next typed text doesn't go out as public with it. */
     @Test
@@ -647,6 +743,21 @@ class LeftRecordingTest : StubbedAppTest() {
         other.discardDraft()
         assertNull(other.problem)
         assertNull(other.streamingSessionId)
+    }
+
+    /** The first one's text went with it, also when the second ends without a text. */
+    @Test
+    fun discardDraftBesideASecondDictationLetsGoOfTheFirst() = test {
+        val model = open()
+        model.dictationStarted()
+        model.dictationFinished("s1", "Said first.")
+        model.dictationStarted()
+        model.discardDraft()
+        model.dictationFailed("The microphone stopped.", spendCapped = false)
+        model.type("Typed.")
+        model.submit()
+        assertEquals("Typed.", body(SEND_TYPED)?.str("content"))
+        assertFalse(calls.contains(SEND))
     }
 
     // While a dictation runs

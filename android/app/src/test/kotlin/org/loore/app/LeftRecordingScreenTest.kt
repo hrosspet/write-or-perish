@@ -146,13 +146,16 @@ class LeftRecordingScreenTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("Typed.")))
     }
 
-    /** Until its text is here nothing is sent or discarded. */
+    /** Until its text is here nothing is written, sent or discarded. */
     @Test
     fun theFormWaitsForTheRecordingsText() = form("Typed.") {
+        fun boxIsOpen(open: Boolean) = SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, open)
+        compose.onNodeWithTag("nodeForm.text.new").assert(boxIsOpen(true))
         answers[STATUS] = 200 to """{"session_id":"s1","streaming_status":"finalizing","content":"Spo","chunks":[]}"""
         press("nodeForm.recording.take")
         waitFor(holds("Typed.\n\nSpo"))
         for (tag in listOf("nodeForm.discard.new", "nodeForm.send.new")) compose.onNodeWithTag(tag).assertIsNotEnabled()
+        compose.onNodeWithTag("nodeForm.text.new").assert(boxIsOpen(false))
     }
 
     /** To the end of what comes in, but not away from where the person writes. */

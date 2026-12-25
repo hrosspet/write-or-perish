@@ -210,7 +210,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 modifier = Modifier.padding(bottom = 8.dp).testTag("nodeForm.recordingNote"),
             )
         }
-        Editor(model, s.content, s.ready, tag, sendInView)
+        Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
         s.olderDraft?.let { older ->
             Column(
                 Modifier.padding(top = 10.dp).fillMaxWidth()
@@ -582,7 +582,7 @@ fun rememberCopier(): (String) -> Unit {
 }
 
 @Composable
-private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: String, sendInView: SendInView) {
+private fun Editor(model: NodeFormModel, content: String, ready: Boolean, recovering: Boolean, tag: String, sendInView: SendInView) {
     val c = Loore.colors
     val config = model.config
     val placeholder = config.placeholder ?: "What's present for you right now..."
@@ -616,6 +616,8 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
         },
         // An edit form waits until it has read the entry (#799 review).
         enabled = ready,
+        // A recording's words are the person's own once all of them are here, with its settings (A.247).
+        readOnly = recovering,
         minLines = if (config.compact) 3 else 6,
         maxLines = if (config.compact) 12 else 18,
         textStyle = LooreType.sans(16.8f).copy(color = c.textPrimary),

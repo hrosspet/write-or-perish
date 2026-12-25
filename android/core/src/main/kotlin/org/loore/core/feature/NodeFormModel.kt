@@ -464,7 +464,7 @@ class NodeFormModel(
      */
     private fun show(draft: Draft) {
         takeKey()
-        takeSettings(draft.chosen)
+        if (draft.sessionId == null) takeSettings(draft.chosen) else takeRecordingsSettings(draft.chosen)
         draftText = draft.content
         _state.update {
             it.copy(content = draft.content, hasDraft = true, streamingSessionId = draft.sessionId, recordingNote = draft.note)
@@ -545,13 +545,14 @@ class NodeFormModel(
     }
 
     /**
-     * What was chosen for a recording, once its text is here, as [takeSettings]. Where that goes after a text in the
-     * box, the stricter of the two holds, over a choice made here too (#1027).
+     * A recording's text comes into the box, and with it what was chosen for it. Its words never stand here with more
+     * open settings than the recording has: where they go after a text in the box, or something was chosen here before
+     * they came, the stricter of the two holds (#1027). A choice made once they are here counts as any other.
      */
     private fun takeRecordingsSettings(settings: ChosenSettings) {
-        if (spoken.without(content).isBlank()) return takeSettings(settings)
         val sendable = settings.copy(privacy = settings.privacy?.let(::sendable))
-        val both = sendable.joined(privacy to aiUsage, startPrivacy to startAIUsage)
+        val here = if (spoken.without(content).isBlank()) chosen else ChosenSettings(privacy, aiUsage)
+        val both = sendable.joined(here, startsAt)
         both.privacy?.let(::holdPrivacy)
         both.aiUsage?.let(::holdAIUsage)
         _state.update { it.copy(draftHasSettings = !chosen.isEmpty) }
@@ -571,6 +572,7 @@ class NodeFormModel(
     /** What the form shows where nothing was chosen: the entry's, the thread's or the account's settings, as they are now. */
     private val startPrivacy: PrivacyLevel get() = openedPrivacy ?: parentPrivacy ?: accountPrivacy(app.user.value)
     private val startAIUsage: AIUsage get() = openedAIUsage ?: threadAIUsage ?: app.user.value?.defaultAIUsage ?: AIUsage.OFF
+    private val startsAt: ChosenSettings get() = ChosenSettings(startPrivacy, startAIUsage)
 
     /** What was chosen goes with the draft. */
     private fun forgetSettings() {
@@ -714,6 +716,9 @@ class NodeFormModel(
 
     /** The text changed (typing or paste). Mirrors the web's onChange/onPaste. */
     fun contentChanged(old: String, new: String) {
+        // The box is closed while the text of a recording on offer comes into it: its words are the person's own only
+        // with all of it, and with its settings.
+        if (isRecoveringAudio && spoken.hasWords) return
         // A paste that pushes the entry over the cap is intercepted; typing one character past it is left to Send.
         if (new.length > NODE_CHAR_CAP && new.length - old.length > 1) {
             if (config.isEdit || config.submitOverride != null) {
@@ -1126,7 +1131,8 @@ class NodeFormModel(
 
     /**
      * "Recover" or "Continue here": this form takes the recording, and its text comes into the box after what stands
-     * there. One that another device holds stops there. If the form goes away ([leave]) the recording is offered again.
+     * there; until all of it is here nothing can be written in the box. One that another device holds stops there. If
+     * the form goes away ([leave]) the recording is offered again.
      */
     fun takeRecording() {
         val s = _state.value
@@ -1135,13 +1141,12 @@ class NodeFormModel(
         _state.update { it.copy(recordingOnOffer = null, offerProblem = null, isRecoveringAudio = true) }
         spoken = SpokenText(content)
         offerJob = scope.launch {
-            var theirs = recording.chosen
-            val outcome = leftRecording.text(recording, accepted = { theirs = taken(recording) }, onText = ::put)
+            val outcome = leftRecording.text(recording, accepted = { taken(recording) }, onText = ::put)
             _state.update { it.copy(isRecoveringAudio = false) }
             when (outcome) {
                 is LeftRecording.Outcome.Text -> {
                     takeKey()
-                    takeRecordingsSettings(theirs)
+                    takeRecordingsSettings(recordingSettings.settingsOf(recording.sessionId) ?: recording.chosen)
                     _state.update { it.copy(streamingSessionId = recording.sessionId, recordingNote = recording.note) }
                     recordingSettings.end()
                     if (outcome.text.isEmpty()) {
@@ -1168,15 +1173,14 @@ class NodeFormModel(
 
     /**
      * The recording is this form's now. What was chosen in the form is for its text too (A.245), as far as it is
-     * stricter; until that text is here the selectors belong to what is typed. Returns what was chosen for it.
+     * stricter; until that text is here the selectors belong to what is typed.
      */
-    private suspend fun taken(recording: InterruptedDraft): ChosenSettings {
-        // Chosen where it was held, maybe since it was offered here.
-        val now = if (recording.liveElsewhere) drafts.ask().recording?.takeIf { it.sessionId == recording.sessionId } else null
-        val theirs = unsavedDrafts.choices.newest(recording.sessionId, (now ?: recording).chosen)
-        recordingSettings.recover(recording.sessionId, theirs.privacy ?: startPrivacy, theirs.aiUsage ?: startAIUsage)
+    private suspend fun taken(recording: InterruptedDraft) {
+        // Maybe chosen since it was offered: where it was held, or here after its text did not come the last time.
+        val now = drafts.ask().recording?.takeIf { it.sessionId == recording.sessionId }
+        val theirs = now?.chosen ?: recordingSettings.settingsOf(recording.sessionId) ?: recording.chosen
+        recordingSettings.recover(recording.sessionId, unsavedDrafts.choices.newest(recording.sessionId, theirs), startsAt)
         if (!chosen.isEmpty) recordingSettings.save(chosen)
-        return theirs
     }
 
     /** "Discard", or "Leave it there" at one that another device holds, which deletes nothing. */

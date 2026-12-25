@@ -2139,24 +2139,28 @@ Android's half of #769, #752 and #987; the server's is
   web's does (#389): `NodeFormModel.offer`, `takeRecording`,
   `dismissRecording`; `LeftRecording` makes the requests. It sends first what
   this phone still has of the recording. "Continue here" stops it on the other
-  device. If the text does not come, the box is as before and the recording is
-  offered again. After each answer the form asks once more: there may be
-  another recording. Text mode's form, which stays for the next visit, offers
-  there what it left behind.
+  device. While its text comes the box can't be written in, as on the web and
+  the iPhone: its words are the person's own once all of them are here, with
+  its settings. If the text does not come, the box is as before and the
+  recording is offered again. After each answer the form asks once more: there
+  may be another recording. Text mode's form, which stays for the next visit,
+  offers there what it left behind.
 - A typed text and a recording in one place (#1027): whichever is newer, the
   text stands in the box and the recording is offered (`older_draft`,
   `interrupted`). `older_draft` comes only to a request with a `form_key`, so
   the form asks a second time with one when a recording lies on top; its other
-  requests stay without. "Discard" at the offer leaves the text. Where both go
-  into one entry, the stricter of what the form would show for each alone
-  holds (`ChosenSettings.joined`). What was chosen for the recording comes into
-  the selectors with its text, not before: a text that doesn't come leaves the
-  form as it was. Until then only a stricter choice reaches the recording.
-- The text of a recording, dictated or recovered, goes after what stands in
-  the box and never replaces what was typed meanwhile (`SpokenText`); the
-  draft is saved with both. The caret stays where the person writes
-  (`caretIn`), and a letter typed in the moment in which words come in is kept
-  with them (`typedInto`).
+  requests stay without. "Discard" at the offer leaves the text.
+- A recording's words never stand in the form with more open settings than the
+  recording has: where they go into one entry with a text, or something was
+  chosen in the form before they came, the stricter of what it would show for
+  each alone holds (`ChosenSettings.joined`). A choice made once they are here
+  counts as any other. What was chosen for the recording comes into the
+  selectors with its text, not before: a text that doesn't come leaves the form
+  as it was. Until then only a stricter choice reaches the recording.
+- The text of a dictation goes after what stands in the box and never replaces
+  what was typed before it or meanwhile (`SpokenText`); the draft is saved with
+  both. The caret stays where the person writes (`caretIn`), and a letter typed
+  in the moment in which words come in is kept with them (`typedInto`).
 - A form that loads the text of a finished recording keeps its session, so the
   entry gets the audio. When that session is gone at Send, the form says so
   and the next Send saves the text as a typed one. "Discard draft" ends it,

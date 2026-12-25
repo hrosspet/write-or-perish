@@ -16,6 +16,9 @@ internal class SpokenText(box: String = "") {
     private var spoken = ""
     private var shown = box
 
+    /** Whether words of the recording have come. */
+    val hasWords: Boolean get() = spoken.isNotEmpty()
+
     /** The text for the [box], with the recording's [text] as it is now. */
     fun put(text: String, box: String): String {
         if (box != shown) {
