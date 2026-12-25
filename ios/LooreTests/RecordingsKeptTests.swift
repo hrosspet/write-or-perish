@@ -154,17 +154,20 @@ final class RecordingsKeptTests: XCTestCase {
             (409, ["code": "session_taken_over"]), (409, ["code": "session_busy"]), (413, ["code": "chunk_too_large"]), (413, [:]),
             (422, [:]), (429, ["code": "too_many_recordings"]), (500, [:]), (503, ["code": "usage_catching_up"]),
         ]
+        // Each recording has its answer, also when it is tried again as the next one starts.
+        server = { piece in answers[Int(piece.recording.dropFirst())!] }
         for (n, answer) in answers.enumerated() {
-            server = { _ in answer }
             record("a\(n)", 0..<1, from: 0)
             let outcome = await uploader.settle(sessionId: "a\(n)")
             XCTAssertEqual(outcome.stored, 0, "\(answer)")
             XCTAssertEqual(files("a\(n)"), ["chunk_0.body", "manifest.json"], "\(answer)")
         }
-        XCTAssertEqual(released, [])
+        // The server takes no more of the one whose piece is too large, and has all it takes.
+        await uploader.released("a11")
+        XCTAssertEqual(released, ["a11"])
 
         server = { (202, Self.stored($0)) }
-        sent = []
+        (sent, released) = ([], [])
         await launch().resumePending().value
         XCTAssertEqual(Set(sent.map(\.recording)).count, answers.count)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])

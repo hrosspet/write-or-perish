@@ -543,9 +543,12 @@ final class DictationLeaveTests: XCTestCase {
         uploader.transport = works
         let began = Date()
 
-        await app.signOut()
-
+        // Measured until all of it is on the server: WebKit, which forgets the web sheets' sign-in
+        // after that, takes up to ten seconds on GitHub's Macs.
+        let signingOut = Task { await app.signOut() }
+        await wait("sent") { stored.count >= 3 }
         XCTAssertLessThan(Date().timeIntervalSince(began), 4)
+        await signingOut.value
         XCTAssertEqual(stored.filter { $0.session == "old" }.map(\.index), [0])
         XCTAssertEqual(stored.filter { $0.session != "old" }.map(\.index).sorted(), [0, 7])
     }

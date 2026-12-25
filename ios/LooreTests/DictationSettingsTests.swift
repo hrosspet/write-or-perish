@@ -126,7 +126,7 @@ final class DictationSettingsTests: XCTestCase {
             dictation.start(parentId: nil, privacy: "private", aiUsage: "chat")
             await wait("recording") { dictation.state == .recording }
             await wait("0.5 s recorded") { dictation.elapsed >= 0.5 }
-            (finalizeStatus, finalizeAnswer) = (409, #"{"error":"It was ended elsewhere.","code":"\(code)"}"#)
+            (finalizeStatus, finalizeAnswer) = (409, #"{"error":"It was ended elsewhere.","code":"\#(code)"}"#)
             dictation.stop()
             await wait("over") { dictation.state == .error }
             dictation.clearError()

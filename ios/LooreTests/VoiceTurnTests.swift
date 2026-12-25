@@ -2331,6 +2331,7 @@ final class VoiceTurnTests: XCTestCase {
     // audio, so it is finalized, not discarded.
     func testAContinuedRecordingWithNothingNewIsFinalized() async throws {
         backend.claimResult = .success(StreamingClaimResponse(nextChunkIndex: 10_000))
+        backend.statuses = [try status("finalizing")]
         recorder.outcome = .init(produced: 0, stored: 0, failed: [], fatalMessage: nil, totalForFinalize: 10_000, continued: true)
         turn.resumeInterrupted(try decode(InterruptedDraft.self,
             #"{"id":3,"session_id":"old","chunk_count":4,"streaming_mime_type":"audio/mp4"}"#))
