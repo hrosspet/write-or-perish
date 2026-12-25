@@ -618,11 +618,11 @@ function VoiceSession({
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
   // Under an uninvited person's first question, until they answer it:
-  // nothing, since Loore says it aloud first; in writing only without its
-  // audio.
+  // nothing, since Loore says it aloud first; in writing without its audio,
+  // and where the screen was opened without playing it (from the thread).
   const questionUnder = (nodeId) => {
     const first = questionAt(user, nodeId);
-    if (first) return first.spoken ? null : first.text;
+    if (first) return first.spoken && resumeId ? null : first.text;
     return EVERYDAY_QUESTION;
   };
 

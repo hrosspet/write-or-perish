@@ -176,19 +176,25 @@ def test_a_tick_on_a_line_reworded_elsewhere_saves_nothing(client, alice):
     assert _stored(entry.id) == reworded
 
 
-def test_a_tick_already_made_elsewhere_still_needs_the_current_text(
-        client, alice):
-    """The phone ticked the same box: the stale page's text differs from
-    the stored one in nothing but that box, and it is still refused, as
-    the page can't know what else changed."""
+def test_a_tick_already_made_elsewhere_is_there_already(client, alice):
+    """The phone ticked the same box, or the answer to this very tick was
+    lost (#1008): the stored text is, whole, the one being saved, so
+    nothing newer can be lost and nothing is stored again. One other
+    change in it, and the tick is refused as above."""
     entry = _entry(alice)
     ticked = _tick(STATUS, "deploy")
     client.put(f"/nodes/{entry.id}", json={"content": ticked})
+    versions = NodeVersion.query.count()
 
-    r = client.put(f"/nodes/{entry.id}", json={
-        "content": ticked, "base_content": STATUS})
-    assert r.status_code == 409
+    tick = {"content": ticked, "base_content": STATUS}
+    assert client.put(f"/nodes/{entry.id}", json=tick).status_code == 200
     assert _stored(entry.id) == ticked
+    assert NodeVersion.query.count() == versions
+
+    newer = ticked + "\n- [ ] newer line"
+    client.put(f"/nodes/{entry.id}", json={"content": newer})
+    assert client.put(f"/nodes/{entry.id}", json=tick).status_code == 409
+    assert _stored(entry.id) == newer
 
 
 def test_quick_ticks_each_build_on_the_text_the_last_one_saved(

@@ -19,6 +19,7 @@ import uuid
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import urlencode
 
 os.environ["ENCRYPTION_DISABLED"] = "true"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
@@ -633,26 +634,39 @@ class Device:
 
 class Form:
     """The writing form of one place, on any device: it takes a dictation
-    that was left behind, as it opens."""
+    that was left behind, as it opens.
 
-    def __init__(self, world, parent_id=None):
-        self.world, self.parent_id = world, parent_id
+    *key*: it names itself with it and says what it knows (docs/DRAFTS.md);
+    None: the form of an app installed before that."""
+
+    def __init__(self, world, parent_id=None, key=None):
+        self.world, self.parent_id, self.key = world, parent_id, key
+        self.revision, self.version = 0, None
         self.session = None
         self.text = None
         self.elsewhere = None
 
-    def _place(self):
-        return "" if self.parent_id is None else f"?parent_id={self.parent_id}"
+    def _address(self, **more):
+        """The address of the place's drafts."""
+        query = {"parent_id": self.parent_id, "form_key": self.key, **more}
+        return "/api/drafts/?" + urlencode(
+            {name: value for name, value in query.items()
+             if value is not None})
+
+    def _named(self):
+        return {} if self.key is None else {
+            "form_key": self.key, "revision": self.revision}
 
     def open(self):
         """Returns the answer's body."""
         self.session = self.text = None
-        answer = self.world.client.get(f"/api/drafts/{self._place()}")
+        answer = self.world.client.get(self._address())
         body = answer.get_json()
         self.elsewhere = body.get("live_elsewhere")
         if answer.status_code == 200:
             self.text = body["content"]
             self.session = body.get("session_id")
+            self.version = body.get("version")
             if body.get("has_stored_chunks"):
                 self.transcribe()
         return body
@@ -678,11 +692,36 @@ class Form:
         self.transcribe()
         return answer
 
-    def send(self, text=None):
+    def write(self, text, **settings):
+        """The person changes the text to *text*, and the form saves it."""
+        self.text = text
+        self.revision += 1
+        body = {"content": text, "parent_id": self.parent_id, **settings}
+        if self.key is not None:
+            body.update(self._named(), session_id=self.session,
+                        continues=self.version)
+        answer = self.world.client.post("/api/drafts/", json=body)
+        self.version = answer.get_json().get("version")
+        return answer
+
+    def choose(self, **settings):
+        """The person chooses *settings* before the recording's text is
+        in."""
+        return self.world.client.post(
+            f"/api/drafts/streaming/{self.session}/settings", json=settings)
+
+    def discard_text(self):
+        """"Discard draft"."""
+        return self.world.client.delete(
+            self._address() if self.key is None else self._address(
+                revision=self.revision, shown=self.version))
+
+    def send(self, text=None, **more):
         """Save the text as an entry; its id."""
         answer = self.world.client.post(
             f"/api/drafts/streaming/{self.session}/save-as-node",
-            json={"content": self.text if text is None else text})
+            json={"content": self.text if text is None else text,
+                  **self._named(), **more})
         self.session = self.text = None
         return answer
 

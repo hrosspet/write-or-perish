@@ -210,13 +210,14 @@ describe('a reply typed in a thread on another model', () => {
     await act(async () => {
       await mockFormProps.onSubmitOverride({
         content: 'Tell me more.', privacy_level: 'private', ai_usage: 'chat',
-        streaming_session_id: 'sess-1',
+        streaming_session_id: 'sess-1', send_key: 'k1',
       });
     });
 
+    // The key of this Send and the place it is written under (#1008).
     expect(bodyOf('/drafts/streaming/sess-1/save-as-node')).toEqual({
       content: 'Tell me more.', privacy_level: 'private', ai_usage: 'chat',
-      agentic: true, auto_generate: true,
+      agentic: true, auto_generate: true, send_key: 'k1', parent_id: 50,
     });
   });
 

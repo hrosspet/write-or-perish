@@ -115,8 +115,8 @@ class FreePeriodStartTest {
         val before = requests.count { it.requestUrl?.encodedPath == "/api/dashboard/" }
         model.start()
         assertEquals(before + 1, requests.count { it.requestUrl?.encodedPath == "/api/dashboard/" })
-        assertNull(model.state.value.error)
         assertTrue("still not started: the dialog stays", model.state.value.dialogShown)
+        assertEquals("Couldn't start your free period. Please try again.", model.state.value.error)
 
         answer = 500
         model.start()
@@ -178,6 +178,20 @@ class FreePeriodStartTest {
                 assertFalse("\"$s\" says $word", s.contains(word, ignoreCase = true))
             }
         }
+    }
+
+    /**
+     * Under the screen's Start button, which starts the days without the
+     * dialog: the dialog's own end day and its sentence about the money.
+     */
+    @Test
+    fun theStartScreenSaysWhenTheDaysEndAndThatNothingIsCharged() {
+        val now = Instant.parse("2026-12-10T23:30:00Z")
+        val prague = ZoneOffset.ofHours(1)
+        assertEquals("Started today, they end on December 25. Nothing is charged unless you choose it then.", FreePeriodText.startNote(14, now, prague))
+        assertEquals("Started today, they end on January 10. Nothing is charged unless you choose it then.", FreePeriodText.startNote(30, now, prague))
+        assertTrue(FreePeriodText.AFTERWARDS.endsWith("Nothing is charged unless you choose it then."))
+        assertTrue(FreePeriodText.startNote(14) in FreePeriodText.all(14))
     }
 
     @Test

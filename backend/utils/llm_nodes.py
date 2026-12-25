@@ -873,12 +873,13 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
       and the *ai_usage* the recording carries must both let AI read it
       ("account").
     - Continuing a thread: the reply rule under *parent_node*, with the
-      ai_usage the turn's entry takes there (reply_ai_usage): "thread"
-      when a node above is not AI-readable, "account" when only the new
-      entry would not be (a thread whose only nodes are a read takes the
-      account's default), or when the account's Default AI usage is None
-      (its reply could not be spoken: no new speech for such an
-      account)."""
+      ai_usage the turn's entry takes there (*ai_usage*, else
+      reply_ai_usage): "thread" when a node above is not AI-readable,
+      "account" when only the new entry would not be (a thread whose only
+      nodes are a read takes the account's default; None was chosen for
+      the recording, draft_settings.voice_turn_ai_usage), or when the
+      account's Default AI usage is None (its reply could not be spoken:
+      no new speech for such an account)."""
     if parent_node is None:
         if (getattr(user, "default_ai_usage", None) not in AI_ALLOWED
                 or (ai_usage is not None and ai_usage not in AI_ALLOWED)):
@@ -887,7 +888,8 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
     chain = _Chain(parent_node)
     if chain.unreadable(user.id) is not None:
         return AIUsageRefused(VOICE_REFUSED_THREAD_MESSAGE, "thread")
-    if reply_ai_usage(parent_node, user, chain=chain) not in AI_ALLOWED:
+    if (ai_usage or reply_ai_usage(parent_node, user, chain=chain)
+            ) not in AI_ALLOWED:
         return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
     # A Voice turn's reply is spoken, and an account set to None gets no
     # new speech (privacy.speech_allowed; Peter, 2026-12-14: "account ai

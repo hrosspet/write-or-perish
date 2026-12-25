@@ -164,6 +164,20 @@ class TestARecordingInProgress:
         _passed(_client(app, ben).post(
             f"/api/drafts/streaming/{draft.session_id}/release"))
 
+    def test_a_setting_chosen_for_its_text_is_kept(self, app):
+        # Its text waits as a draft (A.245); nothing of another account's.
+        ben, anna = _not_let_in(), _user("anna")
+        draft, other = _session(app, ben, label=None), _session(app, anna)
+        client = _client(app, ben)
+        _passed(client.post(
+            f"/api/drafts/streaming/{draft.session_id}/settings",
+            json={"privacy_level": "private", "ai_usage": "none"}))
+        _db.session.refresh(draft)
+        assert (draft.privacy_level, draft.ai_usage) == ("private", "none")
+        _refused(client.post(
+            f"/api/drafts/streaming/{other.session_id}/settings",
+            json={"ai_usage": "none"}))
+
 
 class TestALongGap:
     @pytest.mark.parametrize("gap", [timedelta(minutes=2), None])

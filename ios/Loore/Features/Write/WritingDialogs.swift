@@ -173,6 +173,8 @@ struct DeleteConfirmDialog: View {
         case artifact(title: String, unsavedEdits: Bool)
         /// The follow-up when the delete would leave only the system prompt.
         case prompt(listedIn: String)
+        /// Text typed in a form and not sent, about to be discarded (A.241).
+        case draft
     }
 
     let mode: Mode
@@ -182,6 +184,16 @@ struct DeleteConfirmDialog: View {
 
     var body: some View {
         switch mode {
+        case .draft:
+            LooreDialogCard(title: "Discard this text?") {
+                DialogBodyText(text: "It can't be brought back.")
+                VStack(spacing: 8) {
+                    ChoiceButton(title: "Discard", tone: .accent) { onConfirm(false) }
+                        .accessibilityIdentifier("nodeForm.confirmDiscard")
+                    ChoiceButton(title: "Keep it", action: onCancel)
+                        .accessibilityIdentifier("nodeForm.keepText")
+                }
+            }
         case .prompt(let listedIn):
             LooreDialogCard(title: "Delete the system prompt too?") {
                 DialogBodyText(text: "After this, nothing is left in the session but its system prompt, and \(listedIn) would list the session by the prompt's text.")

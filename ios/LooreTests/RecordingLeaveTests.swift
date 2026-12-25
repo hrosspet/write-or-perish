@@ -316,7 +316,9 @@ final class DictationLeaveTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var launch = LaunchOptions()
-        launch.debugAudioFile = try toneFile(in: root, seconds: 8).path
+        // Longer than any test needs: a Mac of GitHub's sometimes stands still
+        // for seconds, and a recording ends by itself with its sound.
+        launch.debugAudioFile = try toneFile(in: root, seconds: 60).path
         app = AppState(launch: launch, secureStore: InMemorySecureStore(),
                        defaults: UserDefaults(suiteName: "loore-tests-\(UUID().uuidString)")!)
         app.useForTesting(api: makeStubbedClient(environment: .local),

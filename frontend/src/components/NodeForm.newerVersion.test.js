@@ -49,7 +49,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockGet.mockRejectedValue({ response: { status: 404 } });
   mockPut.mockResolvedValue({ data: { node: {} } });
-  mockPost.mockResolvedValue({ data: { id: 31, updated_at: '2026-11-24T10:00:00' } });
+  mockPost.mockResolvedValue({ data: { id: 31, updated_at: '2026-11-24T10:00:00', version: '31-b' } });
   mockDelete.mockResolvedValue({ data: {} });
 });
 
@@ -64,6 +64,15 @@ const renderEdit = (props = {}) => {
   );
   return onSuccess;
 };
+
+// Which form saves, and which change of its text (docs/DRAFTS.md).
+const NAMED = { form_key: expect.any(String), revision: 1 };
+// What each deletion takes: the form's own draft up to a change of its text,
+// and the drafts it showed.
+const deletions = () => mockDelete.mock.calls.map(([url]) => {
+  const query = new URLSearchParams(url.split('?')[1]);
+  return [query.get('node_id'), query.get('revision'), query.getAll('shown')];
+});
 
 const textarea = () => screen.getByPlaceholderText("What's present for you right now...");
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -105,13 +114,13 @@ test('autosaves send the same base', async () => {
   fireEvent.change(textarea(), { target: { value: 'typed' } });
   await waitFor(() => expect(mockPost).toHaveBeenCalled(), { timeout: 3000 });
   expect(mockPost.mock.calls[0][1]).toEqual({
-    content: 'typed', node_id: 7, parent_id: null, base_content: OPENED_ON,
+    content: 'typed', node_id: 7, parent_id: null, base_content: OPENED_ON, ...NAMED,
   });
 });
 
 test('a draft written on an older version is offered below the entry, not loaded', async () => {
   mockGet.mockResolvedValue({ data: {
-    id: 12, content: 'my older edit', node_id: 7,
+    id: 12, content: 'my older edit', node_id: 7, version: '12-a',
     updated_at: '2026-11-24T09:00:00', older_than_entry: true,
     entry_updated_at: '2026-11-24T09:30:00',
   } });
@@ -123,7 +132,7 @@ test('a draft written on an older version is offered below the entry, not loaded
   expect(textarea()).toHaveValue(OPENED_ON.replace(/\r\n/g, '\n'));
 
   fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
-  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('/drafts/?node_id=7&draft_id=12'));
+  await waitFor(() => expect(deletions()).toEqual([['7', null, ['12-a']]]));
   expect(screen.queryByLabelText('Your unsaved edit')).toBeNull();
 });
 
@@ -153,6 +162,7 @@ test('a refused Save saves the text as a draft at once, with its base', async ()
   await waitFor(() => expect(mockPost).toHaveBeenCalled(), { timeout: 400 });
   expect(mockPost.mock.calls[0]).toEqual(['/drafts/', {
     content: 'my long edit', node_id: 7, parent_id: null, base_content: OPENED_ON,
+    ...NAMED, revision: 2,
   }]);
 });
 
@@ -173,7 +183,7 @@ test('a refused Save with untouched text saves no draft', async () => {
 // and the older edit on offer. Another device's unsaved edit stays.
 test('a Save deletes only the drafts the form showed', async () => {
   mockGet.mockResolvedValue({ data: {
-    id: 12, content: 'my older edit', node_id: 7,
+    id: 12, content: 'my older edit', node_id: 7, version: '12-a',
     updated_at: '2026-11-24T09:00:00', older_than_entry: true,
   } });
   const onSuccess = renderEdit();
@@ -184,8 +194,7 @@ test('a Save deletes only the drafts the form showed', async () => {
   save();
 
   await waitFor(() => expect(onSuccess).toHaveBeenCalled());
-  await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1));
-  expect(mockDelete).toHaveBeenCalledWith('/drafts/?node_id=7&draft_id=31&draft_id=12');
+  await waitFor(() => expect(deletions()).toEqual([['7', '1', ['31-b']], ['7', null, ['12-a']]]));
 });
 
 test('a Save with no draft of its own and none on offer deletes no draft', async () => {

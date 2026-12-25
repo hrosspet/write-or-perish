@@ -14,6 +14,9 @@ path that takes audio:
   is set to None before its audio is transcribed (the entry edited in
   another tab, or a Voice turn whose thread was set to None), keeps its
   audio and is not transcribed. Its entry says why.
+- A dictation is no entry yet. None chosen in the form while it runs, or
+  before its text is in, is for the text (A.245): the person pressed
+  Record, so what they say is still turned into text.
 - Each transcription worker asks again right before it calls the
   provider, so nothing queued before a change reaches it.
 
@@ -107,19 +110,46 @@ def recording_refused_response(ai_usage, user=None):
     return ai_usage_refused_response(refused)
 
 
-def draft_entry_ai_usage(draft):
-    """The ai_usage of the entry a streaming draft's recording becomes, as
-    it is now. A Voice turn that continues a thread takes the thread's
-    (llm_nodes.reply_ai_usage, as the turn's entry does when it is saved,
-    tasks/streaming_transcription._start_server_side_llm_chain); any other
-    recording keeps the value it started with."""
-    if draft.label == "Voice" and draft.parent_id:
-        from backend.models import Node, User
-        from backend.utils.llm_nodes import reply_ai_usage
-        parent = Node.query.get(draft.parent_id)
-        if parent is not None:
-            return reply_ai_usage(parent, User.query.get(draft.user_id))
+def _threads_ai_usage(draft):
+    """Of a streaming draft that is a Voice turn under an entry: the ai_usage
+    its thread has now (llm_nodes.reply_ai_usage, as the turn's entry takes
+    it when it is saved, tasks/streaming_transcription.
+    _start_server_side_llm_chain). None for any other recording."""
+    if draft.label != "Voice" or not draft.parent_id:
+        return None
+    from backend.models import Node, User
+    from backend.utils.llm_nodes import reply_ai_usage
+    parent = Node.query.get(draft.parent_id)
+    if parent is None:
+        return None
+    return reply_ai_usage(parent, User.query.get(draft.user_id)) or "none"
+
+
+def draft_recorded_ai_usage(draft):
+    """The ai_usage by which a streaming draft's recording may be turned into
+    text. A Voice turn that continues a thread takes the thread's, as it is
+    now. Any other recording takes the one it was started with: a None chosen
+    for its text while the person dictates, or before the text is in, doesn't
+    stop what they pressed Record for (A.245); the text is None from then
+    on (draft_entry_ai_usage)."""
+    thread = _threads_ai_usage(draft)
+    if thread is not None:
+        return thread
+    if not may_transcribe(draft.ai_usage) and draft.started_ai_usage:
+        return draft.started_ai_usage
     return draft.ai_usage or "none"
+
+
+def draft_entry_ai_usage(draft):
+    """The ai_usage of the entry that a streaming draft becomes, when its
+    form names none: its own; of a Voice turn that continues a thread the
+    thread's, and never more open than one chosen for the recording
+    (draft_settings.voice_turn_ai_usage)."""
+    thread = _threads_ai_usage(draft)
+    if thread is None:
+        return draft.ai_usage or "none"
+    from backend.utils.draft_settings import voice_turn_ai_usage
+    return voice_turn_ai_usage(draft, thread)
 
 
 # Why audio stays here (kept_from_ai).
@@ -134,9 +164,10 @@ def kept_from_ai(draft, chunks):
 
     HELD: the recording waits for the person to take it up. Its chunks wait
     with it, stored.
-    NOT_TRANSCRIBED: no AI means no AI (#665): its entry or the account does
-    not let AI read it (a Voice turn whose thread was set to None meanwhile).
-    They keep their audio and are marked as kept without their text.
+    NOT_TRANSCRIBED: no AI means no AI (#665): the recording
+    (draft_recorded_ai_usage) or the account does not let AI read it (a Voice
+    turn whose thread was set to None meanwhile). They keep their audio and
+    are marked as kept without their text.
 
     The caller commits."""
     from backend.utils.recording_pieces import allowed_now

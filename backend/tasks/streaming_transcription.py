@@ -37,7 +37,7 @@ from backend.utils.audio_processing import (
     CHUNK_DURATION_SEC, compress_audio_if_needed, decode_timeout_seconds,
     decoded_audio_seconds, split_audio_for_transcription,
 )
-from backend.utils import recording_limits, recording_pieces
+from backend.utils import draft_forms, recording_limits, recording_pieces
 from backend.utils.audio_storage import (
     claim_and_queue_chunks, move_session_audio_to_node, storage_path,
 )
@@ -407,8 +407,20 @@ def _voice_reply_refusal(user_id, parent_id, draft):
     if user is None:
         return None
     parent = Node.query.get(parent_id) if parent_id else None
-    return voice_turn_refusal(
-        user, parent, None if parent else (draft.ai_usage or "none"))
+    return voice_turn_refusal(user, parent,
+                              _voice_entry_ai_usage(draft, parent, user))
+
+
+def _voice_entry_ai_usage(draft, parent, user):
+    """The ai_usage of the entry a finished Voice recording becomes: the
+    recording's own, or when it continues a thread (*parent*) the thread's,
+    looking through a read (#362), and never more open than one chosen for
+    the recording (draft_settings.voice_turn_ai_usage)."""
+    if parent is None:
+        return draft.ai_usage or "none"
+    from backend.utils.draft_settings import voice_turn_ai_usage
+    from backend.utils.llm_nodes import reply_ai_usage
+    return voice_turn_ai_usage(draft, reply_ai_usage(parent, user) or "none")
 
 
 def _voice_thread_too_long(user_id, parent_id, model):
@@ -950,7 +962,7 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
 
                 # Reassemble content from all completed chunks
                 transcripts = [c.get_text() for c in completed_chunks if c.get_text()]
-                draft.set_content("\n\n".join(transcripts))
+                draft_forms.put_transcript(draft, "\n\n".join(transcripts))
                 draft.streaming_completed_chunks = len(completed_chunks)
                 db.session.commit()
 
@@ -1038,7 +1050,7 @@ def _reassemble_content(session_id):
         if NodeTranscriptChunk.query.filter_by(
                 session_id=session_id, status='completed').count() == count:
             if draft.streaming_closed_at is None:
-                draft.content = content
+                draft_forms.put_transcript(draft, encrypted=content)
                 draft.streaming_completed_chunks = count
             db.session.commit()
             return
@@ -2137,9 +2149,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     from backend.utils.prompts import get_user_prompt_record
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
-        create_llm_placeholder, enqueue_reply_job, reply_ai_usage,
+        create_llm_placeholder, enqueue_reply_job,
     )
-    from backend.utils.recording_ai_usage import draft_entry_ai_usage
     from backend.utils.context_artifacts import attach_context_artifacts
     from backend.tasks.llm_completion import generate_llm_response
 
@@ -2155,24 +2166,17 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
         # recording is saved on its own, like a refused one.
         refused = skip_message
 
+    ai_usage = _voice_entry_ai_usage(
+        draft, Node.query.get(parent_id) if parent_id else None,
+        User.query.get(user_id))
     if parent_id:
-        # Inherit ai_usage from the thread, looking through a read (#362)
-        parent_node = Node.query.get(parent_id)
-        ai_usage = (reply_ai_usage(parent_node, User.query.get(user_id))
-                    if parent_node else draft.ai_usage) or "none"
-        if draft_entry_ai_usage(draft) == "none":
-            # A late part of an entry set to None, continued in Voice
-            # (recording_pieces.settle).
-            ai_usage = "none"
         user_parent_id = parent_id
     elif refused is not None:
         # No reply will come, so no Voice prompt either: an entry of its own.
-        ai_usage = draft.ai_usage or "none"
         user_parent_id = None
     else:
         # New thread — create system node with workflow prompt
         prompt_record = get_user_prompt_record(user_id, prompt_key)
-        ai_usage = draft.ai_usage or "none"
         system_node = Node(
             user_id=user_id,
             human_owner_id=user_id,

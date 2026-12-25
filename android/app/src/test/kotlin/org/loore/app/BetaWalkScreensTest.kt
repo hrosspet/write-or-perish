@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performClick
@@ -230,8 +231,9 @@ class BetaWalkScreensTest {
 
     /**
      * First letters (#849): before the start, the dialog shows at once; "Not
-     * now" leaves the screen with "Start the N days" (the dialog again) and
-     * "Open your letter" (the browser). No price.
+     * now" leaves the screen with "Start the N days" (which starts them, without
+     * the dialog again; Peter, 2026-12-22) and "Open your letter" (the
+     * browser). No price.
      */
     @Test
     fun theScreenBeforeTheFreePeriodStartsShowsItsDialogAndTheLetter() {
@@ -248,8 +250,11 @@ class BetaWalkScreensTest {
         compose.onNodeWithText("Your first reflection continues at the link in your letter.").assertExists()
         compose.onNodeWithTag("freePeriod.openLetter").performClick()
         assertEquals("https://loore.org/invitation/abc", app.router.presentedWeb.value?.url)
+        // One press asks the server (a closed port here): the screen says that it failed, with no dialog.
         compose.onNodeWithTag("freePeriod.screenStart").performClick()
-        compose.onNodeWithText("Start your 10 free days").assertExists()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("freePeriod.screenError").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("freePeriod.screenError").assertTextContains(org.loore.core.model.FreePeriodText.START_FAILED)
+        compose.onNodeWithText("Start your 10 free days").assertDoesNotExist()
         compose.onAllNodesWithText("$", substring = true).assertCountEquals(0)
     }
 }

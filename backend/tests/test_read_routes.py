@@ -1222,6 +1222,31 @@ class TestReplyAiUsage:
         data = client.get(f"/api/nodes/{t['root'].id}").get_json()
         assert data["reply_ai_usage"] == "train"
 
+    def test_an_edit_answers_the_reply_default_when_the_ai_usage_changes(
+            self, app355):
+        # The thread page's open reply form follows it.
+        client = app355.test_client()
+        alice = _make_user("alice", is_admin=True, default_ai_usage="chat")
+        t = _thread_with_read(alice)
+        plain = _make_node(alice, content="no read here", ai_usage="chat")
+        _db.session.commit()
+        _login(client, alice.id)
+
+        def saved(node, **body):
+            return client.put(f"/api/nodes/{node.id}", json={
+                "content": node.get_content(), **body}).get_json()["node"]
+        for usage in ("none", "chat"):
+            answer = saved(plain, ai_usage=usage)
+            assert (answer["ai_usage"], answer["reply_ai_usage"]) == (usage, usage)
+        # The read's own nodes are looked through, whatever their mark.
+        answer = saved(t["read"], ai_usage="none")
+        assert (answer["ai_usage"], answer["reply_ai_usage"]) == ("none", "train")
+        shown = client.get(f"/api/nodes/{t['read'].id}").get_json()
+        assert shown["reply_ai_usage"] == "train"
+        # Any other edit pays no walk up the thread.
+        assert "reply_ai_usage" not in saved(plain, content="changed")
+        assert "reply_ai_usage" not in saved(plain, ai_usage="chat")
+
     def test_a_skipped_read_node_set_to_none_does_not_decide(self, app355):
         # Voice review 2026-09-29: the rule "a skipped node set to 'none'
         # makes the reply 'none'" is gone. The Read's own nodes pass

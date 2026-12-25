@@ -187,7 +187,9 @@ test('a recording that another device holds can be left there', async () => {
   expect(screen.getByText('Continue it here, and it stops there. '
     + 'The recording is turned into text in this box.')).toBeTruthy();
   expect(screen.queryByText('Discard')).toBeNull();
-  expect(mockGet).toHaveBeenCalledWith(`/drafts/?device_key=${RECORDING_DEVICE_KEY}`);
+  const asked = mockGet.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/drafts/?'));
+  expect(asked).toEqual([expect.stringMatching(
+    new RegExp(`^/drafts/[?]form_key=[^&]+&device_key=${RECORDING_DEVICE_KEY}$`))]);
   fireEvent.click(screen.getByText('Leave it there'));
   expect(screen.queryByText(ELSEWHERE_TITLE)).toBeNull();
   expect(mockPost).not.toHaveBeenCalled();
@@ -290,14 +292,15 @@ test('"Discard draft" lets go of the recording: what is typed next is typed text
 test('sent or discarded in another tab meanwhile: the next Send saves it as typed', async () => {
   answerDrafts([FINISHED]);
   const onSubmitOverride = jest.fn()
-    .mockImplementationOnce(refuse(404, { error: 'Streaming session not found' }))
+    .mockImplementationOnce(refuse(409, { code: 'recording_closed', error: 'It is an entry.' }))
     .mockResolvedValue({ id: 3 });
   render(<MemoryRouter>
     <NodeForm onSubmitOverride={onSubmitOverride} onSuccess={jest.fn()} />
   </MemoryRouter>);
   await screen.findByText(FINISHED.note);
   fireEvent.click(screen.getByText('Send'));
-  expect(await screen.findByText('Streaming session not found')).toBeTruthy();
+  expect(await screen.findByText('It is an entry.')).toBeTruthy();
+  expect(screen.queryByText(FINISHED.note)).toBeNull();
   fireEvent.click(screen.getByText('Send'));
   await waitFor(() => expect(onSubmitOverride).toHaveBeenLastCalledWith(
     expect.objectContaining({ streaming_session_id: undefined })));

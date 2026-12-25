@@ -15,7 +15,9 @@ recording, every recording is taken up and finished, and then:
    settings as they were at that moment, also those of the entry that the
    piece's recording had become; and nothing of a part that came late, once
    they had discarded its recording or deleted its entry, before they took
-   it up. What they did not keep from it is not held back either.
+   it up. What they did not keep from it is not held back either. A None
+   chosen for a text while its sound was still to be turned into text holds
+   for the text, and for the text of what comes late.
 
 A seed that fails is put into FOUND, with what it found. More seeds than the
 usual few: LOORE_RECORDING_SEEDS=1000:3000 pytest <this file>.
@@ -61,6 +63,13 @@ class Person(Device):
         self.run = run
         self.online = True
 
+    def claim(self, session, take_over=False, label=None):
+        settings = self.run.settings_of(session)
+        answer = super().claim(session, take_over=take_over, label=label)
+        if answer.status_code == 200:
+            self.run.fixed.setdefault(session, settings)
+        return answer
+
     def _record(self, session, first, label=None):
         super()._record(session, first, label)
         self.run.begun += 1
@@ -100,6 +109,8 @@ class Run:
         self.unwanted = set()       # recordings the person threw away
         self.entry_of = {}          # recording: the entry a form made of it
         self.sent = {}              # entry: (text, audio) as it was sent
+        self.none_chosen = set()    # recordings for whose text None was chosen
+        self.fixed = {}             # taken up: its settings (settings_of)
         self.begun = 0
         self.capped = False
         self.nested = False
@@ -107,7 +118,11 @@ class Run:
         self.devices = [Person(self, "phone-key", True),
                         Person(self, "page-key", True),
                         Person(self, "installed-key", False)]
-        self.form = Form(world)
+        # Two writing forms of the same place, in half of the runs forms that
+        # name themselves.
+        self.named = self.rng.random() < 0.5
+        self.forms = [Form(world), Form(world)]
+        self.opened = 0
         self.trouble = self.rng.random() < 0.4
         self.weights = dict(self.WEIGHTS)
         if self.rng.random() < 0.4:
@@ -279,37 +294,73 @@ class Run:
             device.rec = None
 
     def open_form(self):
-        self.form.open()
-        if self.form.elsewhere and self.devices[1].rec is None \
+        self.opened += 1
+        form = Form(self.world, key=f"form-{self.opened}" if self.named
+                    else None)
+        self.forms[self.rng.randrange(2)] = form
+        form.open()
+        if form.elsewhere and self.devices[1].rec is None \
                 and self.rng.random() < 0.5:
-            self.form.continue_here(self.devices[1])
-        return self.form.session is not None
+            form.continue_here(self.devices[1])
+        return form.session is not None
+
+    def _form(self, with_text=False):
+        """One of the forms that hold a recording, or None."""
+        found = []
+        for form in self.forms:
+            draft = self.world.draft(form.session) if form.session else None
+            if form.session and (not with_text or (
+                    draft is not None and form.text is not None
+                    and draft.streaming_status == "completed")):
+                found.append(form)
+        return self.rng.choice(found) if found else None
 
     def look_into_form(self):
-        if self.form.session is None:
+        form = self._form()
+        if form is None:
             return False
-        self.form.poll()
+        form.poll()
+
+    def write_on(self):
+        """The person writes on in the text of a finished recording."""
+        form = self._form(with_text=True)
+        if form is None:
+            return False
+        assert form.write(form.text + " and typed").status_code == 200
+
+    def choose_none(self):
+        """The person chooses None for the text of a recording that a form
+        shows, or waits for."""
+        form = self._form()
+        if form is None:
+            return False
+        if form.choose(ai_usage="none").status_code == 200:
+            self.none_chosen.add(form.session)
 
     def send_form(self):
-        session = self.form.session
-        draft = self.world.draft(session) if session else None
-        if draft is None or draft.streaming_status != "completed" \
-                or self.form.text is None:
+        form = self._form(with_text=True)
+        if form is None:
             return False
-        text, audio = self.form.text, self.world.folder(session)
-        answer = self.form.send()
+        session = form.session
+        text, audio = form.text, self.world.folder(session)
+        none = self.settings_of(session)[1]
+        answer = form.send()
         assert answer.status_code == 201, answer.get_json()
+        # The form named no settings.
+        assert (answer.get_json()["ai_usage"] == "none") == none
         self.entry_of[session] = answer.get_json()["id"]
         self.sent[answer.get_json()["id"]] = (text, audio)
 
     def typed_instead(self):
-        """The form's own Discard, or a send of the text as typed: the
-        drafts of the place go, whatever recordings they were."""
-        body = self.world.client.get("/api/drafts/").get_json()
-        if body.get("session_id") is None:
+        """The form's own Discard, or a send of the text as typed. A form
+        that doesn't name itself takes all drafts of the place along,
+        whatever recordings they were."""
+        form = self._form(with_text=True)
+        if form is None:
             return False
         there = {s: set(self.world.folder(s)) for s in self.world.drafts()}
-        self.world.client.delete("/api/drafts/")
+        form.discard_text()
+        form.session = form.text = None
         for session in set(there) - set(self.world.drafts()):
             self.unwanted.add(session)
             self.thrown_away |= there[session]
@@ -345,31 +396,40 @@ class Run:
         entry = self.world.entry(entry) if entry else None
         return entry is not None and entry.deleted_at is not None
 
-    def kept_from_ai(self, session):
-        """(whether the recording waits for the person, whether AI may not
-        have it), by what the person did."""
-        draft, memory = self.world.draft(session), self.world.memory(session)
-        settings, waits = [draft], False
-        if memory is not None and memory.recovered_from is not None \
-                and memory.stretches == memory.own_from:
+    def settings_of(self, session):
+        """(whether its sound is None, whether its text is), by what the
+        person did."""
+        sound = text = False
+        memory = self.world.memory(session)
+        if session in self.fixed:
+            sound, text = self.fixed[session]
+        elif memory is not None and memory.recovered_from is not None:
             # Not taken up yet: what holds for the recording it came from
             # holds for it.
             first = memory.recovered_from
-            waits = draft.streaming_status == "recording" \
-                and self.is_over(first)
-            settings += [self.world.draft(first) or self.world.memory(first),
-                         self.world.entry(self._entry(first))]
-        return waits, any(s is not None and s.ai_usage == "none"
-                          for s in settings)
+            sound, text = self.settings_of(first)
+            entry = self.world.entry(self._entry(first))
+            if entry is not None and entry.ai_usage == "none":
+                sound = text = True
+        return sound, text or session in self.none_chosen
+
+    def waits(self, session):
+        """Whether the recording waits for the person."""
+        memory = self.world.memory(session)
+        return (memory is not None and memory.recovered_from is not None
+                and memory.stretches == memory.own_from
+                and self.world.draft(session).streaming_status == "recording"
+                and self.is_over(memory.recovered_from))
 
     def words_no_model_may_have(self):
         words = set()
         for session in self.world.drafts():
-            waits, none = self.kept_from_ai(session)
+            waits, (sound, text) = self.waits(session), self.settings_of(
+                session)
             allowed = self.world.allowed(session)
-            assert (allowed.held, allowed.text) == (
-                waits, not waits and not none), session
-            if waits or none:
+            assert (allowed.held, allowed.text, allowed.ai_usage == "none") \
+                == (waits, not waits and not sound, text), session
+            if waits or sound:
                 words |= set(self.world.folder(session))
         return words
 
@@ -388,23 +448,18 @@ class Run:
             {"days": 1}, {"days": 8}, {"days": 46}]))
 
     def clean_up(self):
+        settings = {s: self.settings_of(s) for s in self.world.drafts()}
         self.world.clean_up()
+        for session in settings:
+            memory = self.world.memory(session)
+            if memory is not None and memory.recovered_from is not None \
+                    and self.world.memory(memory.recovered_from) is None:
+                # What it followed is forgotten: from here on what held then.
+                self.fixed.setdefault(session, settings[session])
 
     def month(self):
         self.capped = not self.capped
         self.world.set_capped(self.capped)
-
-    def change_draft(self):
-        """The person sets AI usage to None in the form that shows the text
-        of a finished dictation."""
-        shown = [s for s in self.world.drafts()
-                 if self.world.draft(s).streaming_status == "completed"]
-        if not shown:
-            return False
-        with self.world.app.app_context():
-            Draft.query.filter_by(session_id=self.rng.choice(shown)).update(
-                {"ai_usage": "none"})
-            db.session.commit()
 
     def change_entry(self):
         """The person sets a sent entry to None, or deletes it."""
@@ -427,13 +482,13 @@ class Run:
         "discard_one": 1, "open_form": 5, "look_into_form": 8,
         "send_form": 6, "typed_instead": 2, "work": 12, "lose_task": 2,
         "time_goes_by": 9, "clean_up": 2, "month": 1, "change_entry": 4,
-        "change_draft": 1,
+        "write_on": 2, "choose_none": 1,
     }
     # In two runs of five: a phone without a connection, a form that takes
     # what it left behind, and a person who changes their mind about it.
     TAKEN_ELSEWHERE = (
         "loses_connection", "open_form", "look_into_form", "send_form",
-        "typed_instead", "change_entry", "change_draft", "work")
+        "typed_instead", "change_entry", "write_on", "choose_none", "work")
 
     def step(self):
         for _ in range(50):
@@ -483,7 +538,7 @@ class Run:
             if self.world.draft(session).streaming_status != "recording" \
                     or not self.world.rows(session):
                 continue
-            waits, none = self.kept_from_ai(session)
+            waits, none = self.waits(session), self.settings_of(session)[0]
             queued = len(self.world.queue)
             answer = self.world.client.post(
                 f"/api/drafts/streaming/{session}/transcribe-remaining")
@@ -558,7 +613,7 @@ class Run:
             assert draft.streaming_status == "completed" \
                 or not self.world.rows(session), session
             if draft.streaming_status != "completed" \
-                    or draft.ai_usage == "none":
+                    or self.settings_of(session)[0]:
                 continue
             rows = self.world.rows(session)
             memory = self.world.memory(session)

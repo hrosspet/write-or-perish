@@ -9,6 +9,7 @@ import org.loore.core.json.stringValue
 import org.loore.core.model.DeletedAccount
 import org.loore.core.model.LooreDate
 import org.loore.core.text.SpendCap
+import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -194,6 +195,8 @@ sealed class ApiError(message: String) : Exception(message) {
                 // OkHttp's call timeout, and a connection dropped on the way.
                 error is InterruptedIOException && error.message == "timeout" -> TransportKind.OFFLINE
                 error is SocketException -> TransportKind.OFFLINE
+                // The connection closed before the answer's end (the iPhone's `NSURLErrorNetworkConnectionLost`).
+                error is EOFException || error.message?.startsWith("unexpected end of stream") == true -> TransportKind.OFFLINE
                 else -> TransportKind.OTHER
             }
             return Transport(kind, error.message ?: error.javaClass.simpleName)

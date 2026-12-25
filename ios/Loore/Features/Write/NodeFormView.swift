@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// The writing form (web `NodeForm`): text, server draft, craft-mode privacy
@@ -60,6 +61,7 @@ private struct NodeFormBody: View {
     @State private var slot = DictationSlot()
     /// The box's frame (read when the text gains focus and when deciding to scroll).
     @State private var editorGeometry = EditorGeometry()
+    @State private var caretLook: Task<Void, Never>?
     /// Where the box stands (its top, in screen points) while the text has
     /// focus: its height is measured from there
     /// (`NodeFormActionPlacement.focusedBoxMaxHeight`). Noted when the text
@@ -175,6 +177,9 @@ private struct NodeFormBody: View {
             case .split?:
                 SplitContentDialog(charCount: model.pendingPaste?.jsLength ?? model.content.jsLength,
                                    onConfirm: model.confirmSplit, onCancel: model.cancelSplit)
+            case .discard?:
+                DeleteConfirmDialog(mode: .draft, onConfirm: { _ in model.answerDiscard() },
+                                    onCancel: model.cancelDialog)
             case .quotesNotPublic(let refusal)?:
                 QuotesNotPublicDialog(refusal: refusal, onOpen: model.openQuoted, onClose: model.cancelDialog)
             case nil:
@@ -342,6 +347,7 @@ private struct NodeFormBody: View {
     /// frame is in.
     private func keepEditorInView() {
         guard focused, let host = pinHost else { return }
+        showCaretAgain()
         DispatchQueue.main.async {
             let frame = editorGeometry.frame
             guard focused, let viewport = host.viewport,
@@ -349,6 +355,21 @@ private struct NodeFormBody: View {
             else { return }
             boxTop = NodeFormActionPlacement.boxTopAfterScroll(editor: frame, viewport: viewport, anchor: anchor)
             host.scroll?(editorID, anchor)
+        }
+    }
+
+    /// The text view guesses the height of a long text until all of it is laid out. Its own
+    /// scroll to the caret as it gains focus can go by a guess that is too low and end below
+    /// it, a line or two of the text under the box's end (issue 948; in a thread, 6 of 25
+    /// openings with a long draft). So once the focus and the box have settled the text is
+    /// laid out in full and the caret shown again. Heuristic: after 0.3 s.
+    private func showCaretAgain() {
+        guard config.showsCaretAgain else { return }
+        caretLook?.cancel()
+        caretLook = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, focused else { return }
+            UIApplication.shared.sendAction(#selector(UITextView.looreShowCaret), to: nil, from: nil, for: nil)
         }
     }
 
@@ -390,13 +411,6 @@ struct NodeFormActionRow: View {
             .disabled(model.loading || !model.isOnline || model.isRecording)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityIdentifier("nodeForm.send.\(idSuffix)")
-            if model.hasDraft {
-                Button { model.discardDraft() } label: { ButtonIcon(systemName: "trash") }
-                    .buttonStyle(.looreIcon)
-                    .disabled(model.loading)
-                    .accessibilityLabel("Discard draft")
-                    .accessibilityIdentifier("nodeForm.discardDraft")
-            }
             if !model.config.isEdit {
                 DictationButton(model: model, slot: slot)
                 if !model.config.hideAudioUpload {
@@ -409,6 +423,15 @@ struct NodeFormActionRow: View {
                     .accessibilityHint(model.audioDisabledReason ?? "")
                     .accessibilityIdentifier("nodeForm.upload")
                 }
+            }
+            // Last in the row, so that its appearing moves no other button:
+            // a press aimed at Record must not land on it (A.241).
+            if model.hasDraft {
+                Button { model.discardPressed() } label: { ButtonIcon(systemName: "trash") }
+                    .buttonStyle(.looreIcon)
+                    .disabled(model.loading)
+                    .accessibilityLabel("Discard draft")
+                    .accessibilityIdentifier("nodeForm.discardDraft")
             }
         }
     }
@@ -423,5 +446,15 @@ struct DictationButton: View {
 
     var body: some View {
         StreamingMicButton(model: model, slot: slot)
+    }
+}
+
+extension UITextView {
+    /// Sent to whichever text has the focus (`NodeFormBody.showCaretAgain`).
+    @objc fileprivate func looreShowCaret() {
+        if let manager = textLayoutManager { manager.ensureLayout(for: manager.documentRange) }
+        setNeedsLayout()
+        layoutIfNeeded()
+        scrollRangeToVisible(selectedRange)
     }
 }

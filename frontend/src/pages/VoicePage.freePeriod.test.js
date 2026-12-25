@@ -114,6 +114,15 @@ test('under the first question, which Loore says aloud, the screen writes nothin
   expect(screen.queryByText("What's on your mind?")).toBeNull();
 });
 
+test('opened from the thread, where nothing is played, the question is written', async () => {
+  firstQuestionUser();
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/voice?parent=42']}><VoicePage /></MemoryRouter>);
+  });
+  expect(mockSessionOptions.initialLlmNodeId).toBeNull();
+  expect(screen.getByText(FIRST.text)).toBeInTheDocument();
+});
+
 test('without its audio, the question is written there', async () => {
   firstQuestionUser({ audio: null });
   await act(async () => {
