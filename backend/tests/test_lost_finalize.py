@@ -259,6 +259,22 @@ def test_late_pieces_are_transcribed_together(world, redis):
     _finished(world, session, "w0 w1\n\nw2 w3 w4 w5 w6 w7")
 
 
+def test_a_piece_from_the_middle_comes_late(world, redis):
+    # Its words stand where they were said.
+    page = Device(world, "page", knows=False)
+    page.start()
+    page.say(*(f"w{n}" for n in range(5)))
+    session = page.rec.session
+    late = page.queue.pop(2)
+    page.send()
+    assert page.finalize().status_code == 202
+    world.work_off()
+    assert world.draft(session).text == "w0 w1\n\nw3 w4"
+    assert page.post(late).status_code == 202
+    _finished(world, session, "w0 w1\n\nw2\n\nw3 w4")
+    assert sorted(world.heard) == [f"w{n}" for n in range(5)]
+
+
 def test_a_first_piece_that_never_comes(world, redis):
     page = Device(world, "page", knows=False)
     page.start()

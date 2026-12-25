@@ -115,9 +115,8 @@ def request_timeout(seconds):
 
     INTRODUCED HEURISTIC (A.249): half a minute and a quarter of the audio's
     length, four times what it needs. Measured (#371): 16 s of audio in 2 s,
-    40 s in 4 s, 84 s in 6 s, four minutes in 16 s. The provider's library
-    waits ten minutes, and does that three times: half an hour of a process
-    for a request nobody answers."""
+    40 s in 4 s, 84 s in 6 s, four minutes in 16 s. (Without it the
+    provider's library decides: ten minutes, three times.)"""
     return httpx.Timeout(30 + seconds / 4, connect=5.0)
 
 

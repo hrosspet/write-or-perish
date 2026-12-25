@@ -12,7 +12,7 @@ export default function RecordingNotice({ notice }) {
       {notice.signIn && (
         <>
           {' '}
-          <a href="/login" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>Sign in</a>
+          <a href="/login" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>Sign in</a>
         </>
       )}
     </>

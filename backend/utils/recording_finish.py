@@ -12,9 +12,9 @@ each look, what the recording still waits for:
 - chunks being turned into text: waited for however long it takes, as long
   as something moves (a chunk's status, or the run of the task that has it:
   one the provider did not answer hands over to the next). When nothing has
-  moved for STUCK_AFTER, the worker
-  that had them is gone (a restart loses its running task): they are queued
-  again, at most QUEUED_AGAIN times, and then kept without their text;
+  moved for STUCK_AFTER, the worker that had them is gone (a restart loses
+  its running task): they are queued again, at most QUEUED_AGAIN times, and
+  then kept without their text;
 - chunks the Stop announced that are nowhere at the server: waited for until
   MISSING_WAIT after the last chunk that came. An app that knows A.247 stops
   only once the server has every one.
@@ -61,8 +61,8 @@ MISSING_WAIT = 10 * 60
 # gives one every RUN_BEAT seconds, whatever it is doing.
 RUN_ALIVE_FOR = 90
 RUN_BEAT = 20
-# After this long without a run another one is sent. Longer than the two
-# seconds between two runs and than a wait in the queue usually is.
+# After this long without a run another one is sent. Longer than the seconds
+# between two runs and than a wait in the queue usually is.
 SENT_AGAIN_AFTER = timedelta(minutes=2)
 # So many runs in a row that began and were killed, or raised: the recording
 # is given back to the person, who finds it among the interrupted ones.

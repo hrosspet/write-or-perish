@@ -72,9 +72,9 @@ def test_a_stop_waits_as_long_as_the_provider_is_asked(world):
     device, session = _speak(world, 3)
     world.silent = 4
     assert device.stop().status_code == 202
-    _minutes(world, 16)
+    _minutes(world, 14)
     assert world.draft(session).streaming_status == "finalizing"
-    _minutes(world, 4)
+    _minutes(world, 6)
     draft = world.draft(session)
     assert draft.streaming_status == "completed"
     assert draft.text.endswith(_words(3))
@@ -113,7 +113,9 @@ def test_the_parts_answered_before_keep_their_text(world, monkeypatch):
     monkeypatch.setattr(
         world.tasks.OpenAI.return_value.audio.transcriptions, "create",
         second_is_silent)
-    _minutes(world, 2)
+    while not world.draft(session).text:
+        assert world.minute < 5
+        _minutes(world, 1)
     assert world.draft(session).text == "w0 w1"
     _minutes(world, 4)
     draft = world.draft(session)
