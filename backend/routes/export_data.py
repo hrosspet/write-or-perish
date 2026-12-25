@@ -22,6 +22,8 @@ from backend.utils.quotes import (
 from backend.utils.deleted_intentions import (
     iter_export_part as iter_deleted_part)
 from backend.utils.introduction_jobs import iter_export_part
+from backend.utils.share_looks import (
+    iter_export_part as iter_suggestions_part)
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
 from backend.utils.encryption import dek_cached, prefetch_deks
@@ -3255,9 +3257,10 @@ def iter_user_export(user):
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
     drafts (iter_drafts_part), its introductions (introduction_jobs.
-    iter_export_part) and the inferred intentions the person deleted
-    (deleted_intentions.iter_export_part) before the end; for a user with
-    replies in other people's shared threads (Circles) a section with
+    iter_export_part), the inferred intentions the person deleted
+    (deleted_intentions.iter_export_part) and what Loore suggested they
+    could give (share_looks.iter_export_part) before the end; for a user
+    with replies in other people's shared threads (Circles) a section with
     those replies follows the threads (_circle_reply_pieces). All of this
     in the download only.
 
@@ -3278,6 +3281,7 @@ def iter_user_export(user):
             yield from iter_drafts_part(user)
             yield from iter_export_part(user)
             yield from iter_deleted_part(user)
+            yield from iter_suggestions_part(user)
             return
         yield "\n".join(_export_header_lines(user, len(roots))) + "\n"
         for piece in pieces:
@@ -3285,6 +3289,7 @@ def iter_user_export(user):
         yield from iter_drafts_part(user)
         yield from iter_export_part(user)
         yield from iter_deleted_part(user)
+        yield from iter_suggestions_part(user)
         yield "*End of Export*"
         return
 
@@ -3366,6 +3371,7 @@ def iter_user_export(user):
     yield from iter_drafts_part(user)
     yield from iter_export_part(user)
     yield from iter_deleted_part(user)
+    yield from iter_suggestions_part(user)
     yield "*End of Export*"
 
 

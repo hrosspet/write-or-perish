@@ -52,6 +52,7 @@ import AccountRestorePage from "./pages/AccountRestorePage";
 import PreparedAccountPage from "./pages/PreparedAccountPage";
 import ArtifactsPage from "./pages/ArtifactsPage";
 import SharePage from "./pages/SharePage";
+import ShareSuggestionPage from "./pages/ShareSuggestionPage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
@@ -551,6 +552,7 @@ function App() {
           <Route path={INTRODUCTIONS_PATH} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
           <Route path={`${INTRODUCTIONS_PATH}/:id`} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
+          <Route path="/share/suggestions/:id" element={<ProtectedRoute><ShareSuggestionPage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           {/* Before the free period starts (#849): what is open of the
               Account page (FreePeriodAccount). */}

@@ -185,6 +185,12 @@ REFUSED = {
     "introductions_bp.answer": (None, "public"),
     # One of its intentions, on its public page.
     "intentions_bp.publish": (None, "public"),
+    "share.give_share": (None, "public"),
+    # Loore's look for something to give reads a person's writing on their
+    # costs; what it found becomes a share draft.
+    "share_suggestions.start_look": (None, "public"),
+    "share_suggestions.save_text": (None, "public"),
+    "share_suggestions.keep": (None, "public"),
     # Inviting anyone.
     "referrals_bp.make_invite": (None, "invite"),
     # API tokens other than the clipper's one-click connect

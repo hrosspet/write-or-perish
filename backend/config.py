@@ -784,6 +784,24 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Share suggestions (docs/SHARE-SUGGESTIONS.md) ---
+    # Loore looks through a person's private writing, when they ask, for
+    # something that would help others, and shows exactly what would leave
+    # (utils/share_looks.py). Dark, default off. Off: its routes answer
+    # 404, its task does nothing and no payload names it. On, it is for
+    # admins, for the user ids in SHARE_SUGGEST_USER_IDS (comma-separated)
+    # and, with SHARE_SUGGEST_FOR_ALL, for everyone. Needs SHARE_V1.
+    SHARE_SUGGEST_V1 = os.environ.get(
+        "SHARE_SUGGEST_V1", "false").lower() in ("1", "true", "yes")
+    SHARE_SUGGEST_FOR_ALL = os.environ.get(
+        "SHARE_SUGGEST_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    SHARE_SUGGEST_USER_IDS = {
+        int(x) for x in
+        os.environ.get("SHARE_SUGGEST_USER_IDS", "").replace(
+            " ", "").split(",")
+        if x
+    }
+
     # --- Circles: entries shared with people the author chose ---
     # Ships dark, the GLEAN_FOR_ALL / GLEAN_USER_IDS pattern: everyone
     # when CIRCLES_V1 is on, else the user ids in CIRCLES_USER_IDS

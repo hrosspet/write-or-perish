@@ -378,5 +378,6 @@ from backend.tasks import letter_drafts  # noqa: F401
 from backend.tasks import first_reflection  # noqa: F401
 from backend.tasks import introductions  # noqa: F401
 from backend.tasks import intentions_windows  # noqa: F401
+from backend.tasks import share_suggestions  # noqa: F401
 from backend.tasks import feedback_notices  # noqa: F401
 from backend.tasks import prefill_offer  # noqa: F401

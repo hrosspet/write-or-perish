@@ -204,6 +204,23 @@ def _wipe_content_and_versions(node):
     return audio
 
 
+def _forget_suggestions():
+    """What Loore suggested a person could give goes with the entries it
+    was made from (utils/share_looks.tidy). It does so whenever they open
+    it; this is for whoever does not. Never raises."""
+    from backend.models import ShareLook, ShareSuggestion
+    from backend.utils.share_looks import tidy
+    for (user_id,) in db.session.query(ShareSuggestion.user_id).union(
+            db.session.query(ShareLook.user_id).filter(
+                ShareLook.note.isnot(None))).all():
+        try:
+            tidy(user_id)
+        except Exception as e:  # noqa: BLE001 - the next one goes on
+            db.session.rollback()
+            logger.error("cleanup_deleted_nodes: share suggestions of user "
+                         "%s: %s", user_id, type(e).__name__)
+
+
 def sweep_answers_of_deleted_entries(cutoff):
     """Mark as deleted, as of *cutoff*, every AI reply a member asked
     for in someone else's shared thread whose entry is gone: the row no longer exists, its content was
@@ -240,6 +257,7 @@ def finalize_deleted_nodes(now=None):
     (deleted SOFT_DELETE_GRACE_DAYS or more before *now*, a POSIX time,
     default the current time), purge deleted artifacts, then sweep the
     audio folders left behind."""
+    _forget_suggestions()
     now = time.time() if now is None else now
     cutoff = (datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None)
               - timedelta(days=SOFT_DELETE_GRACE_DAYS))
