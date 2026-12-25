@@ -26,13 +26,14 @@ final class DataExportTests: StubbedAppTestCase {
         }
     }
 
-    /// The server's answers: `path` slowly (the person signs out meanwhile), everything else at once. No request counted yet.
-    private func answerSlowly(_ path: String, failWith: URLError? = nil) {
+    /// The server's answers: `path` after some seconds (`signOut` takes less: it waits for WebKit's stores), everything
+    /// else at once. No request counted yet.
+    private func answer(_ path: String, after seconds: TimeInterval = 0, failWith: URLError? = nil) {
         StubURLProtocol.install { request in
             switch request.url?.path {
             case path:
                 return StubResponse(headers: ["Content-Type": "text/plain"], chunks: [Data(Self.writing.utf8)],
-                                    chunkDelay: 1, failWith: failWith)
+                                    chunkDelay: seconds, failWith: failWith)
             case "/api/nodes/7/audio":
                 return .json(200, #"{"original_url":null,"tts_url":"/media/speech.mp3","has_audio_chunks":false}"#)
             default:
@@ -52,7 +53,7 @@ final class DataExportTests: StubbedAppTestCase {
     }
 
     func testTheExportIsAFileToShare() async throws {
-        answerSlowly(APIPath.exportThreads)
+        answer(APIPath.exportThreads)
         let file = try await DataExport.download(app)
         let export = try XCTUnwrap(file)
         XCTAssertTrue(export.lastPathComponent.hasPrefix("loore-export-"))
@@ -61,25 +62,25 @@ final class DataExportTests: StubbedAppTestCase {
     }
 
     func testAnExportThatArrivesAfterTheSignOutIsNotKept() async throws {
-        answerSlowly(APIPath.exportThreads)
+        answer(APIPath.exportThreads, after: 2)
         let file = try await signOut(during: APIPath.exportThreads) { try await DataExport.download(self.app) }
         XCTAssertNil(file)
         XCTAssertEqual(try files(), [])
     }
 
     func testAFailedExportIsReportedOnlyToThePersonWhoAsked() async throws {
-        answerSlowly(APIPath.exportThreads, failWith: URLError(.networkConnectionLost))
+        answer(APIPath.exportThreads, failWith: URLError(.networkConnectionLost))
         do {
             _ = try await DataExport.download(app)
             XCTFail("the person is still there")
         } catch {}
-        answerSlowly(APIPath.exportThreads, failWith: URLError(.networkConnectionLost))
+        answer(APIPath.exportThreads, after: 2, failWith: URLError(.networkConnectionLost))
         let file = try await signOut(during: APIPath.exportThreads) { try await DataExport.download(self.app) }
         XCTAssertNil(file)
     }
 
     func testAnEntrysAudioThatArrivesAfterTheSignOutIsNotKept() async throws {
-        answerSlowly("/media/speech.mp3")
+        answer("/media/speech.mp3", after: 2)
         let file = try await signOut(during: "/media/speech.mp3") {
             try await self.app.fileOfThisSignIn { try await AudioDownloader.download(nodeId: 7, api: self.app.api) }
         }
