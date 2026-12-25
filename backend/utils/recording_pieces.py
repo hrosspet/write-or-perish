@@ -39,8 +39,9 @@ of the new one goes to a model before the person takes it up.
 **What is remembered** of a recording that ended is a row with its label,
 place and settings and its pieces' numbers, digests and stream headers, no
 sound and no words (models.StreamingRecording), for MEMORY_KEPT_FOR after its
-end, or after the last piece of it that came. It is written when the draft is deleted, whichever route does it (install, ending),
-and goes with the account and with an entry that is deleted for good.
+end, or after the last piece of it that came. It is written when the draft is
+deleted, whichever route does it (install, ending), and goes with the account
+and with an entry that is deleted for good.
 
 The numbers are read in one order everywhere: the transcript, the list of
 interrupted recordings, the finalize and playback sort by them.
