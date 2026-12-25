@@ -837,9 +837,11 @@ def edits_to_read(user, base, versions):
     stands uncorrected in another, and nothing in the texts tells which of
     the two is theirs. So one is read whole, the one that has seen the most
     of the others; after it come, oldest first, the changes the user made in
-    those it has not seen, and nothing else of them. ``base`` is not called
-    the user's then, unless it contains the one read whole. No inputs:
-    nothing is left to merge.
+    those it has not seen, and nothing else of them. What the user removed
+    in edits that wait still is told at once: it may be a sentence of one of
+    these, which a model had put in other words since, and merged by itself
+    nobody could tell. ``base`` is not called the user's then, unless it
+    contains the one read whole. No inputs: nothing is left to merge.
 
     ``base`` and the version read whole are read as the user would have
     them now (``_as_left``)."""
@@ -851,17 +853,17 @@ def edits_to_read(user, base, versions):
     if apart is None:
         read = [user_merge_input(user, v) for v in versions]
         return base, [v for v in read if v is not None]
-    lead, contained, others = apart
+    lead, contained, others, later = apart
     read = [_as_left(user, v) if v.id == lead else user_merge_input(user, v)
             for v in versions
             if v.id in contained or v.generation_type == "revert"]
     read = [v for v in read if v is not None]
-    changes = _changes_alone(user, others)
+    changes = _changes_alone(user, others, later)
     if base is not None and lead in {v.id for v in versions}:
         base = ReducedUserVersion(base, base.get_content(),
                                   generated_by=None)
     elif base is not None and not read and profile_edits.contains(
-            user, base, [v.id for v in changes]):
+            user, base, [v.id for v in changes if v.id not in later]):
         changes = []
     return base, read + changes
 
@@ -888,9 +890,10 @@ def _as_left(user, version, texts=None):
     return version if left == content else ReducedUserVersion(version, left)
 
 
-def _changes_alone(user, saves):
+def _changes_alone(user, saves, later):
     """``saves``, each (the version it was saved from, the save), by what
-    the user changed there, without what they removed again later."""
+    the user changed there, without what they removed again later; those in
+    ``later`` by what they removed there."""
     from backend.utils.profile_edit_diff import (
         changed_sentences, only_changes)
     texts, found = {}, []
@@ -898,9 +901,13 @@ def _changes_alone(user, saves):
     def text(version_id):
         return _diff_text(user.id, version_id, texts)
     for before, save in saves:
-        gone = {key for earlier, later in profile_edits.changed_since(
-                    user, save)
-                for key in changed_sentences(text(earlier), text(later))[1]}
+        if save in later:
+            gone = changed_sentences(text(before), text(save))[0]
+        else:
+            gone = {key for earlier, after in profile_edits.changed_since(
+                        user, save)
+                    for key in changed_sentences(
+                        text(earlier), text(after))[1]}
         changes = only_changes(text(before), text(save), gone)
         if changes is not None:
             found.append(ReducedUserVersion(
@@ -956,7 +963,11 @@ def user_merge_waits(user, latest):
 def merge_date(version):
     """The date the new chain merges the user's version at: the end of the
     writing it covers (its cutoff), or, for a profile written by hand that
-    covers no writing, the time it was written."""
+    covers no writing, the time it was written. What the user changed, read
+    by itself (``edits_to_read``), is from the day they saved it: it says
+    nothing of the writing."""
+    if getattr(version, "only_changes", False):
+        return version.created_at
     return version.source_data_cutoff or version.created_at
 
 
@@ -2070,11 +2081,11 @@ def build_integration_messages(user_id, last_iterative_profile_id):
     read = [_as_left(user, p, texts) for p in chain]
     apart = profile_edits.apart(user, chain[-1].id, [])
     if apart is not None:
-        lead, _contained, others = apart
+        lead, _contained, others, later = apart
         read = [p if p.generated_by != "user"
                 or profile_edits.contains(user, p, [lead])
                 else ReducedUserVersion(p, p.get_content(), generated_by=None)
-                for p in read] + _changes_alone(user, others)
+                for p in read] + _changes_alone(user, others, later)
     return _integration_messages(user_id, read), chain
 
 

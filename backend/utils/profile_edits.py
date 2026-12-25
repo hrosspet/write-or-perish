@@ -332,12 +332,15 @@ def apart(user, base_id, ids):
     rebuild's unfinished step, or in a form that was open since before the
     other. None in the ordinary case: the newest has seen all the others.
 
-    Else (lead, contained, others). ``lead``: the version that has seen the
-    most of them, one of the base's or the oldest when several have; it is
-    read whole. ``contained``: the ids of what it contains. ``others``: the
-    saves it has not seen, and what it contains that is newer than one of
-    those, oldest first: they are read by what the user changed there. Each
-    is (the version it was saved from, the save)."""
+    Else (lead, contained, others, later). ``lead``: the version that has
+    seen the most of them, one of the base's or the oldest when several
+    have; it is read whole. ``contained``: the ids of what it contains.
+    ``others``: the saves it has not seen, and what it contains that is
+    newer than one of those: they are read by what the user changed there.
+    Among them ``later`` (ids): the saves that wait still, made on a text
+    that contains one of these edits; of them only what the user removed is
+    read. Each is (the version it was saved from, the save), oldest
+    first."""
     now = _Now(user)
     undone = now.undone(base_id)
     every = [i for i in now.versions.saves([base_id, *ids])
@@ -349,7 +352,10 @@ def apart(user, base_id, ids):
     lead = max(every, key=lambda i: (
         len(seen[i].intersection(every)), i in held, -every.index(i)))
     first = next(k for k, i in enumerate(every) if i not in seen[lead])
-    return lead, seen[lead], now.with_origin(every[first:])
+    later = [i for i in now.saves if i not in every
+             and not now.versions.contained(i).isdisjoint(every)]
+    others = now.versions.in_order([*every[first:], *later])
+    return lead, seen[lead], now.with_origin(others), later
 
 
 def contains(user, version, ids):

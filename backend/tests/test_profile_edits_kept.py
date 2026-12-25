@@ -65,6 +65,8 @@ def new_writing_and_meanwhile(step):
 BOTH = [edit("river"), writing_from(14), edit("clinic"), REST]
 # The oldest version the page ever showed.
 FIRST_FORM = 99
+REWORDED_AND_DELETED = [("own_words", {}), edit("river"), ("rebuild", {}),
+                        REST, edit(change="drop")]
 
 STORIES = {
     # The issue: the second edit ended the wait of the first.
@@ -119,6 +121,15 @@ STORIES = {
         [edit("cello", "rewrite"), edit("river", "rewrite"),
          edit("river", "rewrite"), edit("clinic", "rewrite", of=2),
          edit("garden", "rewrite"), edit("river", "again"), REST,
+         writing_from(60), REST],
+    # A merge put their sentence in other words, and they deleted it. Then
+    # they edit an older text, and the first edit is merged again, in the
+    # words it had: that merge has to say what was deleted since.
+    "a reworded sentence deleted, then an edit of an unfinished step":
+        [*REWORDED_AND_DELETED, writing_from(14), edit("clinic"), REST,
+         writing_from(60), REST],
+    "a reworded sentence deleted, then an edit of an old form":
+        [*REWORDED_AND_DELETED, edit("clinic", of=FIRST_FORM), REST,
          writing_from(60), REST],
     # The line is deleted while new writing is read: the build began with
     # the text that still has it.
@@ -196,9 +207,8 @@ def test_a_merged_line_the_person_deleted_does_not_come_back(world, way):
     line. Then an old form is saved. The first edit is read as the second
     left it: merged by itself, nobody could tell that its line is the
     deleted one."""
-    pw.tell(world, 1, way, FINISHED + [
-        ("own_words", {}), edit("river"), ("rebuild", {}), REST,
-        edit(change="drop"), edit("clinic", of=FIRST_FORM)])
+    pw.tell(world, 1, way, FINISHED + REWORDED_AND_DELETED + [
+        edit("clinic", of=FIRST_FORM)])
     assert world.said.gone == {"{u1}"}
     waiting = _in_use(world)[2]
     assert len(waiting) == 1
@@ -304,6 +314,28 @@ def test_a_window_sets_final_names_every_edit_it_stands_for(world):
     with world.process():
         assert world.profile().generation_type == "integration"
         assert world.profile().merged_profile_id is None
+
+
+def test_what_the_person_changed_stands_after_all_older_writing(world):
+    """Two edits of a form from before the newest writing. The one read
+    whole stands where the writing it covers ends. The other is read by
+    what they changed there, and that is from the day they saved it."""
+    pw.tell(world, 1, "windows", FINISHED + [
+        ("write", {"units": 260_000}), REST,
+        edit("river", of=FIRST_FORM), edit("clinic", of=FIRST_FORM)])
+    asked, answer = [], world.model.answer
+
+    def recorded(messages):
+        asked.append([m["content"][0]["text"] for m in messages])
+        return answer(messages)
+    world.model.answer = recorded
+    world.do("rebuild")
+    world.do(*REST)
+    final, = [texts[:-1] for texts in asked
+              if any(pw.ONLY_CHANGES in text for text in texts)]
+    whole, = [i for i, text in enumerate(final) if pw.WRITTEN.search(text)]
+    changes, = [i for i, text in enumerate(final) if pw.ONLY_CHANGES in text]
+    assert 0 < whole < changes - 1 and changes == len(final) - 1
 
 
 def test_an_edit_of_which_nothing_is_left_is_settled_without_a_request(

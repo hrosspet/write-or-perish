@@ -461,7 +461,7 @@ replaced in edits it does not contain, and without those of an edit they went
 back past (`exports._as_left`). So are a chain's versions from before such a
 merge when the chain is integrated: a later version that lacks a sentence does
 not tell that the user took it out. Only the same words count as the same
-sentence: one a model has put in other words since may stay.
+sentence: one that stands there in other words may stay.
 
 **Edits that never saw each other.** When the user edited a text that lacked
 an earlier edit, each of the two texts still has what they corrected in the
@@ -469,12 +469,16 @@ other, and both are "written by the user". A merge then reads one of them
 whole, the one that has seen the most of the user's other edits (a version
 made on a merge holds what that merge read), and of the others only what the
 user changed there: the sentences they wrote and those they removed, oldest
-first, below everything they count more than (`profile_edits.apart`,
-`exports.edits_to_read`, `profile_edit_diff.only_changes`). By sentences, not
-by lines: a line of a profile is often a whole paragraph, and the two edits
-may have changed different sentences of it. The same list follows the
-versions of a chain that holds such edits when the chain is integrated. Once
-the user has edited a profile that holds them all, merges are as before.
+first, each at the day they saved it, below everything they count more than
+(`profile_edits.apart`, `exports.edits_to_read`,
+`profile_edit_diff.only_changes`). By sentences, not by lines: a line of a
+profile is often a whole paragraph, and the two edits may have changed
+different sentences of it. The list also says what the user removed in edits
+that wait still: a chain merges the older edit first, in the words it had,
+and a model may have put its sentence in other words before they removed it.
+The same list follows the versions of a chain that holds such edits when the
+chain is integrated. Once the user has edited a profile that holds them all,
+merges are as before.
 
 **Versions from before the two columns** (NULL): a merge with only
 `merged_profile_id` stands for that version and the older rounds of edits it
@@ -490,7 +494,8 @@ edits are not in this version yet. The next update adds them."
 **Tests.** `tests/test_profile_edits_kept.py` tells random stories in a small
 world (`tests/profile_world.py`: the real routes and jobs, and a stand-in
 model that knows what the labels say and no more) and checks the rule after
-every step. Many more than CI runs: `PROFILE_STORIES=1000 python -m pytest
+every step and whenever a job waits for a model. Many more than CI runs:
+`PROFILE_STORIES=1000 python -m pytest
 backend/tests/test_profile_edits_kept.py`.
 
 ## Independent versions for large builds (#545, 2026-10-22)

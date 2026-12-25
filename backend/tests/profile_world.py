@@ -15,16 +15,18 @@ mark is for the test, not for the model. A section of a profile is one
 paragraph, or has a line for each sentence.
 
 The world keeps its own account of what the person said (``Said``), and
-``check`` compares it with the database after every step. What must hold:
-every version the person saved is contained in the profile in use (it
-descends from it, or a merge read it and recorded that) or still waits to
-be merged, unless they went back to a version from before it; every
-sentence they wrote, and did not change again themselves, is in the text
-of the one or the other; and none that they removed comes back.
+``check`` compares it with the database after every step, and whenever a
+job waits for a model. What must hold: every version the person saved is
+contained in the profile in use (it descends from it, or a merge read it
+and recorded that) or still waits to be merged, unless they went back to a
+version from before it; every sentence they wrote, and did not change again
+themselves, is in the text of the one or the other; and none that they
+removed comes back (``_may_be_there``: when it may).
 """
 import ast
 import contextlib
 import datetime as datetime_module
+import itertools
 import random
 import re
 import sys
@@ -266,16 +268,18 @@ class Model:
                 for section, wordings in SUBJECTS.values()]
 
     def _reworded(self, lines, rng):
-        """An update keeps every sentence, some of them in other words; one
-        of the person's keeps its mark, and is put in other words once at
-        most (after more of that nobody could tell it is theirs)."""
-        out, so_far = [], "In their own words, on "
+        """An update keeps every sentence, some of them in other words, new
+        ones each time; one of the person's keeps its mark, and is put in
+        other words once at most (after more of that nobody could tell it
+        is theirs)."""
+        out, so_far = [], "In their own words, "
+        new = WORDS[len(self.calls) % len(WORDS)]
         for section, line in lines:
             subject, own = subject_of(line), MARK.findall(line)
             if subject and not own and rng.random() < 0.3:
                 line = self._sentence(rng.choice(SUBJECTS[subject][1]))
             elif own and so_far not in line and rng.random() < 0.2:
-                line = _marked(f"{so_far}{subject or 'this'}: "
+                line = _marked(f"{so_far}{new}, on {subject or 'this'}: "
                                f"{MARK.sub('', line)}", own)
             out.append((section, line))
         return out
@@ -345,6 +349,8 @@ class Said:
         self.at = {}         # version id -> the five, when it was saved
         self.changes = {}    # version id -> the marks and subjects it removed
         self.deleted = {}    # mark -> the version that left it out, the words
+        self.wrote = {}      # mark -> the words, as they wrote them
+        self.past = {}       # mark -> the return past it, the words
         self.unread = set()  # marks written under AI usage None
 
     def now(self):
@@ -376,20 +382,28 @@ class Said:
         self.deleted.update({mark: (version_id, sentence)
                              for _s, sentence in read_lines(before)
                              for mark in all_marks(sentence) & removed})
+        self.wrote.update({mark: sentence
+                           for _s, sentence in read_lines(after)
+                           for mark in marks(sentence) & added})
         self.versions |= {version_id}
         self.written |= added
         self.aside -= held
 
-    def went_back_to(self, version_id, text, known=None):
-        """The profile is as it was at ``version_id``: what was saved
-        after it is put aside. ``known``, for a version from before the
-        repair, which has no list of what waited then: the marks and the
-        versions it holds or that are known now."""
+    def went_back_to(self, version_id, new_id, text, known=None):
+        """The profile, now ``new_id``, is as it was at ``version_id``:
+        what was saved after it is put aside. ``known``, for a version from
+        before the repair, which has no list of what waited then: the marks
+        and the versions it holds or that are known now. Whether one of
+        these from before it waited then, or was put aside, nobody can
+        tell: it may stay."""
         kept, gone, versions, written, aside = self.at.get(
             version_id, self.now())
         self.kept, self.versions = kept, versions
         if known is not None:
             self.kept, self.versions = kept & known[0], versions & known[1]
+            gone -= known[0]
+        self.past.update({mark: (new_id, self.wrote[mark])
+                          for mark in self.written - written})
         self.aside = aside | {i for i in self.changes if i > version_id}
         self.gone = (gone | (self.written - written) | (kept - self.kept)
                      ) - all_marks(text)
@@ -516,6 +530,11 @@ class World:
         if self.points is None or self.depth:
             return None
         self.points += 1
+        try:
+            self.check()    # what the page shows now
+        except Failure as failure:
+            self.fault = failure    # the job may catch it
+            raise
         step = self.asides.pop(self.points, None)
         if step is not None:
             self.depth += 1
@@ -952,7 +971,7 @@ class World:
         if new_id is None:
             return "already the current version"
         if readable:
-            self.said.went_back_to(old_id, text, known)
+            self.said.went_back_to(old_id, new_id, text, known)
             self.saved(new_id)
         return f"{old_id} -> {new_id}"
 
@@ -990,21 +1009,44 @@ class World:
             stack += [row.parent_profile_id, *_recorded(row)]
         return seen
 
-    def _in_an_older_text(self, rows, profile, waiting, mark):
-        """Whether a sentence the person deleted is there because an import
-        went back to a version from before that. It may be while the edit
-        that deleted it waits, and afterwards in other words than those
-        they deleted: nothing tells then that it is the same."""
-        deleted, words = self.said.deleted.get(mark, (None, None))
-        row, back = profile, False
-        while deleted and not back and row is not None and row.id > deleted:
-            back = (row.generation_type == "revert"
-                    and mark in all_marks(row.get_content()))
+    def _may_be_there(self, rows, profile, waiting, mark):
+        """Whether a sentence the person took out, by an edit or by going
+        back, may be there for now, or for good: two of these three are so.
+
+        - The edit that took it out still waits, and the page says so.
+        - It is there in other words than those they took out: nothing in
+          the texts tells then that it is the same.
+        - The profile goes on from a text from before that, which had it (an
+          import went back to that text, or a build began with it). Or a
+          merge of edits made one on the other brought it in again: it
+          compares lines (#421), and takes one that a model has put in other
+          words and moved for another line."""
+        there = [s for _section, s in read_lines(profile.get_content())]
+        lineage, row = [], profile
+        while row is not None and row not in lineage:
+            lineage.append(row)
             row = rows.get(row.parent_profile_id)
-        return back and (
-            any(deleted in self._held(rows, v.id) for v in waiting)
-            or words not in [sentence for _s, sentence in read_lines(
-                profile.get_content())])
+        for taken in (self.said.deleted.get(mark), self.said.past.get(mark)):
+            if taken is None:
+                continue
+            by, words = taken
+            since = itertools.takewhile(lambda row: row.id != by, lineage)
+            oldest = [row for row in since
+                      if mark in all_marks(row.get_content())][-1]
+            if (any(by in self._held(rows, v.id) for v in waiting)
+                    + (words not in there)
+                    + (oldest.id < by or self._one_on_the_other(
+                        rows, oldest))) > 1:
+                return True
+        return False
+
+    def _one_on_the_other(self, rows, version):
+        """Whether one of the person's edits that ``version`` contains was
+        made on a text with all the others."""
+        saves = {i for i in self._held(rows, version.id)
+                 if rows[i].generated_by == "user"
+                 and rows[i].generation_type != "revert"}
+        return any(saves <= self._held(rows, i) for i in saves)
 
     def check(self, at_rest=False):
         """The sentence at the top of this file, read from the database."""
@@ -1027,7 +1069,7 @@ class World:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
             rows = self._rows()
             back = {m for m in self.said.gone & there
-                    if not self._in_an_older_text(rows, profile, waiting, m)}
+                    if not self._may_be_there(rows, profile, waiting, m)}
             if back:
                 self._fail(f"came back: {sorted(back)}", profile, waiting)
             held = self._held(rows, profile.id)
@@ -1059,16 +1101,18 @@ class World:
     def rest(self, rounds=60):
         """Time passes and every job runs, until nothing more happens;
         then the profile holds everything the person said."""
+        def after(job):
+            job()
+            self.check()
+            while self.queue:
+                self.run()
+                self.check()
         self.ai(True)
         quiet = 0
         for _ in range(rounds):
             before = self._state()
-            self.hour()
-            while self.queue:
-                self.run()
-            self.collect()
-            while self.queue:
-                self.run()
+            after(self.hour)
+            after(self.collect)
             quiet = quiet + 1 if self._state() == before else 0
             if quiet >= 3 and not self.queue and not self.pending():
                 self.trace.append("rest()")
