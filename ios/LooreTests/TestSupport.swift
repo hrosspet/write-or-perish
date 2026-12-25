@@ -105,7 +105,7 @@ final class StubURLProtocol: URLProtocol {
         let delay = stub.chunkDelay
         let failure = stub.failWith
         DispatchQueue.global().async {
-            _ = stub.held?.wait(timeout: .now() + 30)
+            _ = stub.held?.wait(timeout: .now() + 180)
             for chunk in chunks {
                 if self.stopped { return }
                 if delay > 0 { Thread.sleep(forTimeInterval: delay) }
