@@ -285,10 +285,13 @@ class World:
 
     def clean_up(self):
         """The daily clean-up."""
-        from backend.utils import recording_limits, recording_pieces
+        from backend.utils import (
+            recording_files, recording_limits, recording_pieces,
+        )
         with self.app.app_context():
             recording_limits.remove_empty_recordings(root=self.root)
             recording_pieces.forget_ended()
+            recording_files.remove_half_finished(root=self.root)
 
     def pass_time(self, **delta):
         """Time goes by: every stored time is that much further back."""

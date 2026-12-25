@@ -11,6 +11,7 @@ import io
 import os
 import re
 import shutil
+import time
 import uuid
 
 import pytest
@@ -966,6 +967,29 @@ class TestGone:
         assert sorted((words + lost).split()) == [
             b"w%d" % n for n in range(6)]
         assert len(gone) == 2 and not before.exists()
+
+    def test_half_finished_uploads_go_after_a_day(self, world, phone):
+        # The server was stopped while it took in a piece. Its file goes; a
+        # stored piece stays however old it is, and so does an upload that
+        # may still be running.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        folder = (world.root / "drafts" / str(world.user_id)
+                  / phone.rec.session)
+        for name in ("upload-1.webm", "upload-2.webm.enc", "upload-3.webm"):
+            (folder / name).write_bytes(b"half")
+        stored = {f.name for f in folder.iterdir()} - {
+            "upload-1.webm", "upload-2.webm.enc", "upload-3.webm"}
+        for hours, name in [(25, "upload-1.webm"), (25, "upload-2.webm.enc"),
+                            (23, "upload-3.webm"),
+                            *((24 * 40, name) for name in stored)]:
+            then = time.time() - hours * 3600
+            os.utime(folder / name, (then, then))
+        world.clean_up()
+        assert {f.name for f in folder.iterdir()} == {
+            *stored, "upload-3.webm"}
+        assert {"chunk_0000.webm", "chunk_0001.webm"} <= stored
 
     def test_a_file_put_into_the_folder_while_it_is_deleted(
             self, world, phone, monkeypatch):
