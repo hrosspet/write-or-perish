@@ -2222,6 +2222,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             key={`inline-${id}`}
             parentId={parseInt(id, 10)}
             parentPrivacyLevel={node.privacy_level}
+            parentReplyAiUsage={node.reply_ai_usage}
             parentOwnedByViewer={!!isOwner}
             hidePowerFeatures={!craftMode}
             hideAudioUpload={!craftMode}
@@ -2403,6 +2404,12 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           onClose={() => setReplyTarget(null)}
           nodeFormProps={{
             parentId: replyTarget.id,
+            // Until the form's own request for the entry answers. The
+            // entry's own AI usage stands in for reply_ai_usage, which only
+            // the page's entry has.
+            parentPrivacyLevel: replyTarget.privacy_level,
+            parentReplyAiUsage: replyTarget.reply_ai_usage || replyTarget.ai_usage,
+            parentOwnedByViewer: ownedByMe(replyTarget),
             hidePowerFeatures: !craftMode,
             onSuccess: (data) => {
               setReplyTarget(null);
