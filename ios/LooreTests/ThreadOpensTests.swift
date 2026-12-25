@@ -95,7 +95,9 @@ final class ThreadOpensTests: StubbedAppTestCase {
     }
 
     /// The open entry's place on the page is known, not guessed from the rows above that are
-    /// drawn: what a lazy stack does, and what the hang of `ThreadHangTests` came with.
+    /// drawn: what a lazy stack does, and what the hang of `ThreadHangTests` came with. Only the
+    /// replies below are guessed: as they are drawn the page moves once by some points (11.7 on
+    /// an iPhone 17 with these two; the one lazy stack moved this page by 1,268 there).
     func testThePageKnowsWhereItsEntryStandsWhenItOpens() throws {
         open(above: ThreadRows.mostAbove)
         let page = try XCTUnwrap(page), height = page.contentSize.height
@@ -103,7 +105,7 @@ final class ThreadOpensTests: StubbedAppTestCase {
         for part in [0, 0.5, 1] {
             page.setContentOffset(CGPoint(x: 0, y: (height - page.bounds.height) * part), animated: false)
             spin(0.5)
-            if let top { XCTAssertEqual(top + page.contentOffset.y, place, accuracy: 1, "at \(part) of the page") }
+            if let top { XCTAssertEqual(top + page.contentOffset.y, place, accuracy: 30, "at \(part) of the page") }
         }
     }
 
