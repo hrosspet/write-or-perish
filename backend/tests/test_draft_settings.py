@@ -280,6 +280,15 @@ def test_a_choice_after_a_dictation_is_kept_with_its_text(client, ines):
     assert _opened(client) == (None, "none")
 
 
+def test_null_clears_none_of_a_recordings_settings(client, ines):
+    # The form's start can become more open than what the words were spoken
+    # under.
+    draft = _recording(ines, "private", "none")
+    assert _save(client, "Said aloud. And typed.", privacy_level=None,
+                 ai_usage=None).id == draft.id
+    assert _opened(client) == ("private", "none")
+
+
 def test_a_recording_in_progress_keeps_its_own_settings(client, ines):
     draft = _recording(ines, "public", "chat", status="recording")
     draft.streaming_heartbeat_at = datetime.utcnow()

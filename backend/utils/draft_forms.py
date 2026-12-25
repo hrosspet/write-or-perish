@@ -46,7 +46,7 @@ from flask import abort, current_app, jsonify, make_response
 from backend.extensions import db
 from backend.models import Draft
 from backend.utils import recording_pieces
-from backend.utils.draft_settings import settings_for_form, store_settings
+from backend.utils.draft_settings import settings_as_typed, store_settings
 from backend.utils.encryption import encrypt_content
 
 MAX_KEY_LENGTH = 64
@@ -368,7 +368,7 @@ def end_recording(session_id, user_id, form, sent=None):
                 "started_ai_usage": None,
                 # As old as it was; not the very same time, see seen().
                 "updated_at": state.updated_at + timedelta(microseconds=1),
-                **settings_for_form(draft, draft.user, node=draft.node,
+                **settings_as_typed(draft, draft.user, node=draft.node,
                                     parent=draft.parent)}))
         if done:
             return

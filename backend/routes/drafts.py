@@ -2370,9 +2370,7 @@ def save_recording_settings(session_id):
     ).first()
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
-    store_settings(
-        draft, {field: value for field, value in settings.items()
-                if value is not None}, current_user)
+    store_settings(draft, settings, current_user)
     db.session.commit()
     return jsonify({"privacy_level": draft.privacy_level,
                     "ai_usage": draft.ai_usage}), 200

@@ -116,9 +116,9 @@ holds without sending audio, also in the body of a 404.
 8. **A recording is turned into text**, one that was just made or one that was
    left at the place ("Recover"). Send waits for the text, which comes after
    what was typed. After "Recover" the box, Record, Upload and "Discard draft"
-   wait too. Only from then on is it a text of this recording: the settings
-   chosen for the recording come with it, `session_id` goes with each save, and
-   Send saves the recording as the entry.
+   wait too. Only from then on is it a text of this recording: the recording's
+   settings hold for it too (below), `session_id` goes with each save, and Send
+   saves the recording as the entry.
    - **The text doesn't come** (the request for it is refused or gets no answer,
      or nothing more of it comes for five minutes): the form lets go of the
      recording. What is in the box is a typed text, and Send saves it as an entry
@@ -143,17 +143,33 @@ on: the form leaves out `session_id`, because the sound belongs to the entry.
 **The person takes the recording on offer.** Its text goes after the one in the
 box, and the form saves the whole at once, with the `version` of its text as
 `continues` and with the `session_id` of the recording. Until then the text in
-the box is saved without that `session_id` and with its own settings. For the
-whole the stricter of the two settings holds; where nothing was chosen, that is
-what the form starts with. When the box is empty, the recording's settings come
-with it, and what was chosen in this form wins.
+the box is saved without that `session_id` and with its own settings. Once the
+whole is saved, the form asks for the draft again, also after a recording was
+discarded there: another one can be at the place.
 
-What was chosen in the form before goes to the recording's own draft when
-"Recover" begins (`/streaming/<session>/settings`), so that it holds also when
-the form closes before the text is in; beside a text only what is stricter than
-what the recording has. Once the whole is saved, the form asks for the draft
-again, also after a recording was discarded there: another one can be at the
-place.
+**The words of a recording keep its settings.** They never stand in a form, or in
+its draft, with a more open privacy level or AI usage than the recording's. A
+recording has the settings it began with and what was chosen for it since; where
+the answer says null, what the form starts with at that moment.
+
+- From the moment the form's own text has words of the recording in it, the
+  stricter one holds for the whole, of the recording's settings and the form's.
+  The form shows it, without craft mode too, and each save names both. In a
+  dictation that is from the first words on, because the box can be changed while
+  they come. After "Recover" it is when the text is whole: nobody can change the
+  box before.
+- It holds also when what the form starts with becomes more open later: the entry
+  above is made public, for one.
+- What the person chooses after the recording began, or after "Recover" was
+  pressed, counts for the whole, whatever it is. It goes to the recording's own
+  draft at once (`/streaming/<session>/settings`). A choice from before was made
+  for something else: it counts where it is stricter, and goes there when
+  "Recover" begins, so that it holds also when the form closes before the text is
+  in.
+- Once none of the words are in the form, because the text didn't come or was
+  discarded, the form has its own settings again.
+- On the server, null clears neither setting of a recording's draft, and a text
+  that a form made of a recording keeps both when it becomes a typed draft.
 
 **A dictation becomes text while the person writes.** Its words come into the box
 while they speak and after Stop, until all of the sound is text. That can take
@@ -237,6 +253,7 @@ gets.
 | Typed, then dictated, and closed before Stop | The next form has the typed text and offers the recording. Taken, its text goes after the typed one, in one draft. Discarded, the typed text stays. |
 | Dictated, closed before Stop, then typed | The same |
 | Dictated, Stop, and the page reloaded before all of it is text | The recording is offered until then. Loaded as it is, half of the text would look like all of it. |
+| Dictated under Private, and the entry above is made public meanwhile | The reply stays Private, until the person chooses Public |
 | Dictated, and a word corrected while the rest becomes text | The correction stays. The rest comes to its place, or to the end where the person changed that place. |
 | Dictated and not sent, then dictated again and closed before Stop | The next form has the text of the first one, for an entry with its audio. The second one is offered once the first is sent or discarded. |
 | Closed right after the last letter | It is saved. The next form at the place waits for that. |

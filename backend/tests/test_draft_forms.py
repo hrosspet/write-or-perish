@@ -784,13 +784,40 @@ def test_what_was_typed_while_the_recording_was_saved_stays(client, ines):
     # A typed draft from now on: the sound belongs to the entry.
     assert (kept.session_id, kept.streaming_status, kept.label,
             kept.started_ai_usage) == (None, None, None, None)
-    # Of its settings what is stricter than a new entry's start.
-    assert (kept.privacy_level, kept.ai_usage) == (None, "none")
+    # Both of its settings, as its form has them: null would follow the start
+    # of a new entry, which can become more open than that.
+    assert (kept.privacy_level, kept.ai_usage) == ("public", "none")
     # Its form goes on in it, and sends it as an entry of its own.
     assert it.save("Said aloud. And more still.") == kept.id
     assert it.delete()
     assert _texts() == []
     assert entry.get_content() == "Said aloud."
+
+
+@pytest.mark.parametrize("above, spoken, kept", [
+    # What the entry above has now, what the recording began with.
+    (("public", "chat"), ("private", "none"), ("private", "none")),
+    (("private", "none"), ("public", "chat"), ("private", "none")),
+])
+def test_a_text_made_of_a_recording_keeps_its_settings_as_a_typed_draft(
+        client, ines, above, spoken, kept):
+    entry = _entry(ines)
+    entry.privacy_level, entry.ai_usage = above
+    recording = _recording(ines, privacy_level=spoken[0], ai_usage=spoken[1])
+    recording.parent_id = entry.id
+    _db.session.commit()
+    form = Form(client, "form", parent_id=entry.id)
+    form.save("Said aloud. Changed.", session_id="s1")
+    assert client.delete("/drafts/streaming/s1/discard").status_code == 200
+    draft = Draft.query.one()
+    assert (draft.session_id, draft.get_content()) == (
+        None, "Said aloud. Changed.")
+    assert (draft.privacy_level, draft.ai_usage) == kept
+    # Public and Chat from now on: what was said stays as it was spoken.
+    entry.privacy_level, entry.ai_usage = "public", "chat"
+    _db.session.commit()
+    got = Form(client, "again", parent_id=entry.id).open()
+    assert (got["privacy_level"], got["ai_usage"]) == kept
 
 
 def test_a_recording_changed_in_a_form_opened_again_stays(client, ines):
