@@ -105,7 +105,7 @@ object TermsText {
         TermsBlock.Paragraph("**Who can see it:**"),
         TermsBlock.PlainList(listOf(
             "Private (default): only you",
-            "Circles: shared with the people you choose",
+            "Circles: shared with specific groups *(coming soon, not yet available)*",
             "Public: anyone",
         )),
         TermsBlock.Paragraph("**AI usage: what AI may do with it:**"),

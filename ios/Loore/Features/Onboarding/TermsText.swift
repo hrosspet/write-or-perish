@@ -83,7 +83,7 @@ enum TermsText {
         .paragraph("**Who can see it:**"),
         .plainList([
             "Private (default): only you",
-            "Circles: shared with the people you choose",
+            "Circles: shared with specific groups *(coming soon, not yet available)*",
             "Public: anyone",
         ]),
         .paragraph("**AI usage: what AI may do with it:**"),

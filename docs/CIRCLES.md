@@ -2,6 +2,12 @@
 
 An entry can be read by people its author chose. Dark behind `CIRCLES_V1` (everybody) and `CIRCLES_USER_IDS` (named accounts), both off by default. The decisions of November and December are in `docs/DECISION-LOG.md`; this file says how the parts work together, and what was added on 23 December 2026.
 
+## Turning it on
+
+While Circles is off the Terms say what is true then: "Circles: shared with specific groups *(coming soon, not yet available)*". Peter decided the sentence for the day it goes on, without a new version of the Terms (`docs/DECISION-LOG.md`, 11 November 2026): "Circles: shared with the people you choose". It is one line in `frontend/src/legal/terms.json`, section 7; `ios/scripts/check_terms_text.py --write` and `android/scripts/check_terms_text.py --write` bring it to the phones.
+
+Turned off again, every shared entry is closed to its readers at once, and open to its author.
+
 ## Who reads what
 
 - A **circle** is a named list of people that only its owner sees. An entry is shared with circles, with names for this entry only, or both. Who reads it is worked out from the membership of now, each time it is opened (`privacy.CircleSets`): nothing is copied to a reader.
