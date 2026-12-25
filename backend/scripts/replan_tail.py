@@ -121,11 +121,8 @@ def apply_branch(user, version):
     import's re-tip, the regenerated chain merges the user's version the
     old chain carried, when the branch point is before it (#183)."""
     from backend.extensions import db
-    from backend.tasks.exports import (
-        plan_user_version_merge, profile_update_base, retip_profile_chain)
-    old_base = profile_update_base(user.id)
+    from backend.tasks.exports import retip_profile_chain
     copy = retip_profile_chain(user.id, version)
-    plan_user_version_merge(user, old_base, new_base=copy)
     db.session.commit()
     return copy
 

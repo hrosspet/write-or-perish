@@ -400,6 +400,18 @@ export default function ProfilePage() {
         </p>
       )}
 
+      {/* While a rebuild runs, the page can show a text that lacks an
+          earlier edit (#619). */}
+      {profile?.edits_waiting && (
+        <p role="status" style={{
+          fontFamily: 'var(--sans)', fontSize: '0.8rem', fontWeight: 300,
+          color: 'var(--accent)', margin: '0 0 16px 0',
+        }}>
+          Some of your edits are not in this version yet. The next update
+          adds them.
+        </p>
+      )}
+
       {/* Accent divider */}
       <div style={{ height: '1px', background: 'var(--accent-dim)', opacity: 0.3, marginBottom: '24px' }} />
 

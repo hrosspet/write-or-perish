@@ -347,6 +347,115 @@ def test_a_hand_written_first_version_with_no_coverage(app):
     assert "over the course of ~5 months." in texts[-1]
 
 
+def test_two_edits_that_never_saw_each_other_are_read_by_what_changed(app):
+    """#619: the user edited a rebuild's unfinished step while an earlier
+    edit of theirs still waited. The step they edited still has the line
+    they had corrected, and it may be the text with the later date. So the
+    merge reads what they changed in each, the later one last. In the usual
+    order the messages stay as they are (the next test)."""
+    import backend.tasks.exports as exports
+    user = _user()
+    _writing(user, datetime(2024, 1, 10))
+    finished = _version(user, datetime(2025, 5, 1), text="A WRONG GUESS\nTEA",
+                        created_at=datetime(2026, 9, 1))
+    own = _version(user, datetime(2025, 5, 1), generated_by="user",
+                   parent=finished, text="MY CORRECTION\nTEA",
+                   created_at=datetime(2026, 10, 1))
+    step = _version(user, datetime(2025, 3, 1), generation_type="iterative",
+                    text="THE SAME WRONG GUESS\nCOFFEE",
+                    created_at=datetime(2026, 10, 2))
+    later = _version(user, datetime(2025, 3, 1), generated_by="user",
+                     parent=step, text="THE SAME WRONG GUESS\nNO COFFEE",
+                     created_at=datetime(2026, 10, 2))
+    later.waiting_profile_ids = [own.id]
+    _db.session.commit()
+
+    base, first, second, _prompt = _texts(
+        exports.build_merge_messages(user.id, later, own))
+    # The step is still called the user's: it is all of theirs it holds.
+    assert _label(base).endswith("- Written by the user on 2026-10-02")
+    assert first == (
+        "Profile No. 2\n"
+        "- Not a whole profile: only what the user changed in theirs on "
+        "2026-10-01\n"
+        "- What they wrote here and what they removed counts more than "
+        "anything above\n\n"
+        "MY CORRECTION\n\nRemoved by the user:\nA WRONG GUESS")
+    assert second.startswith("Profile No. 3\n") and "2026-10-02" in second
+    assert second.endswith("\n\nNO COFFEE\n\nRemoved by the user:\nCOFFEE")
+
+
+def test_the_edit_that_has_seen_the_most_of_the_others_is_read_whole(app):
+    """The older edit was made on a text that held a still earlier one, in
+    the model's words: only that text has it as the user left it."""
+    import backend.tasks.exports as exports
+    user = _user()
+    _writing(user, datetime(2024, 1, 10))
+    first = _version(user, datetime(2025, 5, 1), generated_by="user",
+                     text="FIRST", created_at=datetime(2026, 9, 1))
+    merged = _version(user, datetime(2025, 5, 1), text="IN OTHER WORDS\nTEA",
+                      created_at=datetime(2026, 9, 2))
+    merged.merged_profile_ids = [first.id]
+    own = _version(user, datetime(2025, 5, 1), generated_by="user",
+                   parent=merged, text="IN OTHER WORDS\nMY TEA",
+                   created_at=datetime(2026, 10, 1))
+    step = _version(user, datetime(2025, 3, 1), generation_type="iterative",
+                    text="A GUESS\nCOFFEE", created_at=datetime(2026, 10, 2))
+    later = _version(user, datetime(2025, 3, 1), generated_by="user",
+                     parent=step, text="A GUESS\nNO COFFEE",
+                     created_at=datetime(2026, 10, 2))
+    later.waiting_profile_ids = [own.id]
+    _db.session.commit()
+
+    base, whole, changes, _prompt = _texts(
+        exports.build_merge_messages(user.id, later, own))
+    assert "Written by the user" not in _label(base)
+    assert not base.endswith(exports.USER_WRITTEN_PROFILE_NOTE)
+    assert base.endswith("to 2025-03-01\n\nA GUESS\nNO COFFEE")
+    assert _label(whole).endswith("- Written by the user on 2026-10-01")
+    assert whole.endswith("IN OTHER WORDS\nMY TEA")
+    assert changes.endswith("\n\nNO COFFEE\n\nRemoved by the user:\nCOFFEE")
+
+
+def test_an_edit_merged_alone_lacks_what_a_waiting_one_removed(app):
+    """The chain merges the older of two edits that never saw each other.
+    Its text still has the line that the other one, which waits, removed:
+    that line does not come back until then."""
+    import backend.tasks.exports as exports
+    user = _user()
+    _writing(user, datetime(2024, 1, 10))
+    finished = _version(user, datetime(2025, 5, 1), text="A GUESS\nTEA",
+                        created_at=datetime(2026, 9, 1))
+    own = _version(user, datetime(2025, 5, 1), generated_by="user",
+                   parent=finished, text="MY CORRECTION\nTEA",
+                   created_at=datetime(2026, 10, 1))
+    other = _version(user, datetime(2025, 5, 1), generated_by="user",
+                     parent=finished, text="A GUESS",
+                     created_at=datetime(2026, 10, 2))
+    other.waiting_profile_ids = [own.id]
+    step = _version(user, datetime(2025, 6, 1), generation_type="iterative",
+                    text="COFFEE", created_at=datetime(2026, 10, 3))
+    step.waiting_profile_ids = [own.id, other.id]
+    _db.session.commit()
+
+    _base, merged, _prompt = _texts(
+        exports.build_merge_messages(user.id, step, own))
+    assert merged.endswith("\n\nMY CORRECTION")
+
+
+def test_a_copy_of_the_users_version_has_the_date_of_the_version(app):
+    """An import goes back to a version of theirs by saving a copy. An edit
+    made after that version is newer than the copy's text."""
+    import backend.tasks.exports as exports
+    user = _user()
+    own = _version(user, datetime(2025, 5, 1), generated_by="user",
+                   text="MINE", created_at=datetime(2026, 9, 1))
+    copy = _version(user, datetime(2025, 5, 1), generated_by="user",
+                    generation_type="revert", parent=own, text="MINE",
+                    created_at=datetime(2026, 11, 1))
+    assert exports._written_by_user_on(copy) == "2026-09-01"
+
+
 def test_the_merge_call_labels_two_full_profiles(app):
     """build_merge_messages (cumulative): the rebuilt version and the
     user's version both cover the writing from its start; neither label

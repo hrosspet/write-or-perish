@@ -303,17 +303,79 @@ def test_an_edit_keeps_the_recent_context_summary(app, alice):  # noqa: F811
     assert UserRecentContext.query.get(summary.id).profile_id == generated.id
 
 
+def _own_older_version(alice):  # noqa: F811
+    """A version of the user's that the version on the page does not hold:
+    a rebuild that reached that point has still to merge it (#183)."""
+    own = UserProfile(user_id=alice.id, generated_by="user", tokens_used=0,
+                      ai_usage="chat", created_at=datetime(2026, 5, 2))
+    own.set_content("### SURFACE MAP\nMY OLDER EDIT")
+    _db.session.add(own)
+    _db.session.commit()
+    alice.profile_pending_merge_id = own.id
+    _db.session.commit()
+    return own
+
+
+def test_an_edit_of_a_text_without_an_older_edit_keeps_it_waiting(app, alice):  # noqa: F811
+    """#619: the edit does not hold the older one, so that one still waits;
+    the profile says so on the page until it is merged."""
+    from backend.routes.dashboard import get_latest_profile
+    from backend.utils.profile_edits import waiting_ids
+    generated = _generated(alice)
+    own = _own_older_version(alice)
+
+    new_id = _edit(app, alice, generated, "### SURFACE MAP\nMY NEWER EDIT")
+
+    new = _db.session.get(UserProfile, new_id)
+    alice = _db.session.get(type(alice), alice.id)
+    assert new.waiting_profile_ids == [own.id]
+    assert waiting_ids(alice) == [own.id]
+    assert alice.profile_pending_merge_id == own.id
+    assert get_latest_profile(alice)["edits_waiting"] is True
+
+
+def test_a_new_profile_keeps_an_older_edit_waiting_too(app, alice):  # noqa: F811
+    _generated(alice)
+    own = _own_older_version(alice)
+    client = app.test_client()
+    _login(client, alice)
+    response = client.post("/profile/", json={"content": "NEW"})
+    assert response.status_code == 201
+    new = _db.session.get(UserProfile, response.get_json()["profile"]["id"])
+    assert new.waiting_profile_ids == [own.id]
+
+
+def test_going_back_brings_back_what_waited_there(app, alice):  # noqa: F811
+    """What was saved after the version they go back to is put aside: that
+    is their choice. What waited while it was in use waits again."""
+    from backend.utils.profile_edits import waiting_ids
+    generated = _generated(alice)
+    own = _own_older_version(alice)
+    first = _edit(app, alice, generated, "### SURFACE MAP\nMY NEWER EDIT")
+    _edit(app, alice, generated, "### SURFACE MAP\nA THIRD, FROM AN OLD FORM")
+    alice = _db.session.get(type(alice), alice.id)
+    assert waiting_ids(alice) == [own.id, first]
+    client = app.test_client()
+    _login(client, alice)
+
+    assert client.post(f"/profile/revert/{first}").status_code == 200
+
+    assert waiting_ids(_db.session.get(type(alice), alice.id)) == [own.id]
+
+
 def test_saving_a_version_ends_a_pending_rebuild_merge(app, alice):  # noqa: F811
     """A rebuild merges the user's version the old chain carried
-    (#183, option 2). A version the user saves meanwhile wins: the pending
-    merge of the older one is dropped."""
+    (#183, option 2). An edit of that version holds it, so nothing waits."""
+    from backend.routes.dashboard import get_latest_profile
     generated = _generated(alice)
     alice.profile_pending_merge_id = generated.id
     _db.session.commit()
 
     _edit(app, alice, generated, "### SURFACE MAP\nMY NEWER EDIT")
 
-    assert _db.session.get(type(alice), alice.id).profile_pending_merge_id is None
+    alice = _db.session.get(type(alice), alice.id)
+    assert alice.profile_pending_merge_id is None
+    assert get_latest_profile(alice)["edits_waiting"] is False
 
 
 def test_a_new_profile_or_a_revert_also_ends_a_pending_merge(app, alice):  # noqa: F811
@@ -336,20 +398,18 @@ def test_a_none_edit_keeps_a_pending_merge(app, alice):  # noqa: F811
     """Review finding 4: an edit saved while the account is 'none' is a
     'none' version, never a base, so the pending merge of the user's older
     version is kept and runs once the account allows AI again."""
+    from backend.utils.profile_edits import waiting_ids
     generated = _generated(alice)
-    own = UserProfile(user_id=alice.id, generated_by="user", tokens_used=0,
-                      ai_usage="chat", created_at=datetime(2026, 5, 4))
-    own.set_content("MY OLDER EDIT")
-    _db.session.add(own)
-    _db.session.commit()
-    alice.profile_pending_merge_id = own.id
+    own = _own_older_version(alice)
     alice.default_ai_usage = "none"
     _db.session.commit()
 
     new_id = _edit(app, alice, generated, "### SURFACE MAP\nWRITTEN UNDER NONE")
 
     assert UserProfile.query.get(new_id).ai_usage == "none"
-    assert _db.session.get(type(alice), alice.id).profile_pending_merge_id == own.id
+    alice = _db.session.get(type(alice), alice.id)
+    assert alice.profile_pending_merge_id == own.id
+    assert waiting_ids(alice) == [own.id]
 
 
 def test_a_none_edit_keeps_the_audio_the_user_keeps(app, alice):  # noqa: F811

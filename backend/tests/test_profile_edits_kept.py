@@ -1,0 +1,555 @@
+"""What the person wrote into their profile is never lost by a rebuild, an
+import or an update (#619). In a small world (profile_world): the stories
+that once lost something, random ones, and the rules by themselves
+(utils/profile_edits). After every step of a story the world checks that
+each version the person saved is contained in the profile or waits to be
+merged, that their words are in the text of the one or the other, and that
+none they removed came back.
+"""
+import os
+import sys
+from unittest.mock import MagicMock
+
+os.environ["ENCRYPTION_DISABLED"] = "true"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ.setdefault("SECRET_KEY", "test-secret")
+os.environ.setdefault("TWITTER_API_KEY", "fake")
+os.environ.setdefault("TWITTER_API_SECRET", "fake")
+sys.modules.setdefault("celery", MagicMock())
+sys.modules.setdefault("celery.utils", MagicMock())
+sys.modules.setdefault("celery.utils.log", MagicMock())
+sys.modules.setdefault("celery.result", MagicMock())
+
+import pytest  # noqa: E402
+
+from backend.tests import profile_world as pw  # noqa: E402
+
+WAYS = list(pw.WAYS)
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    with pw.open_world(monkeypatch, tmp_path / "world.db") as made:
+        yield made
+
+
+# ── the stories that lost something, and their neighbours ────────────────
+
+REST = ("rest", {})
+# A finished profile over two years of writing.
+FINISHED = [("import_writing", {"months_ago": 26, "months": 24,
+                                "units": 200_000}), REST]
+
+
+def edit(subject="river", change="add", of=0, also=None):
+    return "edit", {"change": change, "subject": subject, "of": of,
+                    "also": also}
+
+
+def writing_from(months_ago):
+    return "import_writing", {"months_ago": months_ago, "units": 20_000,
+                              "months": 1}
+
+
+def new_writing_and_meanwhile(step):
+    """New writing is read, in several requests; ``step`` comes when the
+    first results are saved (a task's third request, or the next request
+    after a batch)."""
+    return [("write", {"units": 260_000}), ("hour", {}),
+            ("run", {"during": (3, *step)}),
+            ("collect", {"during": (1, *step)})]
+
+
+# The import of older writing makes the page show the chain's version from
+# before it, without the first edit; the person edits what they see.
+BOTH = [edit("river"), writing_from(14), edit("clinic"), REST]
+# The oldest version the page ever showed.
+FIRST_FORM = 99
+REWORDED_AND_DELETED = [("own_words", {}), edit("river"), ("rebuild", {}),
+                        REST, edit(change="drop")]
+
+# An edit, and an update after it: what they change next is not one round of
+# edits with it.
+CORRECTED_BEFORE = [edit("river", "rewrite"), ("write", {"units": 90_000}),
+                    REST]
+
+STORIES = {
+    # The issue: the second edit ended the wait of the first.
+    "an edit of a rebuild's unfinished step": BOTH,
+    # The first repair (taken out again): the merge named the first edit
+    # only, so the next rebuild left out the second, the newest.
+    "a second rebuild after both were merged":
+        BOTH + [writing_from(60), REST],
+    # The neighbour: new writing after the two merges, no rebuild.
+    "an update after both were merged":
+        BOTH + [("write", {"units": 90_000}), REST],
+    # A form that was open since before the last edit. The first repair
+    # did not help here, nor in the next three.
+    "an edit of a version from before the last edit":
+        [edit("river"), edit("clinic", of=1), REST, writing_from(60), REST],
+    # The same, and the old form still has a line the person corrected in
+    # the last edit: their text of today holds it, unchanged.
+    "an old form with a line that was corrected since":
+        [edit("clinic", "rewrite"), edit("clinic", "rewrite"),
+         edit("garden", of=1), REST],
+    # Three edits, each of a text that lacks the ones before.
+    "three edits that never saw each other":
+        [edit("river"), edit("clinic", of=1), edit("garden", of=2), REST,
+         ("write", {"units": 90_000}), REST],
+    # One version edited on in two forms, beside an edit that neither has
+    # seen: what the two have in common is in both texts and in no other.
+    "one version edited in two forms":
+        [edit("river", "rewrite"), edit("sister", of=1), edit("clinic"),
+         edit("cello", of=1), REST],
+    # Two sentences of one paragraph, each corrected in a form without the
+    # other: to a comparison by lines they are one line, changed twice.
+    "two sentences of one paragraph":
+        [edit("river", "rewrite"), edit("cello", "rewrite", of=1), REST,
+         writing_from(60), REST],
+    # They write something into a heading's line and take it out again; the
+    # profile an import goes back to has it still.
+    "words in a heading, taken out again":
+        [edit("novel", "heading"), ("write", {"units": 90_000}), REST,
+         edit("novel", "heading"), edit("river"), writing_from(14), REST,
+         writing_from(60), REST],
+    "words in a heading, and an edit of a form without them":
+        [edit("novel", "heading"), edit("river", of=1),
+         edit("cello", "heading", of=1), writing_from(60), REST],
+    # Two sentences of one paragraph, the second corrected in a text with
+    # the first. The merge of the first leaves the paragraph to the second,
+    # and while that one waits they edit the rebuild's unfinished step.
+    "the second of two edits of one paragraph waits still":
+        [edit("novel", "rewrite"), ("rebuild", {}), REST,
+         edit("garden", "rewrite"), ("rebuild", {}),
+         ("run", {"during": (7, *edit("sister", "rewrite"))}), ("hour", {}),
+         ("collect", {}), ("collect", {}), edit("sister", "rewrite"), REST,
+         writing_from(60), REST],
+    # The second edit corrects the line of the first without having seen it;
+    # the third, in the form with the first, is about another line.
+    "a form with a line that was corrected in another form":
+        [edit("clinic", "rewrite"), edit("clinic", "rewrite", of=1),
+         edit("garden", "trim", of=1), REST],
+    # The second edit was made on the first; the third, in the form with the
+    # first alone, corrects that one's sentence again.
+    "the first edit corrected in a form without the second":
+        [edit("cello", "rewrite"), edit("river", "rewrite"),
+         edit("cello", "rewrite", of=1), REST, writing_from(60), REST],
+    # A chain's older versions still have the deleted sentence when the
+    # chain is integrated at the end of a rebuild.
+    "a sentence deleted before a rebuild":
+        [edit("cello", "trim"), writing_from(14), REST],
+    # A sentence they had replaced, written again word for word, in a form
+    # that has not seen the one in its place.
+    "a replaced sentence written again in another form":
+        [edit("cello", "rewrite"), edit("river", "rewrite"),
+         edit("river", "rewrite"), edit("clinic", "rewrite", of=2),
+         edit("garden", "rewrite"), edit("river", "again"), REST,
+         writing_from(60), REST],
+    # They delete a sentence of theirs, and write it again word for word in
+    # an old form. The rebuild merges the old form's edit before the other.
+    "a deleted sentence written again in an old form":
+        [edit("river"), edit(change="drop"), edit("river", "again", of=2),
+         edit("clinic", of=1), writing_from(60), REST],
+    # A merge put their sentence in other words, and they deleted it. Then
+    # they edit an older text, and the first edit is merged again, in the
+    # words it had: that merge has to say what was deleted since.
+    "a reworded sentence deleted, then an edit of an unfinished step":
+        [*REWORDED_AND_DELETED, writing_from(14), edit("clinic"), REST,
+         writing_from(60), REST],
+    "a reworded sentence deleted, then an edit of an old form":
+        [*REWORDED_AND_DELETED, edit("clinic", of=FIRST_FORM), REST,
+         writing_from(60), REST],
+    # The line is deleted while new writing is read: the build began with
+    # the text that still has it.
+    "a line deleted while an update runs":
+        [edit("river"), *new_writing_and_meanwhile(edit(change="drop")),
+         REST, writing_from(60), REST],
+    # The same with an edit the person goes back past.
+    "back past an edit while an update runs":
+        [edit("river"), *new_writing_and_meanwhile(("go_back", {"to": 1})),
+         REST, writing_from(60), REST],
+    # The same, back to their own earlier words: the build began with the
+    # text in which they had replaced them.
+    "back to an earlier edit while an update runs":
+        [edit("river", "rewrite"), edit("river", "rewrite"),
+         *new_writing_and_meanwhile(("go_back", {"to": 1})), REST,
+         writing_from(60), REST],
+    # And then an edit in a form that was open since before both.
+    "back to an earlier edit, then an edit of an old form":
+        [edit("river", "rewrite"), edit("river", "rewrite"),
+         *new_writing_and_meanwhile(("go_back", {"to": 1})),
+         edit("cello", "rewrite", of=FIRST_FORM), REST, writing_from(60),
+         REST],
+    # Back past a deletion, then an edit in the form without the sentence:
+    # it is deleted again.
+    "back past a deletion, then an edit of the form without the sentence":
+        [edit("river", "rewrite"), edit(change="drop"),
+         ("go_back", {"to": 1}), edit("cello", "rewrite", of=1), REST,
+         writing_from(60), REST],
+    # They delete their sentence, and a rebuild leaves it out while the
+    # deletion waits still. They go back past the deletion, then save a page
+    # that is open since that step of the rebuild.
+    "back past a deletion, then an edit of a rebuild's step without the line":
+        [*CORRECTED_BEFORE, edit("river", "trim"), ("rebuild", {}), REST,
+         ("go_back", {"to": 3}), edit("cello", "rewrite", of=3), REST],
+    # The same, and the merge left the sentence out of its base: four edits
+    # in forms open since the first.
+    "back past a deletion that a merge took out of its base":
+        [edit("river", "rewrite"), edit("clinic", "rewrite"),
+         edit("river", "trim", of=1), edit("sister", "rewrite", of=2), REST,
+         ("go_back", {"to": 4}), edit("cello", "rewrite", of=2), REST],
+    # They replaced a sentence of the model's, and deleted theirs later. An
+    # import goes back to a text that has the model's still.
+    "a replaced sentence, its replacement deleted, then an import":
+        [*CORRECTED_BEFORE, edit("river", "trim"), writing_from(14), REST],
+    # The second edit was made on the merge of the first; the third, in an
+    # old form, changes the second's line again: nothing is left of the
+    # second, whose text was the only one that held the first.
+    "the edit between the first and the last is replaced":
+        [edit("river"), ("rebuild", {}), REST, edit("cello", "rewrite"),
+         edit("cello", "rewrite", of=FIRST_FORM), REST],
+    # The same with two edits in between, the second made on a merge of the
+    # first of them. The save in the old form changes both of their lines.
+    "two edits between the first and the last are replaced":
+        [edit("river"), ("rebuild", {}), REST, edit("cello", "rewrite"),
+         ("rebuild", {}), REST, edit("clinic", "rewrite"),
+         edit("cello", "rewrite", of=FIRST_FORM, also="clinic"), REST],
+    # Nothing was lost here before: the edit lands while the rebuild's
+    # first request is out.
+    "an edit while the rebuild's first step runs":
+        [edit("river"), ("rebuild", {}), edit("clinic"), REST],
+    # Back to a version from before the second edit: the first is kept.
+    "back to the version the second edit was made on":
+        [edit("river"), writing_from(14), edit("clinic"),
+         ("go_back", {"to": 1}), REST],
+    # The person corrects the same line twice: the later one stands.
+    "the same line in both edits":
+        [edit("river", "rewrite"), writing_from(14),
+         edit("river", "rewrite"), REST, writing_from(60), REST],
+    # The rows and the queue as the code before the repair left them.
+    "the repair arrives between the two edits":
+        [edit("river"), writing_from(14), ("repair", {}), edit("clinic"),
+         REST, writing_from(60), REST],
+    # Back to a version without a list, saved while the first edit waited;
+    # the second was made in the form with the first.
+    "back to a version from before the repair":
+        [edit("river"), writing_from(14), edit("clinic", of=1),
+         ("repair", {}), ("go_back", {"to": 1}), REST],
+}
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("name", list(STORIES))
+def test_a_story_keeps_every_edit(world, name, way):
+    pw.tell(world, 1, way, FINISHED + STORIES[name])
+
+
+# Where the final merge is what the person sees and edits next.
+@pytest.mark.parametrize("way", ["windows", "windows, task", "both"])
+def test_a_merged_line_the_person_deleted_does_not_come_back(world, way):
+    """The merge put their edit in words of its own, and they deleted that
+    line. Then an old form is saved. The first edit is read as the second
+    left it: merged by itself, nobody could tell that its line is the
+    deleted one."""
+    pw.tell(world, 1, way, FINISHED + REWORDED_AND_DELETED + [
+        edit("clinic", of=FIRST_FORM)])
+    assert world.said.gone == {"{u1}"}
+    waiting = _in_use(world)[2]
+    assert len(waiting) == 1
+    world.do(*REST)                          # fails if {u1} came back
+    assert _in_use(world)[2] == []
+
+
+# Where a rebuild merges the edits one after the other, each on a page.
+@pytest.mark.parametrize("way", ["chain", "chain, batch"])
+def test_back_past_two_edits_the_one_before_them_waits_again(world, way):
+    """They go back past two edits, the second a deletion, and save a page
+    of the rebuild that was made while the deletion waited. The sentence is
+    from the first edit of all, so that one must wait again. The edit in
+    between has its words too, but it was gone back past itself: it isn't
+    enough that the newest edit before the deletion waits again."""
+    from backend.utils.profile_versions import visible_profiles_query
+    pw.tell(world, 1, way, FINISHED + CORRECTED_BEFORE)
+    before = _in_use(world)[0]
+    for step in [edit("clinic"), *CORRECTED_BEFORE[1:],
+                 edit("river", "trim")]:
+        world.do(*step)
+    deletion = _in_use(world)[0]
+    for step in [("rebuild", {}), REST]:
+        world.do(*step)
+    with world.process():
+        versions = [v.id for v in visible_profiles_query(world.user_id)]
+        page = next(i for i, v in enumerate(world.shown(), start=1)
+                    if v.merged_profile_ids
+                    and deletion in v.waiting_profile_ids)
+    world.do("go_back", {"to": versions.index(before)})
+    world.do(*edit("cello", "rewrite", of=page))
+    world.do(*REST)
+    assert "{u1}" in world.text()
+
+
+def test_the_world_notices_a_sentence_that_returns_at_an_old_version(
+        world, monkeypatch):
+    """The person deleted a sentence and went back past it, all before the
+    lists; then they go back once more. Nobody can tell what waited there,
+    but a sentence from before that is not among it. The world says so of
+    code that brings the oldest edit back then."""
+    from backend.utils import profile_edits
+    went_back = profile_edits.note_went_back
+
+    def brings_the_first_again(user, version, old, also=()):
+        went_back(user, version, old, also)
+        if old.waiting_profile_ids is None:
+            profile_edits._write(user, version, [first])
+    story = FINISHED + [
+        edit("clinic"), edit(change="drop"), ("go_back", {"to": 2}),
+        ("write", {"units": 90_000}), REST, edit("river"), ("repair", {}),
+        ("go_back", {"to": 1}), writing_from(60), REST]
+    pw.tell(world, 7, "chain", story)
+    first = next(int(step.split("-> ")[1].split()[0])
+                 for step in world.trace if "{u1}" in step)
+    monkeypatch.setattr(profile_edits, "note_went_back",
+                        brings_the_first_again)
+    with pytest.raises(pw.Failure, match="came back"):
+        pw.tell(world, 7, "chain", story)
+
+
+# How many random stories each way of building gets here; many more run
+# with PROFILE_STORIES=<n> (and PROFILE_STORIES_FROM=<seed>).
+RANDOM = int(os.environ.get("PROFILE_STORIES") or 6)
+FIRST = int(os.environ.get("PROFILE_STORIES_FROM") or 1)
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_random_stories_lose_nothing(world, way):
+    for seed in range(FIRST, FIRST + RANDOM):
+        try:
+            pw.a_story(world, seed, way, length=14)
+        except pw.Failure as failure:
+            short = pw.shorten(world, seed, way, failure.story)
+            pytest.fail(f"{failure}\n\nshortest: {short}")
+
+
+# ── what it costs ────────────────────────────────────────────────────────
+
+# Two edits, each made while nothing ran, and what makes the profile be
+# written again: new writing, then an import of older writing.
+ORDINARY = FINISHED + [
+    edit("river"), ("write", {"units": 90_000}), REST,
+    edit("clinic"), writing_from(14), REST]
+
+
+@pytest.mark.parametrize("way, calls", [
+    ("chain", 13), ("chain, batch", 10), ("windows", 20),
+    ("windows, task", 20), ("both", 20)])
+def test_an_ordinary_sequence_asks_the_model_as_often_as_before(
+        world, way, calls):
+    """``calls``: how many requests the code before #619 made for the same
+    steps."""
+    pw.tell(world, 1, way, ORDINARY)
+    assert len(world.model.calls) == calls
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_what_was_merged_before_the_repair_is_not_merged_again(world, way):
+    """Versions saved before the two lists existed have none: a merge among
+    them stands for the version it names and the edits before that one."""
+    pw.tell(world, 1, way, ORDINARY)
+    calls = len(world.model.calls)
+    assert world.do("repair") is None        # the rows are without lists now
+    world.do(*REST)
+    assert len(world.model.calls) == calls
+
+
+# ── the rules, one at a time ─────────────────────────────────────────────
+
+def _saved_id(note):
+    """The version an edit made, from its note ("5 -> 6 {u1}")."""
+    return int(note.split(" -> ")[1].split()[0])
+
+
+def _in_use(world):
+    """The profile in use: (its id, what it merged, what waits there)."""
+    with world.process():
+        profile = world.profile()
+        return (profile.id, profile.merged_profile_ids,
+                profile.waiting_profile_ids)
+
+
+def test_a_chain_notes_what_waits_and_what_it_merged(world):
+    from backend.models import UserProfile
+    pw.tell(world, 1, "chain", FINISHED)
+    first = _saved_id(world.do(*edit("river")))
+    assert _in_use(world) == (first, None, [])
+    world.do(*writing_from(14))              # the page shows an older text
+    assert _in_use(world)[2] == [first]
+    second = _saved_id(world.do(*edit("clinic")))
+    assert _in_use(world) == (second, None, [first])
+    world.do(*REST)
+    assert _in_use(world)[2] == []
+    with world.process():
+        merge = UserProfile.query.filter(
+            UserProfile.merged_profile_id.isnot(None)).one()
+        assert merge.merged_profile_id == first
+        assert merge.merged_profile_ids == [first]
+        assert merge.waiting_profile_ids == []
+
+
+def test_a_window_sets_final_names_every_edit_it_stands_for(world):
+    pw.tell(world, 1, "windows", FINISHED)
+    first = _saved_id(world.do(*edit("river")))
+    second = _saved_id(world.do(*edit("clinic", of=1)))
+    assert _in_use(world) == (second, None, [first])
+    world.do("rebuild")
+    world.do(*REST)
+    assert _in_use(world)[1:] == ([first, second], [])
+    # The next build begins with a third edit, made on that final: the text
+    # of the third holds the two. Its final reads no edit again and names it.
+    third = _saved_id(world.do(*edit("garden")))
+    world.do("write", {"units": 260_000})
+    world.do(*REST)
+    assert _in_use(world)[1:] == ([third], [])
+    with world.process():
+        assert world.profile().generation_type == "integration"
+        assert world.profile().merged_profile_id is None
+
+
+@pytest.mark.parametrize("edits", [2, 6])
+@pytest.mark.parametrize("repaired", [False, True])
+def test_the_edits_that_count_are_looked_up_once(
+        world, monkeypatch, repaired, edits):
+    """Not once more for every edit: with many the merge took minutes."""
+    from backend.utils import profile_edits
+    pw.tell(world, 1, "chain", FINISHED + [edit("river")] * edits)
+    if repaired:
+        assert world.do("repair") is None    # the rows are without lists now
+    lookups, contained = [], profile_edits.Versions.contained
+
+    def counted(self, *version_ids, **more):
+        lookups.append(version_ids)
+        return contained(self, *version_ids, **more)
+    monkeypatch.setattr(profile_edits.Versions, "contained", counted)
+    with world.process():
+        in_use = world.profile().id
+        saves = [save for _before, save in profile_edits.saves_that_count(
+            world.user(), range(1, in_use + 1))]
+    assert saves == list(range(in_use - edits + 1, in_use + 1))
+    assert len(lookups) <= 4
+
+
+def test_an_edit_is_not_merged_into_a_window(world):
+    """A set stopped after its first window, and small builds are made one
+    after the other now. Merged into the window, the edit was missing in the
+    next update, which began with the window again, and so on every hour."""
+    world.reset(1, "windows")
+    for step in [
+            ("import_writing", {
+                "months_ago": 26, "months": 24, "units": 100_000}),
+            ("run", {}), ("run", {}), ("collect", {"kill": 4}),
+            ("import_writing", {
+                "months_ago": 60, "months": 1, "units": 3_000}),
+            ("switch", {"way": "both"}), edit("cello"), ("hour", {}),
+            ("import_writing", {
+                "months_ago": 6, "months": 1, "units": 120_000}), REST]:
+        world.do(*step)
+
+
+# The seed decides which words they write.
+@pytest.mark.parametrize("way", ["chain", "windows"])
+@pytest.mark.parametrize("seed, inside", [
+    (9, "Dr. Pirate"), (21, "Mjr. Fossil"), (5, "4 hod. copper"),
+    (34, "e.g. granite"), (1, "15. March pepper"),
+    (8, "15. b\u0159ezna tailor")])
+def test_a_sentence_with_a_point_inside_is_never_cut(
+        world, way, seed, inside):
+    """Their sentence has a point inside, and they change its end in a form
+    that has not seen their last edit; so the next merge reads it by what
+    changed there. Read as two sentences, only its second half would reach
+    the merge. The random stories rarely get here."""
+    pw.tell(world, seed, way, FINISHED + [
+        edit("river", "rewrite"), writing_from(14), REST, edit("clinic"),
+        edit("river", "reword", of=1), writing_from(60), REST])
+    sentence, = world.said.wrote["{u3}"]
+    assert inside in sentence
+    assert sentence in world.text()
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("before, after", [
+    # A line that begins with "#" and is no heading, and a heading's line.
+    ("", "#1 thing to know: I am in recovery since May.\n"),
+    ("### LIGHT MAP\n", "### LIGHT MAP (I am a father of two, not three)\n"),
+    # A point inside a sentence.
+    ("Sees Dr. Brown every week.\n", "Sees Dr. Black every week.\n"),
+    ("Born on 15. March 1980 in Brno.\n", "Born on 16. March 1980 in Brno.\n"),
+    ("Vst\u00e1v\u00e1 ve 4 hod. r\u00e1no.\n",
+     "Vst\u00e1v\u00e1 v 5 hod. r\u00e1no.\n"),
+])
+def test_a_line_they_wrote_reaches_the_merge_as_they_wrote_it(
+        world, way, before, after):
+    """Two edits of one text in two forms, the second is on the page, then
+    a rebuild: one of them is read by what changed there."""
+    pw.tell(world, 1, way, FINISHED)
+    with world.process():
+        shown, text = world.profile().id, world.profile().get_content()
+
+    def saved(content):
+        world.later(1)
+        return world._request("PUT", f"/profile/{shown}",
+                              {"content": content})
+    if before not in text:
+        text = text.replace("### SHADOW MAP\n", "### SHADOW MAP\n" + before)
+        shown = saved(text)
+    saved(text.replace("### SURFACE MAP\n",
+                       "### SURFACE MAP\nBakes for the whole street.\n"))
+    saved(text.replace(before, after) if before else text.replace(
+        "### SHADOW MAP\n", "### SHADOW MAP\n" + after))
+    asked, answer = [], world.model.answer
+
+    def recorded(messages):
+        asked.extend(m["content"][0]["text"] for m in messages[:-1])
+        return answer(messages)
+    world.model.answer = recorded
+    world.do(*writing_from(60))
+    world.do(*REST)
+    assert any(after.strip() in text for text in asked)
+    changes = [text for text in asked if pw.ONLY_CHANGES in text]
+    assert changes and all("Bakes" in text or after.strip() in text
+                           for text in changes)
+
+
+def test_what_the_person_changed_stands_after_all_older_writing(world):
+    """Two edits of a form from before the newest writing. The one read
+    whole stands where the writing it covers ends. The other is read by
+    what they changed there, and that is from the day they saved it."""
+    pw.tell(world, 1, "windows", FINISHED + [
+        ("write", {"units": 260_000}), REST,
+        edit("river", of=FIRST_FORM), edit("clinic", of=FIRST_FORM)])
+    asked, answer = [], world.model.answer
+
+    def recorded(messages):
+        asked.append([m["content"][0]["text"] for m in messages])
+        return answer(messages)
+    world.model.answer = recorded
+    world.do("rebuild")
+    world.do(*REST)
+    final, = [texts[:-1] for texts in asked
+              if any(pw.ONLY_CHANGES in text for text in texts)]
+    whole, = [i for i, text in enumerate(final) if pw.WRITTEN.search(text)]
+    changes, = [i for i, text in enumerate(final) if pw.ONLY_CHANGES in text]
+    assert 0 < whole < changes - 1 and changes == len(final) - 1
+
+
+def test_an_edit_of_which_nothing_is_left_is_settled_without_a_request(
+        world):
+    """The person deletes the sentence of their first edit. A rebuild later
+    merges the second edit alone and stands for both."""
+    pw.tell(world, 1, "chain",
+            FINISHED + [edit("river"), ("rebuild", {}), REST])
+    second = _saved_id(world.do(*edit(change="drop")))
+    calls = len(world.model.calls)
+    world.do(*writing_from(60))
+    assert _in_use(world) == (second, None, [])
+    world.do(*REST)                          # fails if one is not recorded
+    assert _in_use(world)[2] == []
+    assert not any("{u1}" in marks for _kind, marks in world.model.calls[calls:])

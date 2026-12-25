@@ -386,14 +386,12 @@ class User(db.Model, UserMixin):
 
     # Flag: next profile generation should be a full regen (not incremental)
     profile_needs_full_regen = db.Column(db.Boolean, nullable=False, default=False)
-    # The version the user wrote that a rebuild or an import's re-tip in
-    # progress still has to merge into the new chain at its date (#183;
-    # tasks/exports.plan_user_version_merge): the newest one the old chain
-    # carried. The older ones it carries are merged before it, each at its
-    # date, only for the lines no newer one changed (#421;
-    # tasks/exports.user_versions_to_merge, user_merge_input). Cleared by the
-    # merge of this version and by any version the user saves. A plain id,
-    # not a foreign key.
+    # The newest version the user wrote that waits to be merged into the
+    # profile in use (#183). A copy of the last id of that profile's
+    # UserProfile.waiting_profile_ids, which is what the code reads (#619);
+    # this column counts only while the profile in use was saved before that
+    # list existed (utils/profile_edits.Versions.waiting). A plain id, not a
+    # foreign key.
     profile_pending_merge_id = db.Column(db.Integer, nullable=True)
 
     # --- Profile-generation batch pipeline (issue #173, Part A) ---
@@ -1760,11 +1758,25 @@ class UserProfile(db.Model):
     parent_profile_id = db.Column(
         db.Integer, db.ForeignKey("user_profile.id"), nullable=True
     )
-    # On a merge step of a rebuild (#183): the version the user wrote that
-    # this version merged into the rebuilt chain. A later rebuild finds the
-    # user's version through it (tasks/exports.carried_user_version). A
-    # plain id, not a foreign key: it only points within one user's rows.
+    # On a merge step of a rebuild (#183) and a window set's final: the
+    # version the user wrote that this version merged, the newest when it
+    # merged several. A plain id, not a foreign key: it only points within
+    # one user's rows.
     merged_profile_id = db.Column(db.Integer, nullable=True)
+    # Every version of the user's this one merged, oldest first, also one
+    # of which nothing was left to merge because newer ones changed its
+    # lines again (#619; utils/profile_edits). A window set's final names
+    # every one it stands for, those its base contains too. A later rebuild
+    # finds the user's versions through it. Null where nothing was merged,
+    # and on a merge saved before the list existed: that one read
+    # ``merged_profile_id`` and the older rounds of edits it carries.
+    merged_profile_ids = db.Column(db.JSON, nullable=True)
+    # The versions of the user's this one does not contain and that are
+    # still to be merged into the profile, oldest first, as of when it was
+    # saved (#619; utils/profile_edits.note_waiting). Null on versions
+    # saved before the list existed and on those that are never the
+    # profile in use (a set's windows and groups, a version marked None).
+    waiting_profile_ids = db.Column(db.JSON, nullable=True)
     # Independent versions of a large build (#545,
     # backend/tasks/profile_windows.py): the window set a "window",
     # "window_skip", "group" or final "integration" row belongs to. Every
