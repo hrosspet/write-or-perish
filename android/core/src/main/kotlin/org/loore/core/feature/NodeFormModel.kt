@@ -158,8 +158,10 @@ data class NodeFormResult(
  * come: then they are for that. What was not chosen is the form's own start: the
  * account's defaults, the thread's or the entry's settings, as they are then;
  * where the box has words of a recording, no more open than what they were
- * spoken under ([recorded], A.247). Without craft mode the form shows its
- * selectors only for such a draft and such words ([showsSelectors]).
+ * spoken under ([recorded], A.247), and for a text of another form no more open
+ * than what it was written under ([writtenUnder]). Without craft mode the form
+ * shows its selectors only for such a draft, such words and such a text
+ * ([showsSelectors]).
  */
 class NodeFormModel(
     val config: NodeFormConfig,
@@ -194,8 +196,8 @@ class NodeFormModel(
         val aiUsage: AIUsage,
         /** The draft in the form brought a privacy or AI usage chosen by hand. */
         val draftHasSettings: Boolean = false,
-        /** Words of a recording in the box hold the settings stricter than what the form starts with. */
-        val recordedStricter: Boolean = false,
+        /** Words of a recording in the box, or what the text was written under, hold the settings stricter than the page's. */
+        val stricterThanPage: Boolean = false,
         val parentPrivacy: PrivacyLevel? = null,
         val parentOwned: Boolean = false,
         val useAgenticPrompt: Boolean,
@@ -664,13 +666,12 @@ class NodeFormModel(
 
     /** What the selectors show, and what Send takes. */
     private fun showSettings() {
-        val start = startsAt
-        val atMost = start.strictestWith(recorded)
+        val atMost = startsAt.strictestWith(recorded)
         _state.update {
             it.copy(
                 privacy = chosen.privacy ?: atMost.privacy?.let(::sendable) ?: it.privacy,
                 aiUsage = chosen.aiUsage ?: atMost.aiUsage ?: it.aiUsage,
-                recordedStricter = atMost != start,
+                stricterThanPage = atMost != thePages,
             )
         }
     }
@@ -718,7 +719,8 @@ class NodeFormModel(
     /** What the form shows where nothing was chosen: the entry's, the thread's or the account's settings, as they are now. */
     private val startPrivacy: PrivacyLevel get() = openedPrivacy ?: parentPrivacy ?: accountPrivacy(app.user.value)
     private val startAIUsage: AIUsage get() = openedAIUsage ?: threadAIUsage ?: app.user.value?.defaultAIUsage ?: AIUsage.OFF
-    private val startsAt: ChosenSettings get() = ChosenSettings(startPrivacy, startAIUsage).strictestWith(writtenUnder)
+    private val thePages: ChosenSettings get() = ChosenSettings(startPrivacy, startAIUsage)
+    private val startsAt: ChosenSettings get() = thePages.strictestWith(writtenUnder)
 
     /** Saves [text] with the settings chosen by hand for it, and with both while it has words of a recording. */
     private fun saveDraft(text: String = content, atOnce: Boolean = false) =
@@ -782,11 +784,11 @@ class NodeFormModel(
 
     /**
      * The privacy and AI usage selectors: without craft mode only for a draft that brought one of the two chosen
-     * by hand, and for words spoken under a stricter one than the form starts with, until Discard draft or Send, so
-     * that the person sees what will be used and can change it.
+     * by hand, and for words spoken or a text written under a stricter one than the page's, until Discard draft or
+     * Send, so that the person sees what will be used and can change it.
      */
     val showsSelectors: Boolean
-        get() = !config.hidePowerFeatures || _state.value.draftHasSettings || _state.value.recordedStricter
+        get() = !config.hidePowerFeatures || _state.value.draftHasSettings || _state.value.stricterThanPage
 
     val showsAgenticToggles: Boolean
         get() = config.allowAgenticPrompt && !config.isEdit && config.parentId == null && !config.hidePowerFeatures && aiOn

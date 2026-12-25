@@ -415,10 +415,10 @@ class LeavingFormsTest : DraftFormsTest() {
     // Two pages with different copies of the entry
 
     /** The reply under the entry, or its edit, from a page that has these settings of it. */
-    private fun page(isEdit: Boolean, privacy: PrivacyLevel, aiUsage: AIUsage) = if (isEdit) {
-        Place("edit 7", NodeFormConfig(edit = NodeFormConfig.Edit(7, server.text, privacy, aiUsage)), server.text)
+    private fun page(isEdit: Boolean, privacy: PrivacyLevel, aiUsage: AIUsage, simple: Boolean = false) = if (isEdit) {
+        Place("edit 7", NodeFormConfig(edit = NodeFormConfig.Edit(7, server.text, privacy, aiUsage), hidePowerFeatures = simple), server.text)
     } else {
-        Place("reply 7", NodeFormConfig(parentId = 7, parentPrivacy = privacy, replyAIUsage = aiUsage, parentOwned = true))
+        Place("reply 7", NodeFormConfig(parentId = 7, parentPrivacy = privacy, replyAIUsage = aiUsage, parentOwned = true, hidePowerFeatures = simple))
     }
 
     private val none = "private" to "none"
@@ -505,6 +505,40 @@ class LeavingFormsTest : DraftFormsTest() {
             if (!isClosed) first.close()
             second.close()
             forgetAll()
+        }
+    }
+
+    /** Without craft mode a form has no selectors: they show while its text is held stricter than the page has it. */
+    @Test
+    fun withoutCraftModeWhatIsStricterThanThePageIsSeenAndCanBeChanged() = test {
+        val now = PrivacyLevel.PUBLIC to AIUsage.CHAT
+        for (isEdit in listOf(false, true)) for (first in listOf(now, PrivacyLevel.PRIVATE to AIUsage.CHAT, PrivacyLevel.PUBLIC to AIUsage.OFF)) {
+            for (isChosen in listOf(true, false)) {
+                val what = "written on $first, edit $isEdit, chosen $isChosen"
+                connection(false)
+                val before = open(page(isEdit, first.first, first.second, simple = true))
+                before.type("Written.")
+                assertFalse(what, before.showsSelectors)
+                before.close()
+                val form = open(page(isEdit, now.first, now.second, simple = true))
+                assertEquals(what, "Written." to (first.first.raw to first.second.raw), form.content to form.shown)
+                assertEquals(what, first != now, form.showsSelectors)
+                if (first != now && isChosen) {
+                    form.choosePrivacy(PrivacyLevel.CIRCLES)
+                    form.chooseAIUsage(AIUsage.TRAIN)
+                    assertTrue("$what: it stays while the text is there", form.showsSelectors)
+                    connection(true)
+                    send(form).reaches(form)
+                    assertEquals(what, listOf("circles" to "train"), if (isEdit) server.edits.map { it.settings() } else server.entries.map { it.settings })
+                } else {
+                    connection(true)
+                    form.discardDraft()
+                }
+                // The form of a saved edit is closed by its page.
+                if (!isEdit || !isChosen) becomes(false, "$what: gone with the text") { form.showsSelectors }
+                form.close()
+                forgetAll()
+            }
         }
     }
 
