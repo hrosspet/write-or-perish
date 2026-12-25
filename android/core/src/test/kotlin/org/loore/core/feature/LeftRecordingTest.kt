@@ -196,6 +196,20 @@ class LeftRecordingTest : StubbedAppTest() {
         assertNull(model.problem)
     }
 
+    @Test
+    fun withoutWordsItCanBeDiscardedAtOnce() = test {
+        leftBehind("")
+        status("completed", "")
+        val model = open()
+        recover(model)
+        assertTrue(model.hasDraft)
+        model.discardPressed()
+        assertTrue(eventually { calls.contains("DELETE /api/drafts/") })
+        assertNull(model.problem)
+        assertFalse(model.hasDraft)
+        assertNull("the next Send is of a typed text", model.streamingSessionId)
+    }
+
     // Another device holds it
 
     @Test

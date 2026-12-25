@@ -1173,10 +1173,9 @@ class NodeFormModel(
                     recordingSettings.leave()
                     _state.update { it.copy(streamingSessionId = recording.sessionId, recordingNote = recording.note) }
                     if (outcome.text.isEmpty()) _state.update { it.copy(offerProblem = LeftRecording.NO_WORDS) } else put(outcome.text)
-                    if (content.isNotBlank()) {
-                        saveDraft()
-                        _state.update { it.copy(hasDraft = true) }
-                    }
+                    // Also without words: its sound can be discarded.
+                    _state.update { it.copy(hasDraft = true) }
+                    if (content.isNotBlank()) saveDraft()
                     // Another one is offered once this one is sent or discarded.
                     lookAgain()
                 }
