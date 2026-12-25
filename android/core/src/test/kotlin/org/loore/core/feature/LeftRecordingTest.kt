@@ -80,6 +80,10 @@ class LeftRecordingTest : StubbedAppTest() {
 
     private fun privacy(level: String) = """"privacy_level":"$level""""
     private fun usage(ai: String) = """"ai_usage":"$ai""""
+    private val nothingChosen = """"privacy_level":null,"ai_usage":null"""
+
+    /** What a recording has, which the server names beside each. */
+    private fun recorded(level: String, ai: String) = """"recorded":{${privacy(level)},${usage(ai)}}"""
     private fun ended(id: String = "s1") = """"session_id":"$id""""
     private fun unfinished(id: String = "s1") = """"session_id":"$id","has_stored_chunks":true"""
 
@@ -255,8 +259,60 @@ class LeftRecordingTest : StubbedAppTest() {
     }
 
     /**
-     * The account's settings, or those of the entry above, became as strict as the recording's on another device. The
-     * server then names none for it, and this app still has the ones from before.
+     * The account's settings, or those of the entry above, were made stricter on another device, and this app still has
+     * the ones from before: null says that the recording has the server's. It names what the recording has beside that.
+     */
+    @Test
+    fun itsSettingsAreTheOnesItHasAndNotTheAppsOwn() = test {
+        status("completed", "Spoken.", more = """,${recorded("private", "none")}""")
+        val offered = draft("", unfinished(), nothingChosen, recorded("private", "none"))
+        val ended = draft("Spoken.", ended(), nothingChosen, recorded("private", "none"))
+        val older = """"older_draft":{"id":4,"content":"Spoken.","updated_at":"2026-12-24T09:00:00Z",${ended()},$nothingChosen,${recorded("private", "none")}}"""
+        for (found in listOf(offered, ended, draft("", unfinished("s2"), recorded("public", "chat"), older))) {
+            backend.seen.clear()
+            place(found)
+            val model = open()
+            if (model.content.isEmpty()) recover(model)
+            assertEquals("Spoken.", model.content)
+            assertEquals("private none", model.shown)
+            model.type("Spoken. And more.")
+            model.drafts.flush()
+            assertEquals("private" to "none", body(SAVE)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+            model.submit()
+            assertEquals("private" to "none", body(SEND)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        }
+    }
+
+    /** Made stricter elsewhere since it was offered, and the second question for it gets no answer. */
+    @Test
+    fun itsSettingsAreReadWithItsText() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("public", "train")))
+        status("completed", "Spoken.", more = """,${recorded("private", "none")}""")
+        val model = open()
+        answer(PLACE, 503)
+        recover(model)
+        assertEquals("Spoken.", model.content)
+        assertEquals("private none", model.shown)
+    }
+
+    /** A choice made after "Recover" is newer than that answer. */
+    @Test
+    fun aChoiceSinceCountsForTheWholeAlsoBesideThem() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("private", "none")))
+        status("finalizing", "Spo", more = """,${recorded("private", "none")}""")
+        val model = open()
+        model.takeRecording()
+        assertTrue(eventually { model.content == "Spo" })
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        status("completed", "Spoken.", more = """,${recorded("private", "none")}""")
+        model.offerJob!!.join()
+        assertEquals("Spoken.", model.content)
+        assertEquals("public none", model.shown)
+    }
+
+    /**
+     * The account's settings, or those of the entry above, became as strict as the recording's on another device. A
+     * server from before then names none for it, and this app still has the ones from before.
      */
     @Test
     fun aSecondAnswerThatNamesNoneLeavesWhatTheOfferSaid() = test {
@@ -929,7 +985,7 @@ class LeftRecordingTest : StubbedAppTest() {
         )
         assertTrue(waiting.isUnfinishedRecording)
         assertEquals("s1", waiting.recordingOnOffer?.sessionId)
-        assertEquals(ChosenSettings(privacy = PrivacyLevel.PRIVATE), waiting.recordingOnOffer?.chosen)
+        assertEquals(ChosenSettings(privacy = PrivacyLevel.PRIVATE), waiting.recordingOnOffer?.settings)
         assertEquals(false, waiting.recordingOnOffer?.liveElsewhere)
 
         val ended = read("""{"id":5,"content":"All of it.","session_id":"s1"}""")

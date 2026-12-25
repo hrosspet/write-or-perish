@@ -88,6 +88,8 @@ data class StreamingSessionStatus(
     val warningCode: String? = null,
     /** Some device records it now, or holds it: a form that waits for its text lets go (A.247). */
     val live: Boolean = false,
+    /** What the recording has now (A.247); null: a server from before. */
+    val recorded: ChosenSettings? = null,
 ) {
     data class Chunk(
         val chunkIndex: Int,
@@ -125,6 +127,7 @@ data class StreamingSessionStatus(
             warning = o.string("warning"),
             warningCode = o.string("warning_code"),
             live = o.bool("live", false),
+            recorded = o.obj("recorded")?.let(ChosenSettings::from),
         )
     }
 }
@@ -170,11 +173,9 @@ data class InterruptedDraft(
     val note: String? = null,
     /** Another device still holds it, paused or without a connection. Taken up here, it stops there. */
     val liveElsewhere: Boolean = false,
-    /** Chosen by hand for its text (A.245); null: not chosen. */
-    val privacyLevel: PrivacyLevel? = null,
-    val aiUsage: AIUsage? = null,
+    /** What it has (`recorded`, A.247). From a server from before: null where it is no stricter than what a new text starts with there. */
+    val settings: ChosenSettings = ChosenSettings(),
 ) {
-    val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
 
     /** Whether this phone can go on recording it: a browser's WebM can't be joined with what the phone records. */
     val canContinueHere: Boolean get() = streamingMimeType == null || streamingMimeType == "audio/mp4"
@@ -195,8 +196,7 @@ data class InterruptedDraft(
             warning = o.string("warning"),
             note = o.string("note"),
             liveElsewhere = o.bool("live_elsewhere", false),
-            privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
-            aiUsage = o.string("ai_usage")?.let(::AIUsage),
+            settings = ChosenSettings.from(o.obj("recorded") ?: o),
         )
 
         /** The list answer, all or nothing (an element without its ids empties it, as on the iPhone). */

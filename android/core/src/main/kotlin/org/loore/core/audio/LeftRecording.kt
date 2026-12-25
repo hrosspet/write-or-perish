@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.model.ChosenSettings
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -62,8 +63,8 @@ class LeftRecording(
 ) {
     /** What became of a recording a form asked for its text. */
     sealed interface Outcome {
-        /** The form has it: its text (empty: no words were heard). */
-        data class Text(val text: String) : Outcome
+        /** The form has it: its text (empty: no words were heard), and what it has now (null: a server from before). */
+        data class Text(val text: String, val settings: ChosenSettings?) : Outcome
 
         /** Not now: it stays on offer. */
         data class Stays(val problem: String) : Outcome
@@ -114,7 +115,7 @@ class LeftRecording(
                 // Somebody has gone on recording: it is theirs.
                 if (status.live) return Outcome.NotHere(GOES_ON)
                 if (status.streamingStatus == StreamingStatus.COMPLETED || status.streamingStatus == StreamingStatus.FAILED) {
-                    return Outcome.Text(status.content)
+                    return Outcome.Text(status.content, status.recorded)
                 }
                 if (status.content.isNotEmpty()) onText(status.content)
                 val news = listOf(status.completedChunks, status.failedChunks, status.content.length)

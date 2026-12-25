@@ -37,6 +37,10 @@ data class ChosenSettings(val privacy: PrivacyLevel? = null, val aiUsage: AIUsag
         privacy?.takeIf { level -> has.privacy?.let { level.openness < it.openness } ?: true },
         aiUsage?.takeIf { usage -> has.aiUsage?.let { usage.openness < it.openness } ?: true },
     )
+
+    companion object {
+        fun from(o: JsonObject) = ChosenSettings(o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage))
+    }
 }
 
 /**
@@ -73,6 +77,8 @@ data class Draft(
      * that another tab or device holds.
      */
     val recordingOnOffer: InterruptedDraft? = null,
+    /** What the recording has whose text this is, chosen by hand or not (A.247); null: a typed text, or a server from before. */
+    val recorded: ChosenSettings? = null,
 ) {
     /** Nobody has ended that recording: its text is still to come, and the form offers it. */
     val isUnfinishedRecording: Boolean get() = sessionId != null && recordingOnOffer?.sessionId == sessionId
@@ -92,17 +98,19 @@ data class Draft(
         /** The finished recording whose text this is, and what the server says about that. */
         val sessionId: String? = null,
         val note: String? = null,
+        val recorded: ChosenSettings? = null,
     ) {
         /** As the draft of its place. */
         fun asDraft() = Draft(
             id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage, note = note,
+            recorded = recorded,
         )
 
         companion object {
             fun from(o: JsonObject) = OlderEdit(
                 o.requireInt("id"), o.string("content", ""), o.instant("updated_at"),
                 o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage), o.string("session_id"),
-                o.string("note"),
+                o.string("note"), recorded = o.obj("recorded")?.let(ChosenSettings::from),
             )
         }
     }
@@ -131,6 +139,7 @@ data class Draft(
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
             aiUsage = o.string("ai_usage")?.let(::AIUsage),
             note = o.string("note"),
+            recorded = o.obj("recorded")?.let(ChosenSettings::from),
             recordingOnOffer = if (o.string("session_id") != null && o.bool("has_stored_chunks", false)) InterruptedDraft.from(o) else offered(o),
         )
     }

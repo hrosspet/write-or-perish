@@ -2085,9 +2085,10 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   what the server has stands.
 - Opened again, the form takes over what the server answers with the draft
   (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
-  the form's own start. What is chosen in the form before the draft arrives
-  stays and is saved with the draft's text. An older edit brings its settings
-  when it is used ("Use my edit").
+  the form's own start. What is chosen in the form before the draft arrives was
+  meant for an empty box: it counts where it is stricter than the draft's, or
+  where the draft has none, and is saved with the draft's text. An older edit
+  brings its settings when it is used ("Use my edit").
 - Discard draft returns both selectors to the form's start, and what is
   written next is a typed text, also where a recording's was. After Send the
   next entry starts from the account's defaults.
@@ -2175,13 +2176,15 @@ Android's half of #769, #752 and #987; the server's is
   form shows the stricter of the two, without craft mode too, each save names
   both, and it stays so when the entry above becomes more open. A choice made
   after the recording began, or after "Recover", counts for the whole and goes
-  to the recording at once; one from before only where it is stricter. After
-  "Recover" the form asks for the settings again; one that the answer doesn't
-  name stays as the offer had it. A choice that is still on its way to the
-  recording counts in the next form, too (`RecordingChoices.newest`). A text
-  that doesn't come, or is discarded, leaves the form with its own settings,
-  and so does a dictation that is left with Text mode's form, unless words of it
-  are in what the person wrote.
+  to the recording at once; one from before only where it is stricter. The
+  recording's settings are those the server names beside it (`recorded`), after
+  "Recover" the ones that come with its text: what a new text starts with here
+  can be older than what the server has. An older server names only a chosen
+  setting that is stricter than that; one it leaves out stays as the offer had
+  it. A choice that is still on its way to the recording counts in the next
+  form, too (`RecordingChoices.newest`). A text that doesn't come, or is
+  discarded, leaves the form with its own settings, and so does a dictation that
+  is left with Text mode's form, unless words of it are in what the person wrote.
 - The box can be changed while a dictation becomes text, and what was changed
   stays (`SpokenText`, the web's `utils/lateWords.js`): only paragraphs that are
   new are added, at their place in the recording, or at the end where the person

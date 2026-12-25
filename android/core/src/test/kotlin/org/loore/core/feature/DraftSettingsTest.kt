@@ -639,6 +639,22 @@ class DraftSettingsTest : StubbedAppTest() {
 
     // A choice in the open form
 
+    /** It was made for an empty box: of two choices the stricter one counts. */
+    @Test
+    fun aMoreOpenChoiceMadeBeforeTheDraftArrivesDoesNotOpenIt() = test {
+        rows[""] = Row(5, "A first line.", "private", null)
+        val model = form(newEntry)
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        model.chooseAIUsage(AIUsage.TRAIN)
+        model.start()
+        assertEquals("A first line.", model.content)
+        assertEquals("nothing was chosen for the other one", PrivacyLevel.PRIVATE to AIUsage.TRAIN, model.shown)
+        assertTrue(eventually { rows[""]?.aiUsage == "train" })
+        assertEquals("private", rows[""]?.privacy)
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        assertEquals("with the text in view it counts", PrivacyLevel.PUBLIC to AIUsage.TRAIN, model.shown)
+    }
+
     @Test
     fun aChoiceMadeBeforeTheDraftArrivesStays() = test {
         rows[""] = Row(5, "A first line.", "private", "train")
