@@ -44,6 +44,14 @@ CREATE TABLE pair (id INTEGER PRIMARY KEY, words TEXT,
 CREATE TABLE seat (id INTEGER PRIMARY KEY, state VARCHAR(16),
     user_id INTEGER NOT NULL,
     FOREIGN KEY(user_id) REFERENCES user (id) ON DELETE CASCADE);
+CREATE TABLE sign_in (id INTEGER PRIMARY KEY, device VARCHAR(16),
+    user_id INTEGER,
+    FOREIGN KEY(user_id) REFERENCES user (id) ON DELETE SET NULL);
+CREATE TABLE wish (id INTEGER PRIMARY KEY, words TEXT, user_id INTEGER,
+    guest_id INTEGER,
+    FOREIGN KEY(user_id) REFERENCES user (id) ON DELETE SET NULL,
+    FOREIGN KEY(guest_id) REFERENCES user (id));
+CREATE TABLE letter (id INTEGER PRIMARY KEY, words TEXT, user_id INTEGER);
 CREATE TABLE mark (id INTEGER PRIMARY KEY, words TEXT,
     node_id INTEGER NOT NULL,
     FOREIGN KEY(node_id) REFERENCES node (id) ON DELETE CASCADE);
@@ -98,6 +106,10 @@ def later(world):  # noqa: F811
             f"""INSERT INTO pair VALUES (1, 'both', {a}, {b}),
                 (2, 'hers', {a}, NULL), (3, 'his', {b}, NULL)""",
             f"INSERT INTO seat VALUES (1, 'taken', {a}), (2, 'taken', {b})",
+            f"INSERT INTO sign_in VALUES (1, 'web', {a}), (2, 'web', {b})",
+            f"""INSERT INTO wish VALUES (1, 'hers with him', {a}, {b}),
+                (2, 'his with her', {b}, {a})""",
+            f"INSERT INTO letter VALUES (1, 'hers', {a}), (2, 'his', {b})",
             f"""INSERT INTO mark VALUES (1, 'on hers', {hers}),
                 (2, 'on her placeholder', {kept}), (3, 'on his', {his})""",
             f"""INSERT INTO look VALUES (1, 'from hers', {hers}),
@@ -131,7 +143,8 @@ def test_deleting_the_account_follows_the_rules_of_the_database(
         app, later, stubs):  # noqa: F811
     a, b = later.alice.id, later.bob.id
     dry = up.purge_user_content(a, dry_run=True)
-    assert (dry["ask.user_id"], dry["meeting.guest_id"]) == (2, 1)
+    assert (dry["ask.user_id"], dry["meeting.guest_id"],
+            dry["letter.user_id"]) == (2, 1, 1)
     job = _account_deletion(later)
     job_id = job.id
 
@@ -144,6 +157,12 @@ def test_deleting_the_account_follows_the_rules_of_the_database(
     # The rule says it goes with either of the two.
     assert _words("pair") == ["his"]
     assert _rows("seat", "user_id") == [(b,)]
+    # Her own words go, though the rule would only take her name off them,
+    # or there is none. A row without words stays without her name.
+    assert _rows("wish", "words", "user_id", "guest_id") == [
+        ("his with her", b, None)]
+    assert _words("letter") == ["his"]
+    assert _rows("sign_in", "user_id") == [(None,), (b,)]
     assert _words("mark") == ["on his"]
     # What only points at an entry stays without it; a placeholder is
     # still there to point at.
@@ -175,6 +194,9 @@ def test_deleting_all_content_reaches_the_words_of_the_account(
         ("his with her", a, a)]
     assert _words("pair") == ["both", "his"]
     assert _rows("seat", "user_id") == [(a,), (b,)]
+    assert _rows("wish", "words", "guest_id") == [("his with her", a)]
+    assert _words("letter") == ["his"]
+    assert _rows("sign_in", "user_id") == [(a,), (b,)]
     assert _words("mark") == ["on his"]
     assert (later.note, a) in _rows("user_notification", "id", "actor_id")
     # Her row stays without its words; the short ones are settings.
@@ -225,7 +247,8 @@ def test_a_row_of_two_people_without_a_rule_ends_the_deletion(
 def test_a_reference_the_models_dont_know_is_seen_before_the_account_goes(
         app, later, stubs):  # noqa: F811
     left = acc.references_to_user(later.alice.id)
-    assert (left["pair.first_id"], left["ask.user_id"]) == (2, 2)
+    assert (left["pair.first_id"], left["ask.user_id"],
+            left["letter.user_id"]) == (2, 2, 1)
 
 
 def test_with_nothing_unknown_there_is_nothing_to_do(app, world):  # noqa: F811

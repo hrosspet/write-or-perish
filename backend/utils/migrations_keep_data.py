@@ -126,8 +126,9 @@ def options(metadata):
             if _word_given(name):
                 _refuse_half(name)
                 return True
-            if {"user", "node"} & {key.target_fullname.split(".")[0]
-                                   for key in item.foreign_keys}:
+            if "user_id" in item.columns or {"user", "node"} & {
+                    key.target_fullname.split(".")[0]
+                    for key in item.foreign_keys}:
                 return _keep(name)
             return _keep(f"{name} (names no account and no entry: "
                          f"no deletion reaches it)")

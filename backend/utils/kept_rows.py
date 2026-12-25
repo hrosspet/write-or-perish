@@ -7,8 +7,10 @@ all of somebody's content, or an entry reaches it through this module
 (utils/user_purge.py, utils/account_deletion.py, tasks/node_cleanup.py).
 Never reads content.
 
-Only the database can say what belongs to whom there, so the rules of its
-foreign keys decide, column by column:
+In a kept table the column ``user_id`` says whose row it is, whatever the
+database's rule for it, and also without a foreign key: the row goes with
+the account when the table can hold words. For every other column the
+rules of the database's foreign keys decide:
 
 * ON DELETE CASCADE: the row goes with the account, or with the entry.
 * SET NULL, or no rule and it may be empty: only that column is emptied,
@@ -50,9 +52,15 @@ def _holds_words(column):
         length is None or length > _SHORT)
 
 
+def _says_whose(column):
+    """``user_id`` in a table the models don't know."""
+    return (column.name == "user_id" and not _known(column.table.name)
+            and isinstance(column.type, sa.Integer))
+
+
 def _points_at(column, target):
-    return any(key.column.table.name == target
-               for key in column.foreign_keys)
+    return (target == "user" and _says_whose(column)) or any(
+        key.column.table.name == target for key in column.foreign_keys)
 
 
 def _names_another(table, user_id):
@@ -73,14 +81,16 @@ class _Part(NamedTuple):
         return f"{self.table.name}.{self.column.name}"
 
     @property
-    def ruled(self):
+    def cascades(self):
         return any(key.ondelete == "CASCADE"
                    for key in self.column.foreign_keys)
 
     @property
     def goes(self):
         """The rows go; otherwise only the column is emptied."""
-        return self.ruled or not self.column.nullable
+        own_words = _says_whose(self.column) and any(
+            map(_holds_words, self.table.columns))
+        return self.cascades or own_words or not self.column.nullable
 
     def count(self, *also):
         return db.session.scalar(sa.select(sa.func.count()).select_from(
@@ -95,7 +105,8 @@ class _Part(NamedTuple):
 def _stop_at_shared(parts, user_id):
     from backend.utils.user_purge import PurgeIncomplete
     shared = {part.name: part.count(_names_another(part.table, user_id))
-              for part in parts if part.goes and not part.ruled}
+              for part in parts if part.goes and not part.cascades
+              and not _says_whose(part.column)}
     if any(shared.values()):
         raise PurgeIncomplete(
             "no ON DELETE rule says whether these rows go, and they name "
@@ -137,7 +148,7 @@ class KeptRows:
             if (_known(table.name) or not part.goes
                     or not any(map(_holds_words, table.columns))):
                 continue
-            if column.name != "user_id":
+            if not _says_whose(column):
                 which = sa.and_(which, ~_names_another(table, user_id))
             # What was made since the request stays (Scope).
             made = table.columns.get("created_at")
@@ -196,5 +207,5 @@ class KeptRows:
 
     def of_people(self):
         """The kept tables whose rows are one account's each."""
-        return [t for t in self.tables if not _known(t.name)
-                and {"id", "user_id"} <= set(t.columns.keys())]
+        return [t for t in self.tables
+                if "id" in t.columns and any(map(_says_whose, t.columns))]

@@ -488,14 +488,15 @@ deploy goes on and names in one line what it kept.
 **After a release was taken back** (Revert and Merge on GitHub) that line
 names what the release had added. There is nothing to do. The older code
 runs without it, and when the release comes back, everything is still there.
-Meanwhile deleting an account, or all of its content, reaches these rows
-too (`backend/utils/kept_rows.py`). The rules of their foreign keys say how:
-with `ON DELETE CASCADE` the row goes with the account or the entry, with
-`SET NULL` only the name in it goes. It doesn't reach a table that points at
-no account and no entry (the line says so), or a kept column of a row that
-outlives the account, such as an invite. A deletion that finds a row of two
-people and no rule ends with an error that names the table, and is tried
-again; it is never reported as done.
+Meanwhile deleting an account, all of its content, or an entry reaches these
+rows too (`backend/utils/kept_rows.py`). In a kept table a row whose
+`user_id` is the account is its own, and goes. For the other columns the
+rules of the foreign keys say how: with `ON DELETE CASCADE` the row goes with
+the account or the entry, with `SET NULL` only the name in it goes. It
+doesn't reach a table that names no account and no entry (the line says so),
+or a kept column of a row that outlives the account, such as an invite. A
+deletion that finds a row of two people and no rule ends with an error that
+names the table, and is tried again; it is never reported as done.
 
 **After a column or a table was removed on purpose** it stays as well, with
 everything in it, until somebody deletes it. If it holds people's data, that

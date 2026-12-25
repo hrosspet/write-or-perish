@@ -79,6 +79,7 @@ def test_a_kept_table_no_deletion_reaches_is_named_as_that(
     for name, *columns in (
             ("user",), ("node",),
             ("errand", sa.Column("who", sa.ForeignKey("user.id"))),
+            ("letter", sa.Column("user_id", sa.Integer)),
             ("mark", sa.Column("node_id", sa.ForeignKey("node.id"))),
             ("version", sa.Column("number", sa.Integer))):
         sa.Table(name, before,
@@ -88,7 +89,8 @@ def test_a_kept_table_no_deletion_reaches_is_named_as_that(
         sa.Table(name, after, sa.Column("id", sa.Integer, primary_key=True))
     assert "drop_" not in _migration(before, after)
     assert sorted(capsys.readouterr().out.splitlines()) == [
-        "Kept in the database: errand", "Kept in the database: mark",
+        "Kept in the database: errand", "Kept in the database: letter",
+        "Kept in the database: mark",
         "Kept in the database: version (names no account and no entry: "
         "no deletion reaches it)"]
 
