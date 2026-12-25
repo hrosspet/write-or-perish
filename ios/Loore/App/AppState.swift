@@ -86,6 +86,8 @@ final class AppState {
     let launch: LaunchOptions
     /// Audio session, the shared queue player, the voice conversation (M3).
     let audio = AudioCenter()
+    /// Settings chosen for a recording's text, on their way to its draft (A.245).
+    let recordingSettings = RecordingSettings()
     /// Node-link titles for markdown bodies (session cache, M2).
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
@@ -827,6 +829,7 @@ final class AppState {
 
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
         audio.signedOut(unsentAudio: unsentAudio)
+        recordingSettings.forget()
         user = nil
         phase = newPhase
         spendCapped = false
