@@ -219,19 +219,21 @@ def _current_edit_draft(node, form=None):
     or None."""
     for row in _edit_drafts(node.id, form):
         if not _older_than_entry(row, node) and not (
-                form and _is_the_entry(row, node)):
+                form and _changes_nothing(row, node)):
             return row
     return None
 
 
-def _is_the_entry(draft, node):
-    """An edit draft with the text and the settings its entry has: a change
-    that was taken back, or a Save whose answer was lost. There is nothing to
-    offer in it, and it must not hide another one (#1024)."""
+def _changes_nothing(draft, node):
+    """An edit draft with the settings of its entry and its text, or the text
+    it was written on: a change that was taken back, or a Save whose answer
+    was lost. There is nothing to offer in it, and it must not hide another
+    one (#1024)."""
     return (draft.session_id is None
             and draft.privacy_level in (None, node.privacy_level)
             and draft.ai_usage in (None, node.ai_usage)
-            and draft.get_content() == (node.get_content() or ""))
+            and draft.get_content() in (node.get_content() or "",
+                                        draft.get_base_content()))
 
 
 def _kept_older_edit(node, newest):
@@ -431,7 +433,7 @@ def get_draft():
     # is offered by Voice's list only.
     late = recording_pieces.recovered_clause()
     draft = (next((row for row in query.filter(~late) if not (
-        node_id and form and _is_the_entry(row, node))), None)
+        node_id and form and _changes_nothing(row, node))), None)
              or _first_not_held(query.filter(late)))
 
     if not draft:
@@ -506,7 +508,9 @@ def get_draft():
         response_data["interrupted"] = beside
 
     if form is None:
-        draft_forms.hand_over(draft, older)
+        draft_forms.hand_over(
+            _input_drafts(node_id, parent_id).filter(
+                _no_session_in_progress_clause()), draft, older)
     return jsonify(response_data), 200
 
 
@@ -811,8 +815,8 @@ def save_draft():
 
 def _unnamed_draft(rows, node, base):
     """The typed draft a save goes into when the client doesn't name its
-    form, or None (a new one): the newest of *rows* without a key; it was
-    given no other one (draft_forms.hand_over).
+    form, or None (a new one): the newest of *rows* without a key. What it was
+    not given, or before another one, has a key (draft_forms.hand_over).
 
     An edit draft: the row written on this form's text (_row_for_base).
     Another row is never overwritten: it may hold typing the person has not
@@ -863,6 +867,8 @@ def delete_draft():
         discarded its text (optional, utils/draft_forms): its own draft goes,
         and what it has shown, not a text that was changed since. draft_id is
         not read then.
+      - entry_id: With form_key, after a Send of a new entry or a reply: the
+        entry the text is now. A typed draft that is its beginning goes too.
 
     Called when user saves their work or explicitly discards the draft.
     Drafts are private - only the owner can delete them.
@@ -887,11 +893,13 @@ def delete_draft():
     query = _input_drafts(node_id, parent_id).filter(
         _no_session_in_progress_clause())
     if form is not None:
-        if not draft_forms.delete(query, form, edit=bool(node_id)):
+        sent = None if node_id else draft_forms.sent_text(
+            request.args, current_user.id)
+        if not draft_forms.delete(query, form, sent):
             return jsonify({"error": "No draft found"}), 404
         return jsonify({"message": "Draft deleted"}), 200
-    # A draft with a key was never given to this client, or changed since
-    # (draft_forms.hand_over).
+    # A draft with a key was never given to this client, or changed since, or
+    # isn't what it was given last (draft_forms.hand_over).
     query = query.filter(Draft.form_key.is_(None))
     if draft_ids:
         query = query.filter(Draft.id.in_(draft_ids))

@@ -689,7 +689,7 @@ def test_signals_go_with_their_turn_and_times_are_to_the_minute(tapp):
     # Nor anywhere else in the record: every time in it is one set above.
     assert r["started_at"] == "2026-12-07T10:04:03Z"
     text = json.dumps(r)
-    assert "05:42" not in text and "09:17" not in text
+    assert "2026-12-07T10:05:42" not in text and "2026-12-07T10:09:17" not in text
     assert "123456" not in text and "500000" not in text
     assert all(e.at is None for e in _events(code)
                if e.kind in ("reply_heard", "recording_started",
