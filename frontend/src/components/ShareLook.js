@@ -133,8 +133,8 @@ export default function ShareLook() {
             )}
           </p>
           <p className="share-note">
-            It shows you at most three things, and what of your writing would stay with you. Nobody
-            else sees them.
+            It shows you at most three things, and what of your writing would stay with you. No
+            other user sees them.
           </p>
         </div>
       )}

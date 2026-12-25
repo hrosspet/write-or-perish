@@ -160,7 +160,7 @@ export function whoCanReadIt(share, joinNames) {
       return `${when} Everybody can read it${share.status === 'published' ? '' : ' now'}.`;
     case 'people':
       return share.readers?.length > 0
-        ? `${when} ${joinNames(share.readers)} can read it. No other user can.`
+        ? `${when} ${joinNames(share.readers)} can read it, and no other user.`
         : 'Nobody is in the circle you gave it to, so no other user can read it now.';
     case 'only_you': return `${when} Its entry is private now, so no other user can read it.`;
     case 'gone': return `${when} Its entry is deleted, so no other user can read it.`;

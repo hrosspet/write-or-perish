@@ -346,7 +346,7 @@ test('people one chooses: named before the press, and taken back after it', asyn
   await press('Share with Saturday helpers');
   expect(api.post).toHaveBeenCalledWith('/share/41/give', { circle_ids: [5], usernames: [], text: PIECE });
   expect(await screen.findByText(
-    /Shared on December 30, 2026\. @thomas and @adaeze can read it\. No other user can\./)).toBeInTheDocument();
+    /Shared on December 30, 2026\. @thomas and @adaeze can read it, and no other user\./)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
   await press('Take it back');
   expect(posted()).not.toContain('/share/41/revoke');
@@ -451,7 +451,7 @@ test('the answer is lost after the server gave it: the page says who reads it', 
   expect(screen.getByText(NOBODY)).toBeInTheDocument();
   answers['post /share/41/give'] = () => { answers['get /share'] = sharesNow(GIVEN); return lost; };
   await give();
-  expect(await screen.findByText(/@thomas and @adaeze can read it\. No other user can\./)).toBeInTheDocument();
+  expect(await screen.findByText(/@thomas and @adaeze can read it, and no other user\./)).toBeInTheDocument();
   expect(screen.queryByText(NOBODY)).not.toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   // And back the same way.
@@ -477,13 +477,13 @@ test.each(['give', 'revoke'])('%s: when nobody can say who reads it, the page sa
   else { await press('Take it back'); await press('Take it back'); }
   expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
   expect(screen.queryByText(NOBODY)).not.toBeInTheDocument();
-  expect(screen.queryByText(/can read it\. No other user can/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/can read it, and no other user/)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'The text' })).toBeInTheDocument();
   await press('Ask again');
   expect(screen.getByText(UNKNOWN)).toBeInTheDocument();
   answers['get /share'] = sharesNow(GIVEN);
   await press('Ask again');
-  expect(screen.getByText(/@thomas and @adaeze can read it\. No other user can\./)).toBeInTheDocument();
+  expect(screen.getByText(/@thomas and @adaeze can read it, and no other user\./)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Take it back' })).toBeInTheDocument();
 });
 
@@ -491,7 +491,7 @@ test('given in another window: this one says so when it is looked at again', asy
   await keptPage();
   answers['get /share'] = sharesNow(GIVEN);
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
-  expect(screen.getByText(/@thomas and @adaeze can read it\. No other user can\./)).toBeInTheDocument();
+  expect(screen.getByText(/@thomas and @adaeze can read it, and no other user\./)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'What left' })).toBeInTheDocument();
 });
 
