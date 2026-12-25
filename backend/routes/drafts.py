@@ -902,7 +902,7 @@ def discard_streaming_draft(session_id):
     up (utils/recording_pieces); not so what the device sends on which they
     pressed Discard, when it names itself (device_key).
     """
-    import shutil
+    from backend.utils.recording_files import remove_folder
 
     form = draft_forms.of_query(request.args)
     device_key = request_device_key()
@@ -938,8 +938,7 @@ def discard_streaming_draft(session_id):
 
     # The files once nothing names them any more: a piece that comes in this
     # moment finds the recording gone and gets a folder of its own.
-    if audio_dir.exists():
-        shutil.rmtree(audio_dir)
+    remove_folder(audio_dir, current_app.logger)
 
     current_app.logger.info(
         f"Discarded interrupted draft {draft_id} (session {session_id})"
@@ -1775,6 +1774,12 @@ def _take_in(piece):
             if refused is not None:
                 return refused
             answer = _store(piece, draft_id, stored_in, staged, header)
+    except FileNotFoundError:
+        # The folder went under it: the recording was discarded or sent in
+        # this moment. Look again.
+        db.session.rollback()
+        if _own_session(stored_in) is not None:
+            raise
     finally:
         # What was not moved into place, whichever way this ended.
         upload_path.unlink(missing_ok=True)
@@ -1843,6 +1848,8 @@ def _store(piece, draft_id, stored_in, staged, header):
         # (its copy found this one closed): that one stays.
         db.session.rollback()
         return None
+    if header is not None and known is None:
+        recording_pieces.header_has_come(stored_in, piece.number)
     if not is_taken_over(draft, piece.device_key):
         # A chunk is its writer's sign of life (#320) — unless the tab
         # already released the session: an upload still in flight when the

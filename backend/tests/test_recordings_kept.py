@@ -8,6 +8,7 @@ with are at the end there.
 """
 import hashlib
 import io
+import os
 import re
 import shutil
 import uuid
@@ -862,6 +863,50 @@ class TestGone:
         world.clean_up()
         assert not _in_use(world, session)
 
+    @pytest.mark.parametrize("step", ["_stored_chunk_size_error",
+                                      "stage_encrypted_file"])
+    def test_discarded_while_a_piece_is_being_stored(
+            self, world, phone, laptop, monkeypatch, step):
+        # Its folder goes from under the piece, which then gets a place of
+        # its own, as if it had come a moment later.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send_one()
+        session = phone.rec.session
+        world.pass_time(minutes=4)
+
+        real, discarded = getattr(world.routes, step), []
+
+        def meanwhile(*args):
+            if not discarded:
+                discarded.append(laptop.discard(session).status_code)
+            return real(*args)
+        monkeypatch.setattr(world.routes, step, meanwhile)
+        answer = phone.send_one()
+        assert discarded == [200] and answer.status_code == 202
+        own = answer.get_json()["session_id"]
+        assert own != session and world.drafts() == [own]
+        assert world.folders() == {
+            f"drafts/{world.user_id}/{own}": ["w2"]}
+
+    def test_a_file_put_into_the_folder_while_it_is_deleted(
+            self, world, phone, monkeypatch):
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        folder = world.root / "drafts" / str(world.user_id) / session
+        real, put = os.rmdir, []
+
+        def rmdir(*args, **kwargs):
+            if not put:
+                put.append(folder / "upload-1.webm")
+                put[0].write_bytes(b"w2")
+            return real(*args, **kwargs)
+        monkeypatch.setattr(os, "rmdir", rmdir)
+        assert phone.discard(session).status_code == 200
+        assert put and not folder.exists() and world.drafts() == []
+
     def test_no_discard_while_somebody_speaks(self, world, phone, laptop):
         phone.start()
         assert laptop.discard(phone.rec.session).status_code == 200
@@ -1214,6 +1259,59 @@ class TestTheWorker:
         world.pass_time(minutes=16)
         assert _words(_finished(world, session)) == ["w1", "w2"]
         assert world.folder(session) == ["w1", "w2"]
+
+    # The first piece of a stream carries what its others need to be read. A
+    # phone that sends again what it couldn't may send it last.
+    def _the_first_one_missing(self, world, phone):
+        phone.start(label="Voice")
+        phone.say("w1", "w2", "w3")
+        first = phone.queue.pop(0)
+        phone.send()
+        session = phone.rec.session
+        phone.release(session)
+        assert world.client.post(phone._url(
+            session, "transcribe-remaining")).status_code == 202
+        return session, first
+
+    def test_pieces_that_came_before_the_first_one(self, world, phone):
+        session, first = self._the_first_one_missing(world, phone)
+        world.work_off()
+        assert world.rows(session) == {1: "failed", 2: "failed"}
+        assert world.failed_tasks == []
+        assert phone.post(first).status_code == 202
+        assert set(world.rows(session).values()) == {"processing"}
+        assert phone.finalize(total=3).status_code == 202
+        assert _finished(world, session) == "w1 w2 w3"
+        assert world.entries()
+
+    def test_the_first_one_comes_while_the_others_are_tried(
+            self, world, phone, monkeypatch):
+        session, first = self._the_first_one_missing(world, phone)
+        real, came = world.tasks.concat_fragmented_media, []
+
+        def join(*args, **kwargs):
+            if not came:
+                came.append(phone.post(first).status_code)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(world.tasks, "concat_fragmented_media", join)
+        world.work_off()
+        assert came == [202]
+        assert world.rows(session) == dict.fromkeys(range(3), "completed")
+
+    def test_the_other_parts_of_the_batch_get_their_text(
+            self, world, phone, laptop):
+        session, _first = self._the_first_one_missing(world, phone)
+        world.queue.clear()
+        assert laptop.claim(session, take_over=True).status_code == 200
+        laptop.say("w4")
+        laptop.send()
+        with world.app.app_context():
+            NodeTranscriptChunk.query.update({"status": "stored"})
+            db.session.commit()
+        assert laptop.finalize().status_code == 202
+        text = _finished(world, session)
+        assert "w4" in _words(text) and "could not be read" in text
+        assert world.rows(session)[10000] == "completed"
 
     def test_a_long_wait_does_not_hold_the_worker(self, world, old_phone):
         old_phone.start()

@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1045, 1160, 1411, 1480, 2027]
+FOUND = [1045, 1160, 1411, 1480, 2027, 2191]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -597,6 +597,7 @@ class Run:
         assert not (self.taken - set(where) - self.thrown_away)
         self.check_entries(folders)
         self.check_texts()
+        self.check_unread()
         self.check_files()
         assert [f for f in self.world.failed_tasks
                 if not isinstance(f[1], ProviderDown)] == []
@@ -636,6 +637,22 @@ class Run:
                         if rows[self.said[w][1]] == "completed"]
             assert _WORD.findall(draft.text or "") == expected, session
             assert set(rows.values()) <= {"completed", "failed"}, rows
+
+    def check_unread(self):
+        """What could not be read lacks the first piece of its stream."""
+        from backend.utils.recording_limits import NOT_READ_TEXT
+        from backend.utils.recording_pieces import stretch_of
+        with self.world.app.app_context():
+            opened = {(p.stored_in, p.chunk_index)
+                      for p in StreamingPiece.query.filter(
+                          StreamingPiece.header.isnot(None))}
+            for row in NodeTranscriptChunk.query.filter_by(
+                    error=NOT_READ_TEXT):
+                assert not [n for session, n in opened
+                            if session == row.session_id
+                            and n <= row.chunk_index and stretch_of(n)
+                            == stretch_of(row.chunk_index)], (
+                    row.session_id, row.chunk_index)
 
     def check_files(self):
         left = [p.name for p in self.world.root.rglob("upload-*")]

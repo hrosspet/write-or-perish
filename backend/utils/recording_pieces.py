@@ -279,6 +279,31 @@ def header_for(user_id, session_id, number):
     return row.chunk_index, row.header, row.header_ext
 
 
+def header_has_come(session_id, number):
+    """The piece that opens a stream came after others of the stream. Those
+    that had been tried without its header, and could not be read, wait for
+    their text again. In the transaction that stores the piece, its
+    recording locked."""
+    from backend.models import NodeTranscriptChunk, StreamingPiece
+    from backend.utils.recording_limits import UNREADABLE, untranscribed_code
+    first_of_next = db.session.query(db.func.min(
+        StreamingPiece.chunk_index)).filter(
+        StreamingPiece.stored_in == session_id,
+        StreamingPiece.chunk_index > number,
+        StreamingPiece.header.isnot(None)).scalar()
+    end = (stretch_of(number) + 1) * STRETCH_STEP
+    if first_of_next is not None:
+        end = min(end, first_of_next)
+    for row in NodeTranscriptChunk.query.filter(
+            NodeTranscriptChunk.session_id == session_id,
+            NodeTranscriptChunk.chunk_index > number,
+            NodeTranscriptChunk.chunk_index < end,
+            NodeTranscriptChunk.status == "failed"):
+        if untranscribed_code(row.error) == UNREADABLE:
+            row.status = "stored"
+            row.error = None
+
+
 # ── The place of a piece ────────────────────────────────────────────────
 
 def locked_draft(draft_id):

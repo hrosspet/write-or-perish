@@ -14,6 +14,7 @@ as numbers: ``chunk_100000`` comes after ``chunk_20000``.
 """
 import pathlib
 import re
+import shutil
 from typing import NamedTuple
 
 from backend.utils.recording_pieces import stretch_of
@@ -66,6 +67,23 @@ def has_single_pieces(folder):
     their stream's header to be read."""
     return folder.is_dir() and any(
         path.name.startswith("chunk_") for path in folder.iterdir())
+
+
+def remove_folder(folder, logger):
+    """Delete a recording's folder with everything in it. A piece that is
+    being taken in at this moment may put its file there in between: then
+    once more."""
+    for _attempt in range(3):
+        try:
+            shutil.rmtree(folder)
+            return
+        except FileNotFoundError:
+            if not folder.exists():
+                return
+        except OSError as exc:
+            logger.info("Folder %s not empty yet: %s", folder.name,
+                        exc.strerror)
+    logger.warning("Folder %s could not be deleted", folder.name)
 
 
 def headers(folder, ext):
