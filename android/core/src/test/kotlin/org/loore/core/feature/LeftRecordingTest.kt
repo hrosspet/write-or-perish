@@ -582,6 +582,21 @@ class LeftRecordingTest : StubbedAppTest() {
         }
     }
 
+    /** Private already, although none was chosen for it by hand: a choice for what is typed since doesn't open it. */
+    @Test
+    fun aChoiceMadeAfterItDidNotComeIsMeasuredByWhatItHas() = test {
+        place(draft("", unfinished(), nothingChosen, recorded("private", "chat")))
+        val model = open()
+        answer(ASK, 503)
+        recover(model)
+        assertNotNull(model.offer)
+        model.choosePrivacy(PrivacyLevel.CIRCLES)
+        model.chooseAIUsage(AIUsage.OFF)
+        assertTrue(eventually { calls.contains(SETTINGS) })
+        assertEquals(null to "none", body(SETTINGS)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        assertEquals("circles none", model.shown)
+    }
+
     /** Also when the form had another dictation in between, and the second question gets no answer. */
     @Test
     fun itKeepsThatWhileSomethingElseIsDictated() = test {
