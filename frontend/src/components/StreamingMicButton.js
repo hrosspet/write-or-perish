@@ -15,6 +15,7 @@ import { useToast } from '../contexts/ToastContext';
  * @param {number} parentId - Parent node ID (optional)
  * @param {string} privacyLevel - Privacy level for the node
  * @param {string} aiUsage - AI usage setting
+ * @param {string} label - What the recording is for, when it isn't an entry (optional)
  * @param {Function} onRecordingStart - Called when recording starts (before streaming init)
  * @param {Function} onSession - Called with the session's id once the server has given it
  * @param {Function} onTranscriptUpdate - Called with updated transcript text
@@ -29,6 +30,7 @@ export default function StreamingMicButton({
   parentId = null,
   privacyLevel = 'private',
   aiUsage = 'none',
+  label = null,
   onRecordingStart = null,
   onSession = null,
   onTranscriptUpdate = null,
@@ -57,6 +59,7 @@ export default function StreamingMicButton({
     parentId,
     privacyLevel,
     aiUsage,
+    label,
     chunkIntervalMs: 15 * 1000, // 15 seconds — frequent uploads for safety
     onTranscriptUpdate,
     onComplete,

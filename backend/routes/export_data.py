@@ -7,6 +7,7 @@ from backend.models import (
     UserArtifact,
 )
 from backend.extensions import db
+from backend.utils.answer_recordings import is_answer
 from backend.utils.tokens import approximate_token_count
 from backend.utils.privacy import (
     AI_ALLOWED, AIUsage, accessible_nodes_filter, can_user_access_node,
@@ -3436,6 +3437,8 @@ def _draft_kind(draft):
 
 
 def _draft_place(draft):
+    if is_answer(draft.label):
+        return "an answer on the page of something you asked for"
     if draft.node_id:
         return "an edit of an entry"
     if draft.parent_id:

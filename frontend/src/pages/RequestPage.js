@@ -108,6 +108,7 @@ function TryIt({ request, version, offered, shown, onSaid }) {
   const [verdict, setVerdict] = useState('');
   const [recording, setRecording] = useState(false);
   const [texts, setTexts] = useState({ works: '', not_yet: '' });
+  const [recorded] = useState({ works: [], not_yet: [] });
 
   const load = useCallback(() => (
     api.get(`/fix-requests/${id}/copy`)
@@ -237,6 +238,7 @@ function TryIt({ request, version, offered, shown, onSaid }) {
                 onClose={() => setVerdict('')}
                 recording={recording}
                 setRecording={setRecording}
+                recorded={recorded}
               />
             </div>
           )}

@@ -112,6 +112,7 @@ export default function TryCopyPage() {
   const [recording, setRecording] = useState(false);
   const [panel, setPanel] = useState('look');
   const [texts, setTexts] = useState({ works: '', not_yet: '' });
+  const [recorded] = useState({ works: [], not_yet: [] });
   const [sent, setSent] = useState('');
   const [menu, setMenu] = useState(false);
   const [forget, setForget] = useState('');
@@ -482,6 +483,7 @@ export default function TryCopyPage() {
                 onClose={() => setPanel('')}
                 recording={recording}
                 setRecording={setRecording}
+                recorded={recorded}
               />
             )}
           </aside>

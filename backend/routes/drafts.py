@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import ObjectDeletedError
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.extensions import db
-from backend.utils import draft_forms, send_once
+from backend.utils import answer_recordings, draft_forms, send_once
 from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
@@ -95,9 +95,15 @@ _PROPOSAL_DRAFT_LABELS = tuple(PROPOSAL_TOOLS) + (
 _RECORDING_LABELS = ("Voice", "Reflect", "Orient")
 
 
-def _recording_label_error(label):
-    """A 400 response unless *label* is one a recording may carry."""
+def _recording_label_error(label, draft=None):
+    """A 400 response unless *label* is one a recording may carry: one of
+    these, that of an answer (utils/answer_recordings), or the one its
+    *draft* has."""
     if label is None or label in _RECORDING_LABELS:
+        return None
+    if isinstance(label, str) and (
+            (draft is not None and draft.label == label)
+            or answer_recordings.may_record(current_user, label)):
         return None
     return jsonify({"error": "Invalid label"}), 400
 
@@ -119,9 +125,10 @@ def _input_drafts(node_id, parent_id):
     newest first. GET, POST and DELETE all start here, so autosave writes
     the row GET restores and a send deletes that same row.
 
-    Never a proposal-pending draft (#158), nor a recording the server
-    chain already saved as a node (llm_node_id / streaming_warning). Such
-    a row waits for its SSE all_complete, or, when the client polls
+    Never a proposal-pending draft (#158), the recording of an answer
+    (utils/answer_recordings), or a recording the server chain already
+    saved as a node (llm_node_id / streaming_warning). The last kind
+    waits for its SSE all_complete, or, when the client polls
     /status instead (the iPhone app always does), for the next
     streaming/init's _cleanup_stale_drafts. Picked as "the" draft with no
     ordering, it took the typed text out of GET's sight, and a send
@@ -131,7 +138,8 @@ def _input_drafts(node_id, parent_id):
     query = Draft.query.filter_by(user_id=current_user.id)
     query = _exclude_proposal_drafts(query)
     query = query.filter(Draft.llm_node_id.is_(None),
-                         Draft.streaming_warning.is_(None))
+                         Draft.streaming_warning.is_(None),
+                         answer_recordings.not_answer_clause())
     if node_id:
         query = query.filter_by(node_id=node_id)
     else:
@@ -637,6 +645,7 @@ def get_interrupted_drafts():
         Draft.session_id.isnot(None),
         Draft.streaming_status == 'recording',
         Draft.llm_node_id.is_(None),
+        answer_recordings.not_answer_clause(),
     ).order_by(Draft.updated_at.desc())
 
     drafts = query.filter(not_live_clause()).all()
@@ -2065,7 +2074,7 @@ def finalize_streaming(session_id):
 
     total_chunks = data.get("total_chunks")
     label = data.get("label")  # 'Voice', or none (_RECORDING_LABELS)
-    err = _recording_label_error(label)
+    err = _recording_label_error(label, draft)
     if err is not None:
         return err
     parent_id = data.get("parent_id")  # thread parent for LLM chain

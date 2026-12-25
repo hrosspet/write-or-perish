@@ -44,6 +44,7 @@ from backend.utils.audio_storage import (
 from backend.utils.webm_utils import (
     audio_work_deadline, concat_fragmented_media,
 )
+from backend.utils.answer_recordings import is_answer
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.encryption import decrypt_file_to_temp, encrypt_content
 from backend.utils.cost import calculate_audio_cost_microdollars
@@ -1920,7 +1921,8 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         # A part of the recording that is not at the server at all.
         missing_note = (recording_limits.NOTE_MISSING
                         if chunks and (look.missing or look.gaps) else None)
-        if draft.parent_id is None and label != 'Voice':
+        if (draft.parent_id is None and label != 'Voice'
+                and not is_answer(label)):
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             if failed_chunks:
                 final_content = (

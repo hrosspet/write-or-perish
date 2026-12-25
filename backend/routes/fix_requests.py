@@ -12,7 +12,7 @@ from flask_login import current_user, login_required
 
 from backend.extensions import db
 from backend.models import FixRequest
-from backend.utils import fix_copies, fix_requests
+from backend.utils import answer_recordings, fix_copies, fix_requests
 from backend.utils.fix_copies import CopiesError
 from backend.utils.fix_requests import Refused
 
@@ -174,6 +174,15 @@ def copy_ticket(request_id):
         copy.entered_at = datetime.utcnow()
         db.session.commit()
     return jsonify({"url": ticket["url"]})
+
+
+@fix_requests_bp.route("/<int:request_id>/recordings", methods=["GET"])
+@login_required
+def left_recordings(request_id):
+    """What the person dictated for an answer here and never sent."""
+    rows = answer_recordings.left(current_user.id, _own(request_id).id)
+    return jsonify({"recordings": [
+        {"session_id": row.session_id} for row in rows]})
 
 
 @fix_requests_bp.route("/<int:request_id>/answer", methods=["POST"])

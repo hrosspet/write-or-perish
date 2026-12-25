@@ -71,6 +71,8 @@ beforeEach(() => {
   api.get.mockReset().mockImplementation((path) => {
     if (path === '/fix-requests') return Promise.resolve({ data: { requests: served.list } });
     if (path.endsWith('/copy')) return Promise.resolve({ data: served.copy });
+    if (path.endsWith('/recordings')) return Promise.resolve({ data: { recordings: served.left || [] } });
+    if (path.endsWith('/status')) return Promise.resolve({ data: served.status });
     return Promise.resolve({ data: { request: served.request } });
   });
   api.post.mockReset().mockImplementation((path) => Promise.resolve({
@@ -482,6 +484,66 @@ describe('trying', () => {
     expect(screen.getByLabelText('What is wrong')).toHaveValue('It asks');
     expect(screen.getByRole('button', { name: 'Send “Not yet”' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'What to look at' })).toBeEnabled();
+  });
+
+  const reopened = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Not yet' })); });
+  };
+  const offered = () => screen.queryByText("You recorded an answer here and didn't send it.");
+
+  test('a recording that was never sent is offered here again, and goes with the answer', async () => {
+    served.copy = copies(COPY);
+    served.left = [{ session_id: 's0' }];
+    served.status = { streaming_status: 'completed', content: 'It asks the wrong thing.' };
+    open('/requests/3/try');
+    await frame();
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    await waitFor(() => expect(offered()).toBeInTheDocument());
+    expect(api.get).toHaveBeenCalledWith('/fix-requests/3/recordings');
+    expect(mockMic.label).toBe('Answer 3');
+    const field = screen.getByLabelText('What is wrong');
+    fireEvent.change(field, { target: { value: 'Two things.' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Recover' })); });
+    await waitFor(() => expect(field).toHaveValue('Two things.\n\nIt asks the wrong thing.'));
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+    // Its words are in the text now: it isn't offered beside them.
+    await reopened();
+    expect(offered()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Send “Not yet”' }));
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/s0/discard'));
+  });
+
+  test('one that was made in this panel goes with the answer, also when it was closed in between', async () => {
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    record();
+    written('It asks the wrong thing.');
+    served.left = [{ session_id: 's1' }];
+    await reopened();
+    expect(offered()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Send “Not yet”' }));
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/s1/discard'));
+  });
+
+  test('one that was never sent can be discarded; one without a text stays on offer', async () => {
+    served.copy = copies(COPY);
+    served.left = [{ session_id: 's0' }];
+    open('/requests/3/try');
+    await frame();
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    await waitFor(() => expect(offered()).toBeInTheDocument());
+    api.post.mockRejectedValueOnce({ response: { status: 500, data: {} } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Recover' })); });
+    expect(screen.getByRole('alert')).toHaveTextContent("The recording couldn't be turned into text.");
+    expect(offered()).toBeInTheDocument();
+    expect(screen.getByLabelText('What is wrong')).toHaveValue('');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard' })); });
+    expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/s0/discard', expect.anything());
+    expect(offered()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   test('nobody is asked whether it works before the copy was open', async () => {
