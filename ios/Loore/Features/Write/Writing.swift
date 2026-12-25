@@ -512,7 +512,7 @@ final class Writing {
         changedAt = Self.moment()
         if let before = recording?.chosen {
             recording?.chosen = new.after(before)
-            chooseForRecording(new.after(before))
+            chooseForRecording(new)
         } else if let sessionId, recordingSettings.isOnTheWay(sessionId) {
             // Its text is in the box, and an earlier choice is still on its way there: that must
             // not be the last to arrive, so this one follows it.
@@ -564,7 +564,7 @@ final class Writing {
     }
 
     private func recordingArrives() {
-        if let recording { join(recording.has, chosenSince: recording.chosen) }
+        if let recording { join(recording.has, chosenSince: recording.has.whereGiven(in: recording.chosen)) }
     }
 
     // MARK: A recording's text
@@ -618,9 +618,10 @@ final class Writing {
 
     /// What the server says the recording has now: maybe chosen elsewhere since it was offered here.
     /// What it leaves out (an older one) is no stricter than what a new text starts with there now, which
-    /// can have become as strict as the recording: that stays as it was offered.
+    /// can have become as strict as the recording: that stays as it was offered. What was chosen here
+    /// since "Recover" is in it once it has arrived. Where the two differ then, the stricter one holds.
     func recordingHas(_ its: ChosenSettings) {
-        if let before = recording { recording?.has = before.chosen.after(its).after(before.has) }
+        if let before = recording { recording?.has = before.chosen.strictest(with: its).after(before.has) }
     }
 
     /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is

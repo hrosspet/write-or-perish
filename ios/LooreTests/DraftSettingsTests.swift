@@ -541,7 +541,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         let first = await eventually { recordingSaves == ["private -"] }
         XCTAssertTrue(first)
         model.chooseAIUsage(.off)
-        let second = await eventually { recordingSaves == ["private -", "private none"] }
+        let second = await eventually { recordingSaves == ["private -", "- none"] }
         XCTAssertTrue(second)
         XCTAssertEqual(saves.count, 0, "there is no text yet")
         XCTAssertEqual(shown(model), "private none")
@@ -601,7 +601,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             // Another choice is asked for once more: it may be one the server takes.
             model.chooseAIUsage(.off)
             await app.recordingSettings.arrived()
-            XCTAssertEqual(recordingSaves.last, "private none", "\(status)")
+            XCTAssertEqual(recordingSaves.last, "- none", "\(status)")
             model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
             await close(model)
             XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private", aiUsage: "none"), "\(status)")

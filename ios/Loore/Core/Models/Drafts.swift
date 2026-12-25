@@ -19,6 +19,11 @@ struct ChosenSettings: Equatable, Sendable {
         ChosenSettings(privacy: other.privacy == nil ? privacy : nil, aiUsage: other.aiUsage == nil ? aiUsage : nil)
     }
 
+    /// Those of these that `other` has one of too.
+    func whereGiven(in other: ChosenSettings) -> ChosenSettings {
+        ChosenSettings(privacy: other.privacy == nil ? nil : privacy, aiUsage: other.aiUsage == nil ? nil : aiUsage)
+    }
+
     /// Of each setting the stricter value of the two; where one has none, the other's.
     func strictest(with other: ChosenSettings?) -> ChosenSettings {
         func strictest<Level>(_ one: Level?, _ other: Level?, _ openness: (Level) -> Int) -> Level? {
