@@ -2175,7 +2175,10 @@ Android's half of #769, #752 and #987; the server's is
   form shows the stricter of the two, without craft mode too, each save names
   both, and it stays so when the entry above becomes more open. A choice made
   after the recording began, or after "Recover", counts for the whole and goes
-  to the recording at once; one from before only where it is stricter. A text
+  to the recording at once; one from before only where it is stricter. After
+  "Recover" the form asks for the settings again; one that the answer doesn't
+  name stays as the offer had it. A choice that is still on its way to the
+  recording counts in the next form, too (`RecordingChoices.newest`). A text
   that doesn't come, or is discarded, leaves the form with its own settings,
   and so does a dictation that is left with Text mode's form, unless words of it
   are in what the person wrote.

@@ -444,7 +444,7 @@ class NodeFormModel(
         // deleted) must not meet the same words written anew. After a press in this form the key is its own.
         if (drafts.hasNone && ownSendKey == null) forgetSendKey()
         val draft = drafts.draft
-        val chosenHere = !chosen.isEmpty
+        val chosenHere = !chosen.isEmpty || draft?.sessionId?.let(unsavedDrafts.choices::isOnTheWay) == true
         if (draft != null && draft.content.isNotEmpty()) {
             if (config.isEdit && draft.olderThanEntry) {
                 // Saved before the entry changed: offered, never loaded over the newer text (#761).
@@ -468,13 +468,23 @@ class NodeFormModel(
             }
         }
         _state.update { it.copy(ready = true, recordingOnOffer = drafts.recordingOnOffer?.offeredHere()) }
-        // Chosen here before the draft arrived: saved with its text now.
+        // Chosen here before the draft arrived, or not at its recording yet: saved with its text now.
         if (chosenHere) saveChoice()
     }
 
-    /** As the form offers it: where its settings are left out, they are no stricter than what the form starts with now. */
-    private fun InterruptedDraft.offeredHere(): InterruptedDraft =
-        this.chosen.after(startsAt).let { copy(privacyLevel = it.privacy, aiUsage = it.aiUsage) }
+    /**
+     * As the form offers it. Where the server leaves its settings out, they are no stricter than what a new text starts
+     * with: they are what is known of it here, else what the form starts with now.
+     */
+    private fun InterruptedDraft.offeredHere(): InterruptedDraft {
+        val known = recordingSettings.knows(sessionId) ?: _state.value.recordingOnOffer?.takeIf { it.sessionId == sessionId }?.chosen
+        return having(unsavedDrafts.choices.newest(sessionId, chosen).after(known ?: startsAt))
+    }
+
+    private fun InterruptedDraft.having(its: ChosenSettings) = copy(privacyLevel = its.privacy, aiUsage = its.aiUsage)
+
+    /** One whose text did not come waits on offer with what was chosen for it here. */
+    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let(::having) ?: this
 
     /**
      * A draft becomes the form's text, with what was chosen for it. That of a finished recording keeps its session,
@@ -551,6 +561,7 @@ class NodeFormModel(
         chosen = setting.after(chosen)
         showSettings()
         recordingSettings.choose(setting, held = streamingSessionId)
+        _state.update { it.copy(recordingOnOffer = it.recordingOnOffer?.asKnown()) }
         saveChoice()
     }
 
@@ -573,7 +584,9 @@ class NodeFormModel(
      * where it is stricter.
      */
     private fun takeSettings(draft: Draft) {
-        val its = draft.chosen.copy(privacy = draft.privacyLevel?.let(::sendable))
+        // What was chosen for its recording can still be on the way there.
+        val newest = draft.sessionId?.let { unsavedDrafts.choices.newest(it, draft.chosen) } ?: draft.chosen
+        val its = newest.copy(privacy = newest.privacy?.let(::sendable))
         chosen = chosen.after(its)
         recorded = null
         _state.update { it.copy(draftHasSettings = !its.isEmpty) }
@@ -1182,7 +1195,7 @@ class NodeFormModel(
                 is LeftRecording.Outcome.Stays -> {
                     recordingSettings.failed(chosen)
                     _state.update {
-                        it.copy(content = spoken.without(it.content), offerProblem = outcome.problem, recordingOnOffer = recording)
+                        it.copy(content = spoken.without(it.content), offerProblem = outcome.problem, recordingOnOffer = recording.asKnown())
                     }
                 }
                 is LeftRecording.Outcome.NotHere -> {
@@ -1201,7 +1214,7 @@ class NodeFormModel(
     private suspend fun taken(recording: InterruptedDraft) {
         // Maybe chosen where it was held, since it was offered here.
         val now = drafts.ask().recording?.takeIf { it.sessionId == recording.sessionId }
-        if (now != null) recordingSettings.hasNow(now.offeredHere().chosen)
+        if (now != null) recordingSettings.hasNow(now.chosen)
         recordingSettings.beside(chosen)
     }
 

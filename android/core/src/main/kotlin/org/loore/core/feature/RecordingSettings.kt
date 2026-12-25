@@ -98,19 +98,22 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
         save(r, r.since)
     }
 
-    /**
-     * One that waited, and [has] these, is turned into text for this form. When its text did not come the last time,
-     * this form knows better what it has since then.
-     */
+    /** What this form knows of a recording whose text is to come into it, or did not come and waits. */
+    fun knows(sessionId: String): ChosenSettings? = recording?.takeIf { it.sessionId == sessionId }?.has
+
+    /** One that waited, and [has] these, is turned into text for this form. */
     fun recover(sessionId: String, has: ChosenSettings) {
-        val last = recording?.takeIf { it.sessionId == sessionId }
-        recording = Recording(sessionId, choices.newest(sessionId, last?.has ?: has))
+        recording = Recording(sessionId, choices.newest(sessionId, has))
     }
 
-    /** What the server says that it has now: maybe chosen where it was held, since it was offered here. */
-    fun hasNow(has: ChosenSettings) {
+    /**
+     * What the server says that it has now: maybe chosen where it was held, since it was offered here. One that it
+     * doesn't name is no stricter than what a new text starts with there now. That can have become as strict as this
+     * recording without this app knowing: what the offer said stays.
+     */
+    fun hasNow(named: ChosenSettings) {
         val r = recording ?: return
-        r.has = r.since.after(choices.newest(r.sessionId ?: return, has))
+        r.has = r.since.after(choices.newest(r.sessionId ?: return, named)).after(r.has)
     }
 
     /** The person chose [setting] just now. [held]: the recording whose text the form has already. */

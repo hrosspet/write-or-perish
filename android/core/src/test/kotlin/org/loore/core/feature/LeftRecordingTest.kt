@@ -94,8 +94,11 @@ class LeftRecordingTest : StubbedAppTest() {
         LOOK, 200, """{"session_id":"s1","streaming_status":"$state","content":"${text.replace("\n", "\\n")}","chunks":[]$more}""",
     )
 
-    private fun form() = NodeFormModel(
-        WriteNewEntry.config(craftMode = true), app, scope, debounceMs = 60_000, intervalMs = 60_000,
+    /** What the app keeps for its forms while it runs. */
+    private val unsaved = UnsavedDrafts(scope, intervalMs = 60_000)
+
+    private fun form(config: NodeFormConfig = WriteNewEntry.config(craftMode = true)) = NodeFormModel(
+        config, app, scope, debounceMs = 60_000, intervalMs = 60_000, unsavedDrafts = unsaved,
         leftRecording = LeftRecording(app.api, hooks, lookAgainAfterMs = 20) { System.currentTimeMillis() + ahead },
     )
 
@@ -249,6 +252,28 @@ class LeftRecordingTest : StubbedAppTest() {
         leftBehind("The first part.", privacy("private"))
         model.offerJob!!.join()
         assertEquals("private chat", model.shown)
+    }
+
+    /**
+     * The account's settings, or those of the entry above, became as strict as the recording's on another device. The
+     * server then names none for it, and this app still has the ones from before.
+     */
+    @Test
+    fun aSecondAnswerThatNamesNoneLeavesWhatTheOfferSaid() = test {
+        status("completed", "Spoken.")
+        answer("GET /api/nodes/7", body = """{"id":7,"content":"p","user":{"id":5,"username":"seowriter"},${privacy("public")},${usage("chat")}}""")
+        for (config in listOf(WriteNewEntry.config(craftMode = true), NodeFormConfig(parentId = 7))) {
+            leftBehind("", privacy("private"), usage("none"))
+            val model = form(config)
+            model.start()
+            assertEquals("public chat", model.shown)
+            leftBehind("", """"privacy_level":null""", """"ai_usage":null""")
+            recover(model)
+            assertEquals("Spoken.", model.content)
+            assertEquals("private none", model.shown)
+            model.drafts.flush()
+            assertEquals("private" to "none", body(SAVE)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        }
     }
 
     @Test
@@ -499,6 +524,51 @@ class LeftRecordingTest : StubbedAppTest() {
             assertEquals("public none", model.shown)
             assertEquals("a more open one never reaches it", 1, calls.count { it == SETTINGS })
         }
+    }
+
+    /** Also when the form had another dictation in between, and the second question gets no answer. */
+    @Test
+    fun itKeepsThatWhileSomethingElseIsDictated() = test {
+        leftBehind("")
+        status("completed", "Spoken.")
+        val model = open()
+        answer(ASK, 503)
+        recover(model)
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        assertTrue(eventually { calls.contains(SETTINGS) })
+        model.dictationStarted()
+        model.dictationFinished("s9", "Other.")
+        model.discardDraft()
+        assertEquals("public chat", model.shown)
+        assertNotNull(model.offer)
+        answer(ASK)
+        answer(PLACE, 503)
+        recover(model)
+        assertEquals("Spoken.", model.content)
+        assertEquals("private chat", model.shown)
+    }
+
+    /** Its text is there when the next form opens, and what was chosen in the one before is still on its way to it. */
+    @Test
+    fun aChoiceThatHasNotArrivedYetIsInTheNextForm() = test {
+        leftBehind("")
+        status("finalizing", "One.")
+        answer(SETTINGS, 503)
+        val first = open()
+        first.takeRecording()
+        assertTrue(eventually { first.content == "One." })
+        first.chooseAIUsage(AIUsage.OFF)
+        assertTrue(eventually { calls.contains(SETTINGS) })
+        first.leave()
+        first.drafts.close()
+        place(draft("One.", ended()))
+        val next = open()
+        assertEquals("One.", next.content)
+        assertEquals("public none", next.shown)
+        assertTrue("and is saved with the text", eventually { calls.contains(SAVE) })
+        assertEquals("none", body(SAVE)!!.str("ai_usage"))
+        next.submit()
+        assertEquals("public" to "none", body(SEND)!!.let { it.str("privacy_level") to it.str("ai_usage") })
     }
 
     /** What was chosen for the recording comes with its text: the next typed text doesn't go out as public with it. */
