@@ -160,7 +160,10 @@ describe('a start that finds no answer', () => {
     const { result } = renderHook(() => useStreamingTranscription({ onError }));
     await act(async () => { await result.current.startStreaming(); });
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][0]).toMatchObject({ startup: true, message: 'Network Error' });
+    expect(onError.mock.calls[0][0]).toMatchObject({
+      startup: true,
+      message: "Recording didn't start: Loore can't be reached. Check your connection and try again.",
+    });
     expect(result.current.sessionState).toBe('error');
   });
 });

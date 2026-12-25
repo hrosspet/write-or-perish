@@ -269,11 +269,15 @@ test('a dictation whose last audio has just reached Loore is offered', async () 
   expect(box().value).toBe('typed');
 
   // While its text comes into the box, nothing else is looked for.
+  let begin;
+  mockPost.mockImplementationOnce(() => new Promise((resolve) => { begin = () => resolve({ data: {} }); }));
   fireEvent.click(screen.getByText('Recover'));
+  await waitFor(() => expect(begin).toBeDefined());
   const looks = () => mockGet.mock.calls.filter(([url]) => url.startsWith('/drafts/?')).length;
   const before = looks();
   await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
   expect(looks()).toBe(before);
+  begin();
   await waitFor(() => expect(box().value).toBe('typed\n\nrecovered words'), { timeout: 5000 });
 });
 
