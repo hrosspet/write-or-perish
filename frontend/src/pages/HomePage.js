@@ -13,6 +13,7 @@ import YearLine from '../components/YearLine';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
+import OwnHome from '../ownHome/OwnHome';
 
 function useOnScreen(ref, threshold = 0.1) {
   const [isVisible, setIsVisible] = useState(false);
@@ -434,7 +435,10 @@ function ModeCard({ card, delay, sources = [], source = null, onSourceChange, on
   );
 }
 
-export default function HomePage() {
+// Loore's own Home. *foot*: a line below the cards (a person's own Home
+// page, OWN_HOME_V1). *still*: a copy that is only looked at, beside
+// another page: without the dialogs that open over Home.
+function LooreHome({ foot = null, still = false }) {
   const greetingRef = useRef(null);
   const questionRef = useRef(null);
   const greetingVisible = useOnScreen(greetingRef);
@@ -477,15 +481,15 @@ export default function HomePage() {
     }}>
       {/* A new account with no entries at all, once (A.202): a dialog over
           Home, after any other dialog of the app has closed. */}
-      <EmptyAccountNotice />
+      {!still && <EmptyAccountNotice />}
       {/* An account Loore prepared ahead of its owner, whose owner got no
           letter: Loore started it from their tweets, once (Peter,
           2026-12-15). Never together with the one above. */}
-      <PreparedAccountNotice />
+      {!still && <PreparedAccountNotice />}
       {/* Somebody wrote in a thread of two (Circles). */}
-      <HomeThreadLine />
+      {!still && <HomeThreadLine />}
       {/* Somebody waits for an answer (Introductions). */}
-      <HomeRequestLine />
+      {!still && <HomeRequestLine />}
       {afterWait && (
         <p role="status" data-testid="home-after-wait" style={{
           fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.88rem",
@@ -578,7 +582,15 @@ export default function HomePage() {
           {first.error}
         </p>
       )}
-      <YearLine />
+      {!still && <YearLine />}
+      {foot}
     </div>
   );
+}
+
+// Home: Loore's own, or the page the person had written for themselves
+// (OWN_HOME_V1, src/ownHome; the user's data has `own_home` only then).
+export default function HomePage() {
+  const { user } = useUser();
+  return user?.own_home ? <OwnHome LooreHome={LooreHome} /> : <LooreHome />;
 }

@@ -16,6 +16,7 @@ import { useToast } from '../contexts/ToastContext';
  * @param {string} privacyLevel - Privacy level for the node
  * @param {string} aiUsage - AI usage setting
  * @param {Function} onRecordingStart - Called when recording starts (before streaming init)
+ * @param {Function} onSession - Called with the recording's session id once it exists
  * @param {Function} onTranscriptUpdate - Called with updated transcript text
  * @param {Function} onComplete - Called when recording and transcription is complete
  * @param {Function} onError - Called on errors
@@ -26,6 +27,7 @@ export default function StreamingMicButton({
   privacyLevel = 'private',
   aiUsage = 'none',
   onRecordingStart = null,
+  onSession = null,
   onTranscriptUpdate = null,
   onComplete = null,
   onError = null,
@@ -37,6 +39,7 @@ export default function StreamingMicButton({
   const stopRef = useRef(null);
   const {
     sessionState,
+    sessionId,
     duration,
     mediaBlob,
     isOffline,
@@ -57,6 +60,11 @@ export default function StreamingMicButton({
     onLimitReached: () => stopRef.current?.(),
   });
   stopRef.current = stopStreaming;
+  const onSessionRef = useRef(null);
+  onSessionRef.current = onSession;
+  useEffect(() => {
+    if (sessionId) onSessionRef.current?.(sessionId);
+  }, [sessionId]);
 
   // #127: at 59 minutes, say that one recording is turned into text up to
   // two hours (useLongRecordingWarning). Fires once per recording, with a

@@ -5,13 +5,18 @@
     <!--
       Images load only from Loore itself (#441): an image in markdown that an
       outside page or another user wrote must not reach its host when a node
-      is shown. data: is for the CSS noise textures. Only img-src is set:
-      scripts, styles, fonts and frames are not restricted by this policy.
+      is shown. data: is for the CSS noise textures.
+      Frames load only the video player (components/YouTubeEmbed). This also
+      holds for where a frame may go by itself: the frame of a person's own
+      Home page (src/ownHome) can't be led to an address, which could carry
+      their writing out. Its document is part of the app's page (srcdoc) and
+      needs no entry here. Scripts, styles and fonts are not restricted by
+      this policy.
       This tag also reaches the server-rendered public pages, which Flask
       builds from this file (backend/utils/public_html.py). It must stay
       above every image in the page.
     -->
-    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:" />
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:; frame-src https://www.youtube-nocookie.com" />
     <!-- Fonts are served from Loore itself (#663): Cormorant Garamond + Outfit; Newsreader for a gleaning's text.
          The two most-used files are preloaded; the rest load on demand by unicode-range. -->
     <link rel="preload" href="%PUBLIC_URL%/fonts/outfit-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin />

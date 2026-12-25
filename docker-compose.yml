@@ -84,6 +84,8 @@ services:
       - SHARE_SUGGEST_V1=${SHARE_SUGGEST_V1:-false}
       - SHARE_SUGGEST_USER_IDS=${SHARE_SUGGEST_USER_IDS:-}
       - SHARE_SUGGEST_FOR_ALL=${SHARE_SUGGEST_FOR_ALL:-false}
+      # A Home page of one's own (docs/OWN-HOME.md): off by default.
+      - OWN_HOME_V1=${OWN_HOME_V1:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       # Who gleans News and World risks: off = admins only.
@@ -199,6 +201,8 @@ services:
       - SHARE_SUGGEST_V1=${SHARE_SUGGEST_V1:-false}
       - SHARE_SUGGEST_USER_IDS=${SHARE_SUGGEST_USER_IDS:-}
       - SHARE_SUGGEST_FOR_ALL=${SHARE_SUGGEST_FOR_ALL:-false}
+      # A Home page of one's own (docs/OWN-HOME.md): off by default.
+      - OWN_HOME_V1=${OWN_HOME_V1:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       # Who gleans News and World risks: off = admins only.
