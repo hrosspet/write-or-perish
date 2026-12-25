@@ -5,8 +5,11 @@ import SwiftUI
 /// Shared setup: an `AppState` whose API goes through `StubURLProtocol`.
 @MainActor
 class StubbedAppTestCase: XCTestCase {
-    var app: AppState!
+    var app: AppState! { didSet { apps.append(Used(app: app)) } }
     var defaults: UserDefaults!
+    private struct Used { weak var app: AppState? }
+    /// Those of this test, also one that was ended in it and is still there.
+    private var apps: [Used] = []
 
     static let userJSON = """
     {"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"plan":"alpha","craft_mode":true,
@@ -24,7 +27,14 @@ class StubbedAppTestCase: XCTestCase {
     }
 
     override func tearDown() async throws {
+        for used in apps { if let app = used.app { Self.end(app) } }
         StubURLProtocol.reset()
+    }
+
+    /// What an app still wants to save it goes on trying to: that would come to the next test's server.
+    static func end(_ app: AppState) {
+        app.writings.signedIn(account: nil, api: app.api)
+        app.recordingSettings.forget()
     }
 
     /// Requests seen so far as "METHOD /path".

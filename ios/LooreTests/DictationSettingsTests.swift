@@ -56,6 +56,7 @@ final class DictationSettingsTests: XCTestCase {
 
     override func tearDown() async throws {
         dictation.cancel()
+        StubbedAppTestCase.end(app)
         (dictation, model, app) = (nil, nil, nil)
         StubURLProtocol.reset()
         try? FileManager.default.removeItem(at: root)

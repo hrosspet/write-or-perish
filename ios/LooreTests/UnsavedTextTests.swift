@@ -76,6 +76,7 @@ final class UnsavedTextTests: WritingFormTestCase {
         write("Typed.", in: model)
         await close(model)
         XCTAssertNil(server["parent_id=7"])
+        await eventually("the try without a connection is over") { !model.writing.isSaving }
         server.isOffline = false
         NotificationCenter.default.post(name: NetworkStatus.cameBack, object: nil)
         await eventually("saved") { server["parent_id=7"]?.content == "Typed." }
