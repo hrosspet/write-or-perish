@@ -114,6 +114,7 @@ object ApiPath {
     fun streamingDiscard(sid: String) = "/api/drafts/streaming/${escape(sid)}/discard"
     fun streamingRelease(sid: String) = "/api/drafts/streaming/${escape(sid)}/release"
     fun streamingClaim(sid: String) = "/api/drafts/streaming/${escape(sid)}/claim"
+    fun streamingAlive(sid: String) = "/api/drafts/streaming/${escape(sid)}/alive"
     fun streamingTranscribeRemaining(sid: String) = "/api/drafts/streaming/${escape(sid)}/transcribe-remaining"
     fun streamingSaveAsNode(sid: String) = "/api/drafts/streaming/${escape(sid)}/save-as-node"
     /** A dictation's live text (`content_update`, `chunk_error`, `all_complete`). */

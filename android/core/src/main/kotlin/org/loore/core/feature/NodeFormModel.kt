@@ -16,9 +16,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.audio.DictationController
 import org.loore.core.audio.DictationPermissions
-import org.loore.core.audio.RecordingDevice
+import org.loore.core.audio.LeftRecording
+import org.loore.core.audio.RecordingOffer
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.Draft
 import org.loore.core.model.LLMRequestError
 import org.loore.core.model.LLMRequestResponse
@@ -36,15 +38,12 @@ import org.loore.core.model.isContentChanged
 import org.loore.core.model.isSharedWithOthers
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
-import org.loore.core.net.ApiRequest
-import org.loore.core.net.Poller
 import org.loore.core.state.AppState
 import org.loore.core.state.DevicePrefs
 import org.loore.core.state.PrefKey
 import org.loore.core.text.JsText
 import org.loore.core.text.LooreDateFormat
-import org.loore.core.voice.StreamingSessionStatus
-import org.loore.core.voice.StreamingStatus
+import org.loore.core.voice.InterruptedDraft
 import java.time.Instant
 import java.time.ZoneId
 
@@ -124,9 +123,11 @@ data class NodeFormResult(
 /**
  * The writing form's state and its submit decision tree (port of
  * `NodeFormModel.swift`, the web's `NodeForm.handleSubmit`): typed text,
- * dictation ([dictation], saved with `save-as-node`) and recovered
- * recordings (a draft with stored chunks). Audio files are not built on
- * Android yet (the picker needs a device to verify).
+ * dictation ([dictation], saved with `save-as-node`) and a recording that
+ * waits in this place ([offer]: the person is asked before its text comes into
+ * the box, A.247). The text of a recording goes after what stands in the box
+ * and never replaces what was typed meanwhile ([SpokenText]). Audio files are
+ * not built on Android yet (the picker needs a device to verify).
  *
  * Privacy and AI usage go to the server exactly as the selectors show them;
  * nothing is sent before the person presses Send, except the draft of what
@@ -154,11 +155,9 @@ class NodeFormModel(
     intervalMs: Long = 3_000,
     /** Makes the form's dictation (the app's audio); null: no microphone button (tests, previews). */
     makeDictation: (() -> DictationController)? = null,
-    /** Recovered audio: `/status` every 3 s for up to 5 minutes (tests shorten them). */
-    private val recoveryPoll: Poller.Options =
-        Poller.Options(intervalMs = 3_000, maxDurationMs = 5L * 60 * 1000, maxConsecutiveErrors = 1),
+    private val leftRecording: LeftRecording = LeftRecording(app.api, app.recordingHooks),
     /** What closed forms could not save, kept for the session. */
-    unsavedDrafts: UnsavedDrafts = UnsavedDrafts(scope),
+    private val unsavedDrafts: UnsavedDrafts = UnsavedDrafts(scope),
 ) {
     sealed interface Dialog {
         data object Tts : Dialog
@@ -196,17 +195,45 @@ class NodeFormModel(
         val streamingSessionId: String? = null,
         /** The dictation runs, from the record tap to its transcript: Send waits. */
         val isRecording: Boolean = false,
-        /** "Transcribing recovered audio...": a draft's stored chunks are being transcribed. */
+        /** The text of a recording on offer is on its way into the box: Send, Record and Discard draft wait. */
         val isRecoveringAudio: Boolean = false,
-    )
+        /**
+         * A recording that waits in this place (#389, A.247): left behind (the app was closed, the form went away),
+         * or held by another tab or device that sends no audio. Shown as [offer].
+         */
+        val recordingOnOffer: InterruptedDraft? = null,
+        val isDiscardingRecording: Boolean = false,
+        /** What became of the last press at the offer, when it did not work. */
+        val offerProblem: String? = null,
+        /** What the server says about the recording whose text is in the box. */
+        val recordingNote: String? = null,
+    ) {
+        /** Not while another recording's text is in the box, or on its way: an entry has the audio of one. */
+        val offer: RecordingOffer?
+            get() = recordingOnOffer?.takeIf { !isRecording && !isRecoveringAudio && streamingSessionId == null }
+                ?.let { RecordingOffer.of(it, inForm = true) }
+    }
 
     val drafts = DraftAutosaver(
         app.api, config.edit?.nodeId, if (config.isEdit) null else config.parentId,
-        config.edit?.initialContent, scope, debounceMs, intervalMs, unsavedDrafts,
+        config.edit?.initialContent, scope, debounceMs, intervalMs, unsavedDrafts, app.recordingHooks,
     )
 
-    /** The dictation, or the recovered recording, whose text is still to come. */
-    private val recordingSettings = RecordingSettings(app.api, scope, intervalMs)
+    /** The dictation, or the recording taken at the offer, whose text is still to come. */
+    private val recordingSettings = RecordingSettings(app.api, unsavedDrafts.choices, intervalMs)
+
+    /** The recording whose text comes into the box, dictated here or on offer before. */
+    private var spoken = SpokenText()
+
+    /** What a press at the offer started; tests join it. */
+    var offerJob: Job? = null
+        private set
+
+    /** Not offered again in this form ("Leave it there"). */
+    private val leftThere = mutableSetOf<String>()
+
+    /** A form kept for its next visit (Text mode's) left a recording behind: it is offered there then. */
+    private var leftOneBehind = false
 
     private val _state: MutableStateFlow<State>
     val state: StateFlow<State>
@@ -222,6 +249,7 @@ class NodeFormModel(
     private var draftText: String? = null
     private var privacyChosen = false
     private var aiUsageChosen = false
+    private val chosen: ChosenSettings get() = ChosenSettings(privacy.takeIf { privacyChosen }, aiUsage.takeIf { aiUsageChosen })
     private var splitAcknowledged = false
     private var pendingRegenerateTts: Boolean? = null
     /** The privacy and AI usage the edit form opened on; a Save that changes either asks whether replies follow. */
@@ -294,6 +322,7 @@ class NodeFormModel(
         d.callbacks = DictationController.Callbacks(
             started = ::dictationStarted,
             session = recordingSettings::named,
+            elsewhere = recordingSettings::leave,
             transcript = ::dictationTranscript,
             finished = ::dictationFinished,
             failed = { message, refused ->
@@ -322,6 +351,10 @@ class NodeFormModel(
     val base: String get() = _state.value.base
     val isRecording: Boolean get() = _state.value.isRecording
     val isRecoveringAudio: Boolean get() = _state.value.isRecoveringAudio
+
+    /** A recording's text is still coming into the box: nothing can be sent. */
+    val isRecordingBusy: Boolean get() = isRecording || isRecoveringAudio
+    val offer: RecordingOffer? get() = _state.value.offer
 
     /** Set when a recording's transcript is in the form: Send saves it through `save-as-node`. */
     var streamingSessionId: String?
@@ -400,9 +433,7 @@ class NodeFormModel(
                     }
                 }
             } else {
-                takeSettings(draft.privacyLevel, draft.aiUsage)
-                draftText = draft.content
-                _state.update { it.copy(content = draft.content, hasDraft = true) }
+                show(draft)
                 // Typed after an older edit was offered, which is still kept (#766).
                 val older = draft.olderDraft
                 if (config.isEdit && older != null && older.content != draft.content) {
@@ -410,19 +441,20 @@ class NodeFormModel(
                 }
             }
         }
-        _state.update { it.copy(ready = true) }
-        // A recording left in this place's draft (a dictation the app lost) whose chunks are stored, not transcribed.
-        val sid = draft?.sessionId
-        if (sid != null && draft.hasStoredChunks) {
-            takeSettings(draft.privacyLevel, draft.aiUsage)
-            // Its row takes no typed text: until the transcript is here a choice goes to the recording alone.
-            draftText = null
-            recordingSettings.begin(sid)
-            if (chosenHere) saveChoice()
-            recoverAudio(sid)
-        } else if (chosenHere) {
-            // Chosen here before the draft arrived: saved with its text now.
-            saveChoice()
+        _state.update { it.copy(ready = true, recordingOnOffer = drafts.recordingOnOffer) }
+        // Chosen here before the draft arrived: saved with its text now.
+        if (chosenHere) saveChoice()
+    }
+
+    /**
+     * A draft becomes the form's text, with what was chosen for it. That of a finished recording keeps its session,
+     * so that Send makes the entry of it, with its audio (A.247).
+     */
+    private fun show(draft: Draft) {
+        takeSettings(draft.chosen)
+        draftText = draft.content
+        _state.update {
+            it.copy(content = draft.content, hasDraft = true, streamingSessionId = draft.sessionId, recordingNote = draft.note)
         }
     }
 
@@ -493,35 +525,54 @@ class NodeFormModel(
      * What was chosen by hand for the draft whose text the form shows holds as if it had been chosen in this
      * form (the server answers what stands now); a choice already made here stays.
      */
-    private fun takeSettings(level: PrivacyLevel?, usage: AIUsage?) {
-        _state.update { it.copy(draftHasSettings = level != null || usage != null) }
-        if (level != null && !privacyChosen) {
-            privacyChosen = true
-            privacy = sendable(level)
-        }
-        if (usage != null && !aiUsageChosen) {
-            aiUsageChosen = true
-            aiUsageIsAccountDefault = false
-            aiUsage = usage
-        }
+    private fun takeSettings(settings: ChosenSettings) {
+        settings.privacy?.takeIf { !privacyChosen }?.let(::holdPrivacy)
+        settings.aiUsage?.takeIf { !aiUsageChosen }?.let(::holdAIUsage)
+        _state.update { it.copy(draftHasSettings = !settings.isEmpty) }
     }
 
-    /** What was chosen goes with the draft: the entry's, the thread's or the account's settings again, as they are now. */
+    /**
+     * What was chosen for a recording, once its text is here, as [takeSettings]. Where that goes after a text in the
+     * box, the stricter of the two holds, over a choice made here too (#1027).
+     */
+    private fun takeRecordingsSettings(settings: ChosenSettings) {
+        if (spoken.without(content).isBlank()) return takeSettings(settings)
+        val sendable = settings.copy(privacy = settings.privacy?.let(::sendable))
+        val both = sendable.joined(privacy to aiUsage, startPrivacy to startAIUsage)
+        both.privacy?.let(::holdPrivacy)
+        both.aiUsage?.let(::holdAIUsage)
+        _state.update { it.copy(draftHasSettings = !chosen.isEmpty) }
+    }
+
+    private fun holdPrivacy(level: PrivacyLevel) {
+        privacyChosen = true
+        privacy = sendable(level)
+    }
+
+    private fun holdAIUsage(usage: AIUsage) {
+        aiUsageChosen = true
+        aiUsageIsAccountDefault = false
+        aiUsage = usage
+    }
+
+    /** What the form shows where nothing was chosen: the entry's, the thread's or the account's settings, as they are now. */
+    private val startPrivacy: PrivacyLevel get() = openedPrivacy ?: parentPrivacy ?: accountPrivacy(app.user.value)
+    private val startAIUsage: AIUsage get() = openedAIUsage ?: threadAIUsage ?: app.user.value?.defaultAIUsage ?: AIUsage.OFF
+
+    /** What was chosen goes with the draft. */
     private fun forgetSettings() {
         privacyChosen = false
         aiUsageChosen = false
         _state.update { it.copy(draftHasSettings = false) }
-        val user = app.user.value
-        privacy = openedPrivacy ?: parentPrivacy ?: accountPrivacy(user)
-        val own = openedAIUsage ?: threadAIUsage
-        aiUsageIsAccountDefault = own == null
-        aiUsage = own ?: user?.defaultAIUsage ?: AIUsage.OFF
+        privacy = startPrivacy
+        aiUsageIsAccountDefault = openedAIUsage == null && threadAIUsage == null
+        aiUsage = startAIUsage
     }
 
     /** Queues [text] with the settings chosen by hand for it. */
     private fun saveDraft(text: String = content) {
         draftText = text
-        drafts.save(text, privacy.takeIf { privacyChosen }, aiUsage.takeIf { aiUsageChosen })
+        drafts.save(text, chosen.privacy, chosen.aiUsage)
     }
 
     /**
@@ -529,7 +580,7 @@ class NodeFormModel(
      * recording whose text is still to come. While there is neither, the first text saved takes it along.
      */
     private fun saveChoice() {
-        recordingSettings.save(privacy.takeIf { privacyChosen }, aiUsage.takeIf { aiUsageChosen })
+        recordingSettings.save(chosen)
         saveDraft(draftText ?: return)
         scope.launch { drafts.flush() }
     }
@@ -564,6 +615,13 @@ class NodeFormModel(
         followAccountDefaults()
         if (newEntry && defaultsWatch == null) {
             defaultsWatch = scope.launch { app.user.collect { followAccountDefaults(it) } }
+        }
+        if (leftOneBehind) {
+            leftOneBehind = false
+            offerJob = scope.launch {
+                app.recordingHooks?.awaitReleases()
+                lookAgain()
+            }
         }
     }
 
@@ -602,7 +660,7 @@ class NodeFormModel(
     /** Whether this entry's text may go to a model: its own AI usage and the account's. Record and the reply toggles follow it. */
     val aiOn: Boolean get() = aiUsage != AIUsage.OFF && !accountAIOff
 
-    val canSubmit: Boolean get() = JsText.trim(content).isNotEmpty() && !loading && isOnline && !isRecording
+    val canSubmit: Boolean get() = JsText.trim(content).isNotEmpty() && !loading && isOnline && !isRecordingBusy
 
     /**
      * Why Record is unavailable (the web's tooltip, #62). Without the AI usage
@@ -621,6 +679,7 @@ class NodeFormModel(
             }
             !isOnline -> "You're offline — reconnect to record or upload audio."
             isRecording -> "Finish the current recording first."
+            isRecoveringAudio -> RECOVERING
             else -> null
         }
 
@@ -665,13 +724,20 @@ class NodeFormModel(
         }
     }
 
+    /** The text goes, and with it what was chosen for it. While a dictation runs only what was typed does. */
     fun discardDraft() {
+        if (isRecoveringAudio) return
         val older = olderDraft
         scope.launch { if (older != null) drafts.deleteOwn(older.id) else drafts.delete() }
-        _state.update { it.copy(hasDraft = false, content = if (config.isEdit) it.base else "") }
         draftText = null
+        _state.update {
+            it.copy(
+                hasDraft = false, content = if (it.isRecording) spoken.discardWritten() else if (config.isEdit) it.base else "",
+                streamingSessionId = null, recordingNote = null, offerProblem = null,
+            )
+        }
         // What was chosen is for the recording's text, if one is still to come.
-        if (isRecording || isRecoveringAudio) return
+        if (isRecording) return
         recordingSettings.leave()
         forgetSettings()
     }
@@ -685,7 +751,7 @@ class NodeFormModel(
         val older = olderDraft
         if (!canUseOlderDraft || older == null) return
         _state.update { it.copy(olderDraft = null, content = older.content, hasDraft = true) }
-        takeSettings(older.privacyLevel, older.aiUsage)
+        takeSettings(older.asDraft().chosen)
         saveDraft()
         scope.launch {
             drafts.flush()
@@ -828,7 +894,15 @@ class NodeFormModel(
                     _state.update { it.copy(hasDraft = true) }
                 }
             }
-            apiError != null -> _state.update { it.copy(error = apiError.userMessage("Error submitting form.")) }
+            apiError != null -> _state.update {
+                // The recording of this text is gone (sent or discarded elsewhere), or an older server never ended
+                // it (400): the next Send saves the text as a typed one.
+                val isGone = apiError.isNotFound || (apiError.status == 400 && apiError.code == null)
+                it.copy(
+                    error = apiError.userMessage("Error submitting form."),
+                    streamingSessionId = if (isGone) null else it.streamingSessionId,
+                )
+            }
             else -> _state.update { it.copy(error = e.message?.takeIf { m -> m.isNotEmpty() } ?: "Error submitting form.") }
         }
     }
@@ -975,48 +1049,115 @@ class NodeFormModel(
         }
         draftText = null
         recordingSettings.leave()
-        _state.update { it.copy(hasDraft = false, olderDraft = null) }
+        _state.update { it.copy(hasDraft = false, olderDraft = null, recordingNote = null, offerProblem = null) }
     }
 
-    // Recovered audio (a draft with stored, untranscribed chunks)
+    // A recording on offer (#389, A.247)
 
-    private suspend fun recoverAudio(sessionId: String) {
-        _state.update { it.copy(isRecoveringAudio = true, streamingSessionId = sessionId) }
-        try {
-            try {
-                app.api.send(ApiRequest.json("POST", ApiPath.streamingTranscribeRemaining(sessionId), null))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 409: another device is recording it. What is chosen here from now on is not for it.
-                if ((e as? ApiError)?.status == 409) recordingSettings.leave()
-                return
-            }
-            val outcome = Poller.run(
-                recoveryPoll,
-                fetch = { app.api.get(ApiPath.streamingStatus(sessionId), poll = true, read = StreamingSessionStatus::from) },
-                isTerminal = { it.streamingStatus == StreamingStatus.COMPLETED || it.streamingStatus == StreamingStatus.FAILED },
-                onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
-            )
-            if (outcome !is Poller.Outcome.Finished || outcome.value.content.isEmpty()) return
-            recordingSettings.end()
-            saveDraft(outcome.value.content)
-            _state.update { it.copy(hasDraft = true) }
-        } finally {
+    /**
+     * "Recover" or "Continue here": this form takes the recording, and its text comes into the box after what stands
+     * there. One that another device holds stops there. If the form goes away ([leave]) the recording is offered again.
+     */
+    fun takeRecording() {
+        val s = _state.value
+        val recording = s.recordingOnOffer ?: return
+        if (s.offer == null || s.isDiscardingRecording) return
+        _state.update { it.copy(recordingOnOffer = null, offerProblem = null, isRecoveringAudio = true) }
+        spoken = SpokenText(content)
+        offerJob = scope.launch {
+            var theirs = recording.chosen
+            val outcome = leftRecording.text(recording, accepted = { theirs = taken(recording) }, onText = ::put)
             _state.update { it.copy(isRecoveringAudio = false) }
+            when (outcome) {
+                is LeftRecording.Outcome.Text -> {
+                    takeRecordingsSettings(theirs)
+                    _state.update { it.copy(streamingSessionId = recording.sessionId, recordingNote = recording.note) }
+                    recordingSettings.end()
+                    if (outcome.text.isEmpty()) {
+                        _state.update { it.copy(offerProblem = LeftRecording.NO_WORDS) }
+                    } else {
+                        put(outcome.text)
+                        saveDraft()
+                        _state.update { it.copy(hasDraft = true) }
+                    }
+                    // Another one is offered once this one is sent or discarded.
+                    lookAgain()
+                }
+                is LeftRecording.Outcome.Stays -> _state.update {
+                    it.copy(content = spoken.without(it.content), offerProblem = outcome.problem, recordingOnOffer = recording)
+                }
+                is LeftRecording.Outcome.NotHere -> {
+                    recordingSettings.leave()
+                    _state.update { it.copy(content = spoken.without(it.content), offerProblem = outcome.problem) }
+                    lookAgain()
+                }
+            }
+        }
+    }
+
+    /**
+     * The recording is this form's now. What was chosen in the form is for its text too (A.245), as far as it is
+     * stricter; until that text is here the selectors belong to what is typed. Returns what was chosen for it.
+     */
+    private suspend fun taken(recording: InterruptedDraft): ChosenSettings {
+        // Chosen where it was held, maybe since it was offered here.
+        val now = if (recording.liveElsewhere) drafts.ask().recording?.takeIf { it.sessionId == recording.sessionId } else null
+        val theirs = unsavedDrafts.choices.newest(recording.sessionId, (now ?: recording).chosen)
+        recordingSettings.recover(recording.sessionId, theirs.privacy ?: startPrivacy, theirs.aiUsage ?: startAIUsage)
+        if (!chosen.isEmpty) recordingSettings.save(chosen)
+        return theirs
+    }
+
+    /** "Discard", or "Leave it there" at one that another device holds, which deletes nothing. */
+    fun dismissRecording() {
+        val s = _state.value
+        val recording = s.recordingOnOffer ?: return
+        if (s.offer == null || s.isDiscardingRecording) return
+        if (recording.liveElsewhere) {
+            leftThere += recording.sessionId
+            _state.update { it.copy(recordingOnOffer = null, offerProblem = null) }
+            offerJob = scope.launch { lookAgain() }
+            return
+        }
+        _state.update { it.copy(isDiscardingRecording = true, offerProblem = null) }
+        offerJob = scope.launch {
+            val problem = leftRecording.discard(recording.sessionId)
+            _state.update {
+                it.copy(
+                    isDiscardingRecording = false, offerProblem = problem,
+                    recordingOnOffer = if (problem == null) null else it.recordingOnOffer,
+                )
+            }
+            if (problem == null) lookAgain()
+        }
+    }
+
+    /**
+     * The recording is not on offer here any more: what else waits in this place, another recording, or the draft of
+     * a typed text, which the next letter would be saved over. Text in the box stays.
+     */
+    private suspend fun lookAgain() {
+        val before = content
+        val found = drafts.ask()
+        if (!found.came) return
+        _state.update {
+            it.copy(recordingOnOffer = found.recording?.takeIf { r -> r.sessionId !in leftThere && r.sessionId != it.streamingSessionId })
+        }
+        // An empty box: not one whose text was sent or discarded meanwhile, nor that of a recording without words.
+        val draft = found.draft
+        if (before.isBlank() && content.isBlank() && streamingSessionId == null && draft != null && draft.content.isNotEmpty()) {
+            drafts.hold(draft)
+            show(draft)
         }
     }
 
     // Dictation (the iPhone's `StreamingMicButton` and the form's dictation hooks)
 
-    /** The text before the recording started: the transcript goes after it, with a blank line. */
-    private var preDictationContent = ""
-
     /**
      * The record button is greyed out: AI usage None, the entry's or the account's (transcription
-     * needs AI access), or a send on its way.
+     * needs AI access), a send on its way, or another recording's text on its way into the box.
      */
-    val dictationDisabled: Boolean get() = loading || !aiOn
+    val dictationDisabled: Boolean get() = loading || !aiOn || isRecoveringAudio
 
     /**
      * The record button: Record, Stop (or Resume after an interruption),
@@ -1038,19 +1179,19 @@ class NodeFormModel(
     }
 
     fun dictationStarted() {
-        preDictationContent = content
+        spoken = SpokenText(content)
         recordingSettings.begin()
-        _state.update { it.copy(isRecording = true) }
+        _state.update { it.copy(isRecording = true, offerProblem = null) }
     }
 
-    fun dictationTranscript(transcript: String) {
-        val separator = if (preDictationContent.isNotEmpty() && transcript.isNotEmpty()) "\n\n" else ""
-        content = preDictationContent + separator + transcript
-    }
+    /** The recording's text so far goes after what the person wrote, before it or meanwhile (A.247). */
+    private fun put(text: String) = _state.update { it.copy(content = spoken.put(text, it.content)) }
+
+    fun dictationTranscript(transcript: String) = put(transcript)
 
     fun dictationFinished(sessionId: String, transcript: String) {
         _state.update { it.copy(isRecording = false, loading = false) }
-        dictationTranscript(transcript)
+        put(transcript)
         streamingSessionId = sessionId
         recordingSettings.end()
         saveDraft()
@@ -1058,7 +1199,7 @@ class NodeFormModel(
     }
 
     fun dictationFailed(message: String?, spendCapped: Boolean) {
-        if (message == RecordingDevice.TAKEN_OVER_MESSAGE) recordingSettings.leave() else recordingSettings.failed(effectivePrivacy, aiUsage)
+        recordingSettings.failed(effectivePrivacy, aiUsage)
         _state.update {
             it.copy(isRecording = false, loading = false, error = if (spendCapped) it.error else message ?: "Streaming transcription failed")
         }
@@ -1068,17 +1209,27 @@ class NodeFormModel(
      * The form went away for good (sent, its sheet closed, its page or Text
      * mode left the stacks): a dictation still recording is left for recovery
      * (#753); one finalizing finishes into the draft. The recording's live
-     * text goes with it (the Voice page offers the recording), so a form kept
-     * for its next visit (Text mode's) shows what was typed, as the iPhone's
-     * form, made again from its draft, does.
+     * text goes with it (it is offered again, here and in Voice), so a form
+     * kept for its next visit (Text mode's) shows what was typed, as the
+     * iPhone's form, made again from its draft, does. The same for a recording
+     * taken at the offer whose text is still to come.
      */
     fun leave() {
         defaultsWatch?.cancel()
         defaultsWatch = null
+        if (isRecoveringAudio) {
+            offerJob?.cancel()
+            recordingSettings.leave()
+            leftOneBehind = true
+            _state.update { it.copy(isRecoveringAudio = false, content = spoken.without(it.content)) }
+        }
         val d = dictation ?: return
         val recording = d.state == DictationController.State.RECORDING
         d.leave()
-        if (recording) content = preDictationContent
+        if (recording) {
+            leftOneBehind = true
+            content = spoken.without(content)
+        }
     }
 
     /** Sign-out: the dictation stops; a recording is left with its last segment kept (review 4, finding 4). */
@@ -1093,6 +1244,8 @@ class NodeFormModel(
          * private, circles and public.
          */
         val NEW_ENTRY_PRIVACY: Set<PrivacyLevel> = setOf(PrivacyLevel.PRIVATE, PrivacyLevel.PUBLIC)
+
+        const val RECOVERING = "Transcribing recovered audio..."
 
         /** The line near Send of a form without the privacy control when the entry will be public. */
         const val PUBLIC_ENTRY_NOTICE = "This entry will be public."

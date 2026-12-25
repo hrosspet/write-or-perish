@@ -26,7 +26,8 @@ private fun JsonObject.flag(key: String) = this[key]?.jsonPrimitive?.boolean
 /**
  * A recorded entry in the writing form (ports of the recorded cases of
  * `SharedThreadTests` and `AutoReplyRefusalTests`, and of the form's
- * dictation hooks and recovered audio in `NodeFormModel.swift`).
+ * dictation hooks in `NodeFormModel.swift`). A recording that waits for the
+ * person: `LeftRecordingTest`.
  */
 class DictationFormTest : StubbedAppTest() {
     private var captured: NodeFormResult? = null
@@ -48,7 +49,6 @@ class DictationFormTest : StubbedAppTest() {
             } else {
                 null
             },
-            recoveryPoll = org.loore.core.net.Poller.Options(intervalMs = 20, maxDurationMs = 5_000, maxConsecutiveErrors = 1),
         ).also { it.onSuccess = { result -> captured = result } }
 
     /** Write New Entry with the stored Agentic Reply choice and Auto-generate on. */
@@ -331,13 +331,15 @@ class DictationFormTest : StubbedAppTest() {
 
     /**
      * Text mode's form outlives its screen; when Text mode leaves the stacks
-     * its recording is left for recovery and takes its live text with it.
+     * its recording is left, takes its live text with it and is offered at the
+     * next visit.
      */
     @Test
     fun aRecordingLeftByItsFormTakesItsTextAndKeepsWhatWasTyped() = test {
         backend.stub { r ->
             when (r.call) {
                 "POST /api/drafts/streaming/init" -> json(201, """{"session_id":"s1"}""")
+                "GET /api/drafts/" -> json(200, """{"id":5,"content":"Typed.","interrupted":{"id":6,"session_id":"s1"}}""")
                 else -> json(200, "{}")
             }
         }
@@ -353,45 +355,12 @@ class DictationFormTest : StubbedAppTest() {
         assertFalse(model.isRecording)
         assertNull(model.streamingSessionId)
         assertTrue(recorder.calls.contains("leave"))
-        assertTrue("released for the Voice page's recovery", eventually { calls.contains("POST /api/drafts/streaming/s1/release") })
-        assertFalse(calls.any { it.endsWith("/finalize") })
-    }
+        assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
+        assertNull(model.offer)
 
-    // Recovered audio
-
-    @Test
-    fun aRecoveredRecordingIsTranscribedIntoTheForm() = test {
-        backend.stub { r ->
-            when (r.call) {
-                "GET /api/drafts/" ->
-                    json(200, """{"id":12,"content":"","session_id":"r1","has_stored_chunks":true,"updated_at":"2026-12-11T09:00:00Z"}""")
-                "POST /api/drafts/streaming/r1/transcribe-remaining" -> json(200, """{"message":"ok"}""")
-                "GET /api/drafts/streaming/r1/status" ->
-                    json(200, """{"session_id":"r1","streaming_status":"completed","content":"words kept on the server","chunks":[]}""")
-                else -> json(200, """{"id":12,"content":"x","updated_at":"2026-12-11T10:00:00Z"}""")
-            }
-        }
-        val model = form(NodeFormConfig(parentId = null))
-        model.start()
-        assertEquals("words kept on the server", model.content)
-        assertEquals("r1", model.streamingSessionId)
-        assertTrue(model.hasDraft)
-        assertFalse(model.isRecoveringAudio)
-        val transcribe = calls.indexOf("POST /api/drafts/streaming/r1/transcribe-remaining")
-        assertTrue(transcribe >= 0 && transcribe < calls.indexOf("GET /api/drafts/streaming/r1/status"))
-        assertTrue("the text is saved in the draft", eventually { calls.contains("POST /api/drafts/") })
-    }
-
-    @Test
-    fun aDraftWithoutStoredChunksIsNotRecovered() = test {
-        backend.stub { r ->
-            if (r.call == "GET /api/drafts/") json(200, """{"id":12,"content":"typed","session_id":"r1","has_stored_chunks":false}""")
-            else json(200, "{}")
-        }
-        val model = form(NodeFormConfig(parentId = null))
-        model.start()
-        assertEquals("typed", model.content)
+        model.formAppeared()
+        assertTrue(eventually { model.offer != null })
+        assertEquals("Typed.", model.content)
         assertNull(model.streamingSessionId)
-        assertFalse(calls.any { it.contains("/streaming/") })
     }
 }

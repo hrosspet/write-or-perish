@@ -83,6 +83,7 @@ import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
 import org.loore.app.state.SessionModels
+import org.loore.core.audio.RecordingOffer
 import org.loore.core.feature.DraftAutosaver
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormModel
@@ -201,6 +202,12 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 sendInView.formHeight = it.size.height
             },
     ) {
+        s.recordingNote?.let { note ->
+            Text(
+                note, style = LooreType.sans(13.6f), color = c.textSecondary,
+                modifier = Modifier.padding(bottom = 8.dp).testTag("nodeForm.recordingNote"),
+            )
+        }
         Editor(model, s.content, s.ready, tag, sendInView)
         s.olderDraft?.let { older ->
             Column(
@@ -253,12 +260,12 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         }
         // Status lines.
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            s.offer?.let { RecordingOfferBox(it, model, enabled = !s.isDiscardingRecording) }
             if (s.isRecoveringAudio) {
-                Text(
-                    "Transcribing recovered audio...", style = LooreType.sans(13.6f), color = c.textSecondary,
-                    modifier = Modifier.fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp))
-                        .border(1.dp, c.border, RoundedCornerShape(6.dp)).padding(vertical = 8.dp, horizontal = 12.dp),
-                )
+                Text(NodeFormModel.RECOVERING, style = LooreType.sans(13.6f), color = c.textSecondary, modifier = Modifier.statusBox())
+            }
+            s.offerProblem?.let {
+                Text(it, style = LooreType.sans(13.6f), color = c.error, modifier = Modifier.testTag("nodeForm.recording.problem"))
             }
             if (!online) Text("You're offline", style = LooreType.sans(13.6f), color = c.textMuted)
             s.error?.let { error ->
@@ -289,6 +296,29 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (!pinned) actions()
     }
     FormDialogs(model, s)
+}
+
+/** A box of its own among the form's status lines. */
+@Composable
+private fun Modifier.statusBox(): Modifier {
+    val c = Loore.colors
+    return fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp)).border(1.dp, c.border, RoundedCornerShape(6.dp))
+        .padding(vertical = 8.dp, horizontal = 12.dp)
+}
+
+/** A recording that waits in this place (#389, A.247): the person is asked before its text comes into the box. */
+@Composable
+private fun RecordingOfferBox(offer: RecordingOffer, model: NodeFormModel, enabled: Boolean) {
+    val c = Loore.colors
+    Column(Modifier.statusBox(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(offer.title, style = LooreType.serif(16f, FontWeight.Light, italic = true), color = c.textSecondary,
+            modifier = Modifier.testTag("nodeForm.recording"))
+        offer.note?.let { Text(it, style = LooreType.sans(13.6f), color = c.textMuted, modifier = Modifier.testTag("nodeForm.recording.note")) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LooreButton(offer.goOn, model::takeRecording, enabled = enabled, modifier = Modifier.testTag("nodeForm.recording.take"))
+            LooreButton(offer.dismiss, model::dismissRecording, enabled = enabled, modifier = Modifier.testTag("nodeForm.recording.dismiss"))
+        }
+    }
 }
 
 /**
@@ -334,7 +364,7 @@ private fun FormActions(
                 modifier = Modifier.testTag("nodeForm.send.$tag"),
             )
             if (s.hasDraft) {
-                LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading,
+                LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading && !s.isRecoveringAudio,
                     modifier = Modifier.testTag("nodeForm.discard.$tag"))
             }
             if (dictation != null) DictationButtons(model, dictation, online, permissions, scope)
@@ -550,15 +580,16 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     var field by remember(model) { mutableStateOf(TextFieldValue(content, TextRange(content.length))) }
     LaunchedEffect(content) {
         if (content != field.text && content == model.content) {
-            field = TextFieldValue(content, TextRange(content.length))
-            sendInView.caret = content.length
-            sendInView.caretAtEnd = true
+            field = TextFieldValue(content, caretIn(content, field))
+            sendInView.caret = field.selection.end
+            sendInView.caretAtEnd = field.selection.collapsed && field.selection.end == content.length
         }
     }
     BasicTextField(
         value = field,
-        onValueChange = { next ->
+        onValueChange = { typed ->
             val old = model.content
+            val next = typedInto(field, typed, old)
             if (next.text != old) model.contentChanged(old, next.text)
             val now = model.content
             field = if (now == next.text) next else TextFieldValue(now, TextRange(now.length))
@@ -598,6 +629,22 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
         },
     )
 }
+
+/**
+ * Where the caret goes in a [text] that comes into the [field] from the model: to its end, but it stays where the
+ * person is writing in what stands in both, while a recording's text comes in after it (A.247).
+ */
+internal fun caretIn(text: String, field: TextFieldValue): TextRange {
+    val writing = field.selection.max < field.text.length && field.text.regionMatches(0, text, 0, field.selection.max)
+    return if (writing) field.selection else TextRange(text.length)
+}
+
+/**
+ * What the person has [typed] into a [field] that doesn't show yet what a recording has added at the end of the form's
+ * [text]: with that, so that neither is lost.
+ */
+internal fun typedInto(field: TextFieldValue, typed: TextFieldValue, text: String): TextFieldValue =
+    if (text.startsWith(field.text)) typed.copy(text = typed.text + text.substring(field.text.length)) else typed
 
 /** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`). */
 @Composable

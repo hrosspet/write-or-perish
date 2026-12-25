@@ -378,6 +378,14 @@ Voice → "Sound while Loore thinks" on Soft, notifications allowed.
   stop at ~45 s, force-stop Loore, airplane mode off, wait (WorkManager
   sends the chunks), open Voice: "Unfinished Voice recording" → Continue →
   a few seconds → Stop; the transcript has all parts.
+- A recording paused in the pocket (#752): record 20 s, pause, lock the phone
+  for 10 minutes. Meanwhile Voice on the web says "You have a recording open
+  in another tab or on another device." Resume on the phone, record a few
+  seconds, Stop: the transcript has both parts.
+- A recording that goes on elsewhere (#769): record 20 s, airplane mode,
+  record 20 s more. "Continue here" on the web, say a sentence, then airplane
+  mode off on the phone: it stops and says so, and the entry made on the web
+  has all three parts in the order they were said.
 - A 60-minute recording (locked): the warning at 59:00 (sound, notification,
   toast), the whole hour in the transcript. There is no stop at two hours:
   transcription ends at two hours, and the server's limit at about four

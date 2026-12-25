@@ -22,11 +22,11 @@ import org.loore.core.audio.DictationController
 import org.loore.core.audio.FakeDictationPlatform
 import org.loore.core.audio.FakePermissions
 import org.loore.core.audio.FakeStreams
+import org.loore.core.audio.LeftRecording
 import org.loore.core.audio.RecordingDevice
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
-import org.loore.core.net.Poller
 import org.loore.core.voice.FakeRecorder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -134,10 +134,11 @@ class DraftSettingsTest : StubbedAppTest() {
     private val edit = NodeFormConfig(edit = NodeFormConfig.Edit(9, "An entry.", PrivacyLevel.PUBLIC, AIUsage.CHAT))
 
     /** Long pauses: what a test sees saved was saved because of what it did, not because time passed. */
-    private fun form(config: NodeFormConfig) = NodeFormModel(
-        config, app, scope, debounceMs = 60_000, intervalMs = 60_000,
-        recoveryPoll = Poller.Options(intervalMs = 20, maxDurationMs = 5_000, maxConsecutiveErrors = 1),
-        unsavedDrafts = unsaved,
+    private fun form(
+        config: NodeFormConfig,
+        leftRecording: LeftRecording = LeftRecording(app.api, null, lookAgainAfterMs = 20),
+    ) = NodeFormModel(
+        config, app, scope, debounceMs = 60_000, intervalMs = 60_000, leftRecording = leftRecording, unsavedDrafts = unsaved,
     )
 
     private suspend fun open(config: NodeFormConfig): NodeFormModel = form(config).also {
@@ -789,7 +790,7 @@ class DraftSettingsTest : StubbedAppTest() {
         assertEquals("the choice stays with the draft", "private" to "none", saves.single().settings())
     }
 
-    /** A recording left in this place's draft: its transcript is saved with the settings that came with it. */
+    /** A recording that waits in this place, taken up: its text is saved with the settings that came with it. */
     @Test
     fun aRecoveredRecordingComesBackWithItsSettings() = test {
         val recording = """"session_id":"s1","has_stored_chunks":true"""
@@ -799,11 +800,19 @@ class DraftSettingsTest : StubbedAppTest() {
             json(200, """{"streaming_status":"completed","content":"Said aloud."}""")
         }
         val model = open(newEntry)
+        assertEquals("not before it is asked for", PrivacyLevel.PUBLIC to AIUsage.CHAT, model.shown)
+        recover(model)
         assertEquals("Said aloud.", model.content)
         assertEquals(PrivacyLevel.PRIVATE to AIUsage.CHAT, model.shown)
         model.drafts.flush()
         assertEquals("Said aloud.", saves.single().str("content"))
         assertEquals("private" to null, saves.single().settings())
+    }
+
+    /** "Recover" at the recording on offer, until its text is in the box or it is clear that it doesn't come. */
+    private suspend fun recover(model: NodeFormModel) {
+        model.takeRecording()
+        model.offerJob!!.join()
     }
 
     // Chosen while the form dictates, or before the text is in it
@@ -938,7 +947,7 @@ class DraftSettingsTest : StubbedAppTest() {
     @Test
     fun aRecordingThatIsGoneTakesNoLaterChoice() = test {
         val endings = listOf<Pair<String, suspend (NodeFormModel) -> Unit>>(
-            "elsewhere" to { recorder.onFatal!!(RecordingDevice.TAKEN_OVER_MESSAGE) },
+            "elsewhere" to { recorder.onElsewhere!!(RecordingDevice.TAKEN_OVER_MESSAGE) },
             "nothing said" to { model ->
                 recorder.outcome = UploadOutcome(produced = 0, stored = 0, failed = emptyList())
                 model.dictationPressed(FakePermissions())
@@ -1017,6 +1026,30 @@ class DraftSettingsTest : StubbedAppTest() {
         leave(model)
     }
 
+    /** The same for one that was left behind, however its recovery ends without a text. */
+    @Test
+    fun aRecordingThatCouldNotBeRecoveredTakesAStricterChoiceOnly() = test {
+        instead["GET /api/drafts/"] = { json(200, draft(Row(5, "", "private", "none"), """"session_id":"s1","has_stored_chunks":true""")) }
+        instead[SETTINGS] = { json(200, "{}") }
+        instead["POST /api/drafts/streaming/s1/transcribe-remaining"] = { json(202, "{}") }
+        // A clock that goes on by 100 s at each look.
+        var now = 0L
+        instead["GET /api/drafts/streaming/s1/status"] = { json(200, """{"streaming_status":"finalizing","content":"","completed_chunks":0}""") }
+        val model = form(newEntry, LeftRecording(app.api, null, lookAgainAfterMs = 1) { now += 100_000; now })
+        model.start()
+        recover(model)
+        assertEquals(LeftRecording.NOT_READY, model.state.value.offerProblem)
+        assertEquals("the recording's stay with it", PrivacyLevel.PUBLIC to AIUsage.CHAT, model.shown)
+        model.type("Another text.")
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        model.chooseAIUsage(AIUsage.TRAIN)
+        assertTrue(eventually { saves.lastOrNull()?.settings() == "public" to "train" })
+        assertTrue("$told", eventually { told.lastOrNull() == "private" to "none" })
+        delay(100)
+        assertTrue("$told", told.none { it.first == "public" || it.second in listOf("chat", "train") })
+        leave(model)
+    }
+
     /** The text came before a choice had reached the recording: it still does, and is not the last there when another follows. */
     @Test
     fun aChoiceStillOnItsWayWhenTheTextArrivesReachesTheRecording() = test {
@@ -1075,28 +1108,31 @@ class DraftSettingsTest : StubbedAppTest() {
         leave(model)
     }
 
-    /** A recording left behind is turned into text: what was chosen before it arrived, and until its text is here, goes to it. */
+    /**
+     * A recording left behind is turned into text. What was chosen in the form before and until its text is here holds for
+     * the text; the recording itself, whose text may not come, gets of it only what is stricter.
+     */
     @Test
     fun aChoiceWhileARecordingIsRecoveredIsSavedWithIt() = test {
         val status = java.util.concurrent.atomic.AtomicReference("""{"streaming_status":"recording","content":""}""")
-        instead["GET /api/drafts/"] = {
-            json(200, draft(Row(5, "", "private"), """"session_id":"s1","has_stored_chunks":true"""))
-                .setHeadersDelay(300, TimeUnit.MILLISECONDS)
-        }
+        instead["GET /api/drafts/"] = { json(200, draft(Row(5, "", "private"), """"session_id":"s1","has_stored_chunks":true""")) }
         instead["POST /api/drafts/streaming/s1/transcribe-remaining"] = { json(202, "{}") }
         instead["GET /api/drafts/streaming/s1/status"] = { json(200, status.get()) }
         instead[SETTINGS] = { json(200, "{}") }
-        val model = form(newEntry)
-        val start = launch { model.start() }
-        assertTrue(eventually { calls.contains("GET /api/drafts/") })
+        val model = open(newEntry)
         model.chooseAIUsage(AIUsage.TRAIN)
-        assertTrue(eventually { told == listOf("private" to "train") })
-        assertTrue(eventually { model.isRecoveringAudio })
+        delay(50)
+        assertTrue("it is not this form's yet: $told", told.isEmpty())
+        model.takeRecording()
+        assertTrue(eventually { told == listOf(null to "chat") })
+        assertTrue(model.isRecoveringAudio)
+        assertEquals("its own settings come with its text", PrivacyLevel.PUBLIC to AIUsage.TRAIN, model.shown)
         model.chooseAIUsage(AIUsage.OFF)
-        assertTrue(eventually { told.last() == "private" to "none" })
+        assertTrue(eventually { told.last() == null to "none" })
         assertTrue(saves.isEmpty())
         status.set("""{"streaming_status":"completed","content":"Said aloud."}""")
-        start.join()
+        model.offerJob!!.join()
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
         model.drafts.flush()
         assertEquals("Said aloud.", saves.single().str("content"))
         assertEquals("private" to "none", saves.single().settings())
@@ -1112,6 +1148,7 @@ class DraftSettingsTest : StubbedAppTest() {
         }
         instead["POST /api/drafts/streaming/s1/transcribe-remaining"] = { json(409, """{"error":"In progress","code":"session_live"}""") }
         val model = open(newEntry)
+        recover(model)
         assertEquals(false, model.isRecoveringAudio)
         model.chooseAIUsage(AIUsage.OFF)
         delay(100)
@@ -1120,8 +1157,8 @@ class DraftSettingsTest : StubbedAppTest() {
     }
 
     /**
-     * A recording left behind is this form's until it is sent: "Discard draft" before its text is here, or no text at
-     * all, changes nothing for it.
+     * A recording this form has taken up is its own until it is sent: "Discard draft" waits for its text, and one
+     * without any words keeps its audio for the entry.
      */
     @Test
     fun aRecordingLeftBehindTakesTheChoicesUntilItIsSent() = test {
@@ -1139,22 +1176,23 @@ class DraftSettingsTest : StubbedAppTest() {
             backend.seen.clear()
             val status = java.util.concurrent.atomic.AtomicReference("""{"streaming_status":"recording","content":""}""")
             instead["GET /api/drafts/streaming/s1/status"] = { json(200, status.get()) }
-            val model = form(newEntry)
-            val start = launch { model.start() }
-            assertTrue(eventually { model.isRecoveringAudio && model.hasDraft })
+            val model = open(newEntry)
+            model.takeRecording()
+            assertTrue(eventually { calls.contains("GET /api/drafts/streaming/s1/status") })
             model.discardDraft()
-            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
-            model.chooseAIUsage(AIUsage.CHAT)
-            assertTrue(eventually { told == listOf("private" to "chat") })
+            assertTrue(model.isRecoveringAudio)
+            assertTrue("what was chosen there needs no request: $told", told.isEmpty())
             status.set(ending)
-            start.join()
+            model.offerJob!!.join()
             assertEquals(content, model.content)
-            model.chooseAIUsage(AIUsage.OFF)
-            if (content.isEmpty()) assertTrue(eventually { told.last() == "private" to "none" })
+            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
             model.type("$content Typed after it.")
+            model.chooseAIUsage(AIUsage.CHAT)
+            model.chooseAIUsage(AIUsage.OFF)
             model.submit()
             assertNull(model.error)
             assertEquals("private" to "none", sent(SAVE_AS_NODE))
+            assertFalse(calls.contains("DELETE /api/drafts/streaming/s1/discard"))
             val sofar = told.size
             model.chooseAIUsage(AIUsage.TRAIN)
             delay(100)

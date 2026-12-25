@@ -13,7 +13,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.loore.core.auth.CookieVault
@@ -206,24 +205,17 @@ class ApiClient(
     }
 
     /**
-     * POSTs [file] to the absolute [url] as the request body (a recorded
-     * chunk's prepared multipart body), streamed from disk, with the app's
-     * headers and cookies; no silent retry. Returns the status and body of
-     * any answer; throws [IOException] only when no answer came.
+     * POSTs [bytes] to [url] as the request body (a recorded chunk's prepared
+     * multipart body), with the app's headers and cookies; no silent retry.
+     * Returns the status and body of any answer; throws [IOException] only
+     * when no answer came.
      */
-    suspend fun uploadFile(url: String, contentType: String, file: java.io.File, timeoutSeconds: Long = 120): Pair<Int, ByteArray> =
-        upload(url, file.asRequestBody(contentType.toMediaType()), timeoutSeconds)
-
-    /** As [uploadFile], for a body held in memory (a chunk the full storage could not take). */
-    suspend fun uploadBytes(url: String, contentType: String, bytes: ByteArray, timeoutSeconds: Long = 120): Pair<Int, ByteArray> =
-        upload(url, bytes.toRequestBody(contentType.toMediaType()), timeoutSeconds)
-
-    private suspend fun upload(url: String, body: okhttp3.RequestBody, timeoutSeconds: Long): Pair<Int, ByteArray> {
+    suspend fun uploadBytes(url: String, contentType: String, bytes: ByteArray, timeoutSeconds: Long = 120): Pair<Int, ByteArray> {
         // A path (the Voice backend's upload URL) is on this client's backend.
         val absolute = if (url.startsWith("/")) origin.trimEnd('/') + url else url
         val request = Request.Builder()
             .url(absolute)
-            .post(body)
+            .post(bytes.toRequestBody(contentType.toMediaType()))
             .header("Accept", "application/json")
             .header("X-Timezone", timeZone())
             .header(CLIENT_HEADER, CLIENT_NAME)

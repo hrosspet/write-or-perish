@@ -67,7 +67,7 @@ class AppContainer(context: Context, val options: LaunchOptions) {
     )
 
     /** The recording upload queue, its WorkManager copies and the recording log (§3.12). */
-    val uploads = org.loore.app.audio.RecordingUploads(appContext, api, scope)
+    val uploads = org.loore.app.audio.RecordingUploads(appContext, app, scope)
 
     private var audioCenter: org.loore.app.audio.AudioCenter? = null
 
@@ -139,6 +139,7 @@ class AppContainer(context: Context, val options: LaunchOptions) {
                 // The profile watcher polls only while the app is in front (review 3, finding 5).
                 app.profileWatcher.resume()
                 org.loore.app.audio.Alerts.appInFront = true
+                uploads.cameToFront()
                 audioCenter?.appBecameActive()
             }
 

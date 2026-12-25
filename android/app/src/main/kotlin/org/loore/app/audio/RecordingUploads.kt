@@ -3,50 +3,87 @@ package org.loore.app.audio
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordingDevice
 import org.loore.core.model.DeletedAccount
-import org.loore.core.net.ApiClient
+import org.loore.core.net.ApiError
+import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
+import org.loore.core.state.AppState
 import org.loore.core.state.RecordingHooks
+import org.loore.core.voice.LiveVoiceBackend
+import org.loore.core.voice.LocalNotice
 import java.io.File
-import java.time.Duration
 
 /**
  * The recording upload queue as the app holds it (design §3.12): the
  * uploader in `noBackupFilesDir/voice-uploads/`, its OkHttp transport on the
  * app's client (cookies from the same jar), WorkManager for the background
  * copies, the recording log, and this install's device key (in
- * `loore_device.xml`, which the backup rules leave out, §3.6).
+ * `loore_device.xml`, which the backup rules leave out, §3.6). What the
+ * server says about a recording nobody makes here any more reaches the person
+ * from here (A.247).
  */
-class RecordingUploads(context: Context, private val api: ApiClient, private val scope: CoroutineScope) : RecordingHooks {
+class RecordingUploads(context: Context, private val app: AppState, private val scope: CoroutineScope) : RecordingHooks {
     private val appContext = context.applicationContext
+    private val api get() = app.api
 
     /** This install's recording key (#388), made once. */
-    val deviceKey: String = appContext.getSharedPreferences("loore_device", Context.MODE_PRIVATE).let { prefs ->
+    override val deviceKey: String = appContext.getSharedPreferences("loore_device", Context.MODE_PRIVATE).let { prefs ->
         prefs.getString(RecordingDevice.PREFS_KEY, null)?.takeIf { it.isNotEmpty() }
             ?: RecordingDevice.newKey().also { prefs.edit().putString(RecordingDevice.PREFS_KEY, it).apply() }
     }
 
-    val uploader = ChunkUploader(File(appContext.noBackupFilesDir, "voice-uploads"), deviceKey, scope).apply {
-        transport = { r ->
-            val (status, body) = r.content?.let { api.uploadBytes(r.url, r.contentType, it) } ?: api.uploadFile(r.url, r.contentType, r.body)
+    private val backend = LiveVoiceBackend(api = { api }, deviceKey = { deviceKey })
+
+    val uploader = ChunkUploader(File(appContext.noBackupFilesDir, "voice-uploads"), deviceKey, scope)
+
+    init {
+        uploader.transport = { r ->
+            val (status, body) = api.uploadBytes(r.url, r.contentType, r.body)
             ChunkUploader.UploadAnswer(status, body)
         }
-        onBackgroundCopy = { sid -> UploadWorker.enqueue(appContext, sid) }
+        uploader.release = backend::release
+        uploader.onBackgroundCopy = { sid -> UploadWorker.enqueue(appContext, sid) }
+        // Refused for the usage limit or too many open recordings, with no recorder to say it: once, in the server's words.
+        uploader.onRefused = { _, words -> app.toasts.show(words, 10.0) }
+        // Where a late piece of a recording went, or what became of it: stays until dismissed, as it says where to find
+        // what was said. A recording stopped just now may be in a pocket.
+        uploader.onMessage = { sid, words ->
+            app.toasts.showLasting(words)
+            if (uploader.isStopping(sid)) Alerts.post(appContext, LocalNotice.RECORDING_STOPPED, words)
+        }
+        // Any request finds out whether the sign-in has ended, and signs out then (`ApiEvent.Unauthorized`).
+        uploader.onSignedOut = {
+            scope.launch {
+                try {
+                    api.send(ApiRequest("GET", ApiPath.DASHBOARD, query = listOf("profile" to "0")))
+                } catch (_: ApiError) {
+                }
+            }
+        }
     }
 
     val log = RecordingLog(File(appContext.noBackupFilesDir, "recording-logs"))
 
-    /** `POST …/release` for a session a killed app left (set where the Voice backend is made). */
-    var release: suspend (String) -> Unit = {}
+    /** What a killed app, or a sign-out the person did not ask for, left of this account's recordings is sent and released. */
+    override fun signedIn(account: Int) = uploader.resumePending(account)
 
-    /** The releases a sign-in started; the Voice screen waits for them before asking for interrupted drafts. */
-    var releasing: kotlinx.coroutines.Job? = null
-        private set
+    override fun hasInHand(sessionId: String): Boolean = uploader.hasInHand(sessionId)
 
-    override fun signedIn(account: Int) {
-        val toRelease = uploader.resumePending(account, releaseMargin = Duration.ofSeconds(5))
-        if (toRelease.isNotEmpty()) releasing = scope.launch { toRelease.forEach { runCatching { release(it) } } }
+    override suspend fun sendRest(sessionId: String): Boolean = uploader.sendRest(sessionId)
+
+    override fun forget(sessionId: String) = uploader.forget(sessionId)
+
+    override suspend fun awaitReleases() {
+        withTimeoutOrNull(LiveVoiceBackend.RELEASE_TIMEOUT_SECONDS * 1000) { uploader.awaitReleases() }
+    }
+
+    /** The app is in front again: audio that could not be sent goes now, and a deleted account's may have to leave (#777). */
+    fun cameToFront() {
+        uploader.removeEnded()
+        uploader.tryAgain()
     }
 
     override fun signedOutByPerson(account: Int?) {

@@ -117,6 +117,9 @@ sealed class ApiError(message: String) : Exception(message) {
     val isCancelled: Boolean get() = this is Transport && kind == TransportKind.CANCELLED
     val isOffline: Boolean get() = this is Transport && kind == TransportKind.OFFLINE
 
+    /** Loore gave no answer, or its server failed. A 5xx with a code is a refusal: its sentence says why. */
+    val isNotReached: Boolean get() = !isCancelled && (status ?: 500) >= 500 && code == null
+
     /** Text for a toast or inline error: the server's words, else [fallback]. */
     fun userMessage(fallback: String): String = serverMessage ?: fallback
 

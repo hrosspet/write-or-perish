@@ -13,6 +13,9 @@ import org.loore.core.json.list
 import org.loore.core.json.obj
 import org.loore.core.json.requireInt
 import org.loore.core.json.string
+import org.loore.core.model.AIUsage
+import org.loore.core.model.ChosenSettings
+import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.TaskStatus
 import org.loore.core.net.SseEvent
 import java.time.Instant
@@ -83,6 +86,8 @@ data class StreamingSessionStatus(
      * (#648) and the refusals Voice says aloud (#651).
      */
     val warningCode: String? = null,
+    /** Some device records it now, or holds it: a form that waits for its text lets go (A.247). */
+    val live: Boolean = false,
 ) {
     data class Chunk(
         val chunkIndex: Int,
@@ -119,6 +124,7 @@ data class StreamingSessionStatus(
             userNodeId = o.int("user_node_id"),
             warning = o.string("warning"),
             warningCode = o.string("warning_code"),
+            live = o.bool("live", false),
         )
     }
 }
@@ -141,8 +147,10 @@ data class VoiceSessionResponse(
 }
 
 /**
- * An element of `GET /api/drafts/interrupted` (newest first). Resume at
- * `max(chunk_index)+1` from `/status`, not at [chunkCount] (map B R3).
+ * A recording that waits for the person: an element of
+ * `GET /api/drafts/interrupted` (newest first), and the one of a writing
+ * form's place (`Draft.recording`). The claim names the number a continuation
+ * starts at, not [chunkCount].
  */
 data class InterruptedDraft(
     val id: Int,
@@ -158,7 +166,19 @@ data class InterruptedDraft(
     val updatedAt: Instant? = null,
     val parentDeleted: Boolean = false,
     val warning: String? = null,
+    /** Pieces of a recording that had no place in it any more (they came after its end, for one), and why, for the person (A.247). */
+    val note: String? = null,
+    /** Another device still holds it, paused or without a connection. Taken up here, it stops there. */
+    val liveElsewhere: Boolean = false,
+    /** Chosen by hand for its text (A.245); null: not chosen. */
+    val privacyLevel: PrivacyLevel? = null,
+    val aiUsage: AIUsage? = null,
 ) {
+    val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
+
+    /** Whether this phone can go on recording it: a browser's WebM can't be joined with what the phone records. */
+    val canContinueHere: Boolean get() = streamingMimeType == null || streamingMimeType == "audio/mp4"
+
     companion object {
         fun from(o: JsonObject) = InterruptedDraft(
             id = o.requireInt("id"),
@@ -173,6 +193,10 @@ data class InterruptedDraft(
             updatedAt = o.instant("updated_at"),
             parentDeleted = o.bool("parent_deleted", false),
             warning = o.string("warning"),
+            note = o.string("note"),
+            liveElsewhere = o.bool("live_elsewhere", false),
+            privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
+            aiUsage = o.string("ai_usage")?.let(::AIUsage),
         )
 
         /** The list answer, all or nothing (an element without its ids empties it, as on the iPhone). */

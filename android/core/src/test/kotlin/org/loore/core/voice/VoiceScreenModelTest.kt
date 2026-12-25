@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.StubbedAppTest
 import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.LeftRecording
 import org.loore.core.audio.QueueEngine
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.ThreadModel
@@ -51,10 +52,6 @@ class VoiceScreenModelTest : StubbedAppTest() {
             asked += "interrupted"
             return drafts
         }
-
-        override suspend fun discard(sessionId: String) {
-            asked += "discard $sessionId"
-        }
     }
 
     private class Host : VoiceScreenHost {
@@ -72,14 +69,6 @@ class VoiceScreenModelTest : StubbedAppTest() {
         override fun voiceScreenVisible(visible: Boolean) {
             log += "visible $visible"
         }
-
-        override fun forgetLocalChunks(sessionId: String) {
-            log += "forget $sessionId"
-        }
-
-        override suspend fun awaitAbandonedReleased() {
-            log += "released"
-        }
     }
 
     private val voiceBackend = FakeVoiceBackend { System.currentTimeMillis() / 1000.0 }
@@ -88,6 +77,7 @@ class VoiceScreenModelTest : StubbedAppTest() {
     }
     private val checks = Checks()
     private val host = Host()
+    private val phone = FakeRecordingHooks().also { app.recordingHooks = it }
     private val player = ChunkQueue(Engine())
     private val prefetch = NodePrefetch(scope, fetch = { ThreadModel.fetch(app.api, it) })
 
@@ -137,22 +127,89 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertTrue("nothing records", voiceBackend.log.isEmpty())
     }
 
+    private fun left(id: Int, session: String, elsewhere: Boolean = false, type: String = "audio/mp4") =
+        InterruptedDraft(id = id, sessionId = session, chunkCount = 4, streamingMimeType = type, liveElsewhere = elsewhere)
+
     @Test
     fun theRecoveryBannerPausesAReplyAndDiscardPlaysItOn() = test {
-        checks.drafts = listOf(InterruptedDraft(id = 3, sessionId = "old", chunkCount = 4, streamingMimeType = "audio/mp4"))
+        backend.stub { json(200, "{}") }
+        checks.drafts = listOf(left(3, "old"))
         player.load(listOf("https://x/a.mp3"), listOf(5.0), title = "Voice", source = ChunkQueue.Source.Voice)
         assertTrue(player.isPlaying)
         val screen = model()
         screen.load()
         assertEquals("old", screen.screen.value.interrupted?.sessionId)
         assertFalse("a playing reply pauses for the banner", player.isPlaying)
-        assertTrue(host.log.contains("released"))
+        assertEquals("asked for once this phone's own are released", listOf("await releases"), phone.log)
 
-        screen.discard(screen.screen.value.interrupted!!)
-        assertNull(screen.screen.value.interrupted)
-        assertTrue(eventually { checks.asked.contains("discard old") })
-        assertTrue(host.log.contains("forget old"))
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertTrue(eventually { screen.screen.value.interrupted == null })
+        assertEquals(listOf("DELETE /api/drafts/streaming/old/discard"), calls)
+        assertEquals("what still comes from here is not kept either", "device_key=PHONE", backend.seen.single().query)
+        assertTrue(phone.log.contains("forget old"))
         assertTrue("it plays on after Discard", player.isPlaying)
+    }
+
+    // A.247: each unfinished recording is offered, one after the other; "Leave it there" deletes nothing.
+    @Test
+    fun theNextRecordingIsOfferedAfterDiscardAndAfterLeaveItThere() = test {
+        backend.stub { json(200, "{}") }
+        checks.drafts = listOf(left(3, "tablet", elsewhere = true), left(4, "old"), left(5, "older"))
+        player.load(listOf("https://x/a.mp3"), listOf(5.0), title = "Voice", source = ChunkQueue.Source.Voice)
+        val screen = model()
+        screen.load()
+        assertEquals("tablet", screen.screen.value.interrupted?.sessionId)
+
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertEquals("old", screen.screen.value.interrupted?.sessionId)
+        assertTrue("it stays with the tablet", calls.isEmpty())
+
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertTrue(eventually { screen.screen.value.interrupted?.sessionId == "older" })
+        assertFalse("one more to decide about", player.isPlaying)
+
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertTrue(eventually { screen.screen.value.interrupted == null })
+        assertEquals(listOf("DELETE /api/drafts/streaming/old/discard", "DELETE /api/drafts/streaming/older/discard"), calls)
+        assertTrue(player.isPlaying)
+    }
+
+    // A Discard that did not work is said, and the recording stays on offer, with what this phone holds of it.
+    @Test
+    fun aDiscardThatIsRefusedSaysSoAndTheOfferStays() = test {
+        val words = "This recording is still in progress in another tab or on another device."
+        backend.stub { json(409, "{\"error\":\"$words\",\"code\":\"session_live\"}") }
+        checks.drafts = listOf(left(3, "old"))
+        val screen = model()
+        screen.load()
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertTrue(screen.screen.value.discarding)
+        assertTrue(eventually { screen.screen.value.discardProblem == words })
+        assertEquals("old", screen.screen.value.interrupted?.sessionId)
+        assertFalse(screen.screen.value.discarding)
+
+        backend.stub { json(500, "{}") }
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertTrue(eventually { screen.screen.value.discardProblem == LeftRecording.DISCARD_FAILED })
+        assertFalse(phone.log.any { it.startsWith("forget") })
+
+        // It was gone already: that is what was wanted.
+        backend.stub { json(404, "{\"error\":\"Session not found\"}") }
+        screen.dismiss(screen.screen.value.interrupted!!)
+        assertTrue(eventually { screen.screen.value.interrupted == null })
+        assertNull(screen.screen.value.discardProblem)
+        assertTrue(phone.log.contains("forget old"))
+    }
+
+    // What this phone still sends of a recording comes back by itself, and one that a browser holds could not be
+    // recorded further here ("Continue here" would only take it away from there).
+    @Test
+    fun aRecordingStillBeingSentAndOneInAnotherFormatAreNotOffered() = test {
+        phone.inHand += "sending"
+        checks.drafts = listOf(left(1, "sending"), left(2, "browser", elsewhere = true, type = "audio/webm"), left(3, "tab", type = "audio/webm"))
+        val screen = model()
+        screen.load()
+        assertEquals("a left one can be discarded here", listOf("tab"), screen.screen.value.unfinished.map { it.sessionId })
     }
 
     @Test

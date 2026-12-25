@@ -9,6 +9,7 @@ import org.loore.core.json.obj
 import org.loore.core.json.requireInt
 import org.loore.core.json.string
 import org.loore.core.net.ApiError
+import org.loore.core.voice.InterruptedDraft
 import java.time.Instant
 
 // Writing: drafts, the answers of the routes that save entries, and the rules
@@ -18,11 +19,35 @@ import java.time.Instant
 /** The most characters one entry may hold, counted as JavaScript counts (UTF-16 code units). */
 const val NODE_CHAR_CAP = 100_000
 
+/** The privacy and AI usage chosen by hand for a text (A.245); null: not chosen. */
+data class ChosenSettings(val privacy: PrivacyLevel? = null, val aiUsage: AIUsage? = null) {
+    val isEmpty: Boolean get() = privacy == null && aiUsage == null
+
+    /** These, and where nothing was chosen what [before] has. */
+    fun after(before: ChosenSettings): ChosenSettings = ChosenSettings(privacy ?: before.privacy, aiUsage ?: before.aiUsage)
+
+    /**
+     * These are of a text that goes into one entry with the text a form has already: of what the form would show
+     * for each alone, the stricter holds (#1027). Null where that is what it shows anyway. [shown]: what the form
+     * shows for the text it has; [start]: what it shows where nothing was chosen.
+     */
+    fun joined(shown: Pair<PrivacyLevel, AIUsage>, start: Pair<PrivacyLevel, AIUsage>): ChosenSettings {
+        fun <T> stricter(own: T?, start: T, shown: T, openness: (T) -> Int): T? =
+            if (openness(own ?: start) < openness(shown)) own ?: start else shown.takeIf { own != null }
+        return ChosenSettings(
+            stricter(privacy, start.first, shown.first, PrivacyLevel::openness),
+            stricter(aiUsage, start.second, shown.second, AIUsage::openness),
+        )
+    }
+}
+
 /**
- * `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
- * recording also carries [sessionId] and [hasStoredChunks]. [privacyLevel]
- * and [aiUsage] (GET only) are what the person chose by hand for it, as it
- * holds now; null: nothing chosen, the form's own start stands (A.245).
+ * `GET/POST /api/drafts/` (typed-text autosave). A draft from a recording also
+ * carries [sessionId]: one that nobody has ended is offered
+ * ([isUnfinishedRecording]); of a finished one [content] is the text, and the
+ * entry gets its audio. [privacyLevel] and [aiUsage] (GET only) are what the
+ * person chose by hand for it, as it holds now; null: nothing chosen, the
+ * form's own start stands (A.245).
  */
 data class Draft(
     val id: Int,
@@ -43,24 +68,52 @@ data class Draft(
     val olderDraft: OlderEdit? = null,
     val privacyLevel: PrivacyLevel? = null,
     val aiUsage: AIUsage? = null,
+    /** What the server says about the recording: a part that came late, for one (A.247). */
+    val note: String? = null,
+    /**
+     * A recording of this place that waits for the person: this one, else one beside this text (#1027), else one
+     * that another tab or device holds.
+     */
+    val recordingOnOffer: InterruptedDraft? = null,
 ) {
-    /** An edit draft saved before its entry last changed (#761, #766), with the settings chosen for it. */
+    /** Nobody has ended that recording: its text is still to come, and the form offers it. */
+    val isUnfinishedRecording: Boolean get() = sessionId != null && recordingOnOffer?.sessionId == sessionId
+
+    val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
+
+    /**
+     * An edit draft saved before its entry last changed (#761, #766), with the settings chosen for it. Of a new
+     * entry or a reply: what was typed before the recording that the draft is (#1027).
+     */
     data class OlderEdit(
         val id: Int,
         val content: String,
         val updatedAt: Instant?,
         val privacyLevel: PrivacyLevel? = null,
         val aiUsage: AIUsage? = null,
+        /** The finished recording whose text this is. */
+        val sessionId: String? = null,
     ) {
+        /** As the draft of its place. */
+        fun asDraft() = Draft(
+            id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage,
+        )
+
         companion object {
             fun from(o: JsonObject) = OlderEdit(
                 o.requireInt("id"), o.string("content", ""), o.instant("updated_at"),
-                o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage),
+                o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage), o.string("session_id"),
             )
         }
     }
 
     companion object {
+        /** What a form's place has to offer beside its text: `interrupted` and `live_elsewhere`, also of a 404. */
+        fun offered(o: JsonObject): InterruptedDraft? {
+            fun recording(key: String) = o.obj(key)?.let { runCatching { InterruptedDraft.from(it) }.getOrNull() }
+            return recording("interrupted") ?: recording("live_elsewhere")?.copy(liveElsewhere = true)
+        }
+
         fun from(o: JsonObject) = Draft(
             id = o.requireInt("id"),
             content = o.string("content", ""),
@@ -77,6 +130,8 @@ data class Draft(
             olderDraft = o.obj("older_draft")?.let { runCatching { OlderEdit.from(it) }.getOrNull() },
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
             aiUsage = o.string("ai_usage")?.let(::AIUsage),
+            note = o.string("note"),
+            recordingOnOffer = if (o.string("session_id") != null && o.bool("has_stored_chunks", false)) InterruptedDraft.from(o) else offered(o),
         )
     }
 }

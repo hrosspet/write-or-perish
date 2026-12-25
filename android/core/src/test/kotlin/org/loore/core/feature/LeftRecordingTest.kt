@@ -1,0 +1,740 @@
+package org.loore.core.feature
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.MockResponse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.loore.core.StubbedAppTest
+import org.loore.core.audio.LeftRecording
+import org.loore.core.audio.RecordingOffer
+import org.loore.core.json.LooreJson
+import org.loore.core.model.AIUsage
+import org.loore.core.model.ChosenSettings
+import org.loore.core.model.Draft
+import org.loore.core.model.PrivacyLevel
+import org.loore.core.voice.FakeRecordingHooks
+import org.loore.core.voice.InterruptedDraft
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+private const val PLACE = "GET /api/drafts/"
+private const val SAVE = "POST /api/drafts/"
+private const val CLAIM = "POST /api/drafts/streaming/s1/claim"
+private const val RELEASE = "POST /api/drafts/streaming/s1/release"
+private const val SETTINGS = "POST /api/drafts/streaming/s1/settings"
+private const val ASK = "POST /api/drafts/streaming/s1/transcribe-remaining"
+private const val LOOK = "GET /api/drafts/streaming/s1/status"
+private const val DISCARD = "DELETE /api/drafts/streaming/s1/discard"
+private const val SEND = "POST /api/drafts/streaming/s1/save-as-node"
+private const val SEND_TYPED = "POST /api/textmode/start"
+
+/**
+ * A recording that waits in a writing form's place (#389, #752, A.247; port of
+ * `LeftRecordingTests.swift`): the form asks first, as the web's does. Its text
+ * goes after what is typed and replaces none of it, and the entry gets its audio.
+ */
+class LeftRecordingTest : StubbedAppTest() {
+    private val hooks = FakeRecordingHooks()
+    private val answers = ConcurrentHashMap<String, () -> MockResponse>()
+
+    @Before
+    fun standIn() {
+        app.useForTesting(USER.copy(defaultPrivacyLevel = PrivacyLevel.PUBLIC, defaultAIUsage = AIUsage.CHAT))
+        app.recordingHooks = hooks
+        backend.stub { r -> answers[r.call]?.invoke() ?: json(404, """{"error":"unexpected ${r.call}"}""") }
+        place(null)
+        answer(SAVE, 200, """{"id":5,"content":"","updated_at":"2026-12-25T10:00:00Z"}""")
+        for (call in listOf(CLAIM, RELEASE, SETTINGS, ASK, DISCARD, "DELETE /api/drafts/")) answer(call)
+        answer(SEND, 201, """{"id":20}""")
+        answer(SEND_TYPED, 202, """{"user_node_id":21}""")
+    }
+
+    private fun answer(call: String, status: Int = 200, body: String = "{}", afterMs: Long = 0) {
+        answers[call] = { json(status, body).setHeadersDelay(afterMs, TimeUnit.MILLISECONDS) }
+    }
+
+    /** The draft of the form's place (null: none), and what waits beside it. */
+    private fun place(draft: String?, beside: String? = null) = answer(
+        PLACE, if (draft == null) 404 else 200,
+        listOfNotNull(draft ?: """"error":"No draft found"""", beside).joinToString(",", "{", "}"),
+    )
+
+    private fun draft(content: String, vararg more: String): String =
+        (listOf(""""id":5,"content":"$content","updated_at":"2026-12-25T09:00:00Z"""") + more).joinToString(",")
+
+    private fun privacy(level: String) = """"privacy_level":"$level""""
+    private fun usage(ai: String) = """"ai_usage":"$ai""""
+    private fun ended(id: String = "s1") = """"session_id":"$id""""
+    private fun unfinished(id: String = "s1") = """"session_id":"$id","has_stored_chunks":true"""
+
+    /** In the form's place, nobody ended it. */
+    private fun leftBehind(textSoFar: String = "The first part.", vararg more: String) = place(draft(textSoFar, unfinished(), *more))
+
+    /** Another device holds it; nothing else is in the form's place. */
+    private fun heldElsewhere(more: String = "") = place(null, """"live_elsewhere":{"id":3,"session_id":"s1","chunk_count":4$more}""")
+
+    private fun status(state: String, text: String, more: String = "") =
+        answer(LOOK, 200, """{"session_id":"s1","streaming_status":"$state","content":"$text","chunks":[]$more}""")
+
+    private fun form() = NodeFormModel(
+        WriteNewEntry.config(craftMode = true), app, scope, debounceMs = 60_000, intervalMs = 60_000,
+        leftRecording = LeftRecording(app.api, hooks, lookAgainAfterMs = 20),
+    )
+
+    private suspend fun open(): NodeFormModel = form().also {
+        it.start()
+        it.formAppeared()
+    }
+
+    private fun NodeFormModel.type(text: String) = contentChanged(content, text)
+
+    private suspend fun recover(model: NodeFormModel) {
+        model.takeRecording()
+        model.offerJob!!.join()
+    }
+
+    private suspend fun dismiss(model: NodeFormModel) {
+        model.dismissRecording()
+        model.offerJob!!.join()
+    }
+
+    /** What the two selectors show. */
+    private val NodeFormModel.shown get() = "${privacy.raw} ${aiUsage.raw}"
+    private val NodeFormModel.problem get() = state.value.offerProblem
+    private val NodeFormModel.note get() = state.value.recordingNote
+
+    private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
+
+    // The offer
+
+    @Test
+    fun theFormAsksBeforeARecordingsTextComesIn() = test {
+        leftBehind("The first part.", privacy("private"))
+        val model = open()
+        assertEquals("what is text already isn't all of it", "", model.content)
+        assertNull(model.streamingSessionId)
+        assertEquals("public chat", model.shown)
+        assertEquals(
+            RecordingOffer("Unfinished Voice recording", "Recover turns the recording into text in this box.", "Recover", "Discard"),
+            model.offer,
+        )
+        assertFalse(calls.contains(ASK))
+
+        status("completed", "The first part. And the rest.")
+        recover(model)
+        assertEquals("The first part. And the rest.", model.content)
+        assertEquals("s1", model.streamingSessionId)
+        assertEquals("what was chosen for it", "private chat", model.shown)
+        assertNull(model.offer)
+        assertNull(model.problem)
+        assertTrue(model.hasDraft)
+    }
+
+    @Test
+    fun itsTextGoesAfterWhatIsTypedBeforeAndMeanwhile() = test {
+        leftBehind("")
+        status("finalizing", "One.")
+        val model = open()
+        model.type("Typed before.")
+        assertNotNull("typing doesn't take the offer away", model.offer)
+        model.takeRecording()
+        assertTrue(eventually { model.content == "Typed before.\n\nOne." })
+        assertNull(model.offer)
+        assertTrue(model.isRecoveringAudio)
+        assertFalse(model.canSubmit)
+        assertTrue(model.dictationDisabled)
+        assertEquals(NodeFormModel.RECOVERING, model.audioDisabledReason)
+
+        model.type("Typed before.\n\nOne. Typed meanwhile.")
+        status("completed", "One. Two.")
+        model.offerJob!!.join()
+        assertEquals("Typed before.\n\nOne. Typed meanwhile.\n\nTwo.", model.content)
+        assertTrue(model.canSubmit)
+        assertNull(model.audioDisabledReason)
+
+        // Saved with both, and sent with its audio.
+        model.drafts.flush()
+        assertEquals(model.content, body(SAVE)?.str("content"))
+        model.submit()
+        assertEquals("Typed before.\n\nOne. Typed meanwhile.\n\nTwo.", body(SEND)?.str("content"))
+        assertNull(model.error)
+    }
+
+    @Test
+    fun noWordsWereHeard() = test {
+        leftBehind("")
+        status("completed", "")
+        val model = open()
+        model.type("Typed.")
+        recover(model)
+        assertEquals("Typed.", model.content)
+        assertEquals("Loore didn't hear any words in this recording. Its audio is saved with what you write and send here.", model.problem)
+        model.submit()
+        assertTrue(calls.contains(SEND))
+        assertNull(model.problem)
+    }
+
+    // Another device holds it
+
+    @Test
+    fun aRecordingHeldElsewhereIsContinuedHere() = test {
+        heldElsewhere(""",${privacy("private")},${usage("none")}""")
+        status("completed", "Spoken there.")
+        val model = open()
+        assertEquals(
+            RecordingOffer(
+                "You have a recording open in another tab or on another device.",
+                "Continue it here, and it stops there. The recording is turned into text in this box.",
+                "Continue here", "Leave it there",
+            ),
+            model.offer,
+        )
+        recover(model)
+        assertEquals(
+            listOf("claim", "release", "transcribe-remaining"),
+            calls.filter { "/streaming/" in it && it != LOOK }.map { it.substringAfterLast("/") },
+        )
+        assertEquals(true, body(CLAIM)?.get("take_over")?.jsonPrimitive?.boolean)
+        assertEquals("PHONE", body(CLAIM)?.str("device_key"))
+        assertEquals("device_key=PHONE", backend.seen.last { it.call == RELEASE }.query)
+        assertEquals("Spoken there.", model.content)
+        assertEquals("private none", model.shown)
+    }
+
+    /** The other device may have changed them since; now it is a draft of this place. */
+    @Test
+    fun itsSettingsAreReadAgainOnceItIsHere() = test {
+        heldElsewhere()
+        status("completed", "Spoken there.")
+        answer(ASK, afterMs = 200)
+        val model = open()
+        model.takeRecording()
+        assertTrue(eventually { calls.contains(RELEASE) })
+        leftBehind("The first part.", privacy("private"))
+        model.offerJob!!.join()
+        assertEquals("private chat", model.shown)
+    }
+
+    @Test
+    fun leaveItThereDeletesNothing() = test {
+        heldElsewhere()
+        val model = open()
+        model.type("Typed.")
+        model.dismissRecording()
+        assertNull(model.offer)
+        assertEquals("Typed.", model.content)
+        model.offerJob!!.join()
+        assertNull("not again in this form", model.offer)
+        assertFalse(calls.any { "/streaming/" in it || it.startsWith("DELETE") })
+        assertNotNull("a form opened later offers it", open().offer)
+    }
+
+    // Discard
+
+    @Test
+    fun aDiscardThatIsRefusedSaysSoAndTheOfferStays() = test {
+        leftBehind()
+        val model = open()
+        val refusals = listOf(
+            Triple(409, """{"error":"${LeftRecording.GOES_ON}","code":"session_live"}""", LeftRecording.GOES_ON),
+            Triple(503, """{"error":"Internal server error"}""", "The recording couldn't be discarded. Please try again."),
+        )
+        for ((code, body, words) in refusals) {
+            answer(DISCARD, code, body)
+            model.dismissRecording()
+            assertTrue(model.state.value.isDiscardingRecording)
+            model.offerJob!!.join()
+            assertEquals(words, model.problem)
+            assertNotNull(model.offer)
+            assertFalse(model.state.value.isDiscardingRecording)
+        }
+        assertTrue("its audio here stays, too", hooks.log.none { it.startsWith("forget") })
+        // Gone already: discarded or sent elsewhere.
+        answer(DISCARD, 404)
+        place(null)
+        dismiss(model)
+        assertNull(model.problem)
+        assertNull(model.offer)
+        assertTrue("forget s1" in hooks.log)
+        assertEquals("device_key=PHONE", backend.seen.last { it.call == DISCARD }.query)
+    }
+
+    /** The recording hid it, and the next letter would have been saved over it. */
+    @Test
+    fun theTypedDraftARecordingHidIsShownAfterDiscard() = test {
+        for (typed in listOf("", "Typed now.")) {
+            leftBehind()
+            val model = open()
+            if (typed.isNotEmpty()) model.type(typed)
+            place(draft("Typed yesterday.", privacy("private")))
+            dismiss(model)
+            assertNull(model.offer)
+            assertEquals(typed.ifEmpty { "Typed yesterday." }, model.content)
+            assertEquals(if (typed.isEmpty()) "private chat" else "public chat", model.shown)
+            assertNull(model.streamingSessionId)
+        }
+    }
+
+    @Test
+    fun anotherOneIsOfferedNext() = test {
+        leftBehind()
+        val model = open()
+        place(draft("", unfinished("s2"), """"note":"This part came late.""""))
+        dismiss(model)
+        assertEquals("This part came late. Recover turns the recording into text in this box.", model.offer?.note)
+    }
+
+    /** An entry has the audio of one recording. */
+    @Test
+    fun anotherOneWaitsUntilTheTextOfTheFirstIsSentOrDiscarded() = test {
+        leftBehind("")
+        status("completed", "Spoken.")
+        val model = open()
+        model.takeRecording()
+        place(draft("Spoken.", ended(), """"interrupted":{"id":9,"session_id":"s2","note":"This part came late."}"""))
+        model.offerJob!!.join()
+        assertEquals("s1", model.streamingSessionId)
+        assertNull(model.offer)
+        model.discardDraft()
+        assertEquals("This part came late. Recover turns the recording into text in this box.", model.offer?.note)
+    }
+
+    // A typed text and a recording in one place (#1027)
+
+    /** Typed, then dictated, and the app was ended before Stop. */
+    private fun typedAndLeftBehind(recordingIsNewer: Boolean) {
+        if (recordingIsNewer) {
+            val text = """{"id":4,"content":"Typed.","updated_at":"2026-12-24T09:00:00Z",${usage("none")}}"""
+            leftBehind("Spok", privacy("private"), """"older_draft":$text""")
+        } else {
+            place(draft("Typed.", usage("none"), """"interrupted":{"id":8,"session_id":"s1","chunk_count":2,${privacy("private")}}"""))
+        }
+        status("completed", "Spoken.")
+    }
+
+    /** Whichever of the two is newer. */
+    @Test
+    fun theTextStandsInTheBoxAndTheRecordingIsOffered() = test {
+        for (recordingIsNewer in listOf(true, false)) {
+            backend.seen.clear()
+            typedAndLeftBehind(recordingIsNewer)
+            val model = open()
+            assertEquals("Typed.", model.content)
+            assertEquals("chosen for it", "public none", model.shown)
+            assertEquals("Recover", model.offer?.goOn)
+
+            recover(model)
+            assertEquals("Typed.\n\nSpoken.", model.content)
+            assertEquals("s1", model.streamingSessionId)
+            assertEquals("the stricter of the two", "private none", model.shown)
+            assertTrue(eventually { calls.contains(SETTINGS) })
+            assertEquals("it is private already", null to "none", body(SETTINGS)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        }
+    }
+
+    @Test
+    fun discardAtTheOfferLeavesTheTextInTheBox() = test {
+        for (recordingIsNewer in listOf(true, false)) {
+            typedAndLeftBehind(recordingIsNewer)
+            val model = open()
+            model.type("Typed. And more.")
+            place(draft("Typed.", usage("none")))
+            dismiss(model)
+            assertNull(model.offer)
+            assertEquals("Typed. And more.", model.content)
+            assertEquals("public none", model.shown)
+        }
+        assertFalse(calls.contains("DELETE /api/drafts/"))
+    }
+
+    /** Of what the form would show for each text alone. */
+    @Test
+    fun theStricterOfTheTwoSettingsHolds() {
+        val (private, circles, public) = listOf(PrivacyLevel.PRIVATE, PrivacyLevel.CIRCLES, PrivacyLevel.PUBLIC)
+        // The recording's (null: the form's start), what the form shows for the text it has, its start; null: as it is.
+        val levels = listOf(
+            listOf(private, public, public, private), listOf(private, private, public, private),
+            listOf(circles, private, public, private), listOf(circles, public, public, circles),
+            listOf(null, public, public, null), listOf(null, private, public, null), listOf(null, public, private, private),
+        )
+        for (row in levels) {
+            val (own, shown, start, holds) = row
+            val joined = ChosenSettings(privacy = own).joined(shown!! to AIUsage.CHAT, start!! to AIUsage.CHAT)
+            assertEquals("$row", ChosenSettings(privacy = holds), joined)
+        }
+        val (off, chat, train) = listOf(AIUsage.OFF, AIUsage.CHAT, AIUsage.TRAIN)
+        val usages = listOf(
+            listOf(off, train, chat, off), listOf(chat, off, train, off), listOf(null, train, chat, chat), listOf(null, off, chat, null),
+        )
+        for (row in usages) {
+            val (own, shown, start, holds) = row
+            val joined = ChosenSettings(aiUsage = own).joined(private to shown!!, private to start!!)
+            assertEquals("$row", ChosenSettings(aiUsage = holds), joined)
+        }
+    }
+
+    /** Only then: a draft the server answers to a form without a name is that form's to go on in and to delete. */
+    @Test
+    fun theFormNamesItselfOnlyToAskWhatLiesUnderARecording() = test {
+        /** The questions for the draft, and how many of them named the form. */
+        suspend fun asked(open: suspend () -> Unit): Pair<Int, Int> {
+            backend.seen.clear()
+            open()
+            val asked = backend.seen.filter { it.call == PLACE }
+            assertTrue(asked.all { it.query.orEmpty().contains("device_key=PHONE") })
+            return asked.size to asked.count { it.query.orEmpty().contains("form_key=") }
+        }
+        place(draft("Typed."))
+        assertEquals(1 to 0, asked { open() })
+        typedAndLeftBehind(recordingIsNewer = false)
+        assertEquals(1 to 0, asked { open() })
+        typedAndLeftBehind(recordingIsNewer = true)
+        assertEquals(2 to 1, asked { open() })
+        val model = open()
+        backend.seen.clear()
+        model.type("Typed. And more.")
+        model.drafts.flush()
+        model.discardDraft()
+        assertTrue(eventually { calls.contains("DELETE /api/drafts/") })
+        assertTrue(calls.contains(SAVE))
+        assertTrue(backend.seen.none { "form_key" in it.query.orEmpty() || "form_key" in it.body })
+    }
+
+    // The text doesn't come
+
+    /** What was chosen for the recording comes with its text: the next typed text doesn't go out as public with it. */
+    @Test
+    fun itsSettingsStayWithARecordingWhoseTextDoesNotCome() = test {
+        app.useForTesting(USER.copy(defaultPrivacyLevel = PrivacyLevel.PRIVATE, defaultAIUsage = AIUsage.CHAT))
+        leftBehind("", privacy("public"), usage("train"))
+        status("finalizing", "One.")
+        val model = open()
+        model.takeRecording()
+        assertTrue(eventually { model.content == "One." })
+        assertEquals("private chat", model.shown)
+        place(null)
+        status("recording", "One.", more = ""","live":true""")
+        model.offerJob!!.join()
+        assertEquals("", model.content)
+        assertEquals("private chat", model.shown)
+        model.type("Typed.")
+        model.submit()
+        assertEquals("private" to "chat", body(SEND_TYPED)!!.let { it.str("privacy_level") to it.str("ai_usage") })
+        assertFalse(calls.contains(SETTINGS))
+    }
+
+    @Test
+    fun theBoxIsAsBeforeAndTheRecordingIsOfferedAgain() = test {
+        leftBehind()
+        val model = open()
+        model.type("Typed.")
+        val refusals = listOf(
+            Triple(503, "{}", "The recording couldn't be turned into text. Please try again."),
+            Triple(402, """{"error":"monthly_spend_limit_reached","message":"No more this month."}""", "No more this month."),
+        )
+        for ((code, body, words) in refusals) {
+            answer(ASK, code, body)
+            recover(model)
+            assertEquals(words, model.problem)
+            assertEquals("Typed.", model.content)
+            assertNotNull(model.offer)
+            assertNull(model.streamingSessionId)
+            // Other text goes out as it is, and the recording stays where it is.
+            assertTrue(model.canSubmit)
+        }
+        answer(ASK)
+        status("completed", "Spoken.")
+        recover(model)
+        assertEquals("Typed.\n\nSpoken.", model.content)
+        assertNull(model.problem)
+    }
+
+    @Test
+    fun aRecordingTheFormDoesNotGetIsNotOfferedAgain() = test {
+        val refusals = listOf(
+            Triple(409, "session_live", LeftRecording.GOES_ON), Triple(404, "session_not_found", LeftRecording.ENDED),
+            Triple(400, "session_not_active", LeftRecording.ENDED), Triple(404, "", LeftRecording.ENDED),
+            Triple(409, "recording_held", "Open Voice to continue or discard this recording."),
+        )
+        for ((code, why, words) in refusals) {
+            leftBehind()
+            val model = open()
+            model.type("Typed.")
+            answer(ASK, code, """{"error":"no","code":"$why"}""")
+            place(null)
+            recover(model)
+            assertEquals(why, words, model.problem)
+            assertEquals(why, "Typed.", model.content)
+            assertNull(why, model.offer)
+        }
+    }
+
+    /** Resumed on the device it came from, while this form waits for its text. */
+    @Test
+    fun somebodyGoesOnRecordingIt() = test {
+        leftBehind("")
+        status("finalizing", "One.")
+        val model = open()
+        model.type("Typed.")
+        model.takeRecording()
+        assertTrue(eventually { model.content == "Typed.\n\nOne." })
+        place(null)
+        status("recording", "One.", more = ""","live":true""")
+        model.offerJob!!.join()
+        assertEquals("Typed.", model.content)
+        assertEquals(LeftRecording.GOES_ON, model.problem)
+        assertNull(model.streamingSessionId)
+    }
+
+    /** Only an answer says that nothing is new. */
+    @Test
+    fun aFormGivesUpOnlyWhenTheServerHasNothingNewForFiveMinutes() = test {
+        val recording = InterruptedDraft.from(LooreJson.parseObject("""{"id":3,"session_id":"s1"}"""))
+        // Half a minute passes with each look.
+        var time = 0L
+        val left = LeftRecording(app.api, null, lookAgainAfterMs = 1) { time += 30_000; time }
+        suspend fun text() = left.text(recording, accepted = {}, onText = {})
+        val looks = { calls.count { it == LOOK } }
+
+        status("finalizing", "One.")
+        assertEquals(LeftRecording.Outcome.Stays("The text of this recording isn't ready yet. Please try again in a few minutes."), text())
+        assertEquals(11, looks())
+
+        // Something new each time, or no answer at all.
+        val more = AtomicInteger()
+        val endless = listOf(
+            { json(200, """{"session_id":"s1","streaming_status":"finalizing","content":"One.","completed_chunks":${more.incrementAndGet()}}""") },
+            { json(503, "{}") },
+        )
+        for (answer in endless) {
+            backend.seen.clear()
+            answers[LOOK] = answer
+            val asking = launch { text() }
+            assertTrue(eventually { looks() > 30 })
+            assertTrue(asking.isActive)
+            asking.cancel()
+        }
+    }
+
+    /** It is offered again, there or, in a form kept for its next visit (Text mode's), when that comes. */
+    @Test
+    fun aFormThatIsLeftAsksNothingMore() = test {
+        leftBehind("", privacy("private"))
+        status("finalizing", "One.")
+        val model = open()
+        model.type("Typed.")
+        model.takeRecording()
+        assertTrue(eventually { model.content == "Typed.\n\nOne." })
+        model.formDisappeared()
+        model.leave()
+        assertEquals("Typed.", model.content)
+        assertFalse(model.isRecoveringAudio)
+        delay(100)
+        val asked = calls.size
+        model.chooseAIUsage(AIUsage.TRAIN)
+        delay(100)
+        assertFalse("what is chosen now is not for the recording", calls.contains(SETTINGS))
+        assertTrue("${calls.drop(asked)}", calls.drop(asked).all { it == SAVE })
+        assertFalse(calls.contains(DISCARD))
+
+        hooks.log.clear()
+        model.formAppeared()
+        assertTrue(eventually { model.offer != null })
+        assertEquals(listOf("await releases"), hooks.log)
+        assertEquals("Typed.", model.content)
+    }
+
+    // What this phone has of it
+
+    @Test
+    fun audioStillOnThisPhoneIsSentBeforeItsTextIsAsked() = test {
+        leftBehind("")
+        status("completed", "Spoken.")
+        hooks.sends = false
+        val model = open()
+        recover(model)
+        assertEquals(LeftRecording.TEXT_FAILED, model.problem)
+        assertNotNull(model.offer)
+        assertFalse(calls.contains(ASK))
+
+        hooks.sends = true
+        recover(model)
+        assertEquals("Spoken.", model.content)
+        assertEquals(listOf("send s1", "send s1"), hooks.log)
+    }
+
+    @Test
+    fun aRecordingThisPhoneStillSendsIsNotOffered() = test {
+        hooks.inHand += "s1"
+        leftBehind()
+        val model = open()
+        assertNull(model.offer)
+        assertEquals("", model.content)
+    }
+
+    // Its text is in the box already
+
+    @Test
+    fun theTextOfARecordingThatEndedIsSentWithItsAudio() = test {
+        val note = "This part of a recording reached Loore after it had ended."
+        place(draft("Spoken.", privacy("private"), ended(), """"note":"$note""""))
+        val model = open()
+        assertEquals("Spoken.", model.content)
+        assertEquals(note, model.note)
+        assertNull(model.offer)
+        model.submit()
+        assertEquals("Spoken.", body(SEND)?.str("content"))
+        assertEquals("private", body(SEND)?.str("privacy_level"))
+        assertNull(model.note)
+        assertNull(model.streamingSessionId)
+    }
+
+    /** Sent or discarded elsewhere; or an older server answers so for one that nobody ended. */
+    @Test
+    fun aTextWhoseRecordingIsGoneIsSentAsTypedNext() = test {
+        val refusals = listOf(
+            Triple(404, """{"error":"Streaming session not found"}""", true),
+            Triple(400, """{"error":"Streaming session is not complete"}""", true),
+            Triple(409, """{"error":"no","code":"quota"}""", false),
+            Triple(503, "{}", false),
+        )
+        for ((code, body, goes) in refusals) {
+            place(draft("Spoken.", ended()))
+            answer(SEND, code, body)
+            val model = open()
+            model.submit()
+            assertNotNull("$code", model.error)
+            assertEquals("Spoken.", model.content)
+            assertEquals("$code", if (goes) null else "s1", model.streamingSessionId)
+            if (!goes) continue
+            model.submit()
+            assertNull("$code", model.error)
+            assertEquals("Spoken.", body(SEND_TYPED)?.str("content"))
+        }
+    }
+
+    /** What is written after "Discard draft" is a typed text, with nothing of the recording. */
+    @Test
+    fun afterDiscardDraftAnotherTextGoesAsTyped() = test {
+        place(draft("Spoken.", ended(), """"note":"This part came late.""""))
+        val model = open()
+        model.discardDraft()
+        assertNull(model.note)
+        assertNull(model.streamingSessionId)
+        assertTrue(eventually { calls.contains("DELETE /api/drafts/") })
+        model.type("Typed.")
+        model.submit()
+        assertNull(model.error)
+        assertEquals("Typed.", body(SEND_TYPED)?.str("content"))
+        assertFalse(calls.contains(SEND))
+
+        leftBehind("")
+        status("completed", "")
+        val other = open()
+        recover(other)
+        assertNotNull(other.problem)
+        other.discardDraft()
+        assertNull(other.problem)
+        assertNull(other.streamingSessionId)
+    }
+
+    // While a dictation runs
+
+    @Test
+    fun whatIsTypedDuringADictationStays() = test {
+        val model = open()
+        model.type("Typed before.")
+        model.dictationStarted()
+        model.dictationTranscript("One.")
+        assertEquals("Typed before.\n\nOne.", model.content)
+        model.type("Typed before.\n\nOne, corrected.")
+        model.dictationTranscript("One. Two.")
+        assertEquals("Typed before.\n\nOne, corrected.\n\nTwo.", model.content)
+        model.dictationFinished("s1", "One. Two. Three.")
+        assertEquals("Typed before.\n\nOne, corrected.\n\nTwo. Three.", model.content)
+        model.drafts.flush()
+        assertEquals(model.content, body(SAVE)?.str("content"))
+    }
+
+    @Test
+    fun nothingIsOfferedWhileADictationRunsOrItsTextIsInTheBox() = test {
+        leftBehind()
+        val model = open()
+        model.dictationStarted()
+        assertNull(model.offer)
+        model.dictationFailed("no", spendCapped = false)
+        assertNotNull(model.offer)
+        model.dictationStarted()
+        model.dictationFinished("s2", "Spoken.")
+        assertNull(model.offer)
+        model.discardDraft()
+        assertNotNull(model.offer)
+    }
+
+    // The answers
+
+    @Test
+    fun aDraftSaysWhichRecordingWaitsInItsPlace() {
+        fun read(json: String) = Draft.from(LooreJson.parseObject(json))
+        val waiting = read(
+            """{"id":5,"content":"So far.","session_id":"s1","has_stored_chunks":true,"chunk_count":2,"privacy_level":"private"}""",
+        )
+        assertTrue(waiting.isUnfinishedRecording)
+        assertEquals("s1", waiting.recordingOnOffer?.sessionId)
+        assertEquals(ChosenSettings(privacy = PrivacyLevel.PRIVATE), waiting.recordingOnOffer?.chosen)
+        assertEquals(false, waiting.recordingOnOffer?.liveElsewhere)
+
+        val ended = read("""{"id":5,"content":"All of it.","session_id":"s1"}""")
+        assertFalse(ended.isUnfinishedRecording)
+        assertNull(ended.recordingOnOffer)
+
+        val typed = read("""{"id":5,"content":"Typed.","live_elsewhere":{"id":3,"session_id":"s2","chunk_count":4}}""")
+        assertFalse(typed.isUnfinishedRecording)
+        assertEquals("s2", typed.recordingOnOffer?.sessionId)
+        assertEquals(true, typed.recordingOnOffer?.liveElsewhere)
+
+        val both = read(
+            """{"id":5,"content":"Typed.","interrupted":{"id":3,"session_id":"s1"},"live_elsewhere":{"id":4,"session_id":"s2"}}""",
+        )
+        assertFalse(both.isUnfinishedRecording)
+        assertEquals("the one that nobody holds first", "s1", both.recordingOnOffer?.sessionId)
+        assertEquals(false, both.recordingOnOffer?.liveElsewhere)
+    }
+
+    @Test
+    fun aTypedDraftIsShownBesideARecordingHeldElsewhere() = test {
+        place(draft("Typed."), beside = """"live_elsewhere":{"id":3,"session_id":"s1","chunk_count":4}""")
+        val model = open()
+        assertEquals("Typed.", model.content)
+        assertNull(model.streamingSessionId)
+        assertEquals("Continue here", model.offer?.goOn)
+    }
+
+    /** Voice's list goes on recording it; what the server says about it stands with it. */
+    @Test
+    fun voiceOffersARecordingInItsOwnWords() {
+        fun offer(more: String) =
+            RecordingOffer.of(InterruptedDraft.from(LooreJson.parseObject("""{"id":3,"session_id":"s1","label":"Voice"$more}""")))
+        assertEquals(RecordingOffer("Unfinished Voice recording", null, "Continue recording", "Discard"), offer(""))
+        val note = "This part of a recording reached Loore after it had ended."
+        assertEquals(note, offer(""","recovered":true,"note":"$note"""").note)
+        assertEquals(
+            RecordingOffer(
+                "You have a recording open in another tab or on another device.", "Continue it here, and it stops there.",
+                "Continue here", "Leave it there",
+            ),
+            offer(""","live_elsewhere":true"""),
+        )
+    }
+}

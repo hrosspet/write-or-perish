@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.model.AIUsage
@@ -21,8 +22,11 @@ import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
+import org.loore.core.state.RecordingHooks
+import org.loore.core.voice.InterruptedDraft
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 /**
  * What forms off the screen could not save, without a connection: the text and the settings chosen for it.
@@ -32,6 +36,9 @@ import java.time.Instant
  */
 class UnsavedDrafts(private val scope: CoroutineScope, private val intervalMs: Long = 3_000) {
     internal val savers = LinkedHashSet<DraftAutosaver>()
+
+    /** What was chosen for recordings, on its way to their own drafts. */
+    internal val choices = RecordingChoices(scope)
     private var retries: Job? = null
 
     internal fun add(saver: DraftAutosaver) {
@@ -70,6 +77,8 @@ class DraftAutosaver(
     val debounceMs: Long = 1_000,
     val intervalMs: Long = 3_000,
     private val unsavedDrafts: UnsavedDrafts = UnsavedDrafts(scope),
+    /** This phone's recordings: they are not offered while it has them in hand (A.247). */
+    private val recordings: RecordingHooks? = null,
 ) {
     data class State(
         val draft: Draft? = null,
@@ -82,6 +91,10 @@ class DraftAutosaver(
     val state: StateFlow<State> = _state.asStateFlow()
 
     val draft: Draft? get() = _state.value.draft
+
+    /** A recording of this place that waits for the person, when the form opened. */
+    var recordingOnOffer: InterruptedDraft? = null
+        private set
 
     /**
      * An edit: the entry's text the form works on, sent with each save as
@@ -118,17 +131,53 @@ class DraftAutosaver(
     private val query: List<Pair<String, String>>
         get() = listOfNotNull(nodeId?.let { "node_id" to "$it" }, parentId?.let { "parent_id" to "$it" })
 
-    /** What `GET /api/drafts/?…` said: the draft, or none (404); or there was no answer. */
-    private class Answer(val draft: Draft?, val came: Boolean)
+    /**
+     * What `GET /api/drafts/?…` said: text for the box (null: none), and a recording that waits for the person
+     * beside it; or there was no answer.
+     */
+    internal class Answer(val draft: Draft?, val came: Boolean, val recording: InterruptedDraft? = null)
 
-    private suspend fun ask(): Answer = try {
-        Answer(api.get(ApiPath.DRAFTS, query, read = Draft::from), came = true)
+    /**
+     * What the server has for this place now (404: nothing). The text so far of a recording that nobody ended is
+     * not loaded as if it were all of it (#389, A.247): what was typed before it is (#1027). One that this phone
+     * records or still sends is left alone; the device's key says which recordings are this phone's.
+     */
+    internal suspend fun ask(): Answer = try {
+        val asked = query + listOfNotNull(recordings?.deviceKey?.let { "device_key" to it })
+        val found = api.get(ApiPath.DRAFTS, asked, read = Draft::from)
+        val isInHand = found.sessionId?.let { recordings?.hasInHand(it) } == true
+        val typed = if (isInHand || found.isUnfinishedRecording) typedBefore(asked) else Answer(found, came = true)
+        Answer(typed.draft, typed.came, found.recordingOnOffer?.takeIf { recordings?.hasInHand(it.sessionId) != true })
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         val none = (e as? ApiError)?.isNotFound == true
         refused = !none && isRefusal(e)
-        Answer(null, came = none)
+        val body = (e as? ApiError)?.body?.extra?.let(::JsonObject)
+        Answer(null, came = none, recording = if (none) body?.let(Draft::offered) else null)
+    }
+
+    /**
+     * The text that lies under a recording. The server names it only to a form that names itself (docs/DRAFTS.md);
+     * this form's other requests don't do that, so that they mean the drafts it was given. Nothing is recorded
+     * into an edit.
+     */
+    private suspend fun typedBefore(asked: List<Pair<String, String>>): Answer {
+        if (nodeId != null) return Answer(null, came = true)
+        val named = asked + ("form_key" to UUID.randomUUID().toString())
+        return try {
+            Answer(api.get(ApiPath.DRAFTS, named, read = Draft::from).olderDraft?.asDraft(), came = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Answer(null, came = false)
+        }
+    }
+
+    /** [draft] is the form's now. */
+    internal fun hold(draft: Draft) {
+        savedId = draft.id
+        _state.update { it.copy(draft = draft, lastSaved = draft.updatedAt ?: it.lastSaved) }
     }
 
     private fun isRefusal(e: Exception): Boolean = (e as? ApiError)?.status in 400..499
@@ -144,6 +193,7 @@ class DraftAutosaver(
         val left = before?.handOver()
         val answer = ask()
         var draft = answer.draft
+        recordingOnOffer = answer.recording
         draft?.let { savedId = it.id }
         if (before != null && left != null) {
             entryRead?.join()

@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.feature.ToolApproval
 import org.loore.core.model.ThreadLength
+import org.loore.core.net.ApiError
 import org.loore.core.text.SpendCap
 import org.loore.core.voice.VoiceTurnController.Phase
 import org.loore.core.voice.VoiceTurnController.State
@@ -70,13 +71,65 @@ class VoiceRefusalSpeechTest : VoiceTurnTestBase() {
         assertEquals(0, errorSounds)
     }
 
+    /** #1032: whoever talks without looking would talk into nothing. */
     @Test
-    fun aStartThatFailedForAnotherReasonSaysNothing() = test {
-        backend.startResult = Result.failure(apiError(500, """{"error":"boom"}"""))
+    fun aRecordingThatDidNotStartBecauseLooreIsNotReachedIsSaid() = test {
+        val failures = listOf(
+            ApiError.Transport(ApiError.TransportKind.OFFLINE, "offline"), ApiError.Transport(ApiError.TransportKind.OTHER, "tls"),
+            ApiError.Server(502, null), apiError(500, """{"error":"boom"}"""), ApiError.Decoding("a hotel's page"),
+        )
+        for (failure in failures) {
+            audio.events = mutableListOf()
+            notices.toasts = mutableListOf()
+            backend.startResult = Result.failure(failure)
+            turn.start()
+            wait("said") { spoken.isNotEmpty() }
+            assertEquals(listOf("Recording didn't start. Loore can't be reached."), spoken)
+            assertEquals("the message stays", 1, notices.toasts.size)
+            assertTrue(turn.hasError)
+            assertEquals(State.IDLE, turn.state)
+            assertTrue("the mic never opens", recorder.calls.isEmpty())
+            // Said first, then the audio is released.
+            wait("deactivated") { audio.events.last() == "deactivate" }
+        }
+        // The next press works, and nothing is said into it.
+        backend.startResult = Result.success(StreamingInitResponse("sid-1"))
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+    }
+
+    @Test
+    fun aContinuedRecordingThatDoesNotReachLooreIsSaid() = test {
+        backend.claimResult = Result.failure(ApiError.Transport(ApiError.TransportKind.OFFLINE, "offline"))
+        turn.resumeInterrupted(InterruptedDraft(id = 3, sessionId = "old", chunkCount = 4))
+        wait("said") { spoken.isNotEmpty() }
+        assertEquals(listOf(SpokenRefusal.NOT_REACHED.text), spoken)
+        assertEquals(listOf(VoiceTurnController.CLAIM_FAILED_MESSAGE), notices.toasts)
+        assertEquals(State.IDLE, turn.state)
+    }
+
+    /** The server's own words say why, or it is this phone's microphone. */
+    @Test
+    fun aRecordingThatDidNotStartForAnotherReasonSaysNothing() = test {
+        val refusals = listOf(
+            apiError(410, """{"error":"Parent node has been deleted"}"""),
+            apiError(503, """{"error":"Loore is busy. Try again in a minute.","code":"recordings_busy"}"""),
+        )
+        for (refusal in refusals) {
+            backend.startResult = Result.failure(refusal)
+            turn.start()
+            wait("idle") { turn.state == State.IDLE }
+        }
+        backend.startResult = Result.success(StreamingInitResponse("sid-1"))
+        recorder.startError = IllegalStateException("no microphone")
         turn.start()
         wait("idle") { turn.state == State.IDLE }
         delay(50)
         assertTrue(spoken.isEmpty())
+        assertEquals(
+            listOf("Parent node has been deleted", "Loore is busy. Try again in a minute.", VoiceTurnController.MICROPHONE_FAILED_MESSAGE),
+            notices.toasts,
+        )
     }
 
     // MARK: A recording saved without a reply

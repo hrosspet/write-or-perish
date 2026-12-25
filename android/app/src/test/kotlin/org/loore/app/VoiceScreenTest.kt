@@ -91,7 +91,7 @@ class VoiceScreenTest {
             inits += parentId
             offline()
         }
-        override suspend fun claimSession(sessionId: String): StreamingClaimResponse = offline()
+        override suspend fun claimSession(sessionId: String, takeOver: Boolean): StreamingClaimResponse = offline()
         override fun uploadUrl(sessionId: String) = "/api/drafts/streaming/$sessionId/audio-chunk"
         override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) = offline()
         override suspend fun sessionStatus(sessionId: String): StreamingSessionStatus = offline()
@@ -102,7 +102,6 @@ class VoiceScreenTest {
         override suspend fun ttsStatus(nodeId: Int): TTSStatus = offline()
         override fun ttsStream(nodeId: Int, lastChunk: Int?): Flow<SseMessage> = emptyFlow()
         override suspend fun discard(sessionId: String) = Unit
-        override suspend fun release(sessionId: String) = Unit
         override suspend fun pendingApprovals(nodeId: Int): List<ToolApproval> = emptyList()
         override suspend fun approvalAnnouncement(nodeId: Int) = ApprovalAnnouncement(0)
         override suspend fun timingClock(): Double = offline()
@@ -113,6 +112,7 @@ class VoiceScreenTest {
         override val elapsed = 0.0
         override var onSourceEnded: (() -> Unit)? = null
         override var onFatal: ((String) -> Unit)? = null
+        override var onElsewhere: ((String) -> Unit)? = null
         override var onLimit: ((String) -> Unit)? = null
         override var onRefused: (() -> Unit)? = null
         override var onSourceFailed: (() -> Unit)? = null
@@ -124,8 +124,10 @@ class VoiceScreenTest {
         override fun interrupt() = Unit
         override suspend fun stop() = UploadOutcome(produced = 0, stored = 0, failed = emptyList())
         override fun cancel() = Unit
-        override fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft> =
-            CompletableDeferred(RecordingLeft.Nothing)
+        override fun leave(discard: suspend (String) -> Unit): Deferred<RecordingLeft> = CompletableDeferred(RecordingLeft.Nothing)
+        override fun letGo(sessionId: String) = Unit
+        override suspend fun beforeClaim(sessionId: String) = Unit
+        override fun continuedElsewhere() = Unit
         override fun forget(sessionId: String) = Unit
     }
 
@@ -186,7 +188,6 @@ class VoiceScreenTest {
     private class Checks(var drafts: List<InterruptedDraft> = emptyList()) : VoiceScreenChecks {
         override suspend fun availability(threadId: Int): VoiceAvailability? = null
         override suspend fun interruptedDrafts() = drafts
-        override suspend fun discard(sessionId: String) = Unit
     }
 
     private class Host : VoiceScreenHost {
@@ -196,8 +197,6 @@ class VoiceScreenTest {
         override fun voiceScreenVisible(visible: Boolean) {
             this.visible += visible
         }
-        override fun forgetLocalChunks(sessionId: String) = Unit
-        override suspend fun awaitAbandonedReleased() = Unit
     }
 
     private val backend = Backend()
@@ -349,28 +348,58 @@ class VoiceScreenTest {
         compose.onNodeWithText("Start a new thread").assertIsDisplayed()
     }
 
+    private val left = InterruptedDraft(id = 3, sessionId = "old", label = null, chunkCount = 4, streamingMimeType = "audio/mp4")
+
+    private fun offering(vararg drafts: InterruptedDraft, problem: String? = null) = state(
+        screen = VoiceScreenModel.ScreenState(
+            unfinished = drafts.toList(), discardProblem = problem, recoveryChecked = true, availabilityChecked = true,
+        ),
+    )
+
     @Test
     fun theRecoveryBanner() {
-        val draft = InterruptedDraft(id = 3, sessionId = "old", label = null, chunkCount = 4, streamingMimeType = "audio/mp4")
-        show(state(screen = VoiceScreenModel.ScreenState(interrupted = draft, recoveryChecked = true, availabilityChecked = true)))
+        show(offering(left))
         compose.onNodeWithText("Unfinished Voice recording").assertIsDisplayed()
         compose.onNodeWithText("Continue recording").assertIsDisplayed()
         compose.onNodeWithText("Discard").assertIsDisplayed()
+        compose.onNodeWithTag("voice.recovery.note").assertDoesNotExist()
         compose.onNodeWithTag("voice.record").assertDoesNotExist()
+    }
+
+    // A.247: one that another device holds, and what became of audio that came late.
+    @Test
+    fun aRecordingOpenElsewhereIsOfferedInItsOwnWords() {
+        show(offering(left.copy(liveElsewhere = true)))
+        compose.onNodeWithText("You have a recording open in another tab or on another device.").assertIsDisplayed()
+        compose.onNodeWithText("Continue it here, and it stops there.").assertIsDisplayed()
+        compose.onNodeWithText("Continue here").assertIsDisplayed()
+        compose.onNodeWithText("Leave it there").assertIsDisplayed()
+    }
+
+    @Test
+    fun theBannerSaysWhereARecordingComesFromAndWhyADiscardFailed() {
+        show(offering(left.copy(note = "It belongs to a recording that has ended."), problem = "The recording couldn't be discarded."))
+        compose.onNodeWithText("It belongs to a recording that has ended.").assertIsDisplayed()
+        compose.onNodeWithText("The recording couldn't be discarded.").assertIsDisplayed()
+        compose.onNodeWithTag("voice.recovery.discard").assertIsEnabled()
     }
 
     @Test
     fun theScreenWiredToItsModel() {
         val host = Host()
-        val draft = InterruptedDraft(id = 3, sessionId = "old", label = "Voice", chunkCount = 4, streamingMimeType = "audio/mp4")
-        val model = model(checks = Checks(listOf(draft)), host = host)
+        val model = model(checks = Checks(listOf(left.copy(sessionId = "tablet", liveElsewhere = true), left)), host = host)
         compose.setContent { LooreTheme(ThemeChoice.DARK) { VoiceScreen(model, MutableStateFlow(0f)) } }
         compose.waitForIdle()
         assertEquals(listOf(true), host.visible)
-        compose.onNodeWithTag("voice.recovery").assertIsDisplayed()
-        compose.onNodeWithTag("voice.recovery.discard").performClick()
+        compose.onNodeWithText("Leave it there").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("voice.record").assertIsDisplayed()
+        compose.onNodeWithText("Unfinished Voice recording").assertIsDisplayed()
+        // Nothing here reaches a server: the recording stays on offer, and the person is told.
+        compose.onNodeWithTag("voice.recovery.discard").performClick()
+        compose.waitUntil(10_000) { model.screen.value.discardProblem != null }
+        compose.onNodeWithTag("voice.recovery.problem").assertIsDisplayed()
+        compose.onNodeWithTag("voice.recovery.discard").assertIsEnabled()
+        compose.onNodeWithTag("voice.record").assertDoesNotExist()
     }
 
     @Test

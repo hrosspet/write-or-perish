@@ -4,10 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.model.AIUsage
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
@@ -15,60 +15,115 @@ import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
 
 /**
- * A privacy or AI usage chosen in the form while it dictates, or before the
- * text is in it, is saved at once with the recording's own draft (A.245): the
- * form has no text to save yet, and that draft is what is taken up once the
- * form was left. One request at a time, with everything chosen so far; one
- * without an answer, or with a 5xx, goes again after [intervalMs], also when
- * the form has let go of the recording by then or was closed ([scope] is the
- * session's). Once the text is in the form its own draft takes the choices
- * ([NodeFormModel]). A recording whose text did not come is offered in this
- * place again, so a choice still reaches it ([failed]).
+ * What was chosen for recordings, on its way to their own drafts (port of the
+ * iPhone's `RecordingSettings.swift`, A.245). It is no form's: it has to
+ * arrive also when the form has let go of the recording by then, or was
+ * closed. One request at a time for each recording, with everything chosen so
+ * far; one without an answer, or with a 5xx, goes again. One for each session
+ * ([UnsavedDrafts]; [scope] is the session's).
  */
-internal class RecordingSettings(private val api: ApiClient, private val scope: CoroutineScope, private val intervalMs: Long) {
+internal class RecordingChoices(private val scope: CoroutineScope) {
+    /** By recording (its session), until the server has it or refuses it. */
+    private val onTheWay = mutableMapOf<String, ChosenSettings>()
+
+    fun isOnTheWay(sessionId: String): Boolean = sessionId in onTheWay
+
+    /** What was chosen for a recording whose draft had [settings] when the server was asked. */
+    fun newest(sessionId: String, settings: ChosenSettings): ChosenSettings = onTheWay[sessionId]?.after(settings) ?: settings
+
+    /** [againMs]: the pause before a request that got no answer is made again. */
+    fun save(api: ApiClient, sessionId: String, chosen: ChosenSettings, againMs: Long) {
+        val before = onTheWay[sessionId]
+        onTheWay[sessionId] = if (before == null) chosen else chosen.after(before)
+        // This choice follows the one that is on its way.
+        if (before != null) return
+        scope.launch {
+            while (true) {
+                val sent = onTheWay[sessionId] ?: break
+                if (!answered(api, sessionId, sent)) delay(againMs) else if (onTheWay[sessionId] == sent) onTheWay.remove(sessionId)
+            }
+        }
+    }
+
+    /** Whether the server has it now, or refused it (4xx, as an entry already or as discarded): then the choice stays in the form. */
+    private suspend fun answered(api: ApiClient, sessionId: String, chosen: ChosenSettings): Boolean {
+        val body = buildJsonObject {
+            chosen.privacy?.let { put("privacy_level", it.raw) }
+            chosen.aiUsage?.let { put("ai_usage", it.raw) }
+        }
+        return try {
+            api.send(ApiRequest.json("POST", ApiPath.streamingSettings(sessionId), body))
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            (e as? ApiError)?.status in 400..499
+        }
+    }
+}
+
+/**
+ * The recording whose text is still to come into a form. A privacy or AI usage
+ * chosen meanwhile is saved at once with the recording's own draft (A.245):
+ * the form has no text to save yet, and that draft is what is taken up once
+ * the form was left. Once the text is in the form its own draft takes the
+ * choices ([NodeFormModel]). A recording whose text did not come is offered in
+ * this place again, so a choice still reaches it ([failed]).
+ */
+internal class RecordingSettings(private val api: ApiClient, private val choices: RecordingChoices, private val intervalMs: Long) {
     private class Recording(var sessionId: String?) {
-        /** What the recording's draft has not taken yet. */
-        var unsaved: JsonObject? = null
-        var sending = false
+        /** Chosen before the recording had its id. */
+        var unsent: ChosenSettings? = null
 
         /** Its text is in the form. */
         var hasText = false
 
-        /** The strictest settings it has had, once it failed. */
+        /** The strictest settings it has had, where its text may never come into this form: it failed, or was on offer. */
         var strictest: Pair<PrivacyLevel, AIUsage>? = null
     }
 
     private var recording: Recording? = null
 
-    /** A recording begins (its id comes later: [named]), or one left behind is turned into text. */
-    fun begin(sessionId: String? = null) {
-        recording = Recording(sessionId)
+    /** A recording begins; its id comes later ([named]). */
+    fun begin() {
+        recording = Recording(null)
+    }
+
+    /**
+     * One that waited, and has [privacy] and [aiUsage], is turned into text for this form. Until that is here the form
+     * has another text, or none: no choice makes the recording more open.
+     */
+    fun recover(sessionId: String, privacy: PrivacyLevel, aiUsage: AIUsage) {
+        recording = Recording(sessionId).apply { strictest = privacy to aiUsage }
     }
 
     fun named(sessionId: String) {
         val r = recording ?: return
         r.sessionId = sessionId
-        send(r)
+        r.unsent?.let { choices.save(api, sessionId, it, intervalMs) }
+        r.unsent = null
     }
 
-    /** What was chosen by hand so far (null: not chosen). */
-    fun save(privacy: PrivacyLevel?, aiUsage: AIUsage?) {
+    /** What was chosen by hand so far. */
+    fun save(chosen: ChosenSettings) {
         val r = recording ?: return
+        val sessionId = r.sessionId
         // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
-        if (r.hasText && r.unsaved == null) return
+        if (r.hasText && (sessionId == null || !choices.isOnTheWay(sessionId))) return
         r.strictest = r.strictest?.let { (level, usage) ->
-            minOf(level, privacy ?: level, compareBy { it.openness }) to minOf(usage, aiUsage ?: usage, compareBy { it.openness })
+            minOf(level, chosen.privacy ?: level, compareBy { it.openness }) to
+                minOf(usage, chosen.aiUsage ?: usage, compareBy { it.openness })
         }
-        r.unsaved = buildJsonObject {
-            privacy?.let { put("privacy_level", (r.strictest?.first ?: it).raw) }
-            aiUsage?.let { put("ai_usage", (r.strictest?.second ?: it).raw) }
-        }
-        send(r)
+        val forIt = ChosenSettings(
+            chosen.privacy?.let { r.strictest?.first ?: it }, chosen.aiUsage?.let { r.strictest?.second ?: it },
+        )
+        if (sessionId == null) r.unsent = forIt else choices.save(api, sessionId, forIt, intervalMs)
     }
 
     /** The text is in the form. */
     fun end() {
         recording?.hasText = true
+        recording?.strictest = null
     }
 
     /**
@@ -85,29 +140,5 @@ internal class RecordingSettings(private val api: ApiClient, private val scope: 
      */
     fun leave() {
         recording = null
-    }
-
-    private fun send(r: Recording) {
-        val path = ApiPath.streamingSettings(r.sessionId ?: return)
-        if (r.sending) return
-        r.sending = true
-        scope.launch {
-            while (true) {
-                val settings = r.unsaved ?: break
-                try {
-                    api.send(ApiRequest.json("POST", path, settings))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Refused (4xx), as an entry already or as discarded: the choice stays in the form.
-                    if ((e as? ApiError)?.status !in 400..499) {
-                        delay(intervalMs)
-                        continue
-                    }
-                }
-                if (r.unsaved === settings) r.unsaved = null
-            }
-            r.sending = false
-        }
     }
 }

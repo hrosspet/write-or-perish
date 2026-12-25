@@ -714,7 +714,7 @@ Ported from `ios/Loore/Audio/` (design §3.13–§3.20, §7; M1b, M6, M7).
   48 kHz mono AAC-LC at 64 kbps, 15-second segments); `ChunkUploader` (the
   upload queue on disk with its manifest: retries at 2, 4, 8 and 16 s,
   chunk 0 never overtaken, the answer table, the account rules, numbering
-  after a claim, release inside the server's 45 s window, the background
+  after a claim, the release once all is sent (A.247, below), the background
   pass); `VoiceRecorder` (the `VoiceRecording` the turn controller uses:
   start, hold and release of chunks, pause, resume, interrupt, stop, cancel,
   leave, the 2 s shortest kept recording); `ChunkQueue` and `ChunkQueueMath`
@@ -817,9 +817,8 @@ not in an inline reply, the Reply sheet or Write New Entry.
   entries and replies, not edits) and its hooks; Send waits while it
   records; `save-as-node` with the settings the form shows (`agentic` and
   `auto_generate` only for a top-level entry with AI); Text mode's
-  dictated entry (AI usage None: a plain note); recovered audio
-  (`transcribe-remaining`, `/status` every 3 s for up to 5 minutes,
-  "Transcribing recovered audio...").
+  dictated entry (AI usage None: a plain note); a recording that waits in the
+  form's place (since A.247 the form asks first, below).
 - **App:** `DictationButton.kt` (Record, the clock, Resume, "Stop & save",
   the spinner, Retry, "Save audio" through `ACTION_SEND` and the
   FileProvider; greyed out with AI usage None, while sending and offline
@@ -840,7 +839,7 @@ not in an inline reply, the Reply sheet or Write New Entry.
   `testTheDictationStreamContinuesAfterTheServersTwoHourClose`),
   `DictationFormTest` 17 (the recorded cases of `SharedThreadTests` (3) and
   `AutoReplyRefusalTests` (3), the hooks, Record to Send, the form left
-  mid-recording, recovered audio); app 5 — `DictationButtonTest`
+  mid-recording); app 5 — `DictationButtonTest`
   (Robolectric: the button and when it is greyed out, none on an edit
   form, `testTheFormsDictationLeavesWhenTheFormsStateIsReleased` as a
   dropped form, Text mode's form, sign-out).
@@ -1893,7 +1892,7 @@ change.
   time, as soon as the recording has its id. Without an answer or with a 5xx
   it goes again after 3 s, also when the form is gone; a refusal (4xx: an
   entry already, or discarded) is final, and the choice stays in the form. The
-  same while a recording left behind is turned into text. After a failure the
+  same while a recording that waited is turned into text. After a failure the
   recording waits in this place, so a later choice still reaches it, but never
   makes it more open: the form may hold another text by then. Once it
   continues on another device, or was discarded or sent, the next choice is
@@ -1931,6 +1930,86 @@ change.
   sheet with its two selectors and Discard draft, with and without craft
   mode, and without a connection), `DictationButtonTest` (the buttons with
   None chosen while it records).
+
+## Recorded audio stays on the phone until the server has it (2026-12-25, A.247)
+
+Android's half of #769, #752 and #987; the server's is
+`backend/utils/recording_pieces.py`.
+
+- Every chunk goes with its SHA-256 and the account it was recorded under. It
+  leaves the phone when an answer names that very digest, or says that the
+  person discarded the recording on this phone (`session_discarded`). A server
+  that names no digest is an older one: its 2xx counts as before. Every other
+  answer keeps the chunk (`ChunkUploader.classify`).
+- What waits is tried again at the next launch, when the app is back on the
+  screen, when the phone has a connection (`UploadWorker`), and as soon as the
+  server answers anything after a failure (`tryAgain`). Stop's pass over the
+  queue ends at the first chunk that gets no answer at all.
+- `RecordingState` says what a recording is for this phone. `full`: it stops
+  and is finalized. `continued_elsewhere` and `ended`: it stops, what is left
+  is sent, nothing is finalized (`onElsewhere`). A chunk that has no place in
+  it any more lies in a recording of its own (`ChunkRecord.movedTo`), which is
+  released once all of it is there. The server's sentence is shown once per
+  recording, as a toast that stays; when a recorder stopped, with the error
+  sound and a notification. An older server's refusal gets "What you recorded
+  is kept on this phone, and Loore tries again later."
+- A recording nobody on this phone records or finishes is released once all
+  of it is sent, however old it is (`letGo`). It replaces the release within
+  the server's 45 s after a relaunch. Leaving Voice after Stop, while the last
+  chunks go, still sends the recording.
+- `SignsOfLife` tells the server that a recording is still this phone's while
+  it is paused, or while audio waits here and none was confirmed for 60 s;
+  once at Resume; once when the app leaves the screen, since the phone may
+  suspend it (`…/alive`). An older server does not know the request: nothing
+  changes there.
+- A folder whose manifest is missing or can't be read belongs to the account
+  its chunks name. Chunks that name nobody, or two accounts, are neither sent
+  nor deleted, whoever signs in or out; only when the server lets an account
+  continue that recording on this phone do they go along.
+- Voice offers the unfinished recordings one after the other, also one that
+  another device holds ("Continue here", "Leave it there"; not a browser's
+  WebM), and with it the server's note (`RecordingOffer`). A Discard waits for
+  the answer; one that is refused or fails is said in the banner, and the
+  offer stays.
+- A Voice recording that doesn't start, or can't be continued, because Loore
+  gives no answer or can't answer now is said aloud too, by the device's own
+  speech (`SpokenRefusal.NOT_REACHED`, #1032). A refusal in the server's words
+  and a missing microphone are shown as before.
+- A writing form asks before a recording's text comes into its box, as the
+  web's does (#389): `NodeFormModel.offer`, `takeRecording`,
+  `dismissRecording`; `LeftRecording` makes the requests. It sends first what
+  this phone still has of the recording. "Continue here" stops it on the other
+  device. If the text does not come, the box is as before and the recording is
+  offered again. After each answer the form asks once more: there may be
+  another recording. Text mode's form, which stays for the next visit, offers
+  there what it left behind.
+- A typed text and a recording in one place (#1027): whichever is newer, the
+  text stands in the box and the recording is offered (`older_draft`,
+  `interrupted`). `older_draft` comes only to a request with a `form_key`, so
+  the form asks a second time with one when a recording lies on top; its other
+  requests stay without. "Discard" at the offer leaves the text. Where both go
+  into one entry, the stricter of what the form would show for each alone
+  holds (`ChosenSettings.joined`). What was chosen for the recording comes into
+  the selectors with its text, not before: a text that doesn't come leaves the
+  form as it was. Until then only a stricter choice reaches the recording.
+- The text of a recording, dictated or recovered, goes after what stands in
+  the box and never replaces what was typed meanwhile (`SpokenText`); the
+  draft is saved with both. The caret stays where the person writes
+  (`caretIn`), and a letter typed in the moment in which words come in is kept
+  with them (`typedInto`).
+- A form that loads the text of a finished recording keeps its session, so the
+  entry gets the audio. When that session is gone at Send, the form says so
+  and the next Send saves the text as a typed one. "Discard draft" ends it,
+  too: what is written after it is a typed text.
+- Heuristics: a form gives up on a text when the server has answered for 5 min
+  without anything new (the web's); Voice and Text mode's form wait at most 5 s
+  for what is left to be sent and released (`RecordingUploads.awaitReleases`).
+- **Tests:** core `RecordingsKeptTest` (against `KeepingServer`, the server's
+  rules in small), `SignsOfLifeTest`, `LeftRecordingTest`, `SpokenTextTest`,
+  `UploadBytesTest`; app `RecordingUploadsTest`, `LeftRecordingScreenTest`;
+  changed: `ChunkUploaderTest`, `VoiceRecorderTest`, `DictationTest`,
+  `VoiceTurnTest`, `VoiceScreenModelTest`, `VoiceRefusalSpeechTest`,
+  `DraftSettingsTest`, `DictationFormTest`, `VoiceScreenTest`.
 
 ## The thread's heading on a narrow screen (2026-12-25)
 

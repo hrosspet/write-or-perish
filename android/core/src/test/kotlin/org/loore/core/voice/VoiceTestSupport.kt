@@ -13,15 +13,18 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
+import org.loore.core.audio.RecordingDevice
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.feature.ToolApproval
 import org.loore.core.json.LooreJson
+import org.loore.core.model.DeletedAccount
 import org.loore.core.model.GleanSources
 import org.loore.core.model.LLMStatus
 import org.loore.core.net.ApiError
 import org.loore.core.net.SseEvent
 import org.loore.core.net.SseMessage
+import org.loore.core.state.RecordingHooks
 import org.loore.core.text.SpendCap
 
 // The voice turn state machine against fakes (port of the fakes of
@@ -58,11 +61,15 @@ class FakeVoiceBackend(private val now: () -> Double) : VoiceBackend {
     var claimResult: Result<StreamingClaimResponse> = Result.success(StreamingClaimResponse(null))
     val claimed = mutableListOf<String>()
 
+    /** The sessions claimed although another device still holds them ("Continue here"). */
+    val takenOver = mutableListOf<String>()
+
     /** Seconds the claim takes. */
     var claimDelay = 0.0
 
-    override suspend fun claimSession(sessionId: String): StreamingClaimResponse {
+    override suspend fun claimSession(sessionId: String, takeOver: Boolean): StreamingClaimResponse {
         claimed += sessionId
+        if (takeOver) takenOver += sessionId
         if (claimDelay > 0) delay(millis(claimDelay))
         return claimResult.getOrThrow()
     }
@@ -152,13 +159,6 @@ class FakeVoiceBackend(private val now: () -> Double) : VoiceBackend {
         discarded += sessionId
     }
 
-    val released = mutableListOf<String>()
-
-    override suspend fun release(sessionId: String) {
-        log += "release"
-        released += sessionId
-    }
-
     /**
      * `GET /api/tool-approvals?node=`: the waiting calls per node asked (none
      * listed: nothing waits). Not in [log], so the turn sequences stay as they were.
@@ -201,6 +201,7 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
     override var elapsed = 0.0
     override var onSourceEnded: (() -> Unit)? = null
     override var onFatal: ((String) -> Unit)? = null
+    override var onElsewhere: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
     override var onRefused: (() -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
@@ -271,8 +272,8 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
     /** What a leave of a recording worth keeping reports (default: all stored). */
     var leaveResult: RecordingLeft? = null
 
-    /** Like the real recorder: forgets, then discards or releases the session. */
-    override fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft> {
+    /** Like the real recorder: one with nothing worth keeping is forgotten and discarded, any other let go. */
+    override fun leave(discard: suspend (String) -> Unit): Deferred<RecordingLeft> {
         calls += "leave"
         val sid = running
         val result: RecordingLeft = if (sid != null && !holding) {
@@ -287,14 +288,32 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
                     forget(result.sessionId)
                     discard(result.sessionId)
                 }
-                is RecordingLeft.Stored -> {
-                    forget(result.sessionId)
-                    release(result.sessionId)
-                }
+                is RecordingLeft.Stored -> letGo(result.sessionId)
+                is RecordingLeft.Pending -> letGo(result.sessionId)
                 else -> {}
             }
             result
         }
+    }
+
+    /** The sessions that are sent and then released: nobody here records or finalizes them. */
+    val letGone = mutableListOf<String>()
+
+    override fun letGo(sessionId: String) {
+        calls += "let go"
+        letGone += sessionId
+    }
+
+    /** The sessions about to be claimed, asked for before each claim. */
+    val claiming = mutableListOf<String>()
+
+    override suspend fun beforeClaim(sessionId: String) {
+        claiming += sessionId
+    }
+
+    /** As the uploader's word comes back to the recorder that records it. */
+    override fun continuedElsewhere() {
+        onElsewhere?.invoke(RecordingDevice.TAKEN_OVER_MESSAGE)
     }
 
     val forgotten = mutableListOf<String>()
@@ -483,6 +502,36 @@ class FakeNotices : VoiceNotices {
 
     override fun spendCapped() {
         capped += 1
+    }
+}
+
+/** What the phone holds of recordings (`RecordingUploads` in the app); [log] is every call in order. */
+class FakeRecordingHooks : RecordingHooks {
+    val log = mutableListOf<String>()
+
+    /** Recordings this phone records or still sends. */
+    val inHand = mutableSetOf<String>()
+
+    /** Whether what waits here of a recording can be sent now. */
+    var sends = true
+
+    override fun signedIn(account: Int) = Unit
+    override fun signedOutByPerson(account: Int?) = Unit
+    override fun signedOutBySystem(deleted: DeletedAccount?) = Unit
+    override val deviceKey = "PHONE"
+    override fun hasInHand(sessionId: String) = sessionId in inHand
+
+    override suspend fun sendRest(sessionId: String): Boolean {
+        log += "send $sessionId"
+        return sends
+    }
+
+    override fun forget(sessionId: String) {
+        log += "forget $sessionId"
+    }
+
+    override suspend fun awaitReleases() {
+        log += "await releases"
     }
 }
 

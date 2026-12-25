@@ -29,6 +29,7 @@ import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.DictationController
 import org.loore.core.audio.DictationPlatform
 import org.loore.core.audio.RecordedChunk
+import org.loore.core.audio.SignsOfLife
 import org.loore.core.audio.ThinkingCueLevel
 import org.loore.core.audio.VoiceActivityState
 import org.loore.core.audio.VoiceRecorder
@@ -98,6 +99,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     private var idleStop: Job? = null
     private var queuedAnnouncement: Pair<Int, String>? = null
 
+    /** Whether the app is on the screen ([SignsOfLife]: elsewhere the phone may suspend it). */
+    private val inFront = MutableStateFlow(Alerts.appInFront)
+
     /** The recorder the Voice conversation uses. */
     val voiceRecorder: VoiceRecorder = makeRecorder()
 
@@ -152,7 +156,6 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     init {
         AudioService.bindPlayer(this.context, engine.player)
-        container.uploads.release = { backend.release(it) }
         player.onDrained = { if (player.source == ChunkQueue.Source.Voice) controller?.queueDrained() }
         player.onStartedPlaying = { if (player.source == ChunkQueue.Source.Voice) controller?.queueStartedPlaying() }
         player.onFinished = {
@@ -197,6 +200,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         makeSource = ::makeSource,
         makeEncoder = { MediaCodecAacEncoder() },
         notes = container.uploads.log,
+        signs = SignsOfLife(container.uploads.uploader, scope, inFront, send = backend::alive),
     ).apply {
         onLevel = { level ->
             _inputLevel.value = level
@@ -254,12 +258,14 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     fun appBecameActive() {
         Alerts.appInFront = true
+        inFront.value = true
         idleStop?.cancel()
         controller?.appDidBecomeActive()
     }
 
     fun appWentToBackground() {
         Alerts.appInFront = false
+        inFront.value = false
         controller?.appDidEnterBackground()
         scheduleIdleStop()
     }
@@ -565,13 +571,11 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     override fun dismissToast(id: Int) = app.toasts.dismiss(id)
 
-    override fun notify(notice: LocalNotice, body: String?) = Alerts.post(context, alertId(notice), notice.title, body ?: notice.body)
+    override fun notify(notice: LocalNotice, body: String?) = Alerts.post(context, notice, body)
 
-    override fun withdraw(notice: LocalNotice) = Alerts.withdraw(context, alertId(notice))
+    override fun withdraw(notice: LocalNotice) = Alerts.withdraw(context, notice)
 
     override fun spendCapped() = app.notifySpendBlocked()
-
-    private fun alertId(notice: LocalNotice) = notice.ordinal + 1
 
     // Dictation (the writing forms' microphone)
 
