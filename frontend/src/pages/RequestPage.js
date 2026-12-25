@@ -281,7 +281,7 @@ function TryIt({ request, version, offered, shown, onSaid }) {
       )}
       <Starts {...{ version, seed, setSeed, size, outside, noOwn }} />
       <p className="asked-small">
-        Only you can open the copy. It is erased after two days, or when you press
+        No other user can open the copy. It is erased after two days, or when you press
         Erase it now. This version was checked a second time and is not released yet.
         {version.needs_microphone && ' It can hear you while you try it: this change '
           + 'needs the microphone.'}
@@ -320,7 +320,7 @@ function Thread({ request, offered }) {
             <>
               <p className="asked-text">{request.words.text}</p>
               <p className="asked-quiet">
-                Only you see these words here. <Link to={`/node/${request.words.node_id}`}>Open the session</Link>
+                No other user sees these words here. <Link to={`/node/${request.words.node_id}`}>Open the session</Link>
               </p>
             </>
           ) : <p>{request.title}</p>}

@@ -8,8 +8,8 @@ from backend.models import Node
 from backend.utils.quotes import find_quote_ids
 
 NOT_HERE = "Sharing with people you choose is not available here now."
-QUOTES = ("This text quotes one of your entries, and only you can read that "
-          "entry. Put the words in instead of the quote, then give it.")
+QUOTES = ("This text quotes one of your entries, and no other user can read "
+          "that entry. Put the words in instead of the quote, then give it.")
 
 
 class GiveRefused(Exception):
