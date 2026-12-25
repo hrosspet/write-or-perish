@@ -304,6 +304,21 @@ final class CallControllerTests: XCTestCase {
         XCTAssertFalse(sounds[0].isOn)
     }
 
+    /// What is said in a call is something of the person's own: Home no longer asks the
+    /// first question (the web's `onEntry`).
+    func testTheFirstTurnIsTheFirstEntry() async throws {
+        let app = AppState(launch: LaunchOptions(), secureStore: InMemorySecureStore(),
+                           defaults: try XCTUnwrap(UserDefaults(suiteName: "call-first-entry")))
+        app.useForTesting(api: makeStubbedClient(), user: try decode(
+            CurrentUser.self, #"{"id": 1, "username": "ada", "approved": true, "has_own_entries": false}"#))
+        call.app = app
+        try await startCall()
+        XCTAssertEqual(app.user?.hasOwnEntries, false)
+        try hear(voice: true, 1500)
+        try hear(voice: false, 1500)
+        XCTAssertEqual(app.user?.hasOwnEntries, true)
+    }
+
     // MARK: Where the sound goes
 
     /// iOS tells every change of the place in the same way, also the person's own choice.

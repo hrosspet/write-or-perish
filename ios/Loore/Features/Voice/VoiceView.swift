@@ -383,7 +383,7 @@ struct VoiceView: View {
             let isOff = !online || voice.isGleaning || voice.approvalWaiting
             Button {
                 app.audio.call.press()
-                app.open(.call(nodeId: voice.lastReplyNodeId ?? voice.threadParentId ?? routeThreadId))
+                app.open(.call(nodeId: (ours ? voice.lastReplyNodeId ?? voice.threadParentId : nil) ?? routeThreadId))
             } label: {
                 Text("Start a call")
                     .font(LooreFont.sans(14.4, .light))

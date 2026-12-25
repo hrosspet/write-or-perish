@@ -18,6 +18,11 @@ struct CallView: View {
     /// Words that are not saved get the pulse's room, too.
     private var hasUnsaved: Bool { call.phase == .over && call.over?.unsaved?.isEmpty == false }
     private var showsEnd: Bool { isLive && call.picture?.words?.isEmpty == false }
+    /// Written, also the first one: in a call Loore doesn't say it.
+    private var question: String {
+        VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: nodeId, spoken: false)
+            ?? CurrentUser.everydayQuestion
+    }
 
     var body: some View {
         GeometryReader { screen in
@@ -62,9 +67,9 @@ struct CallView: View {
     @ViewBuilder private var above: some View {
         switch call.phase {
         case .before, .starting:
-            CallBefore(call: call, question: VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: nodeId))
+            CallBefore(call: call, question: question)
         case .live, .ending:
-            CallSaid(call: call, question: VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: nodeId))
+            CallSaid(call: call, question: question)
         case .over:
             CallOver(outcome: call.over)
         }

@@ -324,15 +324,20 @@ final class CallController {
     private func show(_ view: CallPicture) {
         guard session != nil || phase == .starting, phase != .over else { return }
         picture = view
-        if let node = view.node {
-            nodeId = node
-        }
+        if let node = view.node { saved(node) }
         if session != nil { phase = view.state == .ending || view.state == .ended ? .ending : .live }
         liveActivity.sync(activityState())
     }
 
+    /// The newest message of this call: something of the person's is saved (the web's
+    /// `onEntry`), so Home no longer asks the first question.
+    private func saved(_ node: Int) {
+        nodeId = node
+        app?.markHasOwnEntries()
+    }
+
     private func ended(_ outcome: CallOutcome) {
-        if let node = outcome.node { nodeId = node }
+        if let node = outcome.node { saved(node) }
         over = outcome
         phase = .over
         liveActivity.end()

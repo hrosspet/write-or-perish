@@ -665,6 +665,7 @@ final class AppState {
     // MARK: Navigation
 
     func open(_ route: AppRoute) {
+        let route = RouteDestination.shown(route, liveCall: capabilities.liveCall)
         if case .webPage(let path) = route, phase == .signedIn, isApproved,
            let permalink = AppRoute.permalink(in: path) {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)

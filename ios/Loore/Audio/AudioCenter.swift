@@ -36,25 +36,29 @@ final class AudioCenter {
         controller.didEnd = { [weak self] in self?.callEnded(at: $0) }
         return controller
     }()
+    /// The message the last call went on from.
+    @ObservationIgnored private var callBegan: Int?
+
     /// A live call begins: what plays stops, and the lock screen is the call's.
     private func makeRoomForCall() {
+        callBegan = call.nodeId
         // An entry whose sound is still loading would begin in the middle of the call.
         listenTask?.cancel()
         setLoading(nil)
         if player.isPlaying { player.pause() }
         sounds.stopCue()
         refusalVoice.stop()
-        questionClip.stop()
         liveActivity.end()
         nowPlaying.update(.none)
     }
 
-    /// A call that went on in the Voice screen's thread: that screen goes on where
-    /// the call ended, not beside it.
+    /// A call that went on where the Voice screen's conversation stood: that screen
+    /// goes on where the call ended, not beside it. A call opened by a link in another
+    /// thread changes nothing there.
     private func callEnded(at node: Int?) {
         if let node, let voice = voiceController, !voice.isActive,
-           voice.threadParentId != nil || voice.lastReplyNodeId != nil {
-            voice.startNewConversation(parentId: node, glean: voice.gleanSession)
+           let place = voice.lastReplyNodeId ?? voice.threadParentId, place == callBegan {
+            voice.startNewConversation(parentId: node, glean: voice.gleanSession, page: voice.page)
         }
         refreshNowPlaying()
     }
