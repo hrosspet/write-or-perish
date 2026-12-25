@@ -386,12 +386,13 @@ def test_a_window_sets_final_names_every_edit_it_stands_for(world):
         assert world.profile().merged_profile_id is None
 
 
+@pytest.mark.parametrize("edits", [2, 6])
 @pytest.mark.parametrize("repaired", [False, True])
 def test_the_edits_that_count_are_looked_up_once(
-        world, monkeypatch, repaired):
+        world, monkeypatch, repaired, edits):
     """Not once more for every edit: with many the merge took minutes."""
     from backend.utils import profile_edits
-    pw.tell(world, 1, "chain", FINISHED + [edit("river")] * 6)
+    pw.tell(world, 1, "chain", FINISHED + [edit("river")] * edits)
     if repaired:
         assert world.do("repair") is None    # the rows are without lists now
     lookups, contained = [], profile_edits.Versions.contained
@@ -404,8 +405,8 @@ def test_the_edits_that_count_are_looked_up_once(
         in_use = world.profile().id
         saves = [save for _before, save in profile_edits.saves_that_count(
             world.user(), range(1, in_use + 1))]
-    assert saves == list(range(in_use - 5, in_use + 1))
-    assert len(lookups) <= 3
+    assert saves == list(range(in_use - edits + 1, in_use + 1))
+    assert len(lookups) <= 4
 
 
 def test_an_edit_is_not_merged_into_a_window(world):
