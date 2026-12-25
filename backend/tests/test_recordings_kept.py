@@ -975,6 +975,25 @@ class TestGone:
         assert [p.word for p in old_phone.queue] == ["w2"]
         assert old_phone.lost == []
 
+    def test_remembered_as_long_as_its_pieces_still_come(self, world, phone):
+        # One comes a day before that, and its answer is lost. Forgotten in
+        # between, the recording would get it twice, in two places.
+        _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        phone.say("w3")
+        world.pass_time(days=44)
+        own = phone.send_one(lost_answer=True).get_json()["session_id"]
+        world.pass_time(days=2)
+        world.clean_up()
+        assert {a.get_json()["session_id"] for a in phone.send()} == {own}
+        assert world.drafts() == [own]
+        assert world.folder(own) == ["w2", "w3"]
+        world.pass_time(days=46)
+        world.clean_up()
+        with world.app.app_context():
+            assert StreamingRecording.query.filter_by(
+                recovered_from=None).count() == 0
+
     def test_what_comes_after_that_can_still_be_read(self, world, phone):
         # Its stream's header came with the first piece, which the entry
         # has. Only the headers are kept, for more than a year.

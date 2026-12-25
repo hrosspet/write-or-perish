@@ -109,7 +109,7 @@ beforeEach(() => {
     const reply = (status, data) => ({ status, data, headers: {}, config, statusText: '' });
     const found = OPEN.map(([path, answer]) => [call.match(path), answer]).find(([m]) => m);
     if (found) return reply(200, found[1](found[0]));
-    const noDraft = /^get \/drafts\/\?parent_id=[1-4]$/.test(call);
+    const noDraft = /^get \/drafts\/\?parent_id=[1-4](&|$)/.test(call);
     if (!noDraft) refused.push(call);
     const error = new Error('refused');
     error.response = noDraft ? reply(404, { error: 'No draft' })

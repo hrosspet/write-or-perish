@@ -38,9 +38,10 @@ of the new one goes to a model before the person takes it up.
 
 **What is remembered** of a recording that ended is a row with its label,
 place and settings and its pieces' numbers, digests and stream headers, no
-sound and no words (models.StreamingRecording), for MEMORY_KEPT_FOR. It is
-written when the draft is deleted, whichever route does it (install, ending),
-and goes with the account and with an entry that is deleted for good.
+sound and no words (models.StreamingRecording), for MEMORY_KEPT_FOR after its
+end, or after the last piece of it that came. It is written when the draft is
+deleted, whichever route does it (install, ending), and goes with the account
+and with an entry that is deleted for good.
 
 The numbers are read in one order everywhere: the transcript, the list of
 interrupted recordings, the finalize and playback sort by them.
@@ -967,11 +968,13 @@ def forget_entry(node_id):
 
 def forget_ended(now=None, limit=None):
     """The daily clean-up (tasks/recording_cleanup): forget the recordings
-    that ended more than MEMORY_KEPT_FOR ago, and the headers of those
-    forgotten before that are older than HEADER_KEPT_FOR. One whose draft
-    went in a bulk deletion, with no end written down, ends now. A recording
-    whose draft is there is never forgotten, however old it is: its pieces
-    may still come. Returns how many were forgotten."""
+    that ended more than MEMORY_KEPT_FOR ago and got no piece for as long
+    (the next one, or the same one after a lost answer, belongs where the
+    last one went), and the headers of those forgotten before that are older
+    than HEADER_KEPT_FOR. One whose draft went in a bulk deletion, with no
+    end written down, ends now. A recording whose draft is there is never
+    forgotten, however old it is: its pieces may still come. Returns how
+    many were forgotten."""
     from backend.models import Draft, StreamingPiece, StreamingRecording
     from backend.utils.hidden_rows import including_hidden_rows
     now = now or datetime.utcnow()
@@ -984,8 +987,13 @@ def forget_ended(now=None, limit=None):
             StreamingRecording.ended_at.is_(None), ~has_draft,
         ).update({StreamingRecording.ended_at: now},
                  synchronize_session=False)
+        gets_pieces = db.exists().where(db.and_(
+            StreamingPiece.session_id == StreamingRecording.session_id,
+            StreamingPiece.user_id == StreamingRecording.user_id,
+            StreamingPiece.created_at >= now - MEMORY_KEPT_FOR))
         old = [i for (i,) in db.session.query(StreamingRecording.id).filter(
             StreamingRecording.ended_at < now - MEMORY_KEPT_FOR, ~has_draft,
+            ~gets_pieces,
         ).order_by(StreamingRecording.id).limit(limit)]
     forgotten = (forget_recordings(StreamingRecording.id.in_(old),
                                    keep_headers=True)
