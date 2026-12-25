@@ -296,7 +296,7 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertEquals("old", screen.screen.value.interrupted?.sessionId)
         delay(50)
         assertEquals("the question does not play over the banner", VoiceTurnController.State.IDLE, voice.state)
-        screen.discard(draft)
+        screen.dismiss(draft)
         assertTrue("it plays after Discard", eventually { voiceBackend.log.contains("tts 12") })
         voice.tearDown()
         voiceBackend.log.clear()

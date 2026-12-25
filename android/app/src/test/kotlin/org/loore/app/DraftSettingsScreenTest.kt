@@ -167,7 +167,7 @@ class DraftSettingsScreenTest {
         compose.onNodeWithTag("log.write").performClick()
         shows("Public", "Chat")
         compose.onNodeWithTag("nodeForm.text.new").performTextReplacement("A first line.")
-        choose("privacy.select", "Private · Only I can see this")
+        choose("privacy.select", "Private · No other user can see this")
         choose("aiUsage.select", "None · No AI access")
         // Saved at once, with no letter typed after them.
         compose.waitUntil(5_000) { kept("privacy_level") == "private" && kept("ai_usage") == "none" }
@@ -186,7 +186,7 @@ class DraftSettingsScreenTest {
         compose.onNodeWithTag("nodeForm.text.new").performTextReplacement("A first line.")
         waitFor { kept("content") == "A first line." }
         offline = true
-        choose("privacy.select", "Private · Only I can see this")
+        choose("privacy.select", "Private · No other user can see this")
         choose("aiUsage.select", "None · No AI access")
         close()
 
@@ -210,7 +210,7 @@ class DraftSettingsScreenTest {
         shows("Public", "None")
         compose.onNodeWithTag("nodeForm.privacyNotice").assertDoesNotExist()
         compose.onNodeWithText("Agentic Reply").assertDoesNotExist()
-        choose("privacy.select", "Private · Only I can see this")
+        choose("privacy.select", "Private · No other user can see this")
         compose.waitUntil(5_000) { kept("privacy_level") == "private" }
         shows("Private", "None")
         discard()
