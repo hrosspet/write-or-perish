@@ -239,6 +239,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // focal content (and so its quote markers) is unchanged, but a quoted
   // node may be that bubble, so the resolved quotes must be refetched.
   const [quotesVersion, setQuotesVersion] = useState(0);
+  // How many edits were saved here: the reply form follows each (parentEdits).
+  const [editsSaved, setEditsSaved] = useState(0);
   const [pinLoading, setPinLoading] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [readLoading, setReadLoading] = useState(false);
@@ -1205,6 +1207,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       try {
         const refreshed = await api.get(`/nodes/${id}`).then((r) => r.data);
         setNode(refreshed);
+        setEditsSaved((n) => n + 1);
         setQuotesVersion((v) => v + 1);
       } catch (err) {
         console.error(err);
@@ -1225,6 +1228,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       }
     }
     setNode(updated);
+    setEditsSaved((n) => n + 1);
     const editedIsLlm = updated.node_type === "llm" || !!updated.llm_model;
     if (editedIsLlm) return;
     try {
@@ -2200,6 +2204,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             parentId={parseInt(id, 10)}
             parentPrivacyLevel={node.privacy_level}
             parentReplyAiUsage={node.reply_ai_usage}
+            parentEdits={editsSaved}
             parentOwnedByViewer={!!isOwner}
             hidePowerFeatures={!craftMode}
             hideAudioUpload={!craftMode}
