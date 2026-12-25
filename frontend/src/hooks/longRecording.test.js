@@ -108,12 +108,14 @@ test('the connection is gone for twenty minutes in the second hour: said once, a
   mockServer.refuse = () => lost();
   await speak(20);
   expect(mockServer.held()).toHaveLength(280);
-  expect(hook.result.current.unsent).toMatchObject({ kept: true });
+  expect(hook.result.current.notice.text).toBe(
+    "Loore isn't answering — recording continues, uploads will retry");
   mockServer.refuse = () => undefined;
   await speak(30);
-  expect(hook.result.current.unsent).toBeNull();
+  expect(hook.result.current.notice).toBeNull();
   await act(async () => { hook.result.current.stopStreaming(); });
   await step(5);
   expect(mockServer.held()).toEqual(numbers(480));
   expect(mockServer.of('finalize').map(({ body }) => body.total_chunks)).toEqual([480]);
+  expect(mockSaid).toEqual([]);
 });

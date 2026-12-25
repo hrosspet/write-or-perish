@@ -23,7 +23,7 @@ const AUDIO = 'audio';
 const OPEN_WAIT_MS = 5000;
 
 // Sent on `window`: a page has let go of a recording, so what it left unsent
-// may go; and kept audio has reached Loore.
+// may go; and the last audio of an unfinished recording has reached Loore.
 export const AUDIO_LEFT = 'loore:unsent-audio-left';
 export const AUDIO_ARRIVED = 'loore:unsent-audio-arrived';
 
@@ -149,9 +149,6 @@ export async function deleteUnsentAudio(userId) {
 // once, and no tab releases the recording.)
 const lockName = (sessionId) => `loore-recording-${sessionId}`;
 const recordedHere = new Map();  // by recording, the onForget of each holder
-
-/** Whether this page records *sessionId*, or still sends it. */
-export const isRecordedHere = (sessionId) => recordedHere.has(sessionId);
 
 /** This page records *sessionId*, or still sends it, until the returned
  * function is called. *onForget*: the person discards it (forgetRecording). */

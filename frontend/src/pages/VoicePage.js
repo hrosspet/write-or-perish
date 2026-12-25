@@ -599,8 +599,8 @@ function VoiceSession({
   const parentId = searchParams.get('parent');
 
   const {
-    interruptedDraft, checked: recoveryChecked,
-    handleDiscard, clearInterrupted,
+    interruptedDraft, checked: recoveryChecked, problem: recoveryProblem,
+    handleDiscard, leaveThere, clearInterrupted, setAtStart,
   } = recovery;
   const finishRefusal = useFinishRefusal(blocked ? interruptedDraft : null, parentId);
 
@@ -944,6 +944,8 @@ function VoiceSession({
     transition: 'opacity 0.2s',
   });
 
+  useEffect(() => { setAtStart(phase === 'ready'); }, [phase, setAtStart]);
+
   // Pause audio while recovery banner is visible
   const showRecovery = interruptedDraft && phase !== 'recording';
   const playAfterDismissRef = useRef(false);
@@ -1015,6 +1017,11 @@ function VoiceSession({
   }
 
   if (showRecovery) {
+    // The reply goes on playing once nothing is offered any more.
+    const dismiss = (how) => {
+      if (phase === 'playback') playAfterDismissRef.current = true;
+      how();
+    };
     return (
       <div style={containerStyle}>
         {!blocked && textModeButton}
@@ -1024,13 +1031,18 @@ function VoiceSession({
             ? (finishRefusal === 'too_long' ? FINISH_TOO_LONG_TEXT
               : FINISH_WITHOUT_REPLY_TEXT)
             : null}
+          problem={recoveryProblem}
           onContinue={() => {
             // No spend-cap check: resuming finishes a recording that has
             // already started, which is always allowed (#341). Where Voice
             // mode is blocked, the same holds: this reopens the mic only for
             // that recording, and finalize decides whether a reply follows.
-            const { session_id, id, chunk_count, parent_id, streaming_mime_type } = interruptedDraft;
+            const {
+              session_id, id, chunk_count, parent_id, streaming_mime_type,
+              recorded_seconds, live_elsewhere,
+            } = interruptedDraft;
             if (blocked && onFinishInterrupted) onFinishInterrupted();
+            playAfterDismissRef.current = false;
             clearInterrupted();
             handleResumeSession({
               sessionId: session_id,
@@ -1038,14 +1050,12 @@ function VoiceSession({
               chunkCount: chunk_count,
               parentId: parent_id,
               mimeType: streaming_mime_type,
+              recordedSeconds: recorded_seconds,
+              takeOver: live_elsewhere,
             });
           }}
-          onDiscard={() => {
-            if (phase === 'playback') {
-              playAfterDismissRef.current = true;
-            }
-            handleDiscard();
-          }}
+          onDiscard={() => dismiss(handleDiscard)}
+          onLeave={() => dismiss(leaveThere)}
         >
           <EcgAnimation active={false} dim={true} showScanline={false} />
         </RecoveryBanner>

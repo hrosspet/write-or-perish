@@ -3,7 +3,7 @@
 // kept in the browser until then, and what waits is said once.
 import { createSender, unsentMessage } from './recordingSender';
 import { NO_ANSWER, REFUSED, SIGNED_OUT } from './recordingPiece';
-import { AUDIO_ARRIVED, forgetRecording, isRecordedHere, sendKept } from './unsentAudio';
+import { AUDIO_ARRIVED, forgetRecording, sendKept } from './unsentAudio';
 import { RECORDING_DEVICE_KEY } from './recordingDevice';
 import { fakeIndexedDB, fakeLocks } from '../testing/fakeBrowserStore';
 import {
@@ -48,6 +48,8 @@ const speak = async (pieces, from = 0) => {
   }
 };
 const kept = () => disk.rows('chunks').map((row) => row.chunkIndex);
+// This page records it, or still sends it.
+const isHere = async () => (await navigator.locks.query()).held.length > 0;
 const numbers = (first, count) => Array.from({ length: count }, (_, i) => first + i);
 const comeBack = async () => { window.dispatchEvent(new Event('online')); await settle(); };
 
@@ -86,7 +88,7 @@ test('three hours: every piece once, in order, finalized with the last one’s n
   expect(done).toHaveBeenCalledTimes(1);
   expect(said).toEqual([]);
   expect(kept()).toEqual([]);
-  expect(isRecordedHere('s1')).toBe(false);
+  expect(await isHere()).toBe(false);
 });
 
 test('a piece carries its digest, its account and its device', async () => {
@@ -429,9 +431,9 @@ describe('the screen is left without a Stop', () => {
     await comeBack();
     expect(mockServer.held()).toEqual([0, 1]);
     expect(mockServer.of('release')).toEqual([]);
-    expect(isRecordedHere('s1')).toBe(true);
     first.drop();
-    expect(isRecordedHere('s1')).toBe(true);
+    await settle();
+    expect(await isHere()).toBe(true);
   });
 });
 

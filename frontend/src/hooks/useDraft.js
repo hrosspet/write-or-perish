@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../api';
+import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
 
 /**
  * Custom hook for managing auto-saved drafts
@@ -11,7 +12,8 @@ import api from '../api';
  * @param {string} options.baseContent - Editing: the entry's text the form was
  *   opened on, sent with each autosave (#799). The server marks a draft whose
  *   base is no longer the entry's text as older than the entry.
- * @returns {Object} - { draft, saveDraft, deleteDraft, lastSaved, isSaving, loadError }
+ * @returns {Object} - { draft, elsewhere, fetchDraft, saveDraft, deleteDraft,
+ *   lastSaved, isSaving, loadError }
  */
 export function useDraft(options = {}) {
   const {
@@ -23,6 +25,8 @@ export function useDraft(options = {}) {
   } = options;
 
   const [draft, setDraft] = useState(null);
+  // A recording of this place that another tab or device holds (A.247)
+  const [elsewhere, setElsewhere] = useState(null);
   const [lastSaved, setLastSaved] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const [loadError, setLoadError] = useState(null);
@@ -51,27 +55,43 @@ export function useDraft(options = {}) {
     return params.toString();
   }, [nodeId, parentId]);
 
+  // What the server has for this place now: { draft, elsewhere }, each null
+  // when there is none. The key tells it which recordings are this page's.
+  // Its answer names the recording held elsewhere in `live_elsewhere`, also
+  // when there is no draft; in Voice's list the same field marks it.
+  const fetchDraft = useCallback(async () => {
+    const params = new URLSearchParams(buildParams());
+    params.append('device_key', RECORDING_DEVICE_KEY);
+    const found = ({ live_elsewhere: held, ...draft } = {}) => ({
+      draft, elsewhere: held ? { ...held, live_elsewhere: true } : null,
+    });
+    try {
+      return found((await api.get(`/drafts/?${params}`)).data);
+    } catch (err) {
+      if (err.response?.status !== 404) throw err;
+      // No draft exists - this is fine
+      return { ...found(err.response.data), draft: null };
+    }
+  }, [buildParams]);
+
   // Load draft on mount
   useEffect(() => {
     const loadDraft = async () => {
       try {
-        const params = buildParams();
-        const response = await api.get(`/drafts/?${params}`);
-        setDraft(response.data);
-        savedIdRef.current = response.data.id ?? null;
-        // Parse server timestamp as UTC (append Z if missing)
-        const timestamp = response.data.updated_at;
-        const utcTimestamp = timestamp.endsWith('Z') ? timestamp : timestamp + 'Z';
-        setLastSaved(new Date(utcTimestamp));
-        setLoadError(null);
-      } catch (err) {
-        if (err.response?.status === 404) {
-          // No draft exists - this is fine
-          setDraft(null);
-        } else {
-          console.error('Error loading draft:', err);
-          setLoadError(err.response?.data?.error || 'Failed to load draft');
+        const loaded = await fetchDraft();
+        setDraft(loaded.draft);
+        setElsewhere(loaded.elsewhere);
+        if (loaded.draft) {
+          savedIdRef.current = loaded.draft.id ?? null;
+          // Parse server timestamp as UTC (append Z if missing)
+          const timestamp = loaded.draft.updated_at;
+          const utcTimestamp = timestamp.endsWith('Z') ? timestamp : timestamp + 'Z';
+          setLastSaved(new Date(utcTimestamp));
+          setLoadError(null);
         }
+      } catch (err) {
+        console.error('Error loading draft:', err);
+        setLoadError(err.response?.data?.error || 'Failed to load draft');
       } finally {
         setIsLoaded(true);
       }
@@ -88,7 +108,7 @@ export function useDraft(options = {}) {
         clearInterval(autoSaveTimerRef.current);
       }
     };
-  }, [buildParams]);
+  }, [fetchDraft]);
 
   // Save draft to server. The in-flight request's promise is kept in a ref
   // so deleteDraft can wait for it: a save that reaches the server after the
@@ -230,7 +250,9 @@ export function useDraft(options = {}) {
 
   return {
     draft,
+    elsewhere,
     isLoaded,
+    fetchDraft,
     saveDraft,
     saveDraftNow,
     deleteDraft,

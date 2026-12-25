@@ -174,7 +174,6 @@ test('a chunk the server can’t read stays with what follows, and can be saved'
 
 test('the page that records sends its audio itself; what it leaves goes once it is gone', async () => {
   const letGo = store.holdRecording('s1');
-  expect(store.isRecordedHere('s1')).toBe(true);
   // eslint-disable-next-line global-require
   const { RECORDING_DEVICE_KEY } = require('./recordingDevice');
   await store.keepChunk(chunk('s1', 10000, { deviceKey: RECORDING_DEVICE_KEY }));

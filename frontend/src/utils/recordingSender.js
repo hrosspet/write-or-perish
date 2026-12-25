@@ -255,7 +255,7 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
       others.add(sessionId);
     }
     await Promise.all([...others].map((id) => release(id)));
-    window.dispatchEvent(new Event(AUDIO_ARRIVED));
+    if (others.size > 0) window.dispatchEvent(new Event(AUDIO_ARRIVED));
     close();
     return true;
   };

@@ -24,6 +24,7 @@ let mockPhase;
 const mockUseVoiceSession = jest.fn();
 const mockHandleStart = jest.fn();
 const mockHandleResumeSession = jest.fn();
+const mockPlay = jest.fn();
 jest.mock('../hooks/useVoiceSession', () => ({
   useVoiceSession: (options) => {
     mockSessionOptions = options;
@@ -31,7 +32,7 @@ jest.mock('../hooks/useVoiceSession', () => ({
     return {
       phase: mockPhase, isStopping: false, hasError: false, isOnline: true,
       streaming: { isPaused: false, isInterrupted: false, duration: 0 },
-      audio: { isPlaying: false, pause: jest.fn(), play: jest.fn() },
+      audio: { isPlaying: false, pause: jest.fn(), play: mockPlay },
       handleStart: mockHandleStart, handleStop: jest.fn(),
       handleContinue: jest.fn(), handleResumeSession: mockHandleResumeSession,
       handleCancelProcessing: jest.fn(), setThreadParentId: jest.fn(),
@@ -47,6 +48,10 @@ import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import VoicePage, { VOICE_NEEDS_AI_TEXT, FINISH_WITHOUT_REPLY_TEXT } from './VoicePage';
 import { WELCOME_QUESTION } from '../utils/entryPrompt';
+import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
+import { AUDIO_ARRIVED } from '../utils/unsentAudio';
+
+const byThisPage = { params: { device_key: RECORDING_DEVICE_KEY } };
 
 // GET answers by URL: the interrupted-recording check (useInterruptedRecovery)
 // and /voice/availability (keyed by its parent param, '' for none).
@@ -85,6 +90,7 @@ beforeEach(() => {
   mockMarkHasOwnEntries.mockReset();
   mockHandleStart.mockReset();
   mockHandleResumeSession.mockReset();
+  mockPlay.mockReset();
   mockSessionOptions = null;
   mockPhase = 'ready';
   answerGets();
@@ -101,7 +107,7 @@ test('a fresh thread on an account set to None explains instead of recording', a
   expect(mockUseVoiceSession).not.toHaveBeenCalled();
   // Only the interrupted-recording check: the account decides here.
   expect(mockGet).toHaveBeenCalledTimes(1);
-  expect(mockGet).toHaveBeenCalledWith('/drafts/interrupted');
+  expect(mockGet).toHaveBeenCalledWith('/drafts/interrupted', byThisPage);
 });
 
 test('a fresh thread on a chat account records', async () => {
@@ -203,7 +209,7 @@ test('discarding it deletes the recording and leaves the explanation', async () 
   fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
 
   expect(await screen.findByText(VOICE_NEEDS_AI_TEXT.account)).toBeInTheDocument();
-  expect(mockDelete).toHaveBeenCalledWith('/drafts/streaming/sess-1/discard');
+  expect(mockDelete).toHaveBeenCalledWith('/drafts/streaming/sess-1/discard', byThisPage);
   expect(screen.queryByText('Unfinished Voice recording')).not.toBeInTheDocument();
   expect(mockHandleResumeSession).not.toHaveBeenCalled();
   expect(mockHandleStart).not.toHaveBeenCalled();
@@ -254,6 +260,130 @@ test('where the recording continues a thread that lets AI reply, no note is adde
   await waitFor(() => expect(mockGet).toHaveBeenCalledWith(
     '/voice/availability', { params: { parent: 9 } }));
   expect(screen.queryByText(FINISH_WITHOUT_REPLY_TEXT)).not.toBeInTheDocument();
+});
+
+// A.247: all of the list is offered, one after the other, also what another
+// tab or device holds, and parts that reached Loore late.
+const OFFERED = 'Unfinished Voice recording';
+const NOTE = 'This part of a recording reached Loore after it had ended.';
+const ELSEWHERE = {
+  ...INTERRUPTED, id: 6, session_id: 'sess-6', live_elsewhere: true,
+};
+const ELSEWHERE_TITLE = 'You have a recording open in another tab or on another device.';
+const recordsOnly = (family) => {
+  window.MediaRecorder = { isTypeSupported: (type) => type === family };
+};
+afterEach(() => { delete window.MediaRecorder; });
+
+test('after Discard and "Leave it there" the next recording is offered', async () => {
+  recordsOnly('audio/webm');
+  answerGets({ interrupted: [{ ...INTERRUPTED, recovered: true, note: NOTE }, ELSEWHERE] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+
+  expect(await screen.findByText(OFFERED)).toBeInTheDocument();
+  expect(screen.getByText(NOTE)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+  expect(await screen.findByText(ELSEWHERE_TITLE)).toBeInTheDocument();
+  expect(screen.getByText('Continue it here, and it stops there.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Discard' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Leave it there' }));
+
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(mockDelete).toHaveBeenCalledTimes(1);
+  expect(mockHandleResumeSession).not.toHaveBeenCalled();
+});
+
+test('"Continue here" takes the recording from the other device', async () => {
+  recordsOnly('audio/webm');
+  answerGets({ interrupted: [ELSEWHERE] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue here' }));
+
+  expect(mockHandleResumeSession).toHaveBeenCalledWith({
+    sessionId: 'sess-6', draftId: 6, chunkCount: 3, parentId: null,
+    mimeType: 'audio/webm', takeOver: true,
+  });
+});
+
+test('one held elsewhere in a format this browser does not record is left out', async () => {
+  recordsOnly('audio/webm');
+  answerGets({ interrupted: [{ ...ELSEWHERE, streaming_mime_type: 'audio/mp4' }] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+});
+
+test('one that was left behind is offered in any format: it can be discarded', async () => {
+  recordsOnly('audio/webm');
+  answerGets({ interrupted: [{ ...INTERRUPTED, streaming_mime_type: 'audio/mp4' }] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+
+  expect(await screen.findByText(OFFERED)).toBeInTheDocument();
+});
+
+test('a Discard that fails says so, and the recording stays on offer', async () => {
+  answerGets({ interrupted: [INTERRUPTED] });
+  mockDelete.mockRejectedValueOnce(new Error('Network Error'));
+  renderAt('/voice', { default_ai_usage: 'chat' });
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+
+  expect(await screen.findByText("The recording couldn't be discarded. Please try again."))
+    .toBeInTheDocument();
+  expect(screen.getByText(OFFERED)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+});
+
+test('the reply plays on once nothing is offered any more, not into a recording', async () => {
+  mockPhase = 'playback';
+  answerGets({ interrupted: [INTERRUPTED, { ...INTERRUPTED, id: 6, session_id: 'sess-6' }] });
+  const { unmount } = renderAt('/voice', { default_ai_usage: 'chat' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1));
+  expect(mockPlay).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  await waitFor(() => expect(mockPlay).toHaveBeenCalledTimes(1));
+  unmount();
+
+  mockDelete.mockRejectedValueOnce(new Error('Network Error'));
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  await screen.findByText("The recording couldn't be discarded. Please try again.");
+  fireEvent.click(screen.getByRole('button', { name: 'Continue recording' }));
+  await waitFor(() => expect(screen.queryByText(OFFERED)).not.toBeInTheDocument());
+  expect(mockPlay).toHaveBeenCalledTimes(1);
+});
+
+// #127: what this browser kept of a recording reaches Loore while Voice is
+// open: the recording is offered then too.
+test('a recording whose last audio has just arrived is offered, and none twice', async () => {
+  answerGets({ interrupted: [INTERRUPTED] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+
+  answerGets({ interrupted: [INTERRUPTED, { ...INTERRUPTED, id: 6, session_id: 'sess-6' }] });
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(mockDelete.mock.calls.map(([url]) => url)).toEqual([
+    '/drafts/streaming/sess-1/discard', '/drafts/streaming/sess-6/discard']);
+});
+
+test('one that arrives in the middle of a conversation is offered after it', async () => {
+  mockPhase = 'playback';
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  await waitFor(() => expect(mockUseVoiceSession).toHaveBeenCalled());
+  answerGets({ interrupted: [INTERRUPTED] });
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  expect(screen.queryByText(OFFERED)).not.toBeInTheDocument();
+
+  mockPhase = 'ready';
+  await act(async () => { mockSessionOptions.onEntrySaved({}); });
+  expect(await screen.findByText(OFFERED)).toBeInTheDocument();
 });
 
 // #391: a fresh Voice session asks the welcome page's question until the

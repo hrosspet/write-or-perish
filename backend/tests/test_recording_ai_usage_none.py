@@ -615,16 +615,19 @@ class TestBatchTask:
 
 
 class TestDictationFinalize:
+    def _stopped(self, session_id):
+        """What the Stop's route does to the draft before the task runs."""
+        Draft.query.filter_by(session_id=session_id).update(
+            {"streaming_status": "finalizing"})
+        _db.session.commit()
+
     def test_none_session_queues_nothing_and_says_why(self, tasks, monkeypatch):
         delay = MagicMock()
         monkeypatch.setattr(tasks.st.transcribe_chunk_batch, "delay", delay,
                             raising=False)
         _recording(tasks.user, "s-fin", "none", [0, 1], tasks.root)
 
-        # As the Stop's route leaves it.
-        Draft.query.filter_by(session_id="s-fin").update(
-            {"streaming_status": "finalizing"})
-        _db.session.commit()
+        self._stopped("s-fin")
         tasks.st.finalize_draft_streaming(MagicMock(), "s-fin", 2)
 
         delay.assert_not_called()
@@ -633,6 +636,29 @@ class TestDictationFinalize:
         assert draft.streaming_status == "completed"
         assert NOT_TRANSCRIBED_NOTE in draft.get_content()
         assert "failed to transcribe" not in draft.get_content()
+
+    def test_one_set_to_none_and_continued_in_voice_stays_none(self, tasks):
+        # A late part of an entry that was set to None (A.247), under a
+        # thread that lets AI read: "Continue recording" ends it as a Voice
+        # turn. Its entry keeps the None, and nothing answers it.
+        parent = Node(user_id=tasks.user.id, human_owner_id=tasks.user.id,
+                      node_type="user", ai_usage="chat",
+                      privacy_level="private")
+        parent.set_content("above")
+        _db.session.add(parent)
+        _db.session.commit()
+        _recording(tasks.user, "s-late", "none", [0, 1], tasks.root)
+
+        self._stopped("s-late")
+        tasks.st.finalize_draft_streaming(
+            MagicMock(), "s-late", 2, label="Voice", user_id=tasks.user.id,
+            parent_id=parent.id, model="gpt-5")
+
+        tasks.transcribe.assert_not_called()
+        entry = Node.query.filter_by(parent_id=parent.id).one()
+        assert (entry.ai_usage, entry.privacy_level) == ("none", "private")
+        assert NOT_TRANSCRIBED_NOTE in entry.get_content()
+        assert Node.query.filter_by(parent_id=entry.id).count() == 0
 
 
 class TestLegacyStreaming:

@@ -10,7 +10,9 @@ from backend.utils import recording_limits
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    return World(tmp_path, monkeypatch)
+    world = World(tmp_path, monkeypatch)
+    world.minute, world.due = 0, {}
+    return world
 
 
 def _speak(world, count):
@@ -34,12 +36,15 @@ def _counted(world):
 def _minutes(world, minutes):
     """Time goes by: each task runs in the minute it is due (a stopped
     recording is looked at once a minute)."""
-    due = {}
-    for minute in range(minutes):
+    for _ in range(minutes):
         for task in list(world.queue):
-            pause = world.pauses[task[2]] // 60
-            if due.setdefault(task[2], minute + pause) <= minute:
-                world.work(world.queue.index(task))
+            if world.due.get(task[2], 0) > world.minute:
+                continue
+            world.work(world.queue.index(task))
+            for _task, _kwargs, new in world.queue:
+                world.due.setdefault(
+                    new, world.minute + max(1, world.pauses[new] // 60))
+        world.minute += 1
         world.pass_time(minutes=1)
 
 

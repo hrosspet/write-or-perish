@@ -264,6 +264,15 @@ describe('Continue recording claims the session once the recorder runs', () => {
     expect(mockStartRecording).toHaveBeenCalledWith({ durationOffset: 6130, forceMimeFamily: 'audio/webm' });
   });
 
+  test('"Continue here" says that the other device stops', async () => {
+    const { result } = renderHook(() => useStreamingTranscription({}));
+    await act(async () => {
+      await result.current.resumeStreaming('s9', 9, 4, 'audio/webm', { takeOver: true });
+    });
+    expect(callsTo('/drafts/streaming/s9/claim')[0][1])
+      .toEqual({ device_key: RECORDING_DEVICE_KEY, take_over: true });
+  });
+
   test('a chunk ready before the claim answers waits for it', async () => {
     let answerClaim;
     mockPost.mockImplementation((url) => {

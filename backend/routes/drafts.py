@@ -417,7 +417,12 @@ def get_draft():
             session_id=draft.session_id,
             status='stored'
         ).count()
-        response_data["has_stored_chunks"] = stored_count > 0
+        # A recording nobody ended is asked for its text also when all of it
+        # is text already, or another form has just asked: its /status ends
+        # it. Loaded as it is, half of a text would look like all of it, and
+        # a Send would leave the recording behind, to be offered again.
+        response_data["has_stored_chunks"] = (
+            stored_count > 0 or draft.streaming_status == "recording")
         note = recording_pieces.notes_for(
             current_user.id, [draft.session_id]).get(draft.session_id)
         if note:
@@ -2214,10 +2219,12 @@ def _complete_left_behind(draft, chunks):
     as it is now, or None when it is gone.
 
     The text is put together from the chunks here: the draft's own copy may
-    be a moment older (a batch writes it after its chunks)."""
+    be a moment older (a batch writes it after its chunks), and doesn't say
+    which audio has no text."""
     from backend.utils.encryption import encrypt_content
+    from backend.utils.recording_finish import text_left_behind
     draft_id = draft.id
-    text = recording_pieces.text_of(chunks)
+    text = text_left_behind(draft, chunks)
     content = encrypt_content(text) if text else None
     completed_count = sum(1 for c in chunks if c.status == "completed")
     chunk_count = len(chunks)
@@ -2267,6 +2274,12 @@ def release_streaming(session_id):
     return jsonify({"released": bool(released)}), 200
 
 
+# When a form may save a recording as an entry. "failed": its last job gave
+# up; what it has of text and audio is the person's all the same, and nothing
+# else will end it.
+_CAN_BE_SAVED = ("completed", "finalizing", "failed")
+
+
 def _close_for_saving(session_id):
     """Close the recording that is about to become an entry
     (recording_pieces.close). Commits. (its draft as it is now, None), or
@@ -2278,7 +2291,7 @@ def _close_for_saving(session_id):
     except SessionBusy:
         return None, session_busy_response()
     if draft is not None:
-        if draft.streaming_status not in ("completed", "finalizing"):
+        if draft.streaming_status not in _CAN_BE_SAVED:
             db.session.rollback()
             return None, (jsonify({
                 "error": "Streaming session is not complete"}), 400)
@@ -2337,7 +2350,7 @@ def save_streaming_as_node(session_id):
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
 
-    if draft.streaming_status not in ["completed", "finalizing"]:
+    if draft.streaming_status not in _CAN_BE_SAVED:
         return jsonify({"error": "Streaming session is not complete"}), 400
 
     err = _parent_error(draft.parent_id)

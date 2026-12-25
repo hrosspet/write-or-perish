@@ -42,7 +42,13 @@ export function fakeRecordingServer() {
     },
     alive: () => ({ recording: 'open', valid_for: 180, again_in: 60 }),
     claim: () => ({ next_chunk_index: 10000 }),
-    status: () => ({ streaming_status: 'recording' }),
+    finalize({ id }) {
+      server.recordings.get(id).finalized = true;
+      return { task_id: 't1' };
+    },
+    status: ({ id }) => ({
+      streaming_status: server.recordings.get(id)?.finalized ? 'completed' : 'recording',
+    }),
   };
 
   const ask = (method) => (url, body, config) => {
