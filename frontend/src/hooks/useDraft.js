@@ -300,8 +300,8 @@ export function useDraft(options = {}) {
     const session_id = (!sent && sessionRef?.current) || null;
     const writing = writingRef.current;
     // Nothing was written here since the last deletion, or at all, and no
-    // draft was taken over.
-    if (revision === writing.deleted && !shown.length) return Promise.resolve();
+    // draft or recording was taken over.
+    if (revision === writing.deleted && !shown.length && !session_id) return Promise.resolve();
     writing.deleted = revision;
     const unchanged = () => writing.revision === revision;
     if (unchanged()) {

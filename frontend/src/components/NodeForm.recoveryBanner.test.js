@@ -414,3 +414,16 @@ test('a recording without words says so; its audio goes with what is written', a
   await waitFor(() => expect(onSubmitOverride).toHaveBeenCalledWith(
     expect.objectContaining({ streaming_session_id: 'sess-1' })));
 });
+
+test('and can be discarded at once', async () => {
+  // Asked again, the server names it still: nothing was written yet.
+  answerDrafts([draftResponse], { status: { streaming_status: 'completed', content: '' } });
+  renderForm();
+  fireEvent.click(await screen.findByText('Recover'));
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByText('Discard draft'));
+  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith(
+    expect.stringContaining('session_id=sess-1')));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('Recover')).toBeNull();
+});

@@ -447,8 +447,10 @@ def get_draft():
     if form is not None:
         response_data["version"] = draft_forms.version(draft)
 
-    # A recording is only offered while its text is still to come.
-    offered = _text_to_come(draft)
+    # A recording is only offered while its text is still to come, and to a
+    # form that names itself also when it ended without one.
+    offered = _text_to_come(draft) or (
+        form is not None and draft_forms.is_sound_alone(draft))
 
     # An edit draft last saved before the entry changed (#761: a checkbox
     # ticked on the thread page, an edit on another device). Loaded in place
@@ -480,7 +482,9 @@ def get_draft():
         response_data.update(_as_recording(draft), has_stored_chunks=offered)
     if elsewhere is not None:
         response_data["live_elsewhere"] = elsewhere
-    beside = _on_offer(_interrupted_beside(query, draft), node, parent)
+    # A form offers one at a time, and asks again once the person has decided.
+    beside = None if offered else _on_offer(
+        _interrupted_beside(query), node, parent)
     if beside is not None:
         response_data["interrupted"] = beside
 
@@ -531,15 +535,12 @@ def _text_to_come(draft):
         session_id=draft.session_id).distinct())
 
 
-def _interrupted_beside(query, draft):
-    """The newest recording among *query* that nobody ended and that lies
-    beside *draft*, the text the form gets (#1027): typed after it. None when
-    the draft is such a recording itself: a form offers one at a time, and
-    asks again once the person has decided about it."""
-    if draft.streaming_status == "recording":
-        return None
-    return _first_not_held(query.filter(
-        Draft.streaming_status == "recording", _has_chunks_clause()))
+def _interrupted_beside(query):
+    """The newest recording among *query* that nobody ended, or that ended
+    without a text, beside the text the form gets (#1027): typed after it."""
+    return _first_not_held(query.filter(db.or_(
+        db.and_(Draft.streaming_status == "recording", _has_chunks_clause()),
+        draft_forms.sound_alone_clause())))
 
 
 def _on_offer(draft, node, parent):
@@ -2321,7 +2322,11 @@ def get_streaming_status(session_id):
         "completed_chunks": completed_count,
         "failed_chunks": failed_count,
         "chunks": chunk_statuses,
-        "content": draft.get_content(),
+        # A form that asks for one without a text gets its own words, if there
+        # are any: the person had taken them out.
+        "content": (text_left_behind(draft, chunks)
+                    if draft_forms.is_sound_alone(draft)
+                    else draft.get_content()),
         "live": live and not recording_pieces.text_is_awaited(
             recording_pieces.memory_of(current_user.id, session_id)),
     }

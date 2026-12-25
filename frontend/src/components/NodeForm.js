@@ -634,10 +634,8 @@ const NodeForm = forwardRef(
       setContent(whole);
       changedRef.current = moment();
       sessionRef.current = left.session_id;
-      if (whole.trim()) {
-        setHasDraft(true);
-        await saveDraftNow(whole);
-      }
+      setHasDraft(true);
+      if (whole.trim()) await saveDraftNow(whole);
       // Another recording can be there too.
       if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
@@ -662,6 +660,7 @@ const NodeForm = forwardRef(
       deleteDraft();
       setHasDraft(false);
       holdRecording(null);
+      setOfferProblem(null);
       setSavedMeanwhile(null);
       forgetKey();
       // Reset content to initial value (empty for new nodes, original content for edit mode)

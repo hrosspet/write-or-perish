@@ -501,6 +501,64 @@ def test_a_draft_without_text_hides_nothing(client, ines):
     assert "older_draft" not in got
 
 
+def _dictated(user, status="completed", heard="", **fields):
+    """A dictation with its sound: one piece, and what was heard in it."""
+    draft = _recording(user, status=status, **{"text": "", **fields})
+    piece = NodeTranscriptChunk(
+        session_id="s1", chunk_index=0, status="completed")
+    piece.set_text(heard)
+    _db.session.add(piece)
+    _db.session.commit()
+    return draft
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+@pytest.mark.parametrize("heard", ["", "Said aloud."])  # and taken out by hand
+def test_a_dictation_that_ended_without_a_text_is_offered(
+        client, ines, status, heard):
+    _dictated(ines, status, heard)
+    got = Form(client, "it").open()
+    assert (got["session_id"], got["content"], got["has_stored_chunks"]) == (
+        "s1", "", True)
+    # As for one that was left behind: asked for its text, it gives its own.
+    asked = client.post("/drafts/streaming/s1/transcribe-remaining")
+    assert (asked.status_code, asked.get_json()["chunk_count"]) == (200, 0)
+    said = client.get("/drafts/streaming/s1/status").get_json()
+    assert (said["streaming_status"], said["content"]) == (status, heard)
+    # An app that names no form gets what it got before.
+    assert client.get("/drafts/").get_json()["has_stored_chunks"] is False
+
+
+def test_beside_a_typed_text_it_is_offered_too(client, ines):
+    Form(client, "a").save("Typed before.")
+    _dictated(ines)
+    got = Form(client, "b").open()
+    assert (got["session_id"], got["older_draft"]["content"]) == (
+        "s1", "Typed before.")
+    assert "interrupted" not in got
+    Form(client, "c").save("Typed after.")
+    got = Form(client, "d").open()
+    assert (got["content"], got["interrupted"]["session_id"]) == (
+        "Typed after.", "s1")
+    # Discarded there, it is gone, and the text stays.
+    assert client.delete("/drafts/streaming/s1/discard").status_code == 200
+    assert "interrupted" not in Form(client, "e").open()
+
+
+def test_a_form_that_has_taken_it_can_discard_it(client, ines):
+    _dictated(ines)
+    it = Form(client, "it")
+    it.open()
+    it.version = None  # an offer is not shown
+    assert it.delete(session_id="s1")
+    assert Form(client, "later").open() is None
+
+
+def test_a_voice_turn_without_a_text_is_not_a_forms(client, ines):
+    _dictated(ines, label="Voice")
+    assert Form(client, "it").open() is None
+
+
 def test_a_recording_left_behind_comes_with_what_was_typed_before(
         client, ines):
     Form(client, "a").save("Typed before.")
