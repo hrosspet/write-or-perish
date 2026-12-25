@@ -1115,17 +1115,20 @@ class ThreadModel(
             return
         }
         val edited = result.editedNode
-        if (result.descendantsUpdated > 0) {
-            load()
-        } else if (edited != null) {
+        val usageChanged = edited != null && edited.aiUsage != node.aiUsage
+        if (edited != null) {
             patchNode {
                 it.copy(
                     content = edited.content, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
                     updatedAt = edited.updatedAt, pinnedAt = edited.pinnedAt, hasTTS = edited.hasTTS,
                     permalink = edited.permalink, systemPrompt = edited.systemPrompt,
+                    // What a reply here starts with now: the form below follows it.
+                    replyAIUsage = edited.replyAIUsage ?: if (usageChanged) edited.aiUsage else it.replyAIUsage,
                 )
             }
         }
+        // An older server's answer does not name that value (under a gleaning it is the thread's): the page asks.
+        if (result.descendantsUpdated > 0 || (usageChanged && edited?.replyAIUsage == null)) load()
         refreshQuotesIfNeeded()
         val updated = this.node ?: return
         if (updated.isLLM || updated.llmModel != null) return

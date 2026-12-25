@@ -6,7 +6,8 @@ package org.loore.core.feature
  *
  * With craft mode on the form is the one More opened: the privacy and AI
  * usage selectors and the Agentic Reply and Auto-generate toggles. With
- * craft mode off it shows none of the four and sends what they would show:
+ * craft mode off it shows none of the four (the two selectors only for a
+ * draft that brings a setting: A.245) and sends what they would show:
  * the same [NodeFormModel] fills them in either way (the account's default
  * privacy and AI usage, never the last entry's: Peter, 2026-12-14; the
  * stored Agentic Reply and Auto-generate choices, else on), and its send
