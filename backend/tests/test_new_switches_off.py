@@ -3,16 +3,19 @@ before they were built: the account's data has no key of theirs, the Share
 page's list says nothing new, a saved entry's answer says nothing of who
 reads it, and Save on the edit form goes by #799 and #1008 alone, without the
 rules that came with Circles. Their scheduled jobs ask the database nothing,
-and a worker loads nothing for them.
+and a worker loads nothing for them. An odd value in one of their lists of
+accounts switches nothing on and stops nothing.
 
 The whole app and the people of test_circles_review; no model is called.
 """
+import importlib.util
 import sys
 from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import event
 
+from backend import config
 from backend.extensions import db as _db
 from backend.models import Node, ShareDraft
 from backend.tests.module_stubs import import_fresh, stub_module
@@ -28,6 +31,26 @@ KEYS = {
     "YEAR_V1": {"year_v1_enabled", "year_line"},
     "FIX_REQUESTS_V1": {"fix_requests_enabled", "has_fix_requests"},
 }
+
+
+# The lists of accounts a feature is on for before it is on for everyone.
+LISTS = ("CIRCLES_USER_IDS", "INTRODUCTIONS_USER_IDS", "LIVE_CALL_USER_IDS",
+         "SHARE_SUGGEST_USER_IDS", "ERRANDS_USER_IDS")
+
+
+@pytest.mark.parametrize("value, ids", [
+    ("", set()), ("12, 34", {12, 34}), ("12,,34,", {12, 34}),
+    ("12;34", set()), ("all", set()), ("sage,12", {12}), ("-1", set())])
+def test_a_list_of_accounts_leaves_out_what_is_no_number(
+        monkeypatch, value, ids):
+    """The server starts with any value of the five."""
+    for name in LISTS:
+        monkeypatch.setenv(name, value)
+    spec = importlib.util.spec_from_file_location("config_again",
+                                                  config.__file__)
+    again = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(again)
+    assert [getattr(again.Config, name) for name in LISTS] == [ids] * 5
 
 
 @pytest.fixture

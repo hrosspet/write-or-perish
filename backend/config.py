@@ -225,7 +225,7 @@ class Config:
     LIVE_CALL_USER_IDS = {
         int(x) for x in
         os.environ.get("LIVE_CALL_USER_IDS", "").replace(" ", "").split(",")
-        if x
+        if x.isdigit()
     }
     # The effort of a call's replies, on the person's own chat model
     # (Anthropic's output_config.effort, OpenAI's reasoning.effort): "low"
@@ -282,7 +282,7 @@ class Config:
         int(x) for x in
         os.environ.get("INTRODUCTIONS_USER_IDS", "").replace(
             " ", "").split(",")
-        if x
+        if x.isdigit()
     }
     # Days from one finished search to the next (none for admins; 0: no
     # wait for anyone).
@@ -799,7 +799,7 @@ class Config:
         int(x) for x in
         os.environ.get("SHARE_SUGGEST_USER_IDS", "").replace(
             " ", "").split(",")
-        if x
+        if x.isdigit()
     }
 
     # --- Circles: entries shared with people the author chose ---
@@ -814,7 +814,7 @@ class Config:
     CIRCLES_USER_IDS = {
         int(x) for x in
         os.environ.get("CIRCLES_USER_IDS", "").replace(" ", "").split(",")
-        if x
+        if x.isdigit()
     }
 
     # --- Your year (A.232, docs/YOUR-YEAR.md) ---
