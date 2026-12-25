@@ -66,7 +66,7 @@ final class SharedPrivacyTests: XCTestCase {
         XCTAssertEqual(SharedThread.autoGenerateOffHint, "Auto-generate is off in public and shared threads.")
         XCTAssertEqual(SharedThread.autoGenerateLockedFormText,
                        "Auto-generate is off in public and shared threads. You can tap LLM Response on the created node; the reply stays private until you change it.")
-        XCTAssertEqual(SharedThread.privateReplyNote, "Only you see this reply")
+        XCTAssertEqual(SharedThread.privateReplyNote, "No other user sees this reply")
     }
 
     func testThePrivateReplyNoteRule() {
@@ -560,7 +560,7 @@ final class SharedThreadModelTests: StubbedAppTestCase {
         XCTAssertEqual(agentic?["agentic"] as? Bool, true)
     }
 
-    // MARK: "Only you see this reply"
+    // MARK: "No other user sees this reply"
 
     private func loadedThread(_ json: String, id: Int) async -> ThreadModel {
         StubURLProtocol.install { _ in .json(200, json) }

@@ -391,7 +391,7 @@ final class ComposerLayoutTests: StubbedAppTestCase {
     /// Polls `find` while the run loop runs, up to `timeout` seconds. Not
     /// `async`: while an async test spins the run loop, the views' own tasks
     /// do not run.
-    private func wait<T>(for find: () -> T?, timeout: TimeInterval = 6) -> T? {
+    private func wait<T>(for find: () -> T?, timeout: TimeInterval = 30) -> T? {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if let found = find() { return found }

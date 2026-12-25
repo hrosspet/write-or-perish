@@ -6,8 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.StubbedAppTest
+import org.loore.core.feature.EmptyAccountNotice
 import org.loore.core.feature.FirstQuestionModel
 import org.loore.core.feature.FreePeriodStartModel
+import org.loore.core.feature.PrefillText
 import org.loore.core.feature.WelcomeText
 import org.loore.core.json.LooreJson
 import org.loore.core.json.string
@@ -22,23 +24,35 @@ import org.loore.core.voice.VoiceScreenModel
 /**
  * A person without an invitation (PR 883; Peter, 2026-12-11): the start
  * dialog right after the terms in words without a letter, then, once the
- * period runs, the question Loore prepares for them, until they answer or
- * skip it. Ports of the iPhone's `FreePeriodTests` for it.
+ * period runs, the usual Home, which asks the question Loore prepares for
+ * them until they have written something (Peter, 2026-12-22). Ports of the
+ * iPhone's `FreePeriodTests` for it.
  */
 class FirstQuestionTest : StubbedAppTest() {
-    private val question = "What would you like to understand better about your life right now?"
+    private val lead = "What brought you here, at this point in your life?"
+    private val question = "$lead Take a moment to look back at the choices you made, and at the lucky and " +
+        "unlucky events without which you would not be here now."
+    private val mp3 = "\"/api/free-period/question.mp3?v=abc\""
 
-    private fun uninvited(state: String = "not_started", pending: Boolean = false, nodeId: String = "null", audio: String = "null") =
+    private fun uninvited(
+        state: String = "not_started", pending: Boolean = false, nodeId: String = "null", audio: String = "null",
+        leadJSON: String = "\"$lead\"",
+    ) =
         """{"state": "$state", "days": 14, "source": "signup", "ending_soon": false,
-           "question": {"text": "$question", "audio": $audio, "node_id": $nodeId, "pending": $pending}}"""
+           "question": {"text": "$question", "lead": $leadJSON, "audio": $audio, "node_id": $nodeId, "pending": $pending}}"""
 
-    private fun userJSON(freePeriod: String?, terms: Boolean = true) =
+    private fun userJSON(freePeriod: String?, terms: Boolean = true, wrote: Boolean? = false, more: String = "") =
         """{"id": 5, "username": "seowriter", "approved": true, "terms_up_to_date": $terms, "payments_enabled": true,
            "subscription": {"status": "none", "state": "${if (freePeriod?.contains("running") == true) "set_by_hand" else "none"}",
                             "plan_set_by_hand": ${freePeriod?.contains("running") == true}},
-           "voice_mode_enabled": true, "timezone": "UTC", "free_period": ${freePeriod ?: "null"}}"""
+           "voice_mode_enabled": true, "timezone": "UTC", "has_own_entries": $wrote, "free_period": ${freePeriod ?: "null"}$more}"""
 
-    private fun user(freePeriod: String?) = CurrentUser.from(LooreJson.parseObject(userJSON(freePeriod)))
+    private fun user(freePeriod: String?, wrote: Boolean? = false, more: String = "") =
+        CurrentUser.from(LooreJson.parseObject(userJSON(freePeriod, wrote = wrote, more = more)))
+
+    /** A person without an invitation inside their period, as the server answers it. */
+    private fun started(pending: Boolean = true, nodeId: String = "null", audio: String = mp3, wrote: Boolean? = false, more: String = "") =
+        user(uninvited(state = "running", pending = pending, nodeId = nodeId, audio = audio), wrote, more)
 
     private fun screen(user: CurrentUser?) = Gates.rootScreen(Phase.SignedIn, user)
 
@@ -108,35 +122,108 @@ class FirstQuestionTest : StubbedAppTest() {
         assertEquals(FreePeriodText.NOT_NOW_NOTE, model.note)
     }
 
+    /**
+     * Peter, 2026-12-22: "Normal Loore home page should be displayed, with
+     * this text inside the reflection. Possibly the first part of it also
+     * displayed directly as text on the homepage?"
+     */
     @Test
-    fun onceStartedTheQuestionComesFirstUntilAnsweredOrSkipped() {
-        val pending = user(uninvited(state = "running", pending = true, audio = "\"/api/free-period/question.mp3?v=abc\""))
-        assertEquals(RootScreen.FIRST_QUESTION, screen(pending))
-        assertTrue(pending.freePeriod!!.question!!.hasAudio)
-        // Answered or skipped (the server's pending false), No AI (the same), not started, ended, or an invited person: no question screen.
-        assertEquals(RootScreen.TABS, screen(user(uninvited(state = "running"))))
-        assertEquals(RootScreen.FREE_PERIOD_START, screen(user(uninvited(pending = true))))
-        assertTrue(screen(user(uninvited(state = "ended", pending = true))) != RootScreen.FIRST_QUESTION)
-        assertEquals(RootScreen.TABS, screen(user("""{"state": "running", "days": 14, "source": "cohort"}""")))
-        assertEquals("not approved: the waiting list", RootScreen.WAITLIST, Gates.rootScreen(Phase.SignedIn, pending.copy(approved = false)))
-        // The welcome card asks the same question.
-        assertEquals(question, WelcomeText.firstEntryPrompt(pending.freePeriod))
+    fun afterTheStartTheUsualHomeAsksTheQuestionsFirstSentence() {
+        val u = started()
+        assertEquals(RootScreen.TABS, screen(u))
+        assertEquals(lead, u.homeQuestion)
+        assertTrue(u.firstQuestionWaits)
+        assertEquals("not approved: the waiting list", RootScreen.WAITLIST, screen(u.copy(approved = false)))
+        // The welcome card asks the same sentence.
+        assertEquals(lead, WelcomeText.firstEntryPrompt(u.freePeriod))
         assertEquals(WelcomeText.WELCOME_QUESTION, WelcomeText.firstEntryPrompt(null))
         assertEquals(WelcomeText.WELCOME_QUESTION, WelcomeText.firstEntryPrompt(FreePeriodState(state = "running", source = "cohort")))
+        // A server without the first sentence: the whole question.
+        assertEquals(question, user(uninvited(state = "running", pending = true, leadJSON = "null")).homeQuestion)
     }
 
-    private fun serveQuestion() {
-        val answered = uninvited(state = "running", nodeId = "12")
-        val skipped = uninvited(state = "running")
+    @Test
+    fun theQuestionWaitsUntilThePersonHasWrittenSomething() {
+        // Its thread was opened and left unanswered: that one opens again.
+        assertTrue(started(pending = false, nodeId = "12").firstQuestionWaits)
+        // Skipped in an older app, or no AI on the account: Home still asks it, its cards open as always.
+        val skipped = started(pending = false)
+        assertFalse(skipped.firstQuestionWaits)
+        assertEquals(lead, skipped.homeQuestion)
+        // Once they have written something, the everyday Home.
+        for (wrote in listOf(started(wrote = true), started(pending = false, nodeId = "12", wrote = true))) {
+            assertFalse(wrote.firstQuestionWaits)
+            assertEquals("What's on your mind?", wrote.homeQuestion)
+        }
+        // The thread was opened, then the account was set to No AI: the cards do what they always do.
+        assertFalse(started(pending = false, nodeId = "12", more = """, "default_ai_usage": "none"""").firstQuestionWaits)
+        assertTrue(started(pending = false, nodeId = "12", more = """, "default_ai_usage": "chat"""").firstQuestionWaits)
+        // Not started, an invited person, or a server that does not say whether they have written.
+        assertFalse(user(uninvited(pending = true)).firstQuestionWaits)
+        assertFalse(user("""{"state": "running", "days": 14, "source": "cohort"}""").firstQuestionWaits)
+        assertFalse(started(wrote = null).firstQuestionWaits)
+        assertEquals("What's on your mind?", started(wrote = null).homeQuestion)
+    }
+
+    /**
+     * A.202: whether to fill the account from the person's public tweets, and
+     * the wait after a Yes, come before Home; what the wait left to say is on it.
+     */
+    @Test
+    fun theTweetsStepComesBeforeHomeAndHomeSaysWhatTheWaitLeft() {
+        for (before in listOf(
+            """, "prefill_offer": {"state": "ask", "kind": "tweets"}""",
+            """, "prefill_offer": {"state": "checking"}""",
+            """, "prefill_consent": "yes", "starting_point": {"status": "preparing", "kind": "tweets"}""",
+        )) {
+            assertEquals(before, RootScreen.STEP_BEFORE_HOME, screen(started(more = before)))
+            assertEquals(before, RootScreen.TABS, screen(started(pending = false, nodeId = "12", more = before)))
+            // A later Yes on Account holds nobody up who has written something.
+            assertEquals(before, RootScreen.TABS, screen(started(wrote = true, more = before)))
+        }
+        val over = """, "prefill_consent": "yes", "starting_point": {"status": "ready", "kind": "tweets", "profile_later": true}"""
+        assertEquals(RootScreen.TABS, screen(started(more = over)))
+        assertEquals(PrefillText.PROFILE_LATER, FirstQuestionModel.afterWait(started(more = over)))
+        assertNull(FirstQuestionModel.afterWait(started(wrote = true, more = over)))
+        assertNull(FirstQuestionModel.afterWait(started()))
+    }
+
+    /** Peter, 2026-12-22: "Only one click should be needed". The screen's button and the dialog's are the same press. */
+    @Test
+    fun theButtonSaysStartingWhileThePressIsAnswered() {
+        assertEquals("Start the 14 days", FreePeriodText.startButton(14, starting = false))
+        assertEquals("Starting…", FreePeriodText.startButton(14, starting = true))
+    }
+
+    /** The empty-account notice does not open over the Home the person lands on right after the start; at the next visit it does. */
+    @Test
+    fun theEmptyNoticeWaitsForTheVisitAfterTheStart() = test {
+        app.useForTesting(user(uninvited()))
+        val running = uninvited(state = "running", pending = true)
         backend.stub { r ->
-            when (r.call) {
-                "POST /api/free-period/reflection" -> backend.json(
+            if (r.path == "/api/free-period/start") {
+                json(200, """{"free_period": $running, "started": true}""")
+            } else {
+                json(200, """{"user": ${userJSON(running, more = """, "empty_account_notice": true""")}}""")
+            }
+        }
+        FreePeriodStartModel(app).start()
+        assertTrue(app.user.value!!.emptyAccountNotice)
+        assertNull("not decided on this visit", EmptyAccountNotice.decide(app))
+        assertEquals(true, EmptyAccountNotice.decide(app))
+    }
+
+    private fun serveQuestion(voicePath: String = "/voice?resume=12&parent=12", audio: String = mp3) {
+        val opened = uninvited(state = "running", nodeId = "12", audio = audio)
+        backend.stub { r ->
+            if (r.call == "POST /api/free-period/reflection") {
+                json(
                     201,
                     """{"created": true, "reflection_node_id": 11, "question_node_id": 12, "mode": "voice",
-                       "open": {"text": "/node/12", "voice": "/voice?parent=12"}, "free_period": $answered}""",
+                       "open": {"text": "/node/12", "voice": "$voicePath"}, "free_period": $opened}""",
                 )
-                "POST /api/free-period/question/dismiss" -> json(200, """{"free_period": $skipped}""")
-                else -> json(500, """{"error": "unexpected"}""")
+            } else {
+                json(500, """{"error": "unexpected"}""")
             }
         }
     }
@@ -144,70 +231,66 @@ class FirstQuestionTest : StubbedAppTest() {
     private val opened: List<AppRoute> get() = app.router.paths.value.values.flatten()
 
     @Test
-    fun answeringByVoiceMakesTheThreadAndOpensVoiceUnderTheQuestion() = test {
-        app.useForTesting(user(uninvited(state = "running", pending = true)))
+    fun voiceOnHomeOpensTheThreadAndPlaysTheQuestionAsAReply() = test {
+        app.useForTesting(started())
         serveQuestion()
         val model = FirstQuestionModel(app)
-        model.answer(byVoice = true)
+        model.reflect(byVoice = true, AppRoute.Voice())
         assertEquals(listOf("POST /api/free-period/reflection"), calls)
         assertEquals("voice", body("POST /api/free-period/reflection")?.string("mode"))
-        assertNull(model.state.value.error)
-        assertTrue(screen(app.user.value) != RootScreen.FIRST_QUESTION)
-        assertEquals(12, app.user.value?.freePeriod?.question?.nodeId)
-        assertTrue(AppRoute.Voice(parentId = 12) in opened)
-        // Voice under the question shows it; anywhere else, the everyday words.
-        assertEquals(question, VoiceScreenModel.prompt(app.user.value?.freePeriod?.question, 12))
-        assertEquals("What's on your mind?", VoiceScreenModel.prompt(app.user.value?.freePeriod?.question, 40))
-        assertEquals("What's on your mind?", VoiceScreenModel.prompt(null, null))
+        assertEquals(FirstQuestionModel.State(), model.state.value)
+        assertEquals(listOf<AppRoute>(AppRoute.Voice(parentId = 12, resumeLLMId = 12)), opened)
+        // Its thread is known; until they write, Home opens that one again.
+        val period = app.user.value?.freePeriod
+        assertEquals(12, period?.question?.nodeId)
+        assertFalse(period!!.questionPending)
+        assertTrue(app.user.value!!.firstQuestionWaits)
+        // Loore says the question, so Voice writes nothing of it; under a later message, the everyday words.
+        assertNull(VoiceScreenModel.prompt(period.question, 12, spoken = true))
+        assertEquals("What's on your mind?", VoiceScreenModel.prompt(period.question, 40, spoken = false))
+        assertEquals("What's on your mind?", VoiceScreenModel.prompt(null, null, spoken = false))
     }
 
     @Test
-    fun answeringInTextOpensTheThreadAtTheQuestion() = test {
-        app.useForTesting(user(uninvited(state = "running", pending = true)))
+    fun withoutItsAudioVoiceOpensAtTheRecordButtonUnderTheWrittenQuestion() = test {
+        app.useForTesting(started(audio = "null"))
+        serveQuestion(voicePath = "/voice?parent=12", audio = "null")
+        FirstQuestionModel(app).reflect(byVoice = true, AppRoute.Voice())
+        assertEquals(listOf<AppRoute>(AppRoute.Voice(parentId = 12)), opened)
+        assertEquals(question, VoiceScreenModel.prompt(app.user.value?.freePeriod?.question, 12, spoken = false))
+    }
+
+    @Test
+    fun textOnHomeOpensTheThreadAtTheQuestion() = test {
+        app.useForTesting(started())
         serveQuestion()
-        FirstQuestionModel(app).answer(byVoice = false)
+        FirstQuestionModel(app).reflect(byVoice = false, AppRoute.TextMode())
         assertEquals("text", body("POST /api/free-period/reflection")?.string("mode"))
-        assertTrue(AppRoute.Thread(12) in opened)
-        assertEquals(RootScreen.TABS, screen(app.user.value))
+        assertEquals(listOf<AppRoute>(AppRoute.Thread(12)), opened)
     }
 
     @Test
-    fun notNowSkipsTheQuestionAndOpensTheApp() = test {
-        app.useForTesting(user(uninvited(state = "running", pending = true)))
+    fun onceSomethingIsWrittenTheCardsOpenAsAlways() = test {
+        app.useForTesting(started())
         serveQuestion()
-        FirstQuestionModel(app).skip()
-        assertEquals(listOf("POST /api/free-period/question/dismiss"), calls)
-        assertEquals("{}", backend.seen.single().body)
-        assertEquals(RootScreen.TABS, screen(app.user.value))
-        assertTrue(opened.isEmpty())
+        app.markHasOwnEntries()
+        assertEquals("What's on your mind?", app.user.value?.homeQuestion)
+        FirstQuestionModel(app).reflect(byVoice = false, AppRoute.TextMode())
+        assertTrue(calls.isEmpty())
+        assertEquals(listOf<AppRoute>(AppRoute.TextMode()), opened)
     }
 
     @Test
-    fun aRefusalIsSaidOnTheScreen() = test {
-        app.useForTesting(user(uninvited(state = "running", pending = true)))
+    fun aRefusalIsSaidOnHome() = test {
+        app.useForTesting(started())
         backend.stub { json(403, """{"error": "Your account is set to No AI, so Loore can't hold this conversation.", "code": "ai_usage_none"}""") }
         val model = FirstQuestionModel(app)
-        model.answer(byVoice = false)
+        model.reflect(byVoice = false, AppRoute.TextMode())
         assertEquals("Your account is set to No AI, so Loore can't hold this conversation.", model.state.value.error)
-        assertEquals(RootScreen.FIRST_QUESTION, screen(app.user.value))
+        assertTrue(opened.isEmpty())
         backend.stub { json(500, "not json") }
-        model.skip()
+        model.reflect(byVoice = false, AppRoute.TextMode())
         assertEquals(FirstQuestionText.OPEN_FAILED, model.state.value.error)
-        assertNull(model.state.value.busy)
-    }
-
-    @Test
-    fun theQuestionScreensWordsAreTheWebsAndNameNoBrowserOrPrice() {
-        assertEquals("Answer by voice", FirstQuestionText.ANSWER_BY_VOICE)
-        assertEquals("Answer in text", FirstQuestionText.ANSWER_IN_TEXT)
-        assertEquals("It is private unless you share it.", FirstQuestionText.PRIVATE_NOTE)
-        assertEquals("Not now", FirstQuestionText.NOT_NOW)
-        assertEquals("Listen to the question", FirstQuestionText.LISTEN)
-        for (text in FirstQuestionText.all) {
-            val lower = text.lowercase()
-            for (word in listOf("$", "usd", "http", "loore.org", "browser", "subscribe", "price", "card")) {
-                assertFalse("$text mentions $word", lower.contains(word))
-            }
-        }
+        assertFalse(model.state.value.opening)
     }
 }

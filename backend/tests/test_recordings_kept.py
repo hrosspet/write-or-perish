@@ -753,6 +753,55 @@ class TestGone:
         assert laptop.discard(own).status_code == 200
         assert world.drafts() == [] and world.folders() == {}
 
+    @pytest.mark.parametrize("what,how,word,held", [
+        ("sent", "saved", "Part of this recording reached", False),
+        ("changed since it was sent", "saved",
+         "Part of this recording reached", False),
+        ("the text discarded", "deleted",
+         "Part of this recording reached", True),
+        ("changed, discarded elsewhere", "discarded",
+         "You discarded this recording elsewhere", True)])
+    def test_ended_by_a_form_that_names_itself(
+            self, world, phone, laptop, what, how, word, held):
+        """Its end is written down also when the recording's draft doesn't
+        go through the session (utils/draft_forms), or stays as a typed
+        one."""
+        session = _left_with_one_unsent(world, phone, label="Voice",
+                                        ai_usage="train")
+        form = Form(world, key="form-1")
+        form.open()
+        world.work_off()
+        form.poll()
+        assert form.write("w1 and typed").status_code == 200
+        if what == "sent":
+            assert form.send().status_code == 201
+        elif what == "changed since it was sent":
+            pressed = form.revision
+            form.write("w1 and typed. And more.")
+            assert form.send("w1 and typed",
+                             revision=pressed).status_code == 201
+        elif what == "the text discarded":
+            assert form.discard_text().status_code == 200
+        else:
+            assert laptop.discard(session).status_code == 200
+        assert world.drafts() == []
+        with world.app.app_context():
+            assert [d.get_content() for d in Draft.query] == {
+                "changed since it was sent": ["w1 and typed. And more."],
+                "changed, discarded elsewhere": ["w1 and typed"],
+            }.get(what, [])
+
+        memory = world.memory(session)
+        assert (memory.ended_how, memory.label, memory.ai_usage) == (
+            how, "Voice", "train")
+        assert memory.ended_at is not None
+        assert (memory.node_id is not None) == (how == "saved")
+        answer = phone.send_one()
+        assert answer.status_code == 202
+        assert phone.told[0].startswith(word)
+        own = answer.get_json()["session_id"]
+        assert own != session and world.allowed(own).held == held
+
     def test_discarded_on_the_device_itself(self, world, phone):
         session = _left_with_one_unsent(world, phone)
         assert phone.discard(session).status_code == 200
@@ -801,7 +850,6 @@ class TestGone:
         world.clean_up()
         with world.app.app_context():
             assert StreamingRecording.query.count() == 0
-            assert StreamingPiece.query.count() == 0
         # An app that says who recorded it has a place for it.
         assert phone.send_one().status_code == 202
         own, = world.drafts()
@@ -814,6 +862,27 @@ class TestGone:
         assert answer.get_json()["code"] == "session_unknown"
         assert [p.word for p in old_phone.queue] == ["w2"]
         assert old_phone.lost == []
+
+    def test_what_comes_after_that_can_still_be_read(self, world, phone):
+        # Its stream's header came with the first piece, which the entry
+        # has. Only the headers are kept, for more than a year.
+        session = _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        world.pass_time(days=46)
+        world.clean_up()
+        assert world.memory(session) is None
+        with world.app.app_context():
+            piece, = StreamingPiece.query.all()
+            assert (piece.session_id, piece.header) == (session, head(1))
+        own = phone.send_one().get_json()["session_id"]
+        phone.claim(own)
+        phone.stop()
+        assert _words(_finished(world, own)) == ["w2"]
+        world.pass_time(days=360)
+        world.clean_up()
+        with world.app.app_context():
+            assert StreamingPiece.query.filter_by(
+                session_id=session).count() == 0
 
     def test_a_piece_after_its_own_stop(self, world, old_phone):
         # An installed app that stops although a piece did not get through.
@@ -1156,6 +1225,54 @@ class TestSettings:
         world.work_off()
         assert world.heard == heard
 
+    def test_none_chosen_for_the_text_while_it_was_dictated(
+            self, world, phone, laptop):
+        """It is for the text, not for what the person pressed Record for
+        (A.245): what comes late becomes text like the rest, and that text
+        is None as well."""
+        first = _left_with_one_unsent(world, phone)
+        form = Form(world, key="form-1")
+        form.open()
+        assert form.choose(ai_usage="none").status_code == 200
+        world.work_off()
+        assert form.poll()["content"] == "w1"
+        own = phone.send_one().get_json()["session_id"]
+        assert own != first
+        assert world.allowed(own) == (True, False, "none")
+
+        # Also when the text is discarded, and the late part taken up.
+        assert form.write("w1", ai_usage="none").status_code == 200
+        assert form.discard_text().status_code == 200
+        assert world.allowed(own) == (False, True, "none")
+        assert laptop.claim(own, take_over=True).status_code == 200
+        laptop.stop()
+        assert _words(_finished(world, own)) == ["w2"]
+        shown = Form(world, key="form-2").open()
+        assert (shown["session_id"], shown["ai_usage"]) == (own, "none")
+
+        # An entry set to None is another thing: its sound is kept from AI.
+        saved = Form(world, key="form-3")
+        saved.open()
+        entry = saved.send().get_json()
+        assert entry["ai_usage"] == "none"
+        laptop.queue = [Piece(own, 50_000, "w3", piece_bytes(9, 0, "w3"))]
+        last = laptop.send_one().get_json()["session_id"]
+        assert world.allowed(last) == (False, False, "none")
+
+    def test_its_own_setting_counts_beside_the_threads(
+            self, world, phone, laptop):
+        """A Voice turn under a thread set to Train became an entry, which
+        the person set to Chat. Its late part, continued in Voice under that
+        thread, is not used more openly than the entry
+        (draft_settings.voice_turn_ai_usage)."""
+        from backend.utils.draft_settings import voice_turn_ai_usage
+        own, entry = self._with_a_late_part(world, phone)
+        assert laptop.claim(own, take_over=True).status_code == 200
+        with world.app.app_context():
+            draft = Draft.query.filter_by(session_id=own).one()
+            draft.label = "Voice"
+            assert voice_turn_ai_usage(draft, "train") == "chat"
+
     def test_an_entry_that_was_deleted(self, world, phone):
         from datetime import datetime
         _left_with_one_unsent(world, phone)
@@ -1196,7 +1313,9 @@ class TestSettings:
         assert world.allowed(own) == (False, False, "none")
         world.pass_time(minutes=1)
         heard = list(world.heard)
-        assert Form(world).open()["session_id"] == own
+        shown = Form(world).open()
+        # The form that takes its text shows the None too.
+        assert (shown["session_id"], shown["ai_usage"]) == (own, "none")
         world.work_off()
         assert world.heard == heard
 
@@ -1403,12 +1522,19 @@ class TestSettings:
         assert (shown["session_id"], len(shown["content"].split())) == (
             own, 21)
 
-    def test_an_entry_deleted_for_good_leaves_nothing(self, world, phone):
+    @pytest.mark.parametrize("days", [0, 46])
+    def test_an_entry_deleted_for_good_leaves_nothing(self, world, phone,
+                                                      days):
+        """Also when the recording was forgotten before."""
         session = _left_with_one_unsent(world, phone)
         entry = _saved_by_a_form(world)
         assert world.memory(session).node_id == entry
+        world.pass_time(days=days)
+        world.clean_up()
+        assert (world.memory(session) is None) == (days > 0)
         from backend.utils.recording_pieces import forget_entry
         with world.app.app_context():
+            assert StreamingPiece.query.count() == 1
             forget_entry(entry)
             db.session.commit()
             assert StreamingPiece.query.count() == 0

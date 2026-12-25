@@ -16,10 +16,10 @@ a follow-up run, as the admin's pre-fill does.
 from celery.utils.log import get_task_logger
 
 from backend.celery_app import celery, flask_app
-from backend.tasks.imports import (
+from backend.utils.heavy_slot import HeavyTask
+from backend.utils.prefill_runs import (
     PREFILL_V1_CONTINUE_COUNTDOWN, PREFILL_V1_MAX_CONTINUATIONS,
     PrefillContinues)
-from backend.utils.heavy_slot import HeavyTask
 
 logger = get_task_logger(__name__)
 

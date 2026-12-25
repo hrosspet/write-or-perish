@@ -125,6 +125,10 @@ class ApiErrorTest {
         assertTrue(offline.isOffline)
         assertNull(offline.status)
         assertTrue(ApiError.fromTransport(ConnectException("refused")).isOffline)
+        // Cut before the headers' end and in the body, in OkHttp's words.
+        assertTrue(ApiError.fromTransport(java.io.IOException("unexpected end of stream on http://127.0.0.1/...", java.io.EOFException())).isOffline)
+        assertTrue(ApiError.fromTransport(java.net.ProtocolException("unexpected end of stream")).isOffline)
+        assertTrue(ApiError.fromTransport(java.io.EOFException()).isOffline)
         assertTrue(ApiError.fromTransport(java.io.IOException("Canceled")).isCancelled)
         assertEquals(ApiError.Unauthorized(), ApiError.fromTransport(ApiError.Unauthorized()))
         assertFalse(ApiError.fromTransport(java.io.IOException("other")).isOffline)

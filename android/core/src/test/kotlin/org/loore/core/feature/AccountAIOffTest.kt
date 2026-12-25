@@ -129,7 +129,7 @@ class AccountAIOffTest : StubbedAppTest() {
                 else -> json(500, """{"error":"unexpected"}""")
             }
         }
-        val result = TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.CHAT), app)
+        val result = TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.CHAT, "k"), app)
         assertEquals(41, result.id)
         assertEquals(listOf("POST /api/nodes/"), calls)
         assertEquals("chat", body("POST /api/nodes/")?.get("ai_usage")?.jsonPrimitive?.content)

@@ -107,6 +107,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         if (started) return
         started = true
         app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
+        // Before the first screen: opened without a connection, it says so.
+        NetworkStatus(appContext, app.online).start()
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
         // A web flow the process ended left the web view's store as it was (with the sign-in it carried).

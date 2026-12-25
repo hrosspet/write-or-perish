@@ -125,6 +125,20 @@ enum GleanSources {
         worldRisks: "Find what in the Sentinel monitor's latest digest is worth your time, from what you have said so far",
     ]
 
+    /// The heading of a fresh Text or Voice screen opened from Home's Glean card
+    /// (the owner's words, 2026-12-22; web `GLEAN_QUESTION`).
+    static let question = "What are you up to today?"
+
+    /// The quiet line under that question, by the chosen source (web `gleanLine`).
+    static func line(_ source: String?) -> String {
+        let what = switch source {
+        case news: "today's news"
+        case worldRisks: "the latest world risks"
+        default: "today's tweets"
+        }
+        return "Loore looks through \(what) for what could help. After Loore replies, press Glean."
+    }
+
     /// The prompt a glean of each source attaches: its entry offers Glean, set to
     /// that source (web `SOURCE_OF_PROMPT_KEY`).
     static let sourceOfPromptKey: [String: String] = [

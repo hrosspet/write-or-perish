@@ -554,6 +554,10 @@ xcrun devicectl device copy from --device <device id> \
       form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
       near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
       text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
+- [ ] **Send on a weak connection (#1008).** Settings → Developer → Network Link Conditioner → "Very Bad Network" (or
+      where the phone hardly has a signal): Log → "+", write, Send. When the form says that it did not work, press Send
+      again: the thread opens, and the Log has the entry once, with one reply. The same with Text mode, a reply and a
+      dictated entry.
 - [ ] **A draft's settings (A.245).** Craft mode on: Log → "+" → type a line, choose Private and None, close the sheet at
       once, open it again: the text and both choices are there; the same in a thread's reply form and in Edit Text (its
       text changed). "Discard draft" brings the defaults back. With such a draft waiting, turn craft mode off: the form
@@ -563,6 +567,8 @@ xcrun devicectl device copy from --device <device id> \
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.
+- [ ] VoiceOver: send an entry in Text mode; while the reply is being written, open an entry above it, wait until the
+      reply is there, go Back: the thread can still be used (2026-12-24; an iPhone SE's screen shows it best).
 - [ ] Larger Text (Settings → Accessibility → Display & Text Size) at the largest
       size: Home, Voice, a thread, Log, Profile, Account have no clipped controls.
 - [ ] A Release build reaches production and has no "touch and hold" switcher on

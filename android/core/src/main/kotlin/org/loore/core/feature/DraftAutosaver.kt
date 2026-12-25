@@ -67,6 +67,10 @@ class DraftAutosaver(
     var savedId: Int? = null
         private set
 
+    /** The server said at [load] that this place has no draft. False when it could not be asked. */
+    var hasNone = false
+        private set
+
     private var pending: String? = null
     private var debounceJob: Job? = null
     private var intervalJob: Job? = null
@@ -88,6 +92,7 @@ class DraftAutosaver(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            hasNone = (e as? ApiError)?.isNotFound == true
             _state.update { it.copy(draft = null, isLoaded = true) }
         }
     }

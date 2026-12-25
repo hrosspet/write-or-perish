@@ -89,7 +89,7 @@ const PrivacySelector = ({
           disabled={disabled}
           style={selectStyle}
         >
-          <option value="private">🔒 Private · Only I can see this</option>
+          <option value="private">🔒 Private · No other user can see this</option>
           {/* Not selectable, as on the Account page: /textmode/start
               refuses it, and a form without this control would be stuck
               on a remembered Circles. */}
@@ -97,8 +97,8 @@ const PrivacySelector = ({
           <option value="public">🌐 Public · Anyone can see this</option>
         </select>
         <div style={descStyle}>
-          {privacyLevel === 'private' && 'This note is private and only visible to you.'}
-          {privacyLevel === 'circles' && 'This note will be shared with your selected circles (feature coming soon).'}
+          {privacyLevel === 'private' && 'This note is private. No other user can see it.'}
+          {privacyLevel === 'circles' && 'Circles is coming soon. Until then no other user can see this note.'}
           {privacyLevel === 'public' && 'This note will be visible to all users.'}
         </div>
       </div>

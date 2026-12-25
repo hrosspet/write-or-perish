@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Text mode (`/textmode`, web `WritePage`): "What's on your mind?" and the
-/// writing form. A typed entry starts an agentic thread (`/textmode/start`);
+/// Text mode (`/textmode`, web `WritePage`): "What's on your mind?" (from the
+/// Glean card, Glean's own question and its line) and the writing form. A typed entry starts an agentic thread (`/textmode/start`);
 /// with AI usage off it is saved as a plain entry, with the web's toast.
 /// Opened from the Glean card (`glean`, #435), the new thread is marked as a
 /// Glean thread, so every turn of it offers the Glean button.
@@ -17,12 +17,16 @@ struct TextModeView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    Text("What's on your mind?")
+                    let fromGleanCard = glean && app.capabilities.gleanEnabled
+                    Text(fromGleanCard ? GleanSources.question : CurrentUser.everydayQuestion)
                         .font(LooreFont.serif(25.6, .light, relativeTo: .largeTitle))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
-                        .padding(.bottom, 32)
+                        .padding(.bottom, fromGleanCard ? 12 : 32)
                         .accessibilityAddTraits(.isHeader)
+                    if fromGleanCard {
+                        GleanLine(source: app.capabilities.gleanSource).padding(.bottom, 32)
+                    }
                     NodeFormView(config: config) { result in
                         formToken += 1
                         Self.open(result, app: app)
@@ -76,13 +80,13 @@ struct TextModeView: View {
             if let sid = s.streamingSessionId {
                 let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object([
                     "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
-                    "ai_usage": .string(s.aiUsage.rawString),
+                    "ai_usage": .string(s.aiUsage.rawString), "send_key": .optional(s.sendKey),
                 ]))
                 return NodeFormResult(id: answer.id)
             }
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
-                "ai_usage": .string(s.aiUsage.rawString),
+                "ai_usage": .string(s.aiUsage.rawString), "send_key": .optional(s.sendKey),
             ]))
             app.signals.post(.nodeCreated(created.id))
             return NodeFormResult(id: created.id)
@@ -94,6 +98,7 @@ struct TextModeView: View {
             var body: [String: JSONValue] = [
                 "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
                 "ai_usage": .string(s.aiUsage.rawString), "agentic": .bool(true), "auto_generate": .bool(autoGenerate),
+                "send_key": .optional(s.sendKey),
             ]
             if glean { body["entry"] = .string("glean") }
             let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid),
@@ -109,6 +114,7 @@ struct TextModeView: View {
         var body: [String: JSONValue] = [
             "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
             "ai_usage": .string(s.aiUsage.rawString), "auto_generate": .bool(autoGenerate),
+            "send_key": .optional(s.sendKey),
         ]
         if glean { body["entry"] = .string("glean") }
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeStart, json: .object(body))
@@ -136,6 +142,22 @@ struct TextModeView: View {
         } else if let id = result.id {
             prefetch.openThread(id, app: app)
         }
+    }
+}
+
+/// The small, quiet line under Glean's question, on Text and Voice: what a glean
+/// looks through and when to press Glean.
+struct GleanLine: View {
+    let source: String?
+
+    var body: some View {
+        Text(GleanSources.line(source))
+            .font(LooreFont.sans(13.6, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .multilineTextAlignment(.center)
+            .lineSpacing(4)
+            .frame(maxWidth: 340)
+            .accessibilityIdentifier("glean.line")
     }
 }
 
