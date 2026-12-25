@@ -1232,9 +1232,24 @@ def test_two_installed_apps_one_types_and_one_has_dictated(
         assert dictating.save("Said aloud." + more) == recording.id
         typing.save("Typed." + more)
     assert _texts() == ["Said aloud. More. And more.", "Typed. More. And more."]
-    _save_as_entry(client, text="Said aloud. More. And more.",
+    # Changed right before it is sent.
+    _save_as_entry(client, text="Changed. More. And more.",
                    session=recording.session_id, **place)
     assert _texts() == ["Typed. More. And more."]
+
+
+def test_a_form_goes_on_with_what_an_installed_app_has_dictated(
+        client, place, dictated):
+    # The app still has the text open, and doesn't know what was added.
+    phone, web = OldForm(client, **place), Form(client, "web", **place)
+    recording = dictated()
+    assert phone.save("Said aloud.") == recording.id
+    web.open()
+    assert web.save("Said aloud. On the web.") == recording.id
+    assert phone.save("Said aloud. In the app.") != recording.id
+    assert _texts() == ["Said aloud. In the app.", "Said aloud. On the web."]
+    assert phone.delete()
+    assert _texts() == ["Said aloud. On the web."]
 
 
 def test_an_installed_app_sends_at_once_beside_a_dictated_text(
