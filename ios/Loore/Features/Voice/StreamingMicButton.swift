@@ -21,8 +21,8 @@ struct StreamingMicButton: View {
         let state = controller?.state ?? .idle
         let interrupted = controller?.isInterrupted == true
         let idleOffline = !online && state == .idle
-        let disabled = model.loading || model.uploadedFile != nil || !model.aiOn
-        let blocked = disabled || idleOffline || state == .initializing || state == .finalizing
+        let locked = Self.isLocked(state, model: model, online: online)
+        let blocked = locked || state == .initializing || state == .finalizing
 
         VStack(alignment: .leading, spacing: 4) {
             if !online && state == .recording {
@@ -38,10 +38,10 @@ struct StreamingMicButton: View {
                 }
                 .buttonStyle(LooreButtonStyle(kind: .outline, iconOnly: !showsWords(state: state, interrupted: interrupted)))
                 .disabled(blocked)
-                .opacity(disabled || idleOffline ? 0.35 : 1)
+                .opacity(locked ? 0.35 : 1)
                 .accessibilityLabel(spokenLabel(state: state, interrupted: interrupted, idleOffline: idleOffline))
                 .accessibilityValue(state == .recording && !interrupted ? AudioTimeFormat.clock(dictation?.elapsed ?? 0) : "")
-                .accessibilityHint(model.audioDisabledReason ?? (idleOffline ? "You're offline — reconnect to record audio." : ""))
+                .accessibilityHint(state != .idle ? "" : model.audioDisabledReason ?? (idleOffline ? "You're offline — reconnect to record audio." : ""))
                 .accessibilityIdentifier("nodeForm.record")
 
                 if interrupted && state == .recording {
@@ -65,6 +65,13 @@ struct StreamingMicButton: View {
         }
         // "Save audio" is presented by the form (`slot.sharing`), which stays
         // while this button moves.
+    }
+
+    /// Only starting can be locked (offline, a form that is sending, holds a file or may not use
+    /// AI). A recording can always be stopped or resumed and a failed one cleared, also when None
+    /// is chosen while it runs (A.245).
+    static func isLocked(_ state: DictationController.State, model: NodeFormModel, online: Bool) -> Bool {
+        state == .idle && (model.loading || model.uploadedFile != nil || !model.aiOn || !online)
     }
 
     /// What VoiceOver says for the record button (its icons are hidden; the
@@ -134,17 +141,24 @@ struct StreamingMicButton: View {
     }
 
     private func makeController() -> DictationController {
-        let controller = DictationController(app: app)
-        let model = model
+        let controller = Self.controller(app: app, model: model)
+        slot.controller = controller
+        slot.lifetime = DictationLifetime { controller.leave() }
+        return controller
+    }
+
+    /// A dictation into the form of `model` (`uploader`: tests pass their own).
+    static func controller(app: AppState, model: NodeFormModel, uploader: ChunkUploader? = nil) -> DictationController {
+        let controller = DictationController(app: app, uploader: uploader)
         controller.callbacks = .init(
             started: { model.dictationStarted() },
+            session: { model.dictationSession($0) },
             transcript: { model.dictationTranscript($0) },
             finished: { model.dictationFinished(sessionId: $0, transcript: $1) },
             failed: { message, capped in
-                if message == nil && !capped { model.isRecording = false } else { model.dictationFailed(message, spendCapped: capped) }
-            })
-        slot.controller = controller
-        slot.lifetime = DictationLifetime { controller.leave() }
+                if message == nil && !capped { model.dictationLeft() } else { model.dictationFailed(message, spendCapped: capped) }
+            },
+            left: { await model.drafts.flush() })
         return controller
     }
 }

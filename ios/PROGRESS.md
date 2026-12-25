@@ -1998,3 +1998,38 @@ first of two Voice pages went on in the second one's conversation.
 - Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
   tone file as the microphone; the entry each recording is sent under). `VoiceThreadUITests` walks it with taps against
   `scripts/voice_server.py`. Not tried on a phone.
+
+## A form opened again keeps the settings chosen with its draft (2026-12-25, A.245)
+
+The privacy level and the AI usage a person chose by hand for a new entry, a reply or an edit belong to the draft, as on
+the web. `DraftAutosaver.chosen` (`ChosenSettings`) holds them, nil for one not chosen, and every save carries the chosen
+ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is left out.
+
+- A choice counts at once: it is saved with the draft's text, also after the last letter, during a save on its way (then
+  after it) and over an emptied box, whose draft still has its text (`DraftAutosaver.choose`). A save that fails is tried
+  again as for the text. Without a draft there is nothing to keep: the first text takes the choice along.
+- Opened again, the form takes over what `GET /api/drafts/` answers, as if it had been chosen in it
+  (`NodeFormModel.takeChoice`); null leaves the form's own start (`startsAt`: the account's defaults, the thread's or the
+  entry's settings, as they are now). The server has already taken the stricter one where the entry, the thread or the
+  account changed since. A choice made in the form before its draft arrives stays, and is saved with the draft's text. An
+  older edit brings its settings when it is used ("Use my edit"), a recording with its recovered text.
+- While a dictation runs, or a recording's text is still to come (also one being recovered), a choice goes to the
+  recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen so far;
+  `DraftAutosaver.recordingStarts`, `recordingStarted`, `recordingEnds`), so it is there when the form is left before the
+  text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. Without an answer, or
+  after a server error, the request is made again with the text's saves; a choice the server refuses (any 4xx; 404 is an
+  entry already, a discarded one or an older server) is not sent again, it goes with the text.
+- A recording that ends for the form without a text (it failed, goes on on another device, was left behind, could not be
+  recovered) takes no later choice, which is for the form's next text; one still waiting goes out all the same
+  (`DraftAutosaver.recordingLeaves`), and before a recording left behind is offered (`DictationController.Callbacks.left`).
+  A recording that another device turns out to be making takes none from here; the form lets go of it, as on the web.
+- Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
+  chosen while it runs (`StreamingMicButton`). What is said is still turned into text; the entry is None from then on.
+- "Discard draft" and Send forget the choice with the draft (`DraftAutosaver.forget`); after "Discard draft" the form
+  shows its start again. From then on the form's saves say null for what is not chosen, so nothing of the discarded draft
+  stays, also where its DELETE did not get through; the same in a form that could not read its draft.
+- Without craft mode the form shows its two selectors for a draft that brings a setting, until "Discard draft" or Send, so
+  the person sees what will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic, the same on the web
+  and Android). For any other draft it shows none.
+- A new entry is never sent as Circles: where a draft brings it (a reply's, whose thread is gone), Private stands.
+- Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).

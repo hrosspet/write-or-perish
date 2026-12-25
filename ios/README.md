@@ -546,6 +546,12 @@ xcrun devicectl device copy from --device <device id> \
       form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
       near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
       text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
+- [ ] **A draft's settings (A.245).** Craft mode on: Log → "+" → type a line, choose Private and None, close the sheet at
+      once, open it again: the text and both choices are there; the same in a thread's reply form and in Edit Text (its
+      text changed). "Discard draft" brings the defaults back. With such a draft waiting, turn craft mode off: the form
+      shows the two selectors for it, and none for a draft without a choice. Record in the form and choose None while
+      speaking: the recording goes on, Stop works and the text comes in; closed before that and opened again, the form
+      shows None.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.

@@ -88,7 +88,7 @@ private struct NodeFormBody: View {
         VStack(alignment: .leading, spacing: 0) {
             editor
             olderDraftBox
-            if !config.hidePowerFeatures {
+            if model.showsSelectors {
                 PrivacySelectorView(privacy: Binding(get: { model.privacy }, set: { model.choosePrivacy($0) }),
                                     aiUsage: Binding(get: { model.aiUsage }, set: { model.chooseAIUsage($0) }),
                                     disabled: model.loading,
