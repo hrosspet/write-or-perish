@@ -175,7 +175,6 @@ def test_a_choice_more_open_than_the_defaults_comes_back(app):
 
 
 def test_a_save_without_the_fields_leaves_them_as_they_are(client):
-    # Clients older than A.245 send the text alone.
     _save(client, privacy_level="private", ai_usage="none")
     _save(client, "A second line.")
     got = client.get("/drafts/").get_json()

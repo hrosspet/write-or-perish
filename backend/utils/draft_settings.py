@@ -51,8 +51,8 @@ _VALID = {"privacy_level": validate_privacy_level,
 def chosen_settings(data):
     """``(settings, error)`` of a POST /drafts/ body: the settings it
     carries, to store with the draft. One left out is not in *settings*:
-    the draft keeps what it has (clients older than A.245 send neither);
-    null clears it. *error*: the message for a value that is not valid."""
+    the draft keeps what it has. Null clears it. *error*: the message for a
+    value that is not valid."""
     settings = {}
     for field, valid in _VALID.items():
         if field not in data:
