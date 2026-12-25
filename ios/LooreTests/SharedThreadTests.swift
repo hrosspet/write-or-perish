@@ -122,25 +122,25 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         defaults.set(agentic, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, _) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = "hello"
         return model
     }
 
     func testAutoGenerateIsOffAndLockedForPublicAndCirclesEntriesOnlyForPrivate() {
         let model = writeNewEntry(agentic: true)
-        model.privacy = .private
+        model.choosePrivacy(.private)
         XCTAssertFalse(model.autoGenerateLocked)
         XCTAssertTrue(model.autoGenerateOn)
         for shared in [PrivacyLevel.public, .circles] {
-            model.privacy = shared
+            model.choosePrivacy(shared)
             XCTAssertTrue(model.autoGenerateLocked, "\(shared)")
             XCTAssertFalse(model.autoGenerateOn, "\(shared)")
         }
         // The stored choice is the user's, for private entries.
         XCTAssertTrue(model.useAutoGenerate)
         XCTAssertTrue(defaults.bool(forKey: DefaultsKey.autoGenerate))
-        model.privacy = .private
+        model.choosePrivacy(.private)
         XCTAssertTrue(model.autoGenerateOn)
     }
 
@@ -293,7 +293,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
     func testAPublicAgenticEntryAsksForNoReply() async {
         StubURLProtocol.install { _ in .json(202, #"{"conversation_id":1,"user_node_id":2}"#) }
         let model = writeNewEntry(agentic: true)
-        model.privacy = .public
+        model.choosePrivacy(.public)
         await model.submit()
         XCTAssertEqual(body(of: "POST /api/textmode/start")?["auto_generate"] as? Bool, false)
         XCTAssertTrue(defaults.bool(forKey: DefaultsKey.autoGenerate))
@@ -309,7 +309,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         let model = writeNewEntry(agentic: false)
         var captured: NodeFormResult?
         model.onSuccess = { captured = $0 }
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         await model.submit()
         XCTAssertEqual(captured?.id, 20)
         XCTAssertNil(captured?.awaitLLM)
@@ -323,7 +323,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
             return .json(202, #"{"node_id":21,"status":"pending"}"#)
         }
         let model = writeNewEntry(agentic: false)
-        model.privacy = .private
+        model.choosePrivacy(.private)
         await model.submit()
         XCTAssertEqual(body(of: "POST /api/nodes/20/llm")?["auto_generate"] as? Bool, true)
     }
@@ -331,7 +331,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
     func testARecordedPublicEntryAsksForNoReply() async {
         StubURLProtocol.install { _ in .json(201, #"{"id":30,"user_node_id":30,"privacy_level":"public"}"#) }
         let model = writeNewEntry(agentic: true)
-        model.privacy = .public
+        model.choosePrivacy(.public)
         model.streamingSessionId = "s1"
         await model.submit()
         let sent = body(of: "POST /api/drafts/streaming/s1/save-as-node")
@@ -343,8 +343,8 @@ final class SharedEntryFormTests: StubbedAppTestCase {
     func testARecordedEntryIsSavedWithTheSettingsTheFormShows() async {
         StubURLProtocol.install { _ in .json(201, #"{"id":30,"user_node_id":30,"privacy_level":"private"}"#) }
         let model = writeNewEntry(agentic: true)
-        model.privacy = .private
-        model.aiUsage = .off
+        model.choosePrivacy(.private)
+        model.chooseAIUsage(.off)
         model.streamingSessionId = "s1"
         await model.submit()
         let sent = body(of: "POST /api/drafts/streaming/s1/save-as-node")
@@ -392,7 +392,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in .json(409, quotesRefusalJSON) }
         let (model, result) = form(NodeFormConfig(edit: .init(nodeId: 9, initialContent: "See {quote:12}",
                                                                initialPrivacy: .private, initialAIUsage: .chat)))
-        model.privacy = .public
+        model.choosePrivacy(.public)
         await model.submit()
         XCTAssertEqual(model.quotesRefusal?.quoted.map(\.id), [12, 99])
         XCTAssertNil(model.error)
@@ -408,7 +408,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
     func testAPublicReplyRefusedForItsQuotesShowsTheDialog() async {
         StubURLProtocol.install { _ in .json(409, quotesRefusalJSON) }
         let (model, _) = form(NodeFormConfig(parentId: nil))
-        model.privacy = .public
+        model.choosePrivacy(.public)
         model.content = "{quote:12}"
         await model.submit()
         XCTAssertNotNil(model.quotesRefusal)
@@ -443,7 +443,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         }
         let (model, result) = form(NodeFormConfig(edit: .init(nodeId: 77, initialContent: "Answer", initialPrivacy: .private,
                                                                initialAIUsage: .chat)))
-        model.privacy = .public
+        model.choosePrivacy(.public)
         await model.submit()
         XCTAssertEqual(body(of: "PUT /api/nodes/77")?["content"] as? String, "Answer")
         XCTAssertEqual(body(of: "PUT /api/nodes/77")?["privacy_level"] as? String, "public")
@@ -455,7 +455,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in .json(409, replyInProgressJSON) }
         let (model, result) = form(NodeFormConfig(edit: .init(nodeId: 77, initialContent: "[LLM response generation pending...]",
                                                                initialPrivacy: .private, initialAIUsage: .chat)))
-        model.privacy = .public
+        model.choosePrivacy(.public)
         await model.submit()
         XCTAssertEqual(model.error, "This reply is still being written. You can change who sees it once it's done.")
         XCTAssertNil(model.dialog)

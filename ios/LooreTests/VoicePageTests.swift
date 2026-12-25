@@ -57,7 +57,8 @@ final class VoicePageTests: StubbedAppTestCase {
                 return .json(200, closed.contains(parent) ? #"{"allowed":false,"code":"ai_usage_none","scope":"thread"}"#
                              : #"{"allowed":true}"#)
             case "/api/drafts/interrupted": return .json(200, "[]")
-            case "/api/drafts/" where leftBehind && request.httpMethod == "GET" && request.url?.query() == "parent_id=12":
+            case "/api/drafts/" where leftBehind && request.httpMethod == "GET"
+                && request.url?.query()?.hasPrefix("parent_id=12&") == true:
                 return .json(200, #"{"id":5,"content":"The first part.","parent_id":12,"session_id":"s1","has_stored_chunks":true}"#)
             case "/api/drafts/streaming/s1/transcribe-remaining": return .json(202, #"{"chunk_count":1}"#)
             case "/api/drafts/streaming/s1/status" where leftBehind:
@@ -512,6 +513,12 @@ final class VoicePageTests: StubbedAppTestCase {
         return window.flatMap { fields($0).first?.text }
     }
     private var recovered: Bool { calls.contains("POST /api/drafts/streaming/s1/transcribe-remaining") }
+    /// The reply form at 12, opened again: what it offers, and takes.
+    private func openForm() async -> NodeFormModel {
+        let model = NodeFormModel(config: NodeFormConfig(parentId: 12), app: app, defaults: defaults)
+        await model.start()
+        return model
+    }
 
     /// A recording at 12, Stop, Home; the server hears nothing of it for 45 s, and the thread
     /// is opened (fourth look at #1002).
@@ -537,7 +544,8 @@ final class VoicePageTests: StubbedAppTestCase {
         XCTAssertEqual(arrived["s1"], 1, "the last piece is still on the phone")
         XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
         XCTAssertEqual(form, "")
-        XCTAssertFalse(recovered)
+        let opened = await openForm()
+        XCTAssertNil(opened.offer)
         cutOff = false
         await wait("sent") { sent == ["s1"] }
         await pause(1)
@@ -558,6 +566,8 @@ final class VoicePageTests: StubbedAppTestCase {
         XCTAssertEqual(sent, ["s1"])
         XCTAssertTrue(VoiceRecorder.hasInHand("s1"))
         XCTAssertEqual(form, "")
+        let opened = await openForm()
+        XCTAssertNil(opened.offer)
         await wait("arrived") { server != "recording" }
         XCTAssertEqual(server, "finalizing", "the server makes the entry")
         XCTAssertEqual(sent, ["s1"], "once")
@@ -573,8 +583,14 @@ final class VoicePageTests: StubbedAppTestCase {
         app.router.popToRoot(.log)
         await pause(0.8)
         await show(12, in: .log)
-        await wait("its text in the form") { form == "The first part." }
-        await wait("the rest of it") { recovered }
+        await wait("the form") { form != nil }
+        let opened = await openForm()
+        XCTAssertEqual(opened.offer?.goOn, "Recover")
+        XCTAssertFalse(recovered, "the person is asked first")
+        opened.takeRecording()
+        await opened.offerTask?.value
+        XCTAssertEqual(opened.content, "The first part.")
+        XCTAssertTrue(recovered)
     }
 
     /// While it is recorded, also paused for longer than 45 s.
@@ -589,7 +605,8 @@ final class VoicePageTests: StubbedAppTestCase {
         await wait("the form") { form != nil }
         await pause(2)
         XCTAssertEqual(form, "")
-        XCTAssertFalse(recovered)
+        let opened = await openForm()
+        XCTAssertNil(opened.offer)
         voice.resumeRecording()
         await pause(1)
         voice.stop()

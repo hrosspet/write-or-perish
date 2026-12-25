@@ -8,8 +8,10 @@ import Foundation
 protocol VoiceBackend: AnyObject {
     func startSession(parentId: Int?, aiUsage: String) async throws -> StreamingInitResponse
     /// `POST …/claim` before "Continue recording" (#388): this phone becomes the
-    /// session's writer, and the device that recorded it before is refused.
-    func claimSession(sessionId: String) async throws -> StreamingClaimResponse
+    /// session's writer, and the device that recorded it before stops.
+    /// `takeOver`: also while that device holds it (A.247), since the person
+    /// pressed "Continue here".
+    func claimSession(sessionId: String, takeOver: Bool) async throws -> StreamingClaimResponse
     func uploadURL(sessionId: String) -> URL
     /// `POST …/finalize`. A 400 "not in recording state" (a retried finalize
     /// whose first answer was lost) must be treated as success by the caller.
@@ -69,6 +71,11 @@ protocol VoiceRecording: AnyObject {
     /// it would reach Loore: the recording stops at once, and `stop()`'s outcome
     /// has the server's words (#755). The audio stays on the phone.
     var onRefused: (() -> Void)? { get set }
+    /// The recording is not this phone's any more (A.247): another device goes
+    /// on with it, or it was ended there. With the server's words, when they
+    /// are still to be said: the recording stops, what is left of it is sent,
+    /// and nothing is finalized.
+    var onOver: ((String?) -> Void)? { get set }
     /// The microphone stopped and could not be restarted (after a route change):
     /// capture is held, as after an interruption.
     var onSourceFailed: (() -> Void)? { get set }
@@ -101,6 +108,9 @@ protocol VoiceRecording: AnyObject {
                discard: @escaping @MainActor (String) async -> Void) -> Task<RecordingLeft, Never>
     /// The session is finished: forget its local upload state.
     func forget(sessionId: String)
+    /// Nobody here finishes the session any more (its Stop failed, or it is
+    /// not this phone's to finish): offered again once the server has all of it.
+    func letGo(sessionId: String)
 }
 
 /// What became of a recording left mid-way (`VoiceRecording.leave()`, #753).
@@ -115,10 +125,12 @@ enum RecordingLeft: Equatable {
     /// The server has every chunk: the session is released, so it is offered
     /// for recovery at once instead of after the server's live window.
     case stored(sessionId: String)
-    /// Chunks are still on the phone (offline, refused): they stay queued and
-    /// the session is not released (a continue before they land would reuse
-    /// their numbers).
+    /// Chunks are still on the phone (offline, refused): they stay queued, and
+    /// the session is released once they are sent.
     case pending(sessionId: String)
+    /// Another device goes on with it, or it was ended there (A.247): what is
+    /// left of it is sent, and nothing else is done to it.
+    case over(sessionId: String)
     /// A recorder on this phone opened the session again before the uploads
     /// settled (Continue recording): nothing more is done to it.
     case reopened(sessionId: String)
@@ -256,9 +268,10 @@ final class LiveVoiceBackend: VoiceBackend {
         return try await api().post(APIPath.streamingInit, json: .object(body))
     }
 
-    func claimSession(sessionId: String) async throws -> StreamingClaimResponse {
-        try await api().post(APIPath.streamingClaim(sessionId),
-                             json: .object(["device_key": .string(RecordingDevice.key)]))
+    func claimSession(sessionId: String, takeOver: Bool) async throws -> StreamingClaimResponse {
+        // A release of it still on its way would let the recording go again.
+        await ChunkUploader.shared.released(sessionId)
+        return try await api().send(.streamingClaim(sessionId, takeOver: takeOver))
     }
 
     func uploadURL(sessionId: String) -> URL {
@@ -333,7 +346,7 @@ final class LiveVoiceBackend: VoiceBackend {
     }
 
     func discard(sessionId: String) async {
-        _ = try? await api().data(for: APIRequest(.delete, APIPath.streamingDiscard(sessionId)))
+        _ = try? await api().data(for: .streamingDiscard(sessionId))
     }
 
     func release(sessionId: String) async {
@@ -374,15 +387,45 @@ private extension JSONValue {
     static func double(_ value: Double) -> JSONValue { .number(value) }
 }
 
+/// Requests about a recording, each with this phone's key (#388).
 extension APIRequest {
-    /// `POST …/release` for a recording this phone left mid-way (#753), with
-    /// its device key: a session another device continued meanwhile is that
-    /// device's, and the server releases nothing (#388, as the web).
+    /// `POST …/release` for a recording this phone left mid-way (#753): a
+    /// session another device continued meanwhile is that device's, and the
+    /// server releases nothing (#388, as the web).
     @MainActor
     static func streamingRelease(_ sessionId: String) -> APIRequest {
         var request = APIRequest.json(.post, APIPath.streamingRelease(sessionId),
                                       .object(["device_key": .string(RecordingDevice.key)]))
         request.timeout = AudioCenter.releaseTimeout
+        return request
+    }
+
+    /// `POST …/claim`: this phone goes on with the recording. `takeOver`: also
+    /// while another device holds it (A.247).
+    static func streamingClaim(_ sessionId: String, takeOver: Bool) -> APIRequest {
+        var body: [String: JSONValue] = ["device_key": .string(RecordingDevice.key)]
+        if takeOver { body["take_over"] = .bool(true) }
+        return .json(.post, APIPath.streamingClaim(sessionId), .object(body))
+    }
+
+    /// `DELETE …/discard`. Refused (409) while another device records the
+    /// recording or holds it. What this phone still sends of it is not kept.
+    static func streamingDiscard(_ sessionId: String) -> APIRequest {
+        APIRequest(.delete, APIPath.streamingDiscard(sessionId),
+                   query: [URLQueryItem(name: "device_key", value: RecordingDevice.key)])
+    }
+
+    /// `POST …/alive` (A.247): this phone still holds the recording although no
+    /// audio of it comes.
+    static func streamingAlive(_ sessionId: String, _ sign: SignsOfLife.Sign) -> APIRequest {
+        var body: [String: JSONValue] = ["device_key": .string(RecordingDevice.key)]
+        switch sign {
+        case .alive: break
+        case .resumed: body["resumed"] = .bool(true)
+        case .asleep: body["asleep"] = .bool(true)
+        }
+        var request = APIRequest.json(.post, APIPath.streamingAlive(sessionId), .object(body))
+        request.timeout = APIClient.pollTimeout
         return request
     }
 }

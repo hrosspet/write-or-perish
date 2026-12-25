@@ -13,6 +13,10 @@ final class RecordingSettings {
 
     var isEmpty: Bool { onTheWay.isEmpty }
     func isOnTheWay(_ sessionId: String) -> Bool { onTheWay[sessionId] != nil }
+    /// What was chosen for a recording, with `settings` as its draft has them.
+    func newest(for sessionId: String, over settings: ChosenSettings) -> ChosenSettings {
+        onTheWay[sessionId]?.after(settings) ?? settings
+    }
 
     /// - Parameter settings: every setting chosen for the recording's text so far.
     func save(_ settings: ChosenSettings, for sessionId: String, api: APIClient) {
