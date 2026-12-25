@@ -32,11 +32,6 @@ Authoring rules:
 
 You can change your text on the web while Loore is still saving what you sent. The changed text stays in the form as a draft, and Send saves it as a new entry. If Loore can't load an earlier draft, it tells you and tries again. What you write in the meantime is kept beside it.
 
-<!-- id: draft-settings -->
-## 2026-12-25 — A draft comes back with its settings
-
-Leave a text on the web before you send it and open it again later: the privacy level and the AI usage you chose for it come back with the text. This works for new entries, replies and edits.
-
 <!-- id: send-once -->
 ## 2026-12-24 — Send is safe to press again
 
