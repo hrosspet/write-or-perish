@@ -762,6 +762,16 @@ describe('a dictation', () => {
         waits ? [[settingsOf('s'), { ai_usage: 'none' }]] : []);
     });
 
+    test('after a failure only what is stricter than what the recording has goes to it', async () => {
+      mockServer.recoverAnswer = noAnswer;
+      await recover({}, 'train');  // Private and Train were chosen for it
+      await choose(privacy, 'private');
+      expect(mockServer.forRecording).toEqual([]);
+      await choose(aiUsage, 'none');
+      await choose(aiUsage, 'chat');
+      expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
+    });
+
     test('a "Recover" that failed: of what was chosen beside it the stricter goes there', async () => {
       mockServer.drafts['under null'] = leftBehind; // Private
       mockServer.recoverAnswer = noAnswer;
