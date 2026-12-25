@@ -1,5 +1,6 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,7 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.StubbedAppTest
 import org.loore.core.model.AIUsage
+import org.loore.core.model.NodeAudience
 import org.loore.core.model.PrivacyLevel
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Circles in Android's writing form (`docs/CIRCLES.md`): nobody can be chosen here yet, and the form says who
@@ -133,6 +137,47 @@ class CirclesFormTest : StubbedAppTest() {
         assertNull(model.dialog)
         assertEquals("circles", sentLevel)
         assertEquals("No other user can read this now.", edit().also { it.start() }.circlesNote)
+    }
+
+    /** The entry is shared, or taken back, while the reply form is open under it: the page says so, and with whom. */
+    @Test
+    fun anOpenReplyGoesByWhoReadsTheEntryNow() = test {
+        circlesOn()
+        val answer = CountDownLatch(1)
+        backend.stub { r ->
+            when (r.call) {
+                // As it was before the entry was shared: the answer comes after the page has said so.
+                "GET /api/nodes/7" -> {
+                    answer.await(5, TimeUnit.SECONDS)
+                    json(200, """{"id":7,"content":"The bus was late.","node_type":"user",""" +
+                        """"user":{"id":5,"username":"seowriter"},"privacy_level":"private","ai_usage":"chat"}""")
+                }
+                "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
+                else -> json(201, """{"id":8}""")
+            }
+        }
+        val config = NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.PRIVATE, parentOwned = true)
+        val model = NodeFormModel(config, app, scope)
+        val starting = launch { model.start() }
+        assertTrue(eventually { calls.contains("GET /api/nodes/7") })
+        val ben = NodeAudience(7, "seowriter", listOf("ben"), isEntry = true)
+        model.parentPrivacyChanged(PrivacyLevel.CIRCLES, ben)
+        answer.countDown()
+        starting.join()
+        assertTrue(model.repliesInSharedThread)
+        assertEquals("@ben will see it, with your name. No other user can.", model.circlesNote)
+
+        model.parentPrivacyChanged(PrivacyLevel.PRIVATE)
+        assertFalse(model.repliesInSharedThread)
+        assertEquals(PrivacyLevel.PRIVATE, model.effectivePrivacy)
+
+        model.parentPrivacyChanged(PrivacyLevel.CIRCLES, ben)
+        model.parentPrivacyChanged(PrivacyLevel.CIRCLES, ben.copy(readers = listOf("ben", "mira")))
+        assertEquals("@ben and @mira will see it, with your name. No other user can.", model.circlesNote)
+        model.content = "Thank you."
+        model.submit()
+        assertEquals(NodeFormModel.Dialog.SharedReply, model.dialog)
+        assertFalse(calls.contains("POST /api/nodes/"))
     }
 
     /** The parent can't be read just now: the question comes all the same, without the names. */

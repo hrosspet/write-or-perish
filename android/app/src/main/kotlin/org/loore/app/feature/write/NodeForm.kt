@@ -137,8 +137,9 @@ fun NodeForm(
     }
     // The parent was edited above the form: the reply follows, keeping its text.
     val parentPrivacy = config.parentPrivacy
-    DisposableEffect(parentPrivacy) {
-        if (parentPrivacy != null) model.parentPrivacyChanged(parentPrivacy)
+    val parentAudience = config.parentAudience
+    DisposableEffect(parentPrivacy, parentAudience) {
+        if (parentPrivacy != null) model.parentPrivacyChanged(parentPrivacy, parentAudience)
         onDispose {}
     }
     val replyAIUsage = config.replyAIUsage

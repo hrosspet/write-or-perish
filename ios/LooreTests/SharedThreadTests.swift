@@ -263,6 +263,33 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         XCTAssertEqual(model.aiUsage, .off)
     }
 
+    /// Nor its level: the page has said another one since.
+    func testAnAnswerFromBeforeTheParentsChangeDoesNotBringItsLevelBack() async {
+        // The viewer's own entry made private, somebody else's made public.
+        for (said, owner, before) in [(PrivacyLevel.private, 5, PrivacyLevel.public), (.public, 9, .circles)] {
+            var asked = false
+            StubURLProtocol.install { request in
+                guard request.url?.path(percentEncoded: true) == "/api/nodes/7" else { return .json(404, "{}") }
+                asked = true
+                let parent = """
+                {"id":7,"content":"p","node_type":"user","user":{"id":\(owner),"username":"u"},
+                 "privacy_level":"\(before.rawString)","ai_usage":"train"}
+                """
+                return StubResponse(chunks: [Data(parent.utf8)], chunkDelay: 0.4)
+            }
+            let (model, _) = form(NodeFormConfig(parentId: 7, parentPrivacy: before))
+            let start = Task { await model.start() }
+            let isAsked = await eventually { asked }
+            XCTAssertTrue(isAsked)
+            model.parentPrivacyChanged(said)
+            await start.value
+            XCTAssertEqual(model.aiUsage, .train, "the answer came")
+            XCTAssertEqual(model.privacy, said)
+            XCTAssertEqual(model.asksPublicReply, said == .public)
+            XCTAssertEqual(model.lockPrivacy, said == .public)
+        }
+    }
+
     func testAPublicAgenticEntryAsksForNoReply() async {
         StubURLProtocol.install { _ in .json(202, #"{"conversation_id":1,"user_node_id":2}"#) }
         let model = writeNewEntry(agentic: true)
