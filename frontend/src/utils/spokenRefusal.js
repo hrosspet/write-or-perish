@@ -27,6 +27,10 @@ export const LENGTH_REFUSAL = 'thread_too_long';
 // refused gleaning's llm-status `error_code`. The Voice screen says it and
 // stays (pages/VoicePage).
 export const GLEAN_DAY_DONE_REFUSAL = 'glean_day_done';
+// A recording that didn't start because Loore gave no answer, or can't
+// answer now (#1032). Not a code of the server's, and it has no clip: the
+// browser's own speech says it.
+export const NOT_REACHED = 'not_reached';
 
 // Said aloud in Voice mode when a turn is refused for the thread's length.
 export const THREAD_LIMIT_SPOKEN = 'This thread is too long for another '
@@ -57,6 +61,7 @@ export const REFUSAL_SENTENCES = {
   [LENGTH_REFUSAL]: THREAD_LIMIT_SPOKEN,
   [GLEAN_DAY_DONE_REFUSAL]: "You've gleaned through all of today's tweets. "
     + 'New ones come in once a day.',
+  [NOT_REACHED]: "Recording didn't start. Loore can't be reached.",
   ...ACCESS_ENDED_SENTENCES,
 };
 
@@ -151,7 +156,7 @@ function sayNow(text, token) {
   const said = () => { if (token === sentenceToken) releaseSentenceHold(); };
   const code = refusalOf(text);
   const AudioElement = typeof window !== 'undefined' ? window.Audio : null;
-  if (!code || typeof AudioElement !== 'function') {
+  if (!code || code === NOT_REACHED || typeof AudioElement !== 'function') {
     speakSentence(text, said);
     return;
   }
