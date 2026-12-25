@@ -20,6 +20,9 @@ struct NodeFormConfig {
     /// The parent's privacy as the host shows it now (a reply). The form follows
     /// it when it changes (an edit of the parent above the form).
     var parentPrivacy: PrivacyLevel?
+    /// The AI usage a reply starts with there, as the host shows it now; followed
+    /// in the same way.
+    var parentAIUsage: AIUsage?
     /// The parent is the viewer's own (they wrote it, or asked for the AI reply),
     /// as the host knows it; the form's own request for the parent replaces it.
     var parentOwned: Bool?
@@ -114,6 +117,7 @@ final class NodeFormModel {
     /// The parent is the viewer's own: under a public one the reply may be Private
     /// or Circles (Peter, 2026-11-24: "they should adhere to the form's selection").
     private(set) var parentOwned = false
+    @ObservationIgnored private var parentReads = 0
     /// The person changed the privacy / AI usage selector, here or when they wrote
     /// the draft (A.245): the parent's settings arriving later (the form's request
     /// for the parent, an edit of the parent) leave that choice alone (the user's
@@ -325,21 +329,8 @@ final class NodeFormModel {
         if config.parentId != nil, !config.isEdit, let owned = config.parentOwned {
             parentOwned = owned
         }
-        if let parentId = config.parentId, !config.isEdit {
-            if let parent = try? await app.api.nodeDetail(parentId) {
-                // An AI reply belongs to the user who asked for it.
-                let ownerId = parent.nodeType == .llm ? parent.parentUserId : parent.user?.id
-                parentOwned = ownerId != nil && ownerId == app.user?.id
-                parentPrivacyChanged(parent.privacyLevel)
-                startsAt.aiUsage = parent.replyAIUsage ?? parent.aiUsage
-                startsAt.aiUsageIsAccountDefault = false
-                // A None picked before this answer arrived stays None.
-                if !aiUsageChosen {
-                    aiUsage = startsAt.aiUsage
-                    aiUsageIsAccountDefault = false
-                }
-            }
-        }
+        if let known = config.parentAIUsage { follow(known) }
+        await readParent()
         await draftLoad
         if let draft = drafts.draft, !draft.content.isEmpty {
             if let edit = config.edit, draft.olderThanEntry {
@@ -411,6 +402,39 @@ final class NodeFormModel {
         parentPrivacy = level
         startsAt.privacy = level
         if !privacyChosen { privacy = level }
+    }
+
+    /// The parent's AI usage was changed while the form was open: the reply takes it, unless
+    /// the person chose the reply's themselves. At once as the page has it, then as the server
+    /// names it for a reply, which looks through some entries (`reply_ai_usage`).
+    func parentAIUsageChanged(_ usage: AIUsage) async {
+        follow(usage)
+        await readParent()
+    }
+
+    private func follow(_ usage: AIUsage) {
+        guard config.parentId != nil, !config.isEdit else { return }
+        startsAt.aiUsage = usage
+        startsAt.aiUsageIsAccountDefault = false
+        // A None picked before it was known stays None.
+        if !aiUsageChosen {
+            aiUsage = usage
+            aiUsageIsAccountDefault = false
+        }
+    }
+
+    /// What a reply takes from its parent, as the server has it now.
+    private func readParent() async {
+        guard let parentId = config.parentId, !config.isEdit else { return }
+        parentReads += 1
+        let read = parentReads
+        // Asked before a later change: not its answer.
+        guard let parent = try? await app.api.nodeDetail(parentId), read == parentReads else { return }
+        // An AI reply belongs to the user who asked for it.
+        let ownerId = parent.nodeType == .llm ? parent.parentUserId : parent.user?.id
+        parentOwned = ownerId != nil && ownerId == app.user?.id
+        parentPrivacyChanged(parent.privacyLevel)
+        follow(parent.replyAIUsage ?? parent.aiUsage)
     }
 
     /// The person picked a level in the selector: saved with the draft at once.

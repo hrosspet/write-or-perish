@@ -36,10 +36,13 @@ struct NodeFormView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model?.drafts.flushInBackground() }
         }
-        // The parent was edited above the form (made public or private): the
-        // reply follows, keeping its text.
+        // The parent was edited above the form (made public or private, its AI
+        // usage changed): the reply follows, keeping its text.
         .onChange(of: config.parentPrivacy) { _, level in
             if let level { model?.parentPrivacyChanged(level) }
+        }
+        .onChange(of: config.parentAIUsage) { _, usage in
+            if let usage, let model { Task { await model.parentAIUsageChanged(usage) } }
         }
         // Default privacy or AI usage changed in Account while the form was
         // kept: an untouched new entry follows them.
