@@ -170,6 +170,9 @@ class AppState(
     /** Tabs, their stacks and the web page to show. */
     val router = Router()
 
+    /** The automatic replies the app has asked for itself, one per press of Send (#1008). */
+    val askOnce = AskOnce()
+
     /** Unread dev updates for the Updates sheet (fetched once per launch). */
     val pendingUpdates = MutableStateFlow<UpdatesPayload?>(null)
     private var updatesFetched = false

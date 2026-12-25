@@ -193,6 +193,9 @@ the emulator"). The list for the first device run (the iPhone's list in
   entry with replies after changing its AI usage (the question); a public
   reply (the question, then public); an entry over 100,000 characters (Long
   entry).
+- Send and airplane mode at once; the form says that it did not work. Airplane
+  mode off, Send again: the Log has the entry once, with one reply. The same
+  with a dictated entry and a reply.
 - Craft mode: the privacy and AI usage selectors on a new entry and a reply,
   their choices sent as shown (check the entry's settings on the web
   afterwards); Write New Entry from the Log's plus with Agentic Reply and

@@ -1988,6 +1988,54 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   marked as having a sign-in page while the server could be reached: Record
   stays on and records.
 
+## Send pressed again after a lost answer (2026-12-24, #1008, `docs/SEND-ONCE.md`)
+
+- On a weak connection an entry can be saved while its answer is lost. Send
+  pressed again now gets the entry that is there, with its thread and its one
+  reply; before, it was saved a second time. (A recorded entry was not: its
+  second press said "Streaming session not found", at every press.)
+- `SendKeys` (core) makes a random key at the first press. The form keeps it;
+  the phone's preferences keep a copy per place, as for drafts, because the
+  draft comes back too when the app was ended. `NodeFormModel` sends it with
+  every new entry: Write New Entry, Text mode (also from Glean), a reply, and
+  a recorded entry of each (`save-as-node`, for a recorded reply with
+  `parent_id`). It is forgotten when the entry is saved, when the box is
+  emptied by hand and when the draft is discarded.
+- After a saved entry the draft is deleted first and the key forgotten after
+  it. An app that is ended before the server has deleted the draft finds both
+  again. Ended after that, it finds no draft, and a form that opens where the
+  server has none (404) forgets the key, so the same words written later are a
+  new entry. A draft that could not be read keeps the key.
+- Another form at the same place (Write New Entry beside Text mode, a reply
+  open in two tabs) that is sent or discarded takes only the phone's copy
+  away: a text still waiting for its second press keeps its key.
+- A form that opens with the server's draft takes the phone's key with it (not
+  an edit). Without that, Send on a slow connection, the thread page left (or
+  Write New Entry closed) and opened again during the press saved the entry
+  twice: the answer took the draft and the key away, and the new form kept the
+  text.
+- Two forms can get the same entry this way. Where the app asks for the
+  automatic reply itself (Write New Entry with Auto-generate on and Agentic
+  Reply off, and a thread page's inline reply), both asked, and two replies
+  were requested. `AskOnce` (core) asks once per press: the second form waits
+  for the first one's reply. A request that failed can be made again.
+- What is left: the app ended after the server deleted the draft and before
+  the key was forgotten, and the draft can't be read at the next opening
+  either. Then the same words and settings at that place open the earlier
+  entry.
+- 503 `still_saving` shows the server's words and keeps text and key. 409
+  `recording_closed` shows its words and lets go of the recording; the next
+  Send saves the text as a typed entry.
+- As on the web, the key is not bound to an account: the server looks keys up
+  among the account's own entries only.
+- No key: an edit (the same body again), and Voice's turns.
+- A recorded entry's draft goes with the entry on the server: an app ended
+  after the lost answer opens with an empty form, and the entry is in the Log.
+- Tests: `SendOnceTest`, with a server that saves an entry and cuts its answer.
+  On the emulator the same against this branch's server, for each form, with
+  the app ended and opened again (Text mode) and the screen turned (a reply)
+  between the two presses.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |

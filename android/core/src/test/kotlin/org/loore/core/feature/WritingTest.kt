@@ -721,7 +721,7 @@ class DraftAutosaverTest : StubbedAppTest() {
 /** Text mode's submit (`TextModeView.submit`, typed; SharedThreadTests' Text mode cases). */
 class TextModeTest : StubbedAppTest() {
     private fun submission(privacy: PrivacyLevel = PrivacyLevel.PRIVATE, ai: AIUsage = AIUsage.CHAT) =
-        NodeFormSubmission("hi", null, privacy, ai)
+        NodeFormSubmission("hi", null, privacy, ai, "k")
 
     /** The stub refuses what `/api/textmode/start` refuses: it takes private, anonymous and public, not circles. */
     @Test

@@ -720,8 +720,11 @@ class ThreadModel(
      * otherwise turns auto-generate off with the web's toast. A public or
      * circles entry gets no automatic reply, nor does one the server refuses
      * as shared (null). Any other refusal is thrown, the thread's length included.
+     * [sendKey]: the press that saved a new entry; its reply is asked for once (`AskOnce`).
      */
-    suspend fun tryAutoGenerate(parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null): Int? {
+    suspend fun tryAutoGenerate(
+        parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null, sendKey: String? = null,
+    ): Int? {
         if (!autoGenerateActive(_autoGenerate.value)) return null
         if (entryPrivacy.isSharedWithOthers) return null
         if (atThreadLimit) return null
@@ -737,7 +740,7 @@ class ThreadModel(
             return null
         }
         return try {
-            requestLLM(parentId, automatic = true)
+            app.askOnce.ask(sendKey, parentId) { requestLLM(parentId, automatic = true) }
         } catch (e: ApiError) {
             if (e.isAutoGenerateOff) null else throw e
         }
@@ -750,7 +753,7 @@ class ThreadModel(
     suspend fun inlineReplySent(result: NodeFormResult) {
         val newId = result.tipId ?: result.id ?: return
         try {
-            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy)
+            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy, result.sendKey)
             openThread(newId, llmId)
         } catch (e: CancellationException) {
             throw e
