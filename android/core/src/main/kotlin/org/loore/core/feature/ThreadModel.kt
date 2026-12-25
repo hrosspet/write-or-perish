@@ -254,7 +254,7 @@ class ThreadModel(
             return (node.ancestors.firstOrNull()?.privacyLevel ?: node.privacyLevel) == PrivacyLevel.PUBLIC
         }
 
-    /** "Only you see this reply": a private AI reply of the viewer's under a node others can read. */
+    /** "No other user sees this reply": a private AI reply of the viewer's under a node others can read. */
     fun showsPrivateReplyNote(n: TreeNode, parentPrivacy: PrivacyLevel?): Boolean = SharedThread.showsPrivateReplyNote(
         isAIReply = n.nodeType == NodeType.LLM || n.llmModel != null,
         owned = ownedByMe(n.userId, n.parentUserId, n.nodeType),

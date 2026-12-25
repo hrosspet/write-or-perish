@@ -659,7 +659,7 @@ fun PrivacySelector(
 /** The selectors' options and words, as the iPhone and the web show them. */
 object PrivacyOptions {
     val privacy: List<Pair<PrivacyLevel, String>> = listOf(
-        PrivacyLevel.PRIVATE to "🔒 Private · Only I can see this",
+        PrivacyLevel.PRIVATE to "🔒 Private · No other user can see this",
         PrivacyLevel.CIRCLES to "👥 Circles · Shared with specific groups (coming soon)",
         PrivacyLevel.PUBLIC to "🌐 Public · Anyone can see this",
     )
@@ -686,8 +686,8 @@ object PrivacyOptions {
     }
 
     fun privacyDescription(p: PrivacyLevel) = when (p) {
-        PrivacyLevel.PRIVATE -> "This note is private and only visible to you."
-        PrivacyLevel.CIRCLES -> "This note will be shared with your selected circles (feature coming soon)."
+        PrivacyLevel.PRIVATE -> "This note is private. No other user can see it."
+        PrivacyLevel.CIRCLES -> "Circles is coming soon. Until then no other user can see this note."
         PrivacyLevel.PUBLIC -> "This note will be visible to all users."
         else -> ""
     }

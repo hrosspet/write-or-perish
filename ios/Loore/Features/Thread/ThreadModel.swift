@@ -159,7 +159,7 @@ final class ThreadModel {
 
     var isLLMNode: Bool { node.map { $0.nodeType == .llm || $0.llmModel != nil } ?? false }
 
-    // MARK: "Only you see this reply" (2026-11-12)
+    // MARK: "No other user sees this reply" (2026-11-12)
 
     /// A private AI reply of the viewer's under a node others can read.
     func showsPrivateReplyNote(nodeType: NodeType, llmModel: String?, userId: Int?, parentUserId: Int?,

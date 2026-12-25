@@ -1074,7 +1074,7 @@ public node never quotes a node that isn't public; publishing one shows a dialog
 - Simulator-check fixes: a reply form follows its parent's current privacy (`NodeFormConfig.parentPrivacy`,
   `NodeFormModel.parentPrivacyChanged`): made public above an open form, the reply is pinned to public and the
   public-reply question comes back; made private, the form returns to private; the typed text stays. A private
-  AI reply under a public or circles node shows its owner a lock and "Only you see this reply" under its
+  AI reply under a public or circles node shows its owner a lock and "No other user sees this reply" under its
   footer (focal, ancestors, replies; `SharedThread.showsPrivateReplyNote`, `PrivateReplyNote`). The locked
   switch's words are "Auto-generate is off in public and shared threads." and, in a circles thread, show as a
   caption under the dimmed switch.
