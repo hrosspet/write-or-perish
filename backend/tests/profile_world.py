@@ -437,7 +437,13 @@ class Said:
                 mark for i in ids - versions if i in self.changes
                 for mark in self.changes[i][0]}
             self.versions = versions & ids
-            gone, there = gone - in_texts, there | in_edits
+            # What only an edit that is not known now removed may be there.
+            removed = [{mark for i, (marks_removed, _subjects)
+                        in self.changes.items() if (i in ids) is known_now
+                        for mark in marks_removed}
+                       for known_now in (True, False)]
+            gone = gone - in_texts - (removed[1] - removed[0])
+            there = there | in_edits
         self.past.update({mark: (new_id, self.wrote[mark])
                           for mark in self.written - written})
         self.aside = aside | {i for i in self.changes if i > version_id}
