@@ -267,18 +267,34 @@ describe('a new entry', () => {
     console.error.mockRestore();
   });
 
-  test('without the pickers a None from the draft is not put down to the account', async () => {
+  test('the simplified form shows the pickers for a draft that brings a setting', async () => {
     mockServer.drafts['under null'] = {
-      id: 5, content: 'From another day.', privacy_level: 'private', ai_usage: 'none',
+      id: 5, content: 'From another day.', privacy_level: null, ai_usage: 'none',
     };
     await openForm({ hidePowerFeatures: true });
-    expect(screen.queryByText(ENTRY_WILL_BE_PUBLIC)).toBeNull();
-    expect(mockMic).toMatchObject({ privacyLevel: 'private', aiUsage: 'none', disabled: true });
+    // What will be used is there to see, and to change: without AI there
+    // is no recording.
+    expect(pickers()).toEqual(['public', 'none']);
+    expect(mockMic).toMatchObject({ aiUsage: 'none', disabled: true });
     expect(mockMic.disabledReason).not.toBe(AUDIO_NEEDS_AI_ACCOUNT);
+    await choose(aiUsage, 'chat');
+    expect(mockMic).toMatchObject({ aiUsage: 'chat', disabled: false });
+    expect(draft()).toMatchObject({ ai_usage: 'chat' });
     await send();
     expect(mockServer.sent).toEqual([expect.objectContaining({
-      privacy_level: 'private', ai_usage: 'none',
+      privacy_level: 'public', ai_usage: 'chat',
     })]);
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  test('the simplified form stays without them for a draft that brings none', async () => {
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: null, ai_usage: null,
+    };
+    await openForm({ hidePowerFeatures: true });
+    expect(box()).toHaveValue('From another day.');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByText(ENTRY_WILL_BE_PUBLIC)).toBeInTheDocument();
   });
 });
 

@@ -24,8 +24,8 @@ own start:
 - The entry replied to is gone for the person: deleted, or no longer shared
   with them.
 - The account allows no AI (the AI usage only).
-- The form has no pickers to show the choice in: a new entry or a reply
-  with craft mode off.
+- Craft mode is off: the form of a new entry or a reply starts without
+  pickers. It shows them for a draft that brings a setting.
 
 A recording's draft holds the settings the recording started with
 (/streaming/init), chosen by hand or not. It answers one only when it is

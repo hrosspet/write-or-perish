@@ -161,6 +161,10 @@ const NodeForm = forwardRef(
       setPrivacyLevel(settings.privacy_level);
       setAiUsage(settings.ai_usage);
     }, []);
+    // The simplified form has no selectors, except for a draft that brought
+    // a setting: the person sees what will be used and can change it.
+    const [draftHasSettings, setDraftHasSettings] = useState(false);
+    const showSelectors = !hidePowerFeatures || draftHasSettings;
 
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
@@ -231,6 +235,7 @@ const NodeForm = forwardRef(
       };
       chosenRef.current = { ...draftsOwn, ...here };
       showSettings();
+      setDraftHasSettings(Object.keys(draftsOwn).length > 0);
       if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) {
         saveChosen();
       }
@@ -246,6 +251,7 @@ const NodeForm = forwardRef(
     const forgetChosen = useCallback(() => {
       chosenRef.current = {};
       showSettings();
+      setDraftHasSettings(false);
     }, [showSettings]);
 
     // Audio file upload state
@@ -995,13 +1001,12 @@ const NodeForm = forwardRef(
     // common cause is "No AI Access" — audio needs transcription, which
     // requires AI access. Surfaced as a tooltip on both buttons.
     // A new entry without the AI usage control takes it from the
-    // account's default, so the reason names the Account page (not for a
-    // None its draft brought, chosen with the control). With the
+    // account's default, so the reason names the Account page. With the
     // account set to None the Account page's setting is the one that
     // matters, also in the full form (choosing Chat here would not help).
     const audioDisabledReason = accountOff
       ? AUDIO_NEEDS_AI_ACCOUNT
-      : aiUsage === 'none' && hidePowerFeatures && newEntry && !chosenRef.current.ai_usage
+      : aiUsage === 'none' && !showSelectors && newEntry
         ? AUDIO_NEEDS_AI_ACCOUNT
         : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
@@ -1108,7 +1113,7 @@ const NodeForm = forwardRef(
         )}
 
         {/* Privacy Settings */}
-        {!hidePowerFeatures && (
+        {showSelectors && (
           <PrivacySelector
             privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
@@ -1361,7 +1366,7 @@ const NodeForm = forwardRef(
         {/* Without the privacy control (no craft mode), a new entry that
             will be public says so above Send (Peter, 2026-12-11). Read
             from the form's state, so it follows any change while open. */}
-        {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
+        {!showSelectors && !editMode && !parentId && privacyLevel === "public" && (
           <p data-testid="entry-privacy-line" style={privacyLineStyle}>
             {ENTRY_WILL_BE_PUBLIC}
           </p>
