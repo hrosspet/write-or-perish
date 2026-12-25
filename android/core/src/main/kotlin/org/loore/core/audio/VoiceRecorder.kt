@@ -132,6 +132,7 @@ class VoiceRecorder(
     override var onSourceEnded: (() -> Unit)? = null
     override var onFatal: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
+    override var onRefused: (() -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
 
     /** Sees every chunk in order (dictation keeps a local copy for "Save audio"). */
@@ -196,6 +197,11 @@ class VoiceRecorder(
         indexShift = 0
         uploader.onFatal = { sid, message -> if (sid == this.sessionId) onFatal?.invoke(message) }
         uploader.onLimit = { sid, message -> if (sid == this.sessionId) onLimit?.invoke(message) }
+        uploader.onRefusedRecording = { sid ->
+            val mine = sid == this.sessionId && ownerToken != null
+            if (mine && isRecording) onRefused?.invoke()
+            mine
+        }
         // Full storage (review 4, finding 2): the recording stops as at the recording's limit, with what it has.
         uploader.onStorageFull = { sid -> if (sid == this.sessionId) onLimit?.invoke(ChunkUploader.STORAGE_FULL_MESSAGE) }
         if (!holdChunks) indexShift = uploader.open(sessionId, uploadUrl, firstChunkIndex) - firstChunkIndex

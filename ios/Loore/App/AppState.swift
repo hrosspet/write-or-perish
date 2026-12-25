@@ -553,31 +553,47 @@ final class AppState {
         await loadUser()
     }
 
-    /// An uninvited person answers the question Loore prepares for them, once
-    /// their period runs (the web's `/first-reflection`): `POST
-    /// /api/free-period/reflection` with `{mode}` makes the thread, with the
-    /// question as Loore's first message and no model call, and the app opens
-    /// it on its own screens: Voice at the record button under the question,
-    /// or the thread with its reply form. Throws a refusal (No AI, the period
-    /// not running) for the screen to say.
-    func answerFirstQuestion(byVoice: Bool) async throws {
+    /// Home's Voice and Text for an uninvited person who has written nothing
+    /// (web `hooks/useFirstQuestion.js`): `POST /api/free-period/reflection`
+    /// with `{mode}` makes the thread whose first message is the question
+    /// Loore prepares for them, with no model call, or finds the one made
+    /// before, and the app opens it where the server says: Voice plays the
+    /// question as any reply and then waits at the record button (without its
+    /// audio, at the record button at once), Text is the thread with its reply
+    /// form. Throws a refusal (No AI, the period not running) for Home to say.
+    func openFirstQuestion(byVoice: Bool) async throws {
         let mode = byVoice ? "voice" : "text"
-        let answer: FirstQuestionAnswer = try await api.post(
+        let thread: FirstQuestionThread = try await api.post(
             APIPath.freePeriodReflection, json: .object(["mode": .string(mode)]))
-        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
-        guard let node = answer.questionNodeId else { return }
-        open(byVoice ? .voice(parentId: node, resumeLLMId: nil) : .thread(id: node, awaitLLM: nil))
+        if let freePeriod = thread.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+        if let path = byVoice ? thread.voicePath : thread.textPath,
+           let route = AppRoute.parse(path, environment: environment) {
+            open(route)
+        } else if let node = thread.questionNodeId {
+            open(.thread(id: node, awaitLLM: nil))
+        }
     }
 
-    /// The question's "Not now": `POST /api/free-period/question/dismiss`; it
-    /// is not shown again, and the app opens.
-    func skipFirstQuestion() async throws {
-        let answer: FirstQuestionAnswer = try await api.post(
-            APIPath.freePeriodQuestionDismiss, json: .object([:]))
-        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+    /// The person just wrote an entry (Voice or Text): Home no longer asks an
+    /// uninvited person their first question (web `markHasOwnEntries`). Set
+    /// here rather than read from the server again.
+    func markHasOwnEntries() {
+        if user?.hasOwnEntries == false { user?.hasOwnEntries = true }
     }
 
-    /// First letters (#849): the dialog's "Start the N days",
+    /// Home is the one an uninvited person lands on right after the start (the
+    /// web's `AFTER_START`): the empty-account notice does not open over it.
+    private var homeAfterStart = false
+
+    func landsOnHomeAfterStart() { homeAfterStart = true }
+
+    /// Whether this Home is that one, asked once; the next visit is an ordinary one.
+    func takeHomeAfterStart() -> Bool {
+        defer { homeAfterStart = false }
+        return homeAfterStart
+    }
+
+    /// First letters (#849): "Start the N days", in the dialog or on the screen,
     /// `POST /api/free-period/start` with a JSON body, then the user read again,
     /// so `RootView` opens the app. A 409 (no period to start: closed, ended,
     /// or access of the account's own) reads the user again too, which shows
@@ -588,6 +604,8 @@ final class AppState {
         } catch let error as APIError where error.status == 409 {
             log.info("free period start refused: \(error.code ?? "", privacy: .public)")
         }
+        // Before the user is read again: Home shows with it.
+        if user?.freePeriod?.uninvited == true { landsOnHomeAfterStart() }
         await loadUser()
     }
 
@@ -652,7 +670,23 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
+        if case .voice = route, returnToRecording() { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
+    }
+
+    /// Voice opens where the person pressed. The one exception: while a recording runs or is
+    /// paused, Voice from anywhere leads to that recording's page, over its own thread, and
+    /// the page says so. False when there is no such recording.
+    func returnToRecording() -> Bool {
+        guard audio.hasVoiceController, audio.voice.recordingRuns, let page = audio.voice.page else { return false }
+        if router.path(for: router.selectedTab).last?.voiceOpening != page {
+            audio.voice.ledBack = true
+            router.showVoice(page)
+            if let line = VoiceView.returnLine(audio.voice) {
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
+        }
+        return true
     }
 
     /// `/@username/slug` (web `PermalinkRoute`): a signed-in member gets the thread
@@ -682,6 +716,7 @@ final class AppState {
     /// A landing on `/account-restore` is not a sign-in: the account is in its
     /// deletion grace period, and the restore question shows instead.
     func signInCompleted(landing: String? = nil) async {
+        signIns += 1
         if AccountDeletion.isRestoreLanding(landing) {
             pendingLandingPath = nil
             phase = .restoreOffer
@@ -742,11 +777,25 @@ final class AppState {
     /// button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
+        let signIn = signIns
+        // A running recording's last piece goes while the session works (#768).
+        await audio.leaveRecordingBeforeSignOut()
         // The share sheet's token ends first, while the session still works.
-        await shareSignIn.end(api: api)
-        await auth.signOut()
+        if signIn == signIns { await shareSignIn.end(api: api) }
+        if signIn == signIns { await auth.signOut(while: { self.signIns == signIn }) }
+        guard signIn == signIns else {
+            // This sign-in ended by itself during a wait (a 401). The person
+            // agreed that its account's unsent audio goes; whoever signed in
+            // meanwhile keeps their session and their audio.
+            if phase == .signedOut { audio.uploader.reset(account: account) }
+            return
+        }
         resetSessionState(unsentAudio: .delete(account: account))
     }
+
+    /// Raised when a sign-in ends on this phone and when one begins, so a
+    /// sign-out that waited sees whether it is still about the same one.
+    @ObservationIgnored private var signIns = 0
 
     /// Sign out everywhere (A.153) was answered: the server ended every sign-in
     /// of the account, this phone's too, and the share sheet's tokens with them.
@@ -776,7 +825,16 @@ final class AppState {
 
     /// Whether Logout would delete recorded audio of this account that has not
     /// reached Loore (#763; any account's when the user could not be loaded).
-    var signOutDeletesUnsentAudio: Bool { audio.uploader.holdsUnsentAudio(account: user?.id) }
+    /// A running recording's last piece has not (#768).
+    var signOutDeletesUnsentAudio: Bool {
+        audio.isRecording || audio.uploader.holdsUnsentAudio(account: user?.id)
+    }
+
+    /// What the More screen's Logout asks; nil: its plain question.
+    var logoutQuestion: SignOutQuestion? {
+        if audio.isRecording { return .whileRecording }
+        return signOutDeletesUnsentAudio ? .logOut : nil
+    }
 
     /// A sign-out button (#763): signs out at once, or, when this phone holds
     /// audio of the account that has not reached Loore, sets `question` so
@@ -792,6 +850,7 @@ final class AppState {
     }
 
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
+        signIns += 1
         audio.signedOut(unsentAudio: unsentAudio)
         user = nil
         phase = newPhase
@@ -812,6 +871,7 @@ final class AppState {
         gleanWaitingTask = nil
         gleanWaiting = nil
         pendingLandingPath = nil
+        homeAfterStart = false
         router.reset()
         toasts.clear()
         nodeTitles.reset()

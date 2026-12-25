@@ -23,6 +23,8 @@ struct VoiceView: View {
     let parentId: Int?
     let resumeLLMId: Int?
     var glean = false
+    /// This page's number (`AppRoute.voice`).
+    var opening = 0
 
     @Environment(AppState.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -33,11 +35,16 @@ struct VoiceView: View {
     /// The server's answer for the route's thread (`GET /api/voice/availability`).
     @State private var threadAvailability: VoiceAvailability?
     @State private var availabilityChecked = false
+    /// Counts the times this page began anew: its checks run again.
+    @State private var renewed = 0
+    /// The list behind the arrow of the Glean button is open.
+    @State private var gleanSourcesOpen = false
 
-    init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false) {
+    init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0) {
         self.parentId = parentId
         self.resumeLLMId = resumeLLMId
         self.glean = glean
+        self.opening = opening
         _route = State(initialValue: VoiceRouteParameters(parentId: parentId, resumeLLMId: resumeLLMId,
                                                           glean: glean))
     }
@@ -48,6 +55,15 @@ struct VoiceView: View {
 
     /// The thread the route continues: `parent`, else the resumed reply.
     private var routeThreadId: Int? { parentId ?? resumeLLMId }
+
+    /// The conversation on the phone was begun on this page. Another page's is never shown
+    /// here, and nothing is recorded into it from here.
+    private var ours: Bool { voice.page == opening }
+
+    /// This page is the one on the screen's stack that shows.
+    private var isUp: Bool {
+        app.router.path(for: app.router.selectedTab).last?.voiceOpening == opening
+    }
 
     /// Why Voice mode is closed here, or nil. Never while a turn runs.
     private var aiBlock: VoiceAIBlock? {
@@ -67,6 +83,10 @@ struct VoiceView: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.top, 12)
                             .padding(.trailing, 20)
+                        returnNote
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 12)
+                            .padding(.horizontal, 20)
                     }
                     // Centred when it fits; taller content (a long proposal card under
                     // the reply) scrolls instead of being cut to the screen's height.
@@ -79,9 +99,13 @@ struct VoiceView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             if !typeSize.isAccessibilitySize {
-                textModeButton
-                    .padding(.top, 12)
-                    .padding(.trailing, 20)
+                HStack(alignment: .top, spacing: 16) {
+                    returnNote
+                    Spacer(minLength: 0)
+                    textModeButton
+                }
+                .padding(.top, 12)
+                .padding(.horizontal, 20)
             }
         }
         .loorePageBackground(glow: true)
@@ -99,8 +123,12 @@ struct VoiceView: View {
             if due { openDueApprovalDialog() }
         }
         .onAppear(perform: appear)
+        // Back from the pages over this one: SwiftUI doesn't always call `onAppear` then.
+        .onChange(of: isUp) { _, up in if up, !ours || !app.audio.voiceScreenVisible { appear() } }
+        // The page over this one is gone, and with it the recording that ran there.
+        .onChange(of: isUp && !ours && !voice.recordingRuns) { _, free in if free { appear() } }
         .onDisappear(perform: disappear)
-        .task {
+        .task(id: renewed) {
             await checkAvailability()
             await checkInterrupted()
         }
@@ -109,7 +137,10 @@ struct VoiceView: View {
     // MARK: Phases
 
     @ViewBuilder private var content: some View {
-        if !recoveryChecked || !availabilityChecked {
+        if !ours {
+            // About to begin anew: never another page's conversation.
+            Color.clear.frame(height: 1)
+        } else if voice.phase == .ready, !recoveryChecked || !availabilityChecked {
             Color.clear.frame(height: 1)
         } else if let draft = interrupted, voice.phase != .recording {
             recoveryBanner(draft)
@@ -124,23 +155,56 @@ struct VoiceView: View {
         }
     }
 
-    /// The question over the record button: "What's on your mind?", or, opened
-    /// under the node that holds an uninvited person's first question (the web's
-    /// `questionAt`), that question.
-    static func prompt(question: FirstQuestion?, threadId: Int?) -> String {
+    /// The question over the record button: "What's on your mind?", or, under
+    /// the node that holds an uninvited person's first question (the web's
+    /// `questionAt`), nothing where Loore says that one aloud (`spoken`; Peter,
+    /// 2026-12-22: "the prompt shouldn't be in text in Voice mode") and the
+    /// question itself where it does not. `threadId` is the thread's newest message.
+    static func prompt(question: FirstQuestion?, threadId: Int?, spoken: Bool) -> String? {
         if let question, let node = question.nodeId, node == threadId, !question.text.isEmpty {
-            return question.text
+            return spoken && question.hasAudio ? nil : question.text
         }
-        return "What's on your mind?"
+        return CurrentUser.everydayQuestion
+    }
+
+    /// The thread's newest message, else the node the screen opened on.
+    private var threadId: Int? { voice.threadParentId ?? routeThreadId }
+
+    /// The question's node is said on this screen: the route plays it, and its
+    /// audio did not fail.
+    private var questionSpoken: Bool { resumeLLMId == threadId && voice.silentReplyId != threadId }
+
+    /// Glean's question and its line stand here: opened from Home's Glean card,
+    /// before the thread's first message.
+    static func asksForGlean(fromCard: Bool, gleanEnabled: Bool, threadId: Int?, hasMessage: Bool) -> Bool {
+        fromCard && gleanEnabled && threadId == nil && !hasMessage
+    }
+
+    private var asksForGlean: Bool {
+        Self.asksForGlean(fromCard: glean, gleanEnabled: app.capabilities.gleanEnabled, threadId: threadId,
+                          hasMessage: voice.hasRecordedMessage)
+    }
+
+    @ViewBuilder private var promptText: some View {
+        if let prompt = asksForGlean ? GleanSources.question
+            : Self.prompt(question: app.user?.freePeriod?.question, threadId: threadId, spoken: questionSpoken) {
+            Text(prompt)
+                .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
+                .foregroundStyle(LooreColor.textMuted)
+                .padding(.bottom, asksForGlean ? 12 : 40)
+                .accessibilityIdentifier("voice.prompt")
+        }
+        if asksForGlean {
+            GleanLine(source: app.capabilities.gleanSource).padding(.bottom, 40)
+        }
     }
 
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
-                .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
-                .foregroundStyle(LooreColor.textMuted)
-                .padding(.bottom, 40)
+            promptText
+                // On a small phone the sentence beside Text Mode reaches down to it.
+                .opacity(returnSentence != nil && !typeSize.isAccessibilitySize ? 0 : 1)
             EcgView(active: recording && !voice.isPaused, showScanline: recording && !voice.isPaused,
                     dim: !recording)
                 .id(recording)
@@ -318,37 +382,74 @@ struct VoiceView: View {
         if voice.showsGleanButton {
             let enabled = voice.canGlean && online
             // It gleans the user's chosen source (NEWS_GLEAN_V1), named on the
-            // button when they have more than one, as on the web's Voice page.
+            // button when they have more than one, as on the web's Voice page. The
+            // arrow at its right end then opens the thread screen's list; both
+            // parts are off together.
             let caps = app.capabilities
-            Button(action: gleanPressed) {
-                HStack(spacing: 8) {
-                    if voice.isGleaning {
-                        ProgressView().controlSize(.small).tint(LooreColor.accent)
+            let several = caps.choosesGleanSource
+            HStack(spacing: 0) {
+                Button(action: gleanPressed) {
+                    HStack(spacing: 8) {
+                        if voice.isGleaning {
+                            ProgressView().controlSize(.small).tint(LooreColor.accent)
+                        }
+                        Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
+                                                                                key: caps.gleanSource))
                     }
-                    Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
-                                                                            key: caps.gleanSource))
+                    .font(LooreFont.sans(15.2, .regular))
+                    .foregroundStyle(LooreColor.accent)
+                    .padding(.leading, 24)
+                    .padding(.trailing, several ? 6 : 24)
+                    .frame(minWidth: several ? 106 : 150, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .font(LooreFont.sans(15.2, .regular))
-                .foregroundStyle(LooreColor.accent)
-                .padding(.horizontal, 24)
-                .frame(minWidth: 150, minHeight: 44)
-                .background(LooreColor.accentSubtle, in: Capsule())
-                .overlay(Capsule().strokeBorder(LooreColor.accent))
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
+                                   ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
+                                       ?? GleanSources.voiceHints[GleanSources.people] ?? ""
+                                   : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
+                                   : "Glean waits for Loore's reply to your last message")
+                .accessibilityIdentifier("voice.glean")
+                if several { gleanSourceArrow(caps) }
             }
-            .buttonStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(LooreColor.accentSubtle, in: Capsule())
+            .overlay(Capsule().strokeBorder(LooreColor.accent))
+            .contentShape(Capsule())
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.5)
             .padding(.top, 22)
-            .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
-                               ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
-                                   ?? GleanSources.voiceHints[GleanSources.people] ?? ""
-                               : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
-                               : "Glean waits for Loore's reply to your last message")
-            .accessibilityIdentifier("voice.glean")
+            .onChange(of: enabled) { _, on in if !on { gleanSourcesOpen = false } }
+            .task(id: several) { if several { app.refreshGleanWaiting() } }
             // No model picker here, as on the web (#473): a voice glean runs on the
             // server's default, the glean model set for the user's provider. The
             // picker is in the action row of a Glean-card thread.
+        }
+    }
+
+    /// The arrow of the Glean button: the thread screen's list of sources. The
+    /// chosen one is remembered for the user; nothing starts.
+    private func gleanSourceArrow(_ caps: UserCapabilities) -> some View {
+        Button {
+            gleanSourcesOpen = true
+            app.refreshGleanWaiting()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(LooreColor.accent)
+                .frame(width: 44)
+                .frame(minHeight: 44, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Glean source: \(caps.gleanSources.first { $0.key == caps.gleanSource }?.name ?? "")")
+        .accessibilityIdentifier("voice.gleanSource")
+        .popover(isPresented: $gleanSourcesOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+            GleanSourceList(sources: caps.gleanSources, selected: caps.gleanSource, waiting: app.gleanWaiting) { key in
+                if key != caps.gleanSource { app.setGleanSource(key) }
+                gleanSourcesOpen = false
+            }
+            .presentationCompactAdaptation(.popover)
         }
     }
 
@@ -373,10 +474,13 @@ struct VoiceView: View {
             Task {
                 // Before the claim (#388): a continue whose microphone is off
                 // leaves the recording to the device that has it.
-                if !app.audio.usesDebugAudioFile {
-                    guard await ensureMicrophone() else { return }
+                if app.audio.usesDebugAudioFile {
+                    voice.resumeInterrupted(draft)
+                } else if await app.audio.ensureMicrophone() {
+                    voice.resumeInterrupted(draft)
                 }
-                voice.resumeInterrupted(draft)
+                // It could not go on here: the reply the screen was opened for plays.
+                playPendingReply()
             }
         }
         .buttonStyle(RecoveryButtonStyle(accent: true))
@@ -449,7 +553,7 @@ struct VoiceView: View {
     /// being written or heard, the last reply, the thread), else a fresh Text mode.
     private var textModeButton: some View {
         Button {
-            if let id = voice.textModeNodeId {
+            if let id = ours ? voice.textModeNodeId : routeThreadId {
                 NodePrefetch.shared.openThread(id, app: app)  // opens once the node is in
             } else {
                 app.open(.textMode())
@@ -468,13 +572,34 @@ struct VoiceView: View {
         .accessibilityHint("Continue in Text Mode")
     }
 
+    /// Why this page came up and not the one the person asked for: beside Text Mode, where
+    /// it neither covers nor moves the page's buttons.
+    @ViewBuilder private var returnNote: some View {
+        if let line = returnSentence {
+            Text(line)
+                .font(LooreFont.sans(13.6, .light))
+                .foregroundStyle(LooreColor.textSecondary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("voice.returned")
+        }
+    }
+
+    private var returnSentence: String? { ours ? Self.returnLine(voice) : nil }
+
+    static func returnLine(_ voice: VoiceTurnController) -> String? {
+        guard voice.ledBack else { return nil }
+        return voice.isPaused ? "Your recording is paused. It belongs to the conversation you began it in."
+            : "Your recording is still running. It goes to the conversation you began it in."
+    }
+
     // MARK: Actions
 
     /// "Start a new thread" where the thread is too long for another reply (#648):
     /// a fresh Voice conversation, as the Voice tab opens one.
     private func startNewThread() {
         voice.clearAIBlock()
-        voice.startNewConversation(parentId: nil, glean: glean && app.capabilities.gleanEnabled)
+        voice.startNewConversation(parentId: nil, glean: glean && app.capabilities.gleanEnabled, page: opening)
         if routeThreadId != nil {
             // A new screen without the thread: its route check finds no block.
             app.router.replaceTop(with: .voice(parentId: nil, resumeLLMId: nil, glean: glean))
@@ -482,14 +607,42 @@ struct VoiceView: View {
     }
 
     private func appear() {
+        // SwiftUI also calls it for a page that others stand on.
+        guard isUp else { return }
+        let another = app.audio.voiceScreenVisible // the page that is just going, with its recording
         app.audio.voiceScreenVisible = true
+        if !ours {
+            // A recording whose page went without being left: that one, not a new one.
+            if !another, app.returnToRecording() { return }
+            beginAnew()
+        }
         // Before the first check the route waits: a blocked thread's reply is not resumed.
-        if availabilityChecked && aiBlock == nil { applyRoute() }
+        // A page opened again for its recording has nothing left to apply.
+        if voice.recordingRuns || (availabilityChecked && aiBlock == nil) { applyRoute() }
         // Back from the thread screen or another tab: the dialog the conversation
         // wanted opens now, and a change still waiting brings it back.
         openDueApprovalDialog()
         if voice.approvalWaiting {
             Task { await voice.refreshApprovalsIfWaiting(openDialog: true) }
+        }
+    }
+
+    /// The conversation on the phone is another page's, or there is none: it is set aside,
+    /// and this page begins at its own entry (as a page of the web does each time it comes
+    /// up) once the server has said whether Voice may run there. A recording is never cut off.
+    private func beginAnew() {
+        guard !voice.recordingRuns else { return voice.adopt(page: opening) }
+        voice.startNewConversation(parentId: nil, page: opening)
+        voice.setThreadParent(routeThreadId)
+        route = VoiceRouteParameters(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean)
+        threadAvailability = nil
+        if availabilityChecked {
+            // Both checks run again, the one for an unfinished recording before the reply.
+            availabilityChecked = false
+            recoveryChecked = false
+            interrupted = nil
+            resumeAfterRecovery = false
+            renewed += 1
         }
     }
 
@@ -532,7 +685,16 @@ struct VoiceView: View {
 
     /// The route's `parent` / `resume` / `glean`, once per screen.
     private func applyRoute() {
-        route.applyOnce(to: voice, gleanEnabled: app.capabilities.gleanEnabled)
+        guard ours else { return }
+        route.applyOnce(to: voice, gleanEnabled: app.capabilities.gleanEnabled, page: opening)
+        playPendingReply()
+    }
+
+    /// The route's `resume` reply, once the recovery check found nothing or its
+    /// banner was answered: it never plays over the banner, nor on another page.
+    private func playPendingReply() {
+        guard ours, recoveryChecked, interrupted == nil else { return }
+        route.playReplyOnce(on: voice)
     }
 
     /// Whether Voice mode may run here, once per screen and again on every return
@@ -560,16 +722,21 @@ struct VoiceView: View {
     }
 
     private func disappear() {
-        app.audio.voiceScreenVisible = false
-        // Popped (not a tab switch): end the conversation, like the web's unmount.
-        let stillOpen = app.router.paths.values.contains { path in
-            path.contains { if case .voice = $0 { return true } else { return false } }
+        // Another Voice page that took this one's place has said that it is visible.
+        if app.router.path(for: app.router.selectedTab).last?.voiceOpening == nil {
+            app.audio.voiceScreenVisible = false
         }
-        if !stillOpen { voice.tearDown() }
+        // SwiftUI can say so late, when the page is already up again.
+        if ours, !isUp { voice.ledBack = false }
+        // Popped (not a tab switch): end this page's conversation, like the web's unmount;
+        // one that belongs to no page ends with the last of them.
+        let open = app.router.paths.values.joined().compactMap(\.voiceOpening)
+        if open.isEmpty || (ours && !open.contains(opening)) { voice.tearDown() }
     }
 
     private func startRecording() {
         guard aiBlock == nil else { return }
+        guard ours else { return beginAnew() }
         // The button is off while a change waits; the dialog is the way on.
         if voice.approvalWaiting {
             reviewApprovals()
@@ -589,13 +756,7 @@ struct VoiceView: View {
             app.notifySubscriptionRequired()
             return
         }
-        Task {
-            if !app.audio.usesDebugAudioFile {
-                guard await ensureMicrophone() else { return }
-                await LocalNotifier.requestAuthorizationIfNeeded()
-            }
-            voice.start()
-        }
+        Task { await app.audio.startTurnFromScreen(voice) }
     }
 
     /// The Glean button: the reply stops and the glean starts (a live call); the
@@ -615,6 +776,7 @@ struct VoiceView: View {
     }
 
     private func continueConversation() {
+        guard ours else { return beginAnew() }
         if voice.approvalWaiting {
             reviewApprovals()
             return
@@ -631,33 +793,23 @@ struct VoiceView: View {
             app.notifySubscriptionRequired()
             return
         }
-        voice.continueConversation()
+        Task { await app.audio.startTurnFromScreen(voice) }
     }
 
-    private func ensureMicrophone() async -> Bool {
-        switch AudioSessionController.recordPermission {
-        case .granted: return true
-        case .undetermined:
-            if await AudioSessionController.requestRecordPermission() { return true }
-        default: break
-        }
-        app.toasts.show("Microphone access is off for Loore. Turn it on in Settings → Loore → Microphone, then try again.",
-                        duration: 8)
-        return false
-    }
-
-    /// `GET /api/drafts/interrupted` once per visit (web `useInterruptedRecovery`).
+    /// `GET /api/drafts/interrupted` once per visit (web `useInterruptedRecovery`),
+    /// also where the route has a reply to play: that one waits for the answer.
     private func checkInterrupted() async {
         defer {
             recoveryChecked = true
+            playPendingReply()
             autoStartIfRequested()
         }
-        guard voice.state == .idle, resumeLLMId == nil else { return }
+        guard voice.state == .idle else { return }
         // Right after a relaunch: a recording the killed app left is listed only
         // once it is released.
         await app.audio.releasingAbandoned?.value
         if let drafts: [InterruptedDraft] = try? await app.api.get(APIPath.interruptedDrafts),
-           let first = drafts.first {
+           let first = drafts.first(where: { !VoiceRecorder.hasInHand($0.sessionId) }) {
             interrupted = first
             if player.isPlaying {
                 player.pause()
@@ -675,6 +827,7 @@ struct VoiceView: View {
             resumeAfterRecovery = false
             player.play()
         }
+        playPendingReply()
     }
 
     /// Debug: `-LooreDebugVoiceAutoStart YES` with `-LooreDebugAudioFile` records at once.
@@ -698,6 +851,8 @@ struct VoiceRouteParameters {
     /// link does nothing for a user without Glean).
     let glean: Bool
     private(set) var applied = false
+    /// The `resume` reply still to be played (`playReplyOnce`).
+    private(set) var pendingReplyId: Int?
 
     init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false) {
         self.parentId = parentId
@@ -712,14 +867,22 @@ struct VoiceRouteParameters {
     /// replied to the last thread (deleted since, in the device test). A
     /// recording in progress is kept: it is the user's live audio.
     @MainActor
-    mutating func applyOnce(to voice: VoiceTurnController, gleanEnabled: Bool = false) {
+    mutating func applyOnce(to voice: VoiceTurnController, gleanEnabled: Bool = false, page: Int? = nil) {
         guard !applied else { return }
         applied = true
         guard voice.phase != .recording else { return }
-        voice.startNewConversation(parentId: parentId, glean: glean && gleanEnabled)
-        if let resumeLLMId {
-            voice.resumeReply(nodeId: resumeLLMId, parentId: parentId)
-        }
+        voice.startNewConversation(parentId: parentId, glean: glean && gleanEnabled, page: page,
+                                   replyFollows: resumeLLMId != nil)
+        pendingReplyId = resumeLLMId
+    }
+
+    /// The route's reply, after `applyOnce` and once no unfinished recording is
+    /// offered. Dropped when a recording runs by then (the banner's Continue).
+    @MainActor
+    mutating func playReplyOnce(on voice: VoiceTurnController) {
+        guard let nodeId = pendingReplyId else { return }
+        pendingReplyId = nil
+        voice.resumeReply(nodeId: nodeId, parentId: parentId)
     }
 }
 

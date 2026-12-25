@@ -545,6 +545,17 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertFalse(reopened.canUseOlderDraft, "never replaces the typed text")
     }
 
+    // The Share screen lists drafts above what is published (A.241).
+    func testShareDraftsStandFirstInTheServersOrder() {
+        let shares = [ShareItem(id: 4, content: "newer draft"),
+                      ShareItem(id: 3, content: "published", status: "published"),
+                      ShareItem(id: 2, content: "older draft"),
+                      ShareItem(id: 1, content: "taken back", status: "revoked")]
+        let groups = ShareView.groups(shares)
+        XCTAssertEqual(groups.map(\.title), ["Drafts", "Published", "Revoked"])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [[4, 2], [3], [1]])
+    }
+
     // "Discard draft" next to a kept older edit deletes only the typed text.
     func testDiscardingTheTypedDraftKeepsTheOlderEdit() async {
         let model = editForm(Self.typedNextToOlder)
@@ -555,6 +566,33 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertTrue(model.canUseOlderDraft)
         let deleted = await eventually { self.deleteQueries() == ["node_id=9&draft_id=4"] }
         XCTAssertTrue(deleted, "\(deleteQueries())")
+    }
+
+    // "Discard draft" asks first for a text of more than 200 characters (A.241).
+    func testDiscardingAsksOnlyForALongText() async {
+        let model = editForm(Self.typedNextToOlder)
+        await model.start()
+        let long = String(repeating: "x", count: NodeFormModel.askBeforeDiscardChars + 1)
+        model.content = long
+        model.discardPressed()
+        XCTAssertEqual(model.dialog, .discard)
+        model.cancelDialog()  // "Keep it"
+        XCTAssertEqual(model.content, long)
+        XCTAssertTrue(deleteQueries().isEmpty)
+        model.discardPressed()
+        model.answerDiscard()
+        XCTAssertNil(model.dialog)
+        XCTAssertEqual(model.content, "- [x] milk")
+        // Deleted before this test goes on, and not while the next one runs.
+        let deleted = await eventually {
+            self.deleteQueries() == ["node_id=9&draft_id=4"] && model.drafts.savedId == nil
+        }
+        XCTAssertTrue(deleted, "\(deleteQueries())")
+
+        model.content = String(repeating: "x", count: NodeFormModel.askBeforeDiscardChars)
+        model.discardPressed()
+        XCTAssertNil(model.dialog)
+        XCTAssertEqual(model.content, "- [x] milk")
     }
 
     func testADraftNewerThanTheEntryLoadsAsBefore() async {

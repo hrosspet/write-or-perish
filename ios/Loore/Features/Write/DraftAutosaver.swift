@@ -15,6 +15,8 @@ final class DraftAutosaver {
     private(set) var isLoaded = false
     private(set) var lastSaved: Date?
     private(set) var isSaving = false
+    /// The server said at `load` that this place has no draft. False when it could not be asked.
+    @ObservationIgnored private(set) var hasNone = false
 
     @ObservationIgnored private let nodeId: Int?
     @ObservationIgnored private let parentId: Int?
@@ -62,10 +64,12 @@ final class DraftAutosaver {
         startInterval()
         do {
             let loaded: Draft = try await api.get(APIPath.drafts, query: query)
+            if let recording = loaded.sessionId, VoiceRecorder.hasInHand(recording) { return }
             draft = loaded
             lastSaved = loaded.updatedAt
             savedId = loaded.id
         } catch {
+            hasNone = (error as? APIError)?.isNotFound == true
             draft = nil
         }
     }

@@ -79,7 +79,9 @@ interface DictationPlatform {
     fun playErrorSound()
     fun playInterruptionAlert()
     fun playLongRecordingWarning()
-    fun postNotice(notice: LocalNotice)
+
+    /** [body]: the notification's text, else the notice's own. */
+    fun postNotice(notice: LocalNotice, body: String? = null)
     fun withdrawNotice(notice: LocalNotice)
 
     /** [dictation] records now: interruptions and the headset's loss go to it. */
@@ -305,6 +307,7 @@ class DictationController(
     private fun wire(r: VoiceRecording) {
         r.onFatal = { fatalUpload(it) }
         r.onLimit = { reachedLimit(it) }
+        r.onRefused = { stop() }
         r.onSourceEnded = { stop() }
         r.onSourceFailed = { holdForInterruption(DEVICE_CHANGE_MESSAGE) }
     }
@@ -447,7 +450,10 @@ class DictationController(
             if (outcome.failed.isNotEmpty()) {
                 // Finalizing now would leave those chunks out of the transcript (B1).
                 platform.playErrorSound()
-                fail(VoiceTurnController.MISSING_CHUNKS_MESSAGE)
+                // Refused by the server (#755): in its words, also as a
+                // notification for a dictation in the background.
+                outcome.refusal?.let { platform.postNotice(LocalNotice.RECORDING_STOPPED, it) }
+                fail(outcome.refusal ?: VoiceTurnController.MISSING_CHUNKS_MESSAGE)
                 return@launch
             }
             try {

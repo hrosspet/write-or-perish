@@ -350,9 +350,11 @@ export default function SharePage() {
     );
   };
 
+  // Drafts first: what was just saved is what the person came for (A.241).
+  // The server lists newest first.
   const groups = [
-    { title: 'Published', items: shares.filter((s) => s.status === 'published') },
     { title: 'Drafts', items: shares.filter((s) => s.status === 'draft') },
+    { title: 'Published', items: shares.filter((s) => s.status === 'published') },
     { title: 'Revoked', items: shares.filter((s) => s.status === 'revoked') },
   ];
 

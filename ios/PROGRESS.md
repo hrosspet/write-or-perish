@@ -1074,7 +1074,7 @@ public node never quotes a node that isn't public; publishing one shows a dialog
 - Simulator-check fixes: a reply form follows its parent's current privacy (`NodeFormConfig.parentPrivacy`,
   `NodeFormModel.parentPrivacyChanged`): made public above an open form, the reply is pinned to public and the
   public-reply question comes back; made private, the form returns to private; the typed text stays. A private
-  AI reply under a public or circles node shows its owner a lock and "Only you see this reply" under its
+  AI reply under a public or circles node shows its owner a lock and "No other user sees this reply" under its
   footer (focal, ancestors, replies; `SharedThread.showsPrivateReplyNote`, `PrivateReplyNote`). The locked
   switch's words are "Auto-generate is off in public and shared threads." and, in a circles thread, show as a
   caption under the dimmed switch.
@@ -1961,3 +1961,136 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## Voice begins in the thread it was opened from (2026-12-24)
+
+"Voice Mode" on a reply in the Log, a turn in Voice, back to the Log, "Voice Mode" again (on the same reply or in
+another thread): the recording went under the last turn of the first conversation. `NavigationStack` keeps the page of a
+route that is replaced at the same place by an equal or another one, and the page had read its thread once. Back to the
+first of two Voice pages went on in the second one's conversation.
+
+- `AppRoute.voice` has a number, `opening`, which `Router` gives (`numbered`), another one each time: a new page per
+  opening, and two pages with the same thread are two.
+- The conversation knows its page (`VoiceTurnController.page`). `VoiceView.ours`: only that page shows the
+  conversation and records into it. A page that comes up and finds another's conversation, or none, begins anew
+  at its own entry, after the page's usual checks (`beginAnew`).
+- What stays: another tab and back, or Text Mode and back, goes on with the conversation, under its last turn.
+- Voice opens where it was pressed. The one exception (`AppState.returnToRecording`): while a recording runs or is
+  paused, Voice from anywhere leads to that recording's page, over its own thread; no reply is asked for the other
+  entry. When the page is in no stack any more ("Text Mode", then a tap on Home), `Router.showVoice` opens it again
+  with its number. That page says why it came up, beside Text Mode (`VoiceView.returnLine`: running, or paused), where
+  it neither covers nor moves Resume.
+- What is being sent, a reply awaited, read aloud or paused hold nothing. The server puts the recording and its reply
+  into their own thread.
+- What was finished with Stop goes on being sent whichever way Voice is left, also while the next recording runs
+  (`VoiceTurnController.send`: a task of its own per recording, with its thread, model and entry; `VoiceRecorder.stop`
+  leaves the recorder free). Leaving Voice or a new conversation ends the turn only. A failure is said without a sound,
+  and the recording is offered as unfinished. Out of the app iOS gives it about 30 seconds (`BackgroundTime`); it goes
+  on when the app is opened again. A sign-out ends it.
+- For the server a recording without a new piece for 45 s was left behind: it gives its draft to the form of that
+  place and lists it as unfinished, and a form that takes it has it closed, so the piece still on its way is refused.
+  Everything that takes or offers an open recording asks `VoiceRecorder.hasInHand` first (recorded, paused, left with
+  its last piece on the way, or being sent, in Voice and in dictation): `DraftAutosaver.load` (every form: reply,
+  Write, Text Mode, edit) and `VoiceView.checkInterrupted`.
+- Back from the Voice page, or Home tapped on it, still ends a recording that runs and keeps it (#753).
+- `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
+  `VoiceView` also follows the router (`isUp`).
+- Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
+  tone file as the microphone; the entry each recording is sent under). `VoiceThreadUITests` walks it with taps against
+  `scripts/voice_server.py`. Not tried on a phone.
+
+## A thread's rows stand in a plain stack (2026-12-24)
+
+- The app hung with VoiceOver on: a thread whose reply is still being written, another thread opened over it, the reply
+  arrives, Back. Seen on an iPhone SE's screen (simulator), at an entry of 4 lines and not at a shorter one. A UI test
+  that reads the screen brings it about too; without either the same walk is fine, at 1 to 14 lines. SwiftUI laid the
+  thread's `LazyVStack` out without end. It takes the reply's row and the reply form under the entry: with either one
+  left out it did not hang, nor did a small list with nothing of the app's in it. The part that does it was not found.
+- So the page of a thread with up to 30 entries above is a plain `VStack` (`ThreadRows`). The replies below are a
+  `LazyVStack` of their own, however few: with two or more side by side drawn at once, a letter typed in the reply form
+  took 47 to 280 ms on the SE with some texts, and 4 to 11 ms this way (review of #1012).
+- The lazy stack's guess of the page's height above the open entry is gone with it: at the end of a long entry the page
+  jumped back to the entry's beginning.
+- A thread with more than 30 entries above is laid out as before, one lazy stack, and scrolls as before: the entries
+  above in a lazy stack of their own moved the page by 140 to 410 points on the first scroll up. So the hang and the
+  jump are still possible there. How many were above when the page was opened decides (`ThreadModel.isLong`), for as long
+  as it is open. The number is a heuristic.
+- In a plain stack the reply form with a long draft stopped a line or two below the caret in 6 of 25 openings: the text
+  view's own guess of its height was too low when it scrolled to the caret. `NodeFormBody.showCaretAgain` lays the text
+  out in full 0.3 s (heuristic) after the focus and shows the caret again; then 0 of 25. This is in every writing form
+  but the reply form of a thread with more than 30 above.
+- Known and left: a thread that was covered can still say "[LLM response generation pending...]" after Back although the
+  reply is there, until it is opened anew (`onAppear` comes as the page is covered, not every time on Back).
+- Tests: `ThreadHangTests` (reads the screen as a UI test does; hangs without the change on an iPhone SE),
+  `ThreadOpensTests`, `ComposerLayoutTests/testAThreadsReplyForm`.
+
+## Home asks the first question of a person without an invitation (2026-12-22)
+
+For an account that signed up without an invitation (`free_period.source` "signup"), as on the web:
+
+- **One press starts the free days.** The start screen's "Start the 14 days" sends `POST /api/free-period/start` itself
+  ("Starting…" and disabled meanwhile; a failure is said under it), without the dialog again. The dialog stays where it
+  opens by itself (`FreePeriodView`). Under the button: "Started today, they end on January 5. Nothing is charged
+  unless you choose it then." (`FreePeriodText.startNote`, web `accountStartNote`).
+- **After the start the usual Home shows.** While the person has written nothing (`has_own_entries` false) its heading
+  is the question's first sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and Voice and Text, or
+  the Reflect card in the chosen way, open the thread that holds the question (`CurrentUser.firstQuestionWaits`,
+  `AppState.openFirstQuestion`: `POST /api/free-period/reflection`, then the server's `open` path). The same when that
+  thread was made and left unanswered; not with the account's AI usage at None. Glean and Share stay as they are. A
+  failure is said under the cards. An entry sent from any form, or a Voice turn, ends it without reading the user again
+  (`AppState.markHasOwnEntries`). `FirstQuestionView`, its Listen button and "Not now" are gone.
+- **The step about the person's public tweets** and its wait stay before Home (`StepBeforeHomeView`,
+  `CurrentUser.stepBeforeHome`), not for a person who has already written something. What the wait left to say stands
+  above Home's greeting. The empty-account notice does not open over the Home right after the start, but at the next
+  visit (`EmptyAccountNotice.decide`).
+- **Voice says the question aloud**, as any completed reply (`/voice?resume=<id>&parent=<id>`; its speech is
+  `/api/free-period/question.mp3`, which the player asks for with the session's cookie), then waits at the record
+  button. Nothing of the question is written there; without its audio, or on a route that does not play it, the text
+  shows (`VoiceView.prompt`).
+- **Continue asks for the microphone as Record does** (`AudioCenter.startTurnFromScreen`), since on this route the
+  first recording starts with Continue. Refused, the same toast says so and the question stays.
+- **An unfinished recording is offered here too**, on every `/voice?resume=` route, as on the web: the reply starts only
+  once `GET /api/drafts/interrupted` found nothing or the banner was answered (`VoiceRouteParameters.playReplyOnce`).
+  A page that begins anew (see "Voice begins in the thread it was opened from") asks again first.
+- Tests: `FreePeriodTests`, `StartingPointTests`, `VoiceTurnTests`, `VoiceOpeningTests`.
+
+## Glean asks its own question (2026-12-22)
+
+A fresh Text or Voice screen opened from Home's Glean card asks "What are you up to today?", also of a person whose first
+question still waits, with a quiet line under it: "Loore looks through today's tweets for what could help. After Loore
+replies, press Glean." ("today's news" for News, "the latest world risks" for World risks; `GleanSources.question`,
+`GleanSources.line`, `GleanLine`). In Voice both stand until the thread has a message. Reflect and Home are unchanged.
+Tests: `VoiceOpeningTests`.
+
+Voice's Glean button chooses its source (the same day; web `GleanSourceCell` on the Voice page): with more than one
+source an arrow at the button's right end opens the thread screen's list (`GleanSourceList`, with what is waiting in
+each). A choice is saved with `AppState.setGleanSource` and starts nothing; the name gleans. The two parts are off
+together while Loore's reply is awaited, a glean runs or the phone is offline. With one source: "Glean", no arrow.
+
+## Send pressed again after a lost answer (2026-12-24, #1008, A.244)
+
+`docs/SEND-ONCE.md` says what a client sends and gets. In the iPhone app:
+
+- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`; a form that opens
+  with the draft takes the draft's key, because another form may be sending both at that moment), and
+  `UserDefaults` has a copy per place (`loore_send_key:new`, `loore_send_key:<parent id>`), so it is there again when the
+  app was ended and the draft comes back.
+- It goes along with every request of the form that makes an entry: Write New Entry, Text mode, a reply, a reply under a
+  gleaning (`ThreadModel.submitReadReply`), a dictated entry of each (with `parent_id`, the entry it was recorded under)
+  and a file up to 10 MB. The form compares nothing. An edit has no key, nor has a file above 10 MB.
+- Forgotten when the entry is saved (after its draft is deleted, not before), when the box is emptied or the draft
+  discarded, and when a form opens and the server says that there is no draft (`DraftAutosaver.hasNone`: only a 404).
+  An uploaded file's key goes as soon as the server has the file.
+- Where the app itself asks for the automatic reply after the save (Write New Entry with Agentic Reply off, a reply in a
+  thread), it asks once for each press (`ReplyOnce`): two forms can get the entry of the same press.
+- 409 `recording_closed`: the form lets go of the recording, so the next Send saves the text as a typed entry. 503
+  `still_saving`: the server's words, and the key stays.
+- Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
+- Tests: `SendOnceTests`.
+
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
+words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
+Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
+uses lining figures. Android does the same. Tests: `RevertQuestionTests`.

@@ -542,9 +542,8 @@ final class AccountModel {
         + "against what you said and shows you the few worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
 
-    /// The web's helper text in the Glean panel, above "What Glean reads": with
-    /// News open to everyone (NEWS_GLEAN_FOR_ALL) an account without X data
-    /// gleans News only, so the text names the sources, not the tweets.
+    /// The web's helper text in the Glean panel, above "What Glean reads": an
+    /// account may glean News only, so the text names the sources, not the tweets.
     static let gleanSourcesHelper = "When you ask, Loore reads the sources below against what you said "
         + "and shows you the few items worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
@@ -669,7 +668,7 @@ final class AccountModel {
     /// whole leaves the pre-filled tweets out (backend `withheld_prefill_clauses`).
     static func tweetSeedHelp(_ user: CurrentUser) -> String {
         let text = "With Yes, Loore fills your account with your public tweets as @\(tweetSeedHandle(user)) "
-            + "from the Community Archive, as private entries that only you can read, and "
+            + "from the Community Archive, as private entries that no other user can read, and "
             + "drafts your profile from them. With No, it brings in no more of them and leaves the ones it "
             + "brought in out whenever it reads through your writing. What it already "
             + "made stays: those tweets, which you can delete, and your profile and "

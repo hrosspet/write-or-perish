@@ -59,6 +59,16 @@ Thank you for helping to shape Loore.
 
 [Sage](https://twitter.com/hrosspet), the creator of Loore
 
+<!-- id: who-can-read-private-entries -->
+## 2026-12-24 — Who can read your private entries
+
+The Account page said that only you can read the private entries Loore makes from your public tweets. The right words are that no other user can read them. Loore's operator could technically decrypt your entries; the rule is that nobody reads them, and the [Privacy Policy](/privacy) says so. Who can read them has not changed.
+
+<!-- id: voice-opened-from-another-conversation -->
+## 2026-12-24 — iPhone app: Voice stays in its conversation
+
+In the iPhone app's next version, Voice opened from another conversation no longer goes on in the one before.
+
 <!-- id: gpt-6-astra-sol-retired -->
 ## 2026-11-24 — GPT-6 Astra and GPT-6 Sol are replaced by their 6.2 versions
 

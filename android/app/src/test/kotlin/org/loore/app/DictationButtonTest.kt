@@ -66,7 +66,7 @@ class DictationButtonTest {
         override fun playErrorSound() = Unit
         override fun playInterruptionAlert() = Unit
         override fun playLongRecordingWarning() = Unit
-        override fun postNotice(notice: LocalNotice) = Unit
+        override fun postNotice(notice: LocalNotice, body: String?) = Unit
         override fun withdrawNotice(notice: LocalNotice) = Unit
         override fun dictationRecording(dictation: DictationController) = Unit
         override fun dictationStopped(dictation: DictationController) = Unit
@@ -125,6 +125,21 @@ class DictationButtonTest {
         val models = SessionModels(app) { NoDevice }
         show(app, models, NodeFormConfig(edit = NodeFormConfig.Edit(9, "text")))
         compose.onNodeWithTag("nodeForm.record").assertDoesNotExist()
+        models.close()
+    }
+
+    /** Without a microphone nothing else on the row follows the connection: Send must do so itself. */
+    @Test
+    fun sendOfAnEditFormGoesOffWithTheConnectionAndComesBackWithIt() {
+        val app = app()
+        val models = SessionModels(app) { NoDevice }
+        show(app, models, NodeFormConfig(edit = NodeFormConfig.Edit(9, "text")))
+        compose.waitUntil { models.form("test") { error("made by the form") }.state.value.ready }
+        compose.onNodeWithTag("nodeForm.send.edit").assertIsEnabled()
+        app.online.value = false
+        compose.onNodeWithTag("nodeForm.send.edit").assertIsNotEnabled()
+        app.online.value = true
+        compose.onNodeWithTag("nodeForm.send.edit").assertIsEnabled()
         models.close()
     }
 

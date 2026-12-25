@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.model.CurrentUser
+import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.GleanSources
 import org.loore.core.model.ThreadLength
 import org.loore.core.nav.AppRoute
@@ -120,6 +121,23 @@ class VoiceScreenModel(
     val gleanLabel: String
         get() = app.capabilities.let { GleanSources.label(it.gleanSources, it.gleanSource) }
 
+    /** The sources behind the Glean button's arrow; with one there is no arrow. */
+    val gleanSources: List<GleanSourceRow> get() = app.capabilities.gleanSources
+
+    /** The source the Glean button gleans. */
+    val gleanSource: String? get() = app.capabilities.gleanSource
+
+    /** What is waiting in each source, once the server has said ([AppState.gleanWaiting]). */
+    val gleanWaiting: StateFlow<Map<String, String>?> get() = app.gleanWaiting
+
+    /** The arrow appeared, or its list opens. */
+    fun refreshGleanWaiting() = app.refreshGleanWaiting()
+
+    /** A source chosen in the list: remembered for the person; nothing starts. The one already chosen changes nothing. */
+    fun chooseGleanSource(key: String) {
+        if (key != gleanSource && gleanSources.any { it.key == key }) app.setGleanSource(key)
+    }
+
     /** The Glean button's hint: what it does, or why it waits. */
     fun gleanHint(turn: VoiceTurnController.Snapshot = voice.snapshot.value): String = when {
         turn.gleanAnchor != null || turn.isGleaning -> {
@@ -175,6 +193,16 @@ class VoiceScreenModel(
     /** The route's `parent` / `resume` / `glean`, once per screen. */
     private fun applyRoute() {
         route.applyOnce(voice, app.capabilities.gleanEnabled)
+        playPendingReply()
+    }
+
+    /**
+     * The route's `resume` reply, once the recovery check found nothing or its
+     * banner was answered: it never plays over the banner.
+     */
+    private fun playPendingReply() {
+        val state = _screen.value
+        if (state.recoveryChecked && state.interrupted == null) route.playReplyOnce(voice)
     }
 
     /**
@@ -202,10 +230,13 @@ class VoiceScreenModel(
         }
     }
 
-    /** `GET /api/drafts/interrupted` once per visit (web `useInterruptedRecovery`). */
+    /**
+     * `GET /api/drafts/interrupted` once per visit (web `useInterruptedRecovery`),
+     * also where the route has a reply to play: that one waits for the answer.
+     */
     suspend fun checkInterrupted() {
         try {
-            if (voice.state != VoiceTurnController.State.IDLE || resumeLLMId != null) return
+            if (voice.state != VoiceTurnController.State.IDLE) return
             host.awaitAbandonedReleased()
             val first = checks.interruptedDrafts().firstOrNull() ?: return
             _screen.update { it.copy(interrupted = first) }
@@ -215,6 +246,7 @@ class VoiceScreenModel(
             }
         } finally {
             _screen.update { it.copy(recoveryChecked = true) }
+            playPendingReply()
         }
     }
 
@@ -229,10 +261,20 @@ class VoiceScreenModel(
             return
         }
         if (refusedForAccess(SpendCap.Action.RECORD)) return
+        afterMicrophone { voice.start() }
+    }
+
+    /**
+     * Record and Continue: the microphone first, then the turn. Continue asks
+     * too, since Loore may have spoken before the person ever recorded (the
+     * first question, `/voice?resume=`). Refused, nothing starts and a reply
+     * plays on.
+     */
+    private fun afterMicrophone(begin: () -> Unit) {
         scope.launch {
             if (!host.ensureMicrophone()) return@launch
             host.requestNotificationPermission()
-            voice.start()
+            begin()
         }
     }
 
@@ -243,7 +285,7 @@ class VoiceScreenModel(
             return
         }
         if (refusedForAccess(SpendCap.Action.RECORD)) return
-        voice.continueConversation()
+        afterMicrophone { voice.continueConversation() }
     }
 
     /** The Glean button: the reply stops and a glean starts; the gleaning opens in text when it is in. */
@@ -276,8 +318,9 @@ class VoiceScreenModel(
     fun continueRecording(draft: InterruptedDraft) {
         _screen.update { it.copy(interrupted = null) }
         scope.launch {
-            if (!host.ensureMicrophone()) return@launch
-            voice.resumeInterrupted(draft)
+            if (host.ensureMicrophone()) voice.resumeInterrupted(draft)
+            // It could not go on here: the reply the screen was opened for plays.
+            playPendingReply()
         }
     }
 
@@ -290,6 +333,7 @@ class VoiceScreenModel(
             resumeAfterRecovery = false
             player.play()
         }
+        playPendingReply()
     }
 
     /** "Start a new thread" where the thread is too long for another reply (#648): a fresh conversation, as the Voice tab opens one. */
@@ -350,21 +394,44 @@ class VoiceScreenModel(
         }
     }
 
+    // MARK: The question over the record button
+
+    /** The words over the record button; [gleanLine] is the quiet line under Glean's question. */
+    data class Prompt(val text: String, val gleanLine: String? = null)
+
+    /**
+     * Glean's question and its line on a conversation opened from Home's Glean
+     * card, before its first message; else [Companion.prompt].
+     */
+    fun prompt(turn: VoiceTurnController.Snapshot): Prompt? {
+        val threadId = turn.threadParentId ?: routeThreadId
+        val caps = app.capabilities
+        if (glean && caps.gleanEnabled && threadId == null && !turn.hasRecordedMessage) {
+            return Prompt(GleanSources.QUESTION, GleanSources.line(caps.gleanSource))
+        }
+        // The question's node is said on this screen: the route plays it, and its audio did not fail.
+        val spoken = resumeLLMId == threadId && turn.silentReplyId != threadId
+        return prompt(app.user.value?.freePeriod?.question, threadId, spoken)?.let { Prompt(it) }
+    }
+
     companion object {
         /** The dialog's closing time before the thread opens (the iPhone's 0.45 s). */
         const val DIALOG_CLOSE_MS = 450L
 
-        const val DEFAULT_PROMPT = "What's on your mind?"
-
         /**
          * The question over the record button (the iPhone's `VoiceView.prompt`):
-         * "What's on your mind?", or, opened under the node that holds a first
-         * question without an invitation (PR 883, the web's `questionAt`), that question.
+         * "What's on your mind?", or, under the node that holds a first question
+         * without an invitation (the web's `questionAt`), nothing where Loore
+         * says that one aloud ([spoken]; Peter, 2026-12-22: "the prompt shouldn't
+         * be in text in Voice mode") and the question itself where it does not.
+         * [threadId] is the thread's newest message.
          */
-        fun prompt(question: org.loore.core.model.FirstQuestion?, threadId: Int?): String {
+        fun prompt(question: org.loore.core.model.FirstQuestion?, threadId: Int?, spoken: Boolean): String? {
             val node = question?.nodeId
-            if (question != null && node != null && node == threadId && question.text.isNotEmpty()) return question.text
-            return DEFAULT_PROMPT
+            if (question != null && node != null && node == threadId && question.text.isNotEmpty()) {
+                return if (spoken && question.hasAudio) null else question.text
+            }
+            return CurrentUser.EVERYDAY_QUESTION
         }
     }
 }

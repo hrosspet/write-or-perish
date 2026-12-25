@@ -3,9 +3,12 @@ package org.loore.core.audio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -180,6 +183,55 @@ class ChunkUploaderTest {
         assertEquals("sent once, not again at Stop; later chunks go", listOf(0, 1, 2), sent)
         assertEquals(2, outcome.stored)
         assertEquals(emptyList<Int>(), outcome.failed)
+    }
+
+    /**
+     * #768: the person logs out with the connection back during the 16 s before
+     * the next attempt. The running recording's piece and an earlier recording's
+     * go at once, and one that was given up before is tried again.
+     */
+    @Test
+    fun sendNowEndsTheRetryPausesAndTriesWhatWaits() = test {
+        val u = uploader()
+        val offline: suspend (ChunkUploader.UploadRequest) -> ChunkUploader.UploadAnswer = { throw IOException("offline") }
+        u.transport = offline
+        u.resumePending(account = 5)
+        u.open("given-up", "http://x/given-up/c")
+        u.enqueue("given-up", chunk(0))
+        assertEquals(listOf(0), u.settle("given-up").failed)
+
+        var attempts = 0
+        u.transport = { attempts += 1; throw IOException("offline") }
+        u.retryDelay = { 16_000L }
+        u.open("earlier", "http://x/earlier/c")
+        u.enqueue("earlier", chunk(0))
+        u.close("earlier")
+        u.open("running", "http://x/running/c")
+        u.enqueue("running", chunk(0))
+        waitFor { attempts == 2 }
+        val sent = mutableListOf<String>()
+        u.transport = { r -> sent += r.url.split("/")[3]; answer(202) }
+
+        val stopped = scope.async { u.settle("running") } // as the recorder does when it is left
+        withTimeout(4_000) {
+            u.sendNow().joinAll()
+            assertEquals(emptyList<Int>(), stopped.await().failed)
+        }
+
+        assertEquals(setOf("given-up", "earlier", "running"), sent.toSet())
+        assertFalse(u.holdsUnsentAudio(5))
+    }
+
+    /** A recording still being written is its recorder's: [ChunkUploader.sendNow] does not close it. */
+    @Test
+    fun sendNowLeavesARecordingBeingWrittenOpen() = test {
+        val u = uploader()
+        u.transport = { answer(202) }
+        u.open("running", "http://x/c")
+        u.enqueue("running", chunk(0))
+        assertEquals(0, u.sendNow().size)
+        u.enqueue("running", chunk(1))
+        assertEquals(2, u.settle("running").stored)
     }
 
     @Test
