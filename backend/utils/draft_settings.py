@@ -34,7 +34,8 @@ own start is forgotten with the text it was made for, a stricter one stays.
 A recording's draft holds the settings the recording started with
 (/streaming/init), chosen by hand or not, and what is chosen before its text
 is in (/streaming/<id>/settings). It answers one only when it is stricter
-than the form's own start, else null.
+than the form's own start, else null. When the recording is finished on the
+Voice screen instead, its AI usage counts there too (voice_turn_ai_usage).
 """
 from backend.utils.privacy import (
     account_allows_ai, can_user_access_node, chat_at_most, shown_ai_usage,
@@ -80,8 +81,10 @@ def store_settings(draft, settings, user, node=None, parent=None):
             value = None
         else:
             continue
+        # Also when the same one was chosen: it counts as chosen from now on
+        # (voice_turn_ai_usage).
         if (field == "ai_usage" and draft.session_id is not None
-                and value != stored and draft.started_ai_usage is None):
+                and draft.started_ai_usage is None):
             draft.started_ai_usage = stored
         setattr(draft, field, value)
 
@@ -141,6 +144,19 @@ def settings_without_place(draft, node=None, parent=None):
                 value = "private"
         kept[field] = value
     return kept
+
+
+def voice_turn_ai_usage(draft, ai_usage):
+    """The AI usage of the entry that *draft*'s recording becomes when it is
+    finished on the Voice screen. *ai_usage*: what a Voice turn takes there,
+    its thread's or the account's. The recording has one of its own when it
+    is a dictation that is continued there, or a Voice turn for whose text
+    one was chosen in a writing form since: then the stricter of the two, and
+    with None no model gets the text."""
+    if draft.label == "Voice" and draft.started_ai_usage is None:
+        return ai_usage
+    return min(draft.ai_usage or "none", ai_usage,
+               key=lambda value: _openness("ai_usage", value))
 
 
 def _openness(field, value):

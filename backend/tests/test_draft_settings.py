@@ -360,10 +360,10 @@ def test_the_ai_usage_a_recording_was_started_with_stays_known(
     # one is chosen for the text.
     session = dictate(ai_usage="chat")
     assert Draft.query.one().started_ai_usage is None
-    for chosen in ("train", "none"):
+    for chosen in ("chat", "train", "none"):
         client.post(f"{session}/settings", json={"ai_usage": chosen})
-    draft = Draft.query.one()
-    assert (draft.ai_usage, draft.started_ai_usage) == ("none", "chat")
+        draft = Draft.query.one()
+        assert (draft.ai_usage, draft.started_ai_usage) == (chosen, "chat")
 
 
 def test_null_leaves_a_recordings_setting_as_it_is(client, dictate):

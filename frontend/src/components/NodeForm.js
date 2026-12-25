@@ -1607,6 +1607,9 @@ const NodeForm = forwardRef(
                     setHasDraft(true);
                   }}
                   onError={(err) => {
+                    // Continued elsewhere, or ended: what is chosen from now
+                    // on is for the form's next text.
+                    if (err?.sessionEnded) endRecording();
                     // A start refused by the monthly spend cap is not a
                     // failure; the recorder already showed a toast (#341).
                     // Nor is one refused without a subscription (#438):
