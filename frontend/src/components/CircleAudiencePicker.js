@@ -57,6 +57,13 @@ function CircleAudiencePicker({
     return () => { alive = false; };
   }, []);
 
+  // A circle deleted meanwhile is no longer a choice.
+  useEffect(() => {
+    if (!circles || loadError) return;
+    const known = (circleIds || []).filter((id) => circles.some((c) => c.id === id));
+    if (known.length < (circleIds || []).length) onChange({ circleIds: known, namesText });
+  }, [circles, loadError]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const idsKey = (circleIds || []).join(',');
   const namesKey = committed.join(',');
   useEffect(() => {

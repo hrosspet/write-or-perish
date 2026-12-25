@@ -240,7 +240,7 @@ describe('a new entry under the user\'s own node', () => {
     await createdBody(ref);
     await waitFor(() => expect(mockPut).toHaveBeenCalledTimes(1));
     expect(mockPut.mock.calls[0]).toEqual(['/nodes/41/audience', {
-      circle_ids: [1], circle_usernames: [], share_path: true,
+      circle_ids: [1], circle_usernames: [], share_path: true, if_unset: true,
     }]);
   });
 

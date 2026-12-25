@@ -32,6 +32,9 @@ const storage = (fn) => {
 
 function clearChoices() {
   storage((s) => CHOICE_KEYS.forEach((key) => s.removeItem(key)));
+  // The people another account's unsent drafts were to be shared with.
+  storage((s) => Object.keys(s).filter((key) => key.startsWith('loore_draft_readers:'))
+    .forEach((key) => s.removeItem(key)));
 }
 
 function clearRetired() {

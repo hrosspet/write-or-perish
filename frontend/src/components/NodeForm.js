@@ -33,9 +33,10 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
-import DeleteConfirmDialog from "./DeleteConfirmDialog";
+import { keepReaders, keptReaders } from "../utils/draftReaders";
 
 // HEURISTIC (A.241): "Discard draft" asks first for a text longer than this.
 export const ASK_BEFORE_DISCARD_CHARS = 200;
@@ -269,13 +270,32 @@ const NodeForm = forwardRef(
     // the entry is saved or the text discarded.
     const sendKeyRef = useRef(null);
     const [keyAtOpening] = useState(() => (editMode ? null : placeKey(parentId)));
+    // With the key come the people the draft is to be shared with, where
+    // the form shows the choice and the person hasn't made another one.
+    const [readersAtOpening] = useState(() => (
+      circlesOn && !editMode && !hidePowerFeatures && !initialPrivacyLevel
+        ? keptReaders(parentId, myId) : null));
     const takeKey = useCallback(() => {
       sendKeyRef.current = sendKeyRef.current || keyAtOpening;
-    }, [keyAtOpening]);
+      if (!readersAtOpening || privacyChosenRef.current) return;
+      const { circleIds, namesText, aiUsage: usage } = readersAtOpening;
+      privacyChosenRef.current = true;
+      setPrivacyLevel("circles");
+      setAudience({ circleIds, namesText });
+      setThreadOnly(!!readersAtOpening.threadOnly);
+      setSharePath(!!readersAtOpening.sharePath);
+      setPickerKey((k) => k + 1);
+      if (usage && !aiUsageChosenRef.current) {
+        aiUsageChosenRef.current = true;
+        setAiUsage(usage);
+      }
+    }, [keyAtOpening, readersAtOpening]);
     const forgetKey = useCallback(() => {
       sendKeyRef.current = null;
-      if (!editMode) forgetSendKey(parentId);
-    }, [editMode, parentId]);
+      if (editMode) return;
+      forgetSendKey(parentId);
+      keepReaders(parentId, myId, null);
+    }, [editMode, parentId, myId]);
     // Opened where no draft is: a key left there belongs to a text that is
     // gone. Not when Send was pressed before that answer came.
     useEffect(() => {
@@ -712,6 +732,17 @@ const NodeForm = forwardRef(
     // named people (not a reply in a shared thread, whose readers are
     // the thread's).
     const sharesEntry = circlesOn && privacyLevel === "circles" && !threadAudience;
+    // Kept with the draft (utils/draftReaders), once the person has chosen
+    // who can read it and as long as there is a text or a recording.
+    const hasDraftOfItsOwn = !!content.trim() || isStreamingRecording
+      || !!streamingSessionId;
+    useEffect(() => {
+      if (editMode || !privacyChosenRef.current) return;
+      keepReaders(parentId, myId, sharesEntry && hasDraftOfItsOwn
+        ? { ...audience, threadOnly, sharePath,
+          ...(aiUsageChosenRef.current && { aiUsage }) } : null);
+    }, [editMode, parentId, myId, sharesEntry, hasDraftOfItsOwn, audience,
+      threadOnly, sharePath, aiUsage, content]);
     // share_path goes along when the box is ticked (true), or when a
     // path that was shared is unticked (false: the server takes it back
     // to only the author). Otherwise it is left out.
@@ -727,17 +758,46 @@ const NodeForm = forwardRef(
     const readersChanged = sharesEntry
       && savedAudienceKey !== audienceKey(audience);
 
+    // An entry that an earlier press of Send shared stays shared as it is.
+    // Whether that is what the form shows now: after a reload the person may
+    // have chosen others, or have changed the entry elsewhere.
+    const sharedAsChosen = async (id) => {
+      try {
+        const { data } = await api.get(`/nodes/${id}/audience`);
+        const now = data.audience;
+        return !!now && audienceKey(audience) === audienceKey({
+          circleIds: now.circle_ids, namesText: (now.usernames || []).join(', ') })
+          && !!now.reads_only_thread === threadOnly
+          && !!data.thread_path?.shared === !!(threadPath && sharePath);
+      } catch {
+        return false;
+      }
+    };
+
     // The second step for entries created on a path that carries no
     // audience (a recording, an upload, a Text-mode start): until this
     // lands the entry is "circles" with nobody chosen, which only its
     // author reads. A refusal leaves it that way and says so; without
     // Loore's own answer the entry may be shared, and the form says that.
-    const shareCreated = async (createdId) => {
+    // `saved` is the answer to the first step: its `audience_set` says that
+    // nothing is left to share, as for an entry that an earlier press of
+    // Send saved and shared (docs/SEND-ONCE.md). The key of the press is
+    // forgotten only after this step: a page closed in between keeps the
+    // draft and the key, and the next press finds the entry and shares it.
+    const shareCreated = async (saved, createdId = saved?.id) => {
       if (!sharesEntry || !createdId) return;
       try {
         // This sets who reads the entry. An AI reply under a shared
         // entry is read by the same people (the server applies that).
-        await api.put(`/nodes/${createdId}/audience`, audienceFields());
+        // `if_unset`: two forms can hold the entry of one press (closed and
+        // opened again, Send), and only the first of them shares it.
+        const before = saved?.audience_set || (await api.put(
+          `/nodes/${createdId}/audience`, { ...audienceFields(), if_unset: true },
+        )).data?.already_set;
+        if (before && !(await sharedAsChosen(createdId))) {
+          addToast('The entry is saved and was shared before. Open it to '
+            + 'see who can read it.', 12000);
+        }
       } catch (err) {
         const quotesErr = quotesNotPublicError(err);
         if (quotesErr) {
@@ -917,7 +977,7 @@ const NodeForm = forwardRef(
             streaming_session_id: streamingSessionId || undefined,
             send_key: sendKey,
           });
-          await shareCreated(data && (data.user_node_id || data.id));
+          await shareCreated(data, data && (data.user_node_id || data.id));
           forgetKey();
           deleteDraft();
           setHasDraft(false);
@@ -958,7 +1018,7 @@ const NodeForm = forwardRef(
             auto_generate: autoGenerateOn,
             send_key: sendKey,
           });
-          await shareCreated(res.data.user_node_id);
+          await shareCreated(res.data, res.data.user_node_id);
           forgetKey();
           deleteDraft();
           setHasDraft(false);
@@ -1012,7 +1072,7 @@ const NodeForm = forwardRef(
             send_key: sendKey,
             parent_id: parentId,
           });
-          await shareCreated(response.data.id);
+          await shareCreated(response.data);
           forgetKey();
           deleteDraft();
           setHasDraft(false);
@@ -1105,7 +1165,7 @@ const NodeForm = forwardRef(
 
               // uploadFileInChunks returns data directly (not axios response)
               const nodeId = uploadResult.id;
-              await shareCreated(nodeId);
+              await shareCreated(uploadResult);
               setUploadedNodeId(nodeId);
               // Keep loading state active while transcription is in progress
               // Polling will start automatically via useEffect
@@ -1131,11 +1191,11 @@ const NodeForm = forwardRef(
             response = await api.post("/nodes/", formData, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
-            forgetKey();
 
             // Set the node ID to trigger polling via useEffect
             const nodeId = response.data.id;
-            await shareCreated(nodeId);
+            await shareCreated(response.data);
+            forgetKey();
             setUploadedNodeId(nodeId);
             // Keep loading state active while transcription is in progress
             // Polling will start automatically via useEffect
@@ -1148,12 +1208,12 @@ const NodeForm = forwardRef(
             parent_id: parentId,
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
-            send_key: sendKey,
             ...(sharesEntry && audienceFields()),
+            send_key: sendKey,
           });
-          if (sharesEntry && !response.data.audience_set) {
-            await shareCreated(response.data.id);
-          }
+          // The readers went along, and are part of what makes it the same
+          // press: with others chosen it is another entry.
+          if (!response.data.audience_set) await shareCreated(response.data);
           forgetKey();
         }
         // Delete draft after successful save. An edit deletes only the

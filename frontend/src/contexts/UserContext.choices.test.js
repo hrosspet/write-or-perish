@@ -73,6 +73,16 @@ test('a different account starts without the previous account\'s choices', async
   expect(localStorage.getItem('loore_theme')).toBe('light');
 });
 
+test('the readers of unsent drafts stay with the account that chose them', async () => {
+  const first = await loadAs({ id: 5, username: 'ann' });
+  localStorage.setItem('loore_draft_readers:7', '{"user":5,"namesText":"@ben"}');
+  first.unmount();
+  (await loadAs({ id: 5, username: 'ann' })).unmount();
+  expect(localStorage.getItem('loore_draft_readers:7')).not.toBeNull();
+  await loadAs({ id: 6, username: 'ben' });
+  expect(localStorage.getItem('loore_draft_readers:7')).toBeNull();
+});
+
 test('the same account keeps its choices over a sign-out and a new sign-in', async () => {
   const first = await loadAs({ id: 5, username: 'ann' });
   makeChoices();

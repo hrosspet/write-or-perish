@@ -1,0 +1,313 @@
+// Send pressed again after a lost answer (#1008), for an entry shared with
+// a circle: the readers are chosen with the entry (POST /nodes/) or in a
+// second step (PUT /nodes/<id>/audience, after a route that takes none).
+// The server says with `audience_set` whether that step is still to come.
+// docs/SEND-ONCE.md.
+jest.mock('../contexts/UserContext', () => ({
+  useUser: () => ({
+    user: { id: 1, username: 'anna', default_ai_usage: 'chat', circles_enabled: true },
+  }),
+}));
+const mockToast = jest.fn();
+jest.mock('../contexts/ToastContext', () => ({
+  useToast: () => ({ addToast: mockToast }),
+}));
+jest.mock('./StreamingMicButton', () => ({ __esModule: true, default: () => null }));
+const mockGet = jest.fn();
+const mockPost = jest.fn();
+const mockPut = jest.fn();
+jest.mock('../api', () => ({
+  __esModule: true,
+  default: {
+    get: (...a) => mockGet(...a),
+    post: (...a) => mockPost(...a),
+    put: (...a) => mockPut(...a),
+    delete: jest.fn(() => Promise.resolve({ data: {} })),
+  },
+}));
+
+import React, { createRef } from 'react';
+import { cleanup, render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import NodeForm from './NodeForm';
+
+const CIRCLES = { circles: [
+  { id: 1, name: 'Close friends', members: [{ username: 'ben' }], shared_count: 1 },
+] };
+const lost = () => Promise.reject(new Error('Network Error'));
+const answers = (data) => () => Promise.resolve({
+  data: { id: 41, user_node_id: 41, tip_id: 41, ...data } });
+const keysKept = () => Object.keys(localStorage)
+  .filter((name) => name.startsWith('loore_send_key'));
+
+const readersKept = () => Object.keys(localStorage)
+  .filter((name) => name.startsWith('loore_draft_readers'));
+
+let draft;
+let sent;
+let toSend;
+let readers;
+beforeEach(() => {
+  localStorage.clear();
+  draft = null;
+  sent = [];
+  [mockGet, mockPost, mockPut, mockToast].forEach((m) => m.mockReset());
+  readers = () => Promise.resolve({ data: { thread_path: null, audience: {
+    circle_ids: [1], usernames: [], reads_only_thread: false } } });
+  mockGet.mockImplementation((url) => {
+    if (url === '/nodes/41/audience') return readers();
+    if (url === '/nodes/40') {
+      return Promise.resolve({ data: {
+        id: 40, node_type: 'user', user: { id: 1, username: 'anna' }, user_id: 1,
+        privacy_level: 'private', ai_usage: 'chat', audience: null,
+      } });
+    }
+    if (url === '/circles') return Promise.resolve({ data: CIRCLES });
+    if (draft && url.startsWith('/drafts/?')) {
+      return Promise.resolve({ data: { id: 3, content: draft, updated_at: '2026-12-25T00:20:00' } });
+    }
+    return Promise.reject({ response: { status: 404 } });
+  });
+  mockPost.mockImplementation((url, body) => {
+    if (url === '/circles/audience-preview') return Promise.resolve({ data: { readers: ['ben'] } });
+    if (!/^\/(nodes\/$|textmode\/)/.test(url)) return Promise.resolve({ data: {} });
+    sent.push({ url, body });
+    return toSend.shift()();
+  });
+  mockPut.mockResolvedValue({ data: { id: 41 } });
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => console.error.mockRestore());
+
+const show = (props) => {
+  const ref = createRef();
+  const onSuccess = jest.fn();
+  render(
+    <MemoryRouter>
+      <NodeForm ref={ref} parentId={null} onSuccess={onSuccess} {...props} />
+    </MemoryRouter>,
+  );
+  return { ref, onSuccess };
+};
+const SENTENCE = '@ben can read this entry and reply to it. No other user can.';
+// The form hears of the readers right after the sentence shows them.
+const heard = () => act(async () => { await new Promise((done) => { setTimeout(done, 30); }); });
+// The readers are checked first (audience-preview), so a press takes
+// longer than the submit call.
+const sending = (ref) => async () => {
+  const before = sent.length;
+  await act(async () => { ref.current.submit(); });
+  await waitFor(() => expect(sent).toHaveLength(before + 1));
+  await heard();
+};
+const open = async (props) => {
+  const { ref, onSuccess } = show(props);
+  if (props.parentId) await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/nodes/40'));
+  fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'A new entry.' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Circles' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Close friends' }));
+  await screen.findByText(SENTENCE);
+  await heard();
+  return { onSuccess, send: sending(ref) };
+};
+
+test('an entry saved and shared with its readers isn\'t shared again', async () => {
+  toSend = [lost, answers({ audience_set: true })];
+  const form = await open({ parentId: 40 });
+  await form.send();
+  await form.send();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[0].body).toEqual(expect.objectContaining({
+    circle_ids: [1], send_key: expect.any(String) }));
+  expect(mockPut).not.toHaveBeenCalled();
+  expect(form.onSuccess).toHaveBeenCalledTimes(1);
+  expect(keysKept()).toEqual([]);
+  // The readers are part of the press: nothing to look up or to say.
+  expect(mockGet.mock.calls.flat()).not.toContain('/nodes/41/audience');
+  expect(mockToast).not.toHaveBeenCalled();
+});
+
+describe('a route without readers (Text mode)', () => {
+  const textMode = () => open({ allowAgenticPrompt: true });
+
+  test('the second press shares the entry when the first could not', async () => {
+    toSend = [lost, answers({ audience_set: false })];
+    const form = await textMode();
+    await form.send();
+    expect(mockPut).not.toHaveBeenCalled();
+    // The key stays until the entry is shared: a page closed in between
+    // comes back with the draft and the key, and finds the entry.
+    let during;
+    mockPut.mockImplementation(() => {
+      during = keysKept();
+      return Promise.resolve({ data: { id: 41 } });
+    });
+    await form.send();
+    expect(sent.map((s) => s.url)).toEqual(['/textmode/start', '/textmode/start']);
+    expect(mockPut.mock.calls).toEqual([
+      ['/nodes/41/audience', { circle_ids: [1], circle_usernames: [], if_unset: true }]]);
+    expect(during).toHaveLength(1);
+    expect(keysKept()).toEqual([]);
+    expect(form.onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  const audience = (more, path = null) => () => Promise.resolve({ data: {
+    thread_path: path, audience: more && {
+      circle_ids: [1], usernames: [], reads_only_thread: false, ...more } } });
+  test.each([
+    ['shared as the form shows it', audience({}), false],
+    ['shared with another circle', audience({ circle_ids: [2] }), true],
+    ['shared with a person more', audience({ usernames: ['frank'] }), true],
+    ['shared so that Loore reads only this thread', audience({ reads_only_thread: true }), true],
+    ['shared with the discussion above it', audience({}, { count: 1, shared: true }), true],
+    ['taken back since', audience(null), true],
+    ['shared, nobody knows with whom', lost, true],
+  ])('and leaves an entry alone that is %s', async (_, now, said) => {
+    readers = now;
+    toSend = [lost, answers({ audience_set: true })];
+    const form = await textMode();
+    await form.send();
+    await form.send();
+    expect(mockPut).not.toHaveBeenCalled();
+    expect(form.onSuccess).toHaveBeenCalledTimes(1);
+    expect(mockToast.mock.calls.map(([text]) => text)).toEqual(said ? [
+      'The entry is saved and was shared before. Open it to see who can read it.'] : []);
+  });
+
+  test('no answer about sharing: it isn\'t said that nobody can read it', async () => {
+    toSend = [answers({ audience_set: false })];
+    mockPut.mockImplementation(lost);
+    const form = await textMode();
+    await form.send();
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(mockToast.mock.calls[0][0]).toBe(
+      'The entry is saved. Loore got no answer about sharing it. Open the entry to see who can read it.');
+  });
+
+  test('a refused sharing says that no other user can read it', async () => {
+    toSend = [answers({ audience_set: false })];
+    mockPut.mockImplementation(() => Promise.reject(Object.assign(
+      new Error('400'), { response: { status: 400, data: { error: 'Nobody is in this circle.' } } })));
+    const form = await textMode();
+    await form.send();
+    expect(mockToast.mock.calls[0][0]).toBe(
+      'The entry is saved and no other user can read it. Sharing it did not work: Nobody is in this circle.');
+  });
+});
+
+// The form was closed (or the page) after a press without an answer, and
+// opened again: the draft comes with its key and with its readers.
+describe('a form opened again with the draft', () => {
+  const again = async (props) => {
+    cleanup();
+    draft = 'A new entry.';
+    const { ref, onSuccess } = show(props);
+    await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue(draft));
+    await heard();
+    return { onSuccess, send: sending(ref) };
+  };
+  const chosen = () => screen.getByRole('button', { name: 'Circles' }).getAttribute('aria-pressed') === 'true'
+    || !!screen.queryByRole('button', { name: 'Close friends' });
+
+  test.each([
+    ['a reply under one\'s own entry', { parentId: 40 }, true],
+    ['Text mode', { allowAgenticPrompt: true }, false],
+  ])('%s: Send is the same press', async (_, props, set) => {
+    toSend = [lost, answers({ audience_set: set })];
+    const first = await open(props);
+    fireEvent.click(screen.getByLabelText(/Loore reads only this thread/));
+    if (props.parentId) fireEvent.click(await screen.findByLabelText(/Share also the discussion/));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'train' } });
+    await first.send();
+    const second = await again(props);
+    await screen.findByText(SENTENCE);
+    await heard();
+    await second.send();
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[0].body.send_key).toEqual(expect.any(String));
+    const step = { circle_ids: [1], circle_usernames: [], circle_reads_only_thread: true };
+    expect(sent[1].body.ai_usage).toBe('train');
+    if (set) expect(sent[1].body).toEqual(expect.objectContaining({ ...step, share_path: true }));
+    expect(mockPut.mock.calls).toEqual(set ? [] : [
+      ['/nodes/41/audience', { ...step, if_unset: true }]]);
+    expect(second.onSuccess).toHaveBeenCalledTimes(1);
+    expect(mockToast).not.toHaveBeenCalled();
+    expect([...keysKept(), ...readersKept()]).toEqual([]);
+  });
+
+  test('the first form shares the entry meanwhile: the second one shares nothing', async () => {
+    let arrives;
+    toSend = [
+      () => new Promise((resolve) => { arrives = () => resolve({ data: { user_node_id: 41, audience_set: false } }); }),
+      answers({ audience_set: false })];
+    const { send } = await open({ allowAgenticPrompt: true });
+    await send();
+    const second = await again({ allowAgenticPrompt: true });
+    await screen.findByText(SENTENCE);
+    await heard();
+    await act(async () => { arrives(); });
+    await waitFor(() => expect(mockPut).toHaveBeenCalledTimes(1));
+    // The entry is found by the second press before the first PUT is in.
+    mockPut.mockResolvedValue({ data: { id: 41, already_set: true } });
+    await second.send();
+    expect(sent[1]).toEqual(sent[0]);
+    expect(mockPut).toHaveBeenCalledTimes(2);
+    expect(mockPut.mock.calls[1]).toEqual(mockPut.mock.calls[0]);
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(second.onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  test('taken back before the second form\'s request: it says to look', async () => {
+    readers = () => Promise.resolve({ data: { thread_path: null, audience: null } });
+    toSend = [answers({ audience_set: false })];
+    mockPut.mockResolvedValue({ data: { id: 41, already_set: true } });
+    const { send } = await open({ allowAgenticPrompt: true });
+    await send();
+    expect(mockToast.mock.calls.map(([text]) => text)).toEqual([
+      'The entry is saved and was shared before. Open it to see who can read it.']);
+  });
+
+  test('names typed for this entry come back too', async () => {
+    toSend = [lost];
+    const { send } = await open({ parentId: 40 });
+    fireEvent.change(screen.getByLabelText('Or name people for this entry only'), { target: { value: '@ben, ' } });
+    await heard();
+    await send();
+    await again({ parentId: 40 });
+    expect(screen.getByLabelText('Or name people for this entry only')).toHaveValue('@ben, ');
+  });
+
+  test('a circle deleted since is no longer chosen', async () => {
+    localStorage.setItem('loore_draft_readers:new', JSON.stringify({ user: 1, circleIds: [1, 9], namesText: '' }));
+    await again({});
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('loore_draft_readers:new')).circleIds).toEqual([1]));
+  });
+
+  test.each([
+    ['another account\'s', { user: 2 }, {}, false],
+    ['where the form hides the choice', { user: 1 }, { hidePowerFeatures: true }, null],
+    ['without a draft', { user: 1 }, { noDraft: true }, false],
+  ])('readers aren\'t taken: %s', async (_, { user }, { noDraft, ...props }, left) => {
+    localStorage.setItem('loore_draft_readers:new', JSON.stringify({ user, circleIds: [1], namesText: '' }));
+    if (noDraft) {
+      show(props);
+      await heard();
+    } else {
+      await again(props);
+    }
+    if (!props.hidePowerFeatures) expect(chosen()).toBe(false);
+    if (left === false) expect(readersKept()).toEqual([]);
+  });
+
+  test.each([
+    ['the text is emptied', () => fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: '' } })],
+    ['the person chooses Only me', () => fireEvent.click(screen.getByRole('button', { name: 'Only me' }))],
+  ])('readers are forgotten when %s', async (_, how) => {
+    await open({});
+    expect(readersKept()).toEqual(['loore_draft_readers:new']);
+    how();
+    await heard();
+    expect(readersKept()).toEqual([]);
+  });
+});
