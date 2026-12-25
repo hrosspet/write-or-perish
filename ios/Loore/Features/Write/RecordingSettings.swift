@@ -25,6 +25,12 @@ final class RecordingSettings {
             beside = isBeside ? new.after(beside) : beside.whereMissing(in: new)
         }
 
+        /// What of this wasn't in `sent`, which is answered now. nil: nothing.
+        func afterAnswer(to sent: Choice) -> Choice? {
+            let left = Choice(itsOwn: itsOwn.without(sent.itsOwn), beside: beside.without(sent.beside))
+            return left == Choice() ? nil : left
+        }
+
         func over(_ has: ChosenSettings) -> ChosenSettings {
             itsOwn.after(beside.stricter(than: has)).after(has)
         }
@@ -48,8 +54,10 @@ final class RecordingSettings {
         onTheWay[sessionId]?.over(settings) ?? settings
     }
 
+    /// Each choice goes there once. Sent again with a later one it could take the place of what was
+    /// chosen for the recording on another device since.
     /// - Parameters:
-    ///   - settings: every setting chosen for the recording's text so far.
+    ///   - settings: only what was chosen now.
     ///   - beside: chosen for another text: for the recording only where they are stricter.
     func save(_ settings: ChosenSettings, for sessionId: String, beside: Bool = false, api: APIClient) {
         let isSending = isOnTheWay(sessionId)
@@ -59,7 +67,7 @@ final class RecordingSettings {
         sending[sessionId] = Task {
             while let sent = onTheWay[sessionId] {
                 if await Self.answered(sent, for: sessionId, api: api) {
-                    if onTheWay[sessionId] == sent { onTheWay[sessionId] = nil }
+                    onTheWay[sessionId] = onTheWay[sessionId]?.afterAnswer(to: sent)
                 } else {
                     try? await Task.sleep(nanoseconds: UInt64(again * 1_000_000_000))
                 }

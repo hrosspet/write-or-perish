@@ -19,6 +19,11 @@ struct ChosenSettings: Equatable, Sendable {
         ChosenSettings(privacy: other.privacy == nil ? privacy : nil, aiUsage: other.aiUsage == nil ? aiUsage : nil)
     }
 
+    /// Those of these that `other` has one of too.
+    func whereGiven(in other: ChosenSettings) -> ChosenSettings {
+        ChosenSettings(privacy: other.privacy == nil ? nil : privacy, aiUsage: other.aiUsage == nil ? nil : aiUsage)
+    }
+
     /// Of each setting the stricter value of the two; where one has none, the other's.
     func strictest(with other: ChosenSettings?) -> ChosenSettings {
         func strictest<Level>(_ one: Level?, _ other: Level?, _ openness: (Level) -> Int) -> Level? {
@@ -27,6 +32,12 @@ struct ChosenSettings: Equatable, Sendable {
         }
         return ChosenSettings(privacy: strictest(privacy, other?.privacy, \.openness),
                               aiUsage: strictest(aiUsage, other?.aiUsage, \.openness))
+    }
+
+    /// Those of these that `other` hasn't, nil for the others.
+    func without(_ other: ChosenSettings) -> ChosenSettings {
+        ChosenSettings(privacy: privacy == other.privacy ? nil : privacy,
+                       aiUsage: aiUsage == other.aiUsage ? nil : aiUsage)
     }
 
     /// Those of these that are stricter than what a text has, nil for the others.
