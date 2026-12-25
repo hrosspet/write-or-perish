@@ -1913,6 +1913,12 @@ change.
   mode), `DictationButtonTest` (the buttons with
   None chosen while it records).
 
+## The thread's heading on a narrow screen (2026-12-25)
+
+- On a thread's page the title keeps its line; where Voice Mode or
+  Auto-generate has no room beside it (a phone 360 dp wide, large text), it
+  stands below, at the right. Test: `ThreadHeaderTest`.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |

@@ -253,11 +253,19 @@ private fun ThreadContent(
 
 private fun rows(state: ThreadModel.State): List<ChildRow> = state.rows
 
-/** "Thread", and the Auto-generate switch in craft mode (locked off in shared threads). */
+/**
+ * "Thread", Voice Mode, and the Auto-generate switch in craft mode (locked off
+ * in shared threads). What has no room beside the title stands below it.
+ */
 @Composable
 private fun Header(model: ThreadModel, node: NodeDetail, craftMode: Boolean, autoGenerate: Boolean) {
     val c = Loore.colors
-    Row(Modifier.padding(start = 8.dp, bottom = 12.dp).widthIn(max = 760.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    FlowRow(
+        Modifier.padding(start = 8.dp, bottom = 12.dp).widthIn(max = 760.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             "Thread", style = LooreType.serif(28.8f), color = c.textPrimary,
             modifier = Modifier.weight(1f).semantics { heading() },
