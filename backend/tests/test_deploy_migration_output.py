@@ -30,7 +30,7 @@ def _deploy_block():
         m = re.search(line, text, re.M)
         if m:
             parts.append(m.group(0))
-    for fn in ("log", "error", "warn"):
+    for fn in ("log", "error", "warn", "upgrade_schema"):
         m = re.search(rf"^{fn}\(\) \{{\n.*?^\}}$", text, re.M | re.S)
         assert m, fn
         parts.append(m.group(0))
@@ -44,7 +44,9 @@ def _deploy_block():
 
 _FAKES = """
 stop_services_for_upgrade() { echo "services stopped"; }
-end_open_transactions() { echo "open transactions ended"; }
+end_open_transactions() {
+    echo "open transactions ended"; touch "$PROJECT_DIR/shell_ended"
+}
 flask() {
     case "$2" in
         migrate)
@@ -61,7 +63,8 @@ flask() {
             else echo "aaaa1111"; fi ;;
         upgrade)
             echo "INFO  [alembic.runtime.migration] Running upgrade aaaa1111 -> bbbb2222"
-            if [ -n "$PGOPTIONS" ] && [ "$LEFT_OPEN" = 1 ]; then
+            if [ "$LEFT_OPEN" = 1 ] && [ ! -f "$PROJECT_DIR/shell_ended" ]
+            then
                 echo "canceling statement due to lock timeout" >&2; return 1
             fi
             if [ "$UPGRADE_EXIT" -ne 0 ]; then
@@ -127,7 +130,8 @@ def test_a_successful_upgrade_prints_its_revisions(tmp_path):
 
 def test_a_shell_left_open_does_not_keep_the_site_stopped(tmp_path):
     """The first try gives up on the lock such a shell holds; then its
-    transaction is ended, and the second try applies the migration."""
+    transaction is ended, and the second try applies the migration.
+    (What works is not ended: test_deploy_leaves_as_found.py.)"""
     result, log_file = _run(tmp_path, left_open=True)
 
     printed = result.stdout + result.stderr

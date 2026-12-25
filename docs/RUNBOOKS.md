@@ -516,15 +516,15 @@ is a part of removing the feature:
 
 **When a deploy ends with a line about a column** ("every row must have a
 value in it", "would change from ... to ..."), nothing was changed and the
-version before keeps running. The new code already lies on the server, so a
-restart or a reboot would start it: do one of these on the same day. Until
-then, every deploy ends the same way.
+version before keeps running. Until one of these is done, every deploy ends
+the same way.
 
 - Take the change back (Revert and Merge), and make it so that the older
   code can run beside it: the column stays in the models as `nullable=True`
   for one release; a new type gets a new column.
-- Or let it happen, when nothing in the column is needed: the command above,
-  with the column's name.
+- Or let it happen, when nothing in the column is needed: on the server
+  `git pull --ff-only origin main` (the deploy put the code of the version
+  before back), then the command above, with the column's name.
 
 ---
 

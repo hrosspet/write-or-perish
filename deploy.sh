@@ -73,6 +73,37 @@ celery_worker_units() {
     fi
 }
 
+# A deploy that ends before its version runs leaves the server as it found it.
+# The code of the version before is put back, because a web worker that is
+# replaced, a crash or a reboot starts what lies on the disk. Services that
+# were stopped run again with it: a schema upgrade that failed changed
+# nothing, and what one added the older code does without. Only the pages stay
+# the new ones. The next deploy pulls the new code again.
+# refs/deploy/running, written below, is the commit of the version that runs;
+# --keep never overwrites a file that somebody changed on the server.
+NEW_VERSION_RUNS=0
+leave_as_found() {
+    set +e
+    [ "$NEW_VERSION_RUNS" -eq 0 ] || return
+    cd "$PROJECT_DIR" && git rev-parse -q --verify refs/deploy/running >/dev/null || return
+    if ! git reset -q --keep refs/deploy/running >> "$LOG_FILE" 2>&1; then
+        warn "The code of the version before could not be put back; the reason is in deployment.log on the VM"
+        return
+    fi
+    if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
+        sudo systemctl stop write-or-perish-celery-beat
+        rm -f celerybeat-schedule celerybeat-schedule.* celery-beat.pid
+        sudo systemctl start write-or-perish $CELERY_WORKER_UNITS write-or-perish-celery-beat
+        sleep 3
+        if ! sudo systemctl is-active --quiet write-or-perish; then
+            warn "The version before could not be started either: the site is stopped. See logs/gunicorn-error.log on the VM"
+            return
+        fi
+    fi
+    warn "The version before runs, and its code is on the server again. When the cause is gone: \"Re-run failed jobs\" on this deploy's page on GitHub"
+}
+trap leave_as_found EXIT
+
 log "====== Starting deployment ======"
 
 # Navigate to project directory
@@ -198,20 +229,29 @@ SERVICES_STOPPED=0
 CELERY_WORKER_UNITS=$(celery_worker_units)
 stop_services_for_upgrade() {
     log "Stopping application services for the schema upgrade..."
+    SERVICES_STOPPED=1
     sudo systemctl stop write-or-perish-celery-beat 2>/dev/null || true
     # One call: with the split, both workers drain at the same time.
     sudo systemctl stop $CELERY_WORKER_UNITS 2>/dev/null || true
     sudo systemctl stop write-or-perish 2>/dev/null || true
     sleep 2
-    SERVICES_STOPPED=1
+}
+
+# One try. It gives up on a lock after ten seconds. Its output (and its error,
+# if any) goes to LOG_FILE on the VM only.
+upgrade_schema() {
+    local status=0
+    UPGRADE_OUTPUT=$(PGOPTIONS="-c lock_timeout=10s" flask db upgrade 2>&1) || status=$?
+    echo "$UPGRADE_OUTPUT" >> "$LOG_FILE"
+    return "$status"
 }
 
 # Somebody's shell (flask shell, psql) that has read a table and was left
 # open holds a lock on it, and the upgrade would wait for that shell with the
-# site stopped. Everything of the site is stopped by now, so what only keeps
-# a transaction open is such a shell: its session is ended, and it connects
-# again at its next command (what it had not committed is undone). A running
-# backup is waited for.
+# site stopped. Everything of the site is stopped by now, so a transaction in
+# which nothing was asked for a minute is such a shell: its session is ended,
+# and it connects again at its next command (what it had not committed is
+# undone). What works is left alone: a backup, a query, a script.
 end_open_transactions() {
     python - >> "$LOG_FILE" 2>&1 <<'PY' || true
 from sqlalchemy import create_engine, text
@@ -224,7 +264,8 @@ with create_engine(Config.SQLALCHEMY_DATABASE_URI).connect() as conn:
         FROM pg_stat_activity
         WHERE datname = current_database() AND pid <> pg_backend_pid()
           AND usename = current_user AND application_name <> 'pg_dump'
-          AND state LIKE 'idle in transaction%'""")).all()
+          AND state LIKE 'idle in transaction%'
+          AND state_change < now() - interval '1 minute'""")).all()
     print("Transactions left open and ended:", ended)
 PY
 }
@@ -297,14 +338,15 @@ if [ -d "migrations" ]; then
     if [ -n "$HEAD_REV" ] && [ "$CURRENT_REV" != "$HEAD_REV" ]; then
         log "Pending migration (${CURRENT_REV:-none} -> $HEAD_REV)"
         stop_services_for_upgrade
-        # Its output (and its error, if any) goes to LOG_FILE on the VM
-        # only; the redirect keeps the command's own exit status. The first
-        # try waits ten seconds for a lock; a try that fails changes nothing.
-        if ! PGOPTIONS="-c lock_timeout=10s" flask db upgrade >> "$LOG_FILE" 2>&1; then
+        if ! upgrade_schema; then
             warn "The schema upgrade is tried once more, after ending database sessions that were left open; the first try's error is in deployment.log on the VM"
             end_open_transactions
-            flask db upgrade >> "$LOG_FILE" 2>&1 \
-                || error "Database migration failed; the error is in deployment.log on the VM"
+            if ! upgrade_schema; then
+                if echo "$UPGRADE_OUTPUT" | grep -q "lock timeout"; then
+                    error "The schema was not changed, because something is working in the database: a backup, or a script or a shell on the server. Wait until it has ended"
+                fi
+                error "Database migration failed; the error is in deployment.log on the VM"
+            fi
         fi
         NEW_REV=$( (flask db current 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
         log "Database now at ${NEW_REV:-unknown}"
@@ -564,6 +606,7 @@ elif [ "$SERVICES_STOPPED" -eq 0 ] && [ -n "$GUNICORN_PID" ] && sudo systemctl i
         log ".env.production changed since Gunicorn started — full restart instead of reload"
     fi
 fi
+SERVICES_STOPPED=1  # from here on the version before runs no more
 if [ "$NEED_FULL_RESTART" -eq 0 ]; then
     log "Reloading Gunicorn workers (graceful, no downtime)..."
     sudo systemctl reload write-or-perish || {
@@ -581,6 +624,8 @@ sleep 3
 # Check if service is running
 if sudo systemctl is-active --quiet write-or-perish; then
     log "Gunicorn service restarted successfully"
+    NEW_VERSION_RUNS=1
+    git update-ref refs/deploy/running HEAD || true
 else
     error "Gunicorn service failed to start"
 fi
