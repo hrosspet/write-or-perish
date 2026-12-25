@@ -253,14 +253,17 @@ describe('a form opened again with the draft', () => {
     const second = await again({ allowAgenticPrompt: true });
     await screen.findByText(SENTENCE);
     await heard();
+    // The entry is found by the second press before the first PUT is in.
+    let shared;
+    mockPut.mockReturnValueOnce(new Promise((resolve) => { shared = () => resolve({ data: { id: 41 } }); }));
+    mockPut.mockResolvedValue({ data: { id: 41, already_set: true } });
     await act(async () => { arrives(); });
     await waitFor(() => expect(mockPut).toHaveBeenCalledTimes(1));
-    // The entry is found by the second press before the first PUT is in.
-    mockPut.mockResolvedValue({ data: { id: 41, already_set: true } });
     await second.send();
     expect(sent[1]).toEqual(sent[0]);
     expect(mockPut).toHaveBeenCalledTimes(2);
     expect(mockPut.mock.calls[1]).toEqual(mockPut.mock.calls[0]);
+    await act(async () => { shared(); });
     expect(mockToast).not.toHaveBeenCalled();
     expect(second.onSuccess).toHaveBeenCalledTimes(1);
   });
