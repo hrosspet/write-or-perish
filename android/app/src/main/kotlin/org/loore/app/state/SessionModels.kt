@@ -14,6 +14,7 @@ import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.SignInModel
 import org.loore.core.feature.ThreadModel
+import org.loore.core.feature.UnsavedDrafts
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
 import org.loore.core.net.SseClient
@@ -100,6 +101,9 @@ class SessionModels(
 
     private val forms = mutableMapOf<String, NodeFormModel>()
 
+    /** What forms off the screen could not save, for the session. */
+    val unsavedDrafts = UnsavedDrafts(scope)
+
     /** A writing form's model, kept under [key] while its screen exists (a rotation keeps the text). */
     fun form(key: String, make: () -> NodeFormModel): NodeFormModel = forms.getOrPut(key, make)
 
@@ -119,7 +123,7 @@ class SessionModels(
      */
     fun dropForm(key: String) {
         forms.remove(key)?.let { form ->
-            form.drafts.close()
+            form.drafts.close(sending = form.loading)
             form.leave()
         }
     }

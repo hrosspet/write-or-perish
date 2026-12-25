@@ -14,7 +14,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.model.AIUsage
 import org.loore.core.model.Draft
+import org.loore.core.model.PrivacyLevel
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -23,12 +25,38 @@ import java.time.Duration
 import java.time.Instant
 
 /**
+ * What forms off the screen could not save, without a connection: the text and the settings chosen for it.
+ * The next form at the place of a closed one goes on with them ([DraftAutosaver.load]). Until then each is
+ * tried again every [intervalMs], as in an open form, unless the server refused it (4xx). One for each
+ * session, so nothing of it reaches another account.
+ */
+class UnsavedDrafts(private val scope: CoroutineScope, private val intervalMs: Long = 3_000) {
+    internal val savers = LinkedHashSet<DraftAutosaver>()
+    private var retries: Job? = null
+
+    internal fun add(saver: DraftAutosaver) {
+        savers += saver
+        if (retries?.isActive == true) return
+        retries = scope.launch {
+            while (savers.any { !it.refused }) {
+                delay(intervalMs)
+                saveAll()
+            }
+        }
+    }
+
+    internal suspend fun saveAll() = savers.filter { !it.refused }.forEach { it.saveLate() }
+}
+
+/**
  * Server drafts for the writing form (port of `DraftAutosaver.swift`, the
  * web's `useDraft.js`): one draft per `(user, node_id)` for edits or
  * `(user, parent_id)` for new entries. Typing saves after a 1 s pause; a 3 s
  * interval also flushes; one save at a time; a failed save is retried on
  * the next tick. When the form leaves the screen or the app goes to the
- * background, the pending text is saved at once ([suspend], [flushInBackground]).
+ * background, the pending text is saved at once ([suspend], [flushInBackground]);
+ * what cannot be saved then is kept in [UnsavedDrafts].
+ * The privacy and AI usage chosen by hand are saved with the text (A.245).
  *
  * Like the iPhone's (a main-actor class), it expects its calls on one thread:
  * the app's main dispatcher, a single-thread dispatcher in tests.
@@ -41,6 +69,7 @@ class DraftAutosaver(
     private val scope: CoroutineScope,
     val debounceMs: Long = 1_000,
     val intervalMs: Long = 3_000,
+    private val unsavedDrafts: UnsavedDrafts = UnsavedDrafts(scope),
 ) {
     data class State(
         val draft: Draft? = null,
@@ -67,34 +96,107 @@ class DraftAutosaver(
     var savedId: Int? = null
         private set
 
-    private var pending: String? = null
+    /** What waits to be saved: the text and the settings chosen by hand for it (null: not chosen). */
+    private data class Unsaved(val content: String, val privacy: PrivacyLevel?, val aiUsage: AIUsage?)
+
+    private var pending: Unsaved? = null
     private var debounceJob: Job? = null
     private var intervalJob: Job? = null
     private var inFlight: Deferred<Unit>? = null
+    private var closed = false
 
-    /** Whether text is waiting to be saved. */
+    /** Texts (their hash codes) sent since the server's last answer: one of them may have arrived. */
+    private val unanswered = mutableSetOf<Int>()
+
+    /** The server refused the last request (4xx): the same one again has no use. */
+    internal var refused = false
+        private set
+
+    /** Whether text, or a setting chosen for it, is waiting to be saved. */
     val hasPendingChanges: Boolean get() = pending != null
 
     private val query: List<Pair<String, String>>
         get() = listOfNotNull(nodeId?.let { "node_id" to "$it" }, parentId?.let { "parent_id" to "$it" })
 
-    /** `GET /api/drafts/?…` (404 = no draft). Starts the flush interval. */
-    suspend fun load() {
-        startInterval()
-        try {
-            val loaded = api.get(ApiPath.DRAFTS, query, read = Draft::from)
-            savedId = loaded.id
-            _state.update { it.copy(draft = loaded, lastSaved = loaded.updatedAt, isLoaded = true) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            _state.update { it.copy(draft = null, isLoaded = true) }
-        }
+    /** What `GET /api/drafts/?…` said: the draft, or none (404); or there was no answer. */
+    private class Answer(val draft: Draft?, val came: Boolean)
+
+    private suspend fun ask(): Answer = try {
+        Answer(api.get(ApiPath.DRAFTS, query, read = Draft::from), came = true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val none = (e as? ApiError)?.isNotFound == true
+        refused = !none && isRefusal(e)
+        Answer(null, came = none)
     }
 
-    /** Queues [content] (the form only calls this with non-blank text). */
-    fun save(content: String) {
-        pending = content
+    private fun isRefusal(e: Exception): Boolean = (e as? ApiError)?.status in 400..499
+
+    /**
+     * `GET /api/drafts/?…` (404 = no draft). Starts the flush interval. Where a closed form left something it
+     * could not save, this one goes on with that ([goesOnWith]; an edit form has to know its entry's text for
+     * it: once [entryRead] is done).
+     */
+    suspend fun load(entryRead: Job? = null) {
+        startInterval()
+        val before = unsavedDrafts.savers.firstOrNull { it.closed && it.nodeId == nodeId && it.parentId == parentId }
+        val left = before?.handOver()
+        val answer = ask()
+        var draft = answer.draft
+        draft?.let { savedId = it.id }
+        if (before != null && left != null) {
+            entryRead?.join()
+            if (goesOnWith(before, answer)) draft = goOn(before, left, draft)
+        }
+        _state.update { it.copy(draft = draft, lastSaved = draft?.updatedAt ?: it.lastSaved, isLoaded = true) }
+    }
+
+    /** Saves [left] now and reads the draft again, so that the server says which settings stand; without an answer, as it was left. */
+    private suspend fun goOn(before: DraftAutosaver, left: Unsaved, known: Draft?): Draft {
+        savedId = savedId ?: before.savedId
+        unanswered += before.unanswered
+        pending = left
+        flush()
+        return (if (pending == null) ask().draft else null)
+            ?: (known ?: Draft(0, nodeId = nodeId, parentId = parentId, updatedAt = before.state.value.lastSaved))
+                .copy(content = left.content, privacyLevel = left.privacy, aiUsage = left.aiUsage)
+    }
+
+    /** The next form at this place takes over what waits here, once a save on its way is through. */
+    private suspend fun handOver(): Unsaved? {
+        unsavedDrafts.savers -= this
+        awaitInFlight()
+        return pending.also { pending = null }
+    }
+
+    /**
+     * Whether this form goes on with what the closed one could not save: not when the draft or the entry was
+     * changed elsewhere since, and not over words typed here before the answer came.
+     */
+    private fun goesOnWith(before: DraftAutosaver, answer: Answer): Boolean =
+        !(answer.came && before.changedElsewhere(answer.draft)) && answer.draft?.olderThanEntry != true &&
+            before.base == base && pending == null
+
+    /** Whether the server's [draft] (null: none) is another one than this form last knew or sent. */
+    private fun changedElsewhere(draft: Draft?): Boolean =
+        draft?.updatedAt != _state.value.lastSaved && (draft == null || draft.content.hashCode() !in unanswered)
+
+    /** Tries again to save what waits, but not over a draft that was changed elsewhere since. */
+    internal suspend fun saveLate() {
+        awaitInFlight()
+        if (pending == null) return
+        val answer = ask()
+        if (!answer.came) return
+        if (changedElsewhere(answer.draft)) unsavedDrafts.savers -= this else flush()
+    }
+
+    /**
+     * Queues [content] (the form only calls this with non-blank text) with the settings chosen by hand for it:
+     * they go along with every save. One not chosen is left out, and the server keeps what the draft has.
+     */
+    fun save(content: String, privacy: PrivacyLevel? = null, aiUsage: AIUsage? = null) {
+        pending = Unsaved(content, privacy, aiUsage)
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(debounceMs)
@@ -105,9 +207,9 @@ class DraftAutosaver(
     /** Saves the pending content now. A save in flight is awaited first, then whatever is still pending is saved. */
     suspend fun flush() {
         awaitInFlight()
-        val content = pending ?: return
+        val unsaved = pending ?: return
         // In the form's scope, not the caller's: a cancelled debounce does not cancel a save on its way.
-        val save = scope.async { post(content) }
+        val save = scope.async { post(unsaved) }
         inFlight = save
         save.invokeOnCompletion { if (inFlight === save) inFlight = null }
         save.await()
@@ -121,23 +223,28 @@ class DraftAutosaver(
         }
     }
 
-    private suspend fun post(content: String) {
+    private suspend fun post(unsaved: Unsaved) {
         _state.update { it.copy(isSaving = true) }
         try {
             val body = buildJsonObject {
-                put("content", content)
+                put("content", unsaved.content)
                 nodeId?.let { put("node_id", it) }
                 parentId?.let { put("parent_id", it) }
                 base?.let { put("base_content", it) }
+                unsaved.privacy?.let { put("privacy_level", it.raw) }
+                unsaved.aiUsage?.let { put("ai_usage", it.raw) }
             }
             val saved = api.post(ApiPath.DRAFTS, body, Draft::from)
             savedId = saved.id
-            if (pending == content) pending = null
+            unanswered.clear()
+            if (pending == unsaved) dropped()
             _state.update { it.copy(lastSaved = saved.updatedAt ?: Instant.now()) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // Kept pending: the next interval tick (or the next flush) retries.
+            if ((e as? ApiError)?.status == null) unanswered += unsaved.content.hashCode()
+            refused = isRefusal(e)
         } finally {
             _state.update { it.copy(isSaving = false) }
         }
@@ -149,10 +256,12 @@ class DraftAutosaver(
         intervalJob?.cancel()
         intervalJob = null
         flush()
+        if (pending != null) unsavedDrafts.add(this)
     }
 
     /** The form is on screen again: restart the retry interval. */
     fun resume() {
+        unsavedDrafts.savers -= this
         if (intervalJob == null) startInterval()
     }
 
@@ -165,11 +274,16 @@ class DraftAutosaver(
         appScope.launch { flush() }
     }
 
-    /** Stops the timers for good (the form is gone). */
-    fun close() {
+    /**
+     * Stops the timers for good (the form is gone). What is not saved waits for the next form at this place,
+     * unless the form was closed while its entry is being sent ([sending]).
+     */
+    fun close(sending: Boolean = false) {
         debounceJob?.cancel()
         intervalJob?.cancel()
         intervalJob = null
+        closed = !sending
+        if (closed && pending != null) unsavedDrafts.add(this)
     }
 
     /** `DELETE /api/drafts/?…` after a send or "Discard draft" (#425: a save on its way is awaited first). */
@@ -213,8 +327,14 @@ class DraftAutosaver(
         }
     }
 
-    private suspend fun dropPending() {
+    /** Nothing waits to be saved any more. */
+    private fun dropped() {
         pending = null
+        unsavedDrafts.savers -= this
+    }
+
+    private suspend fun dropPending() {
+        dropped()
         debounceJob?.cancel()
         // A save already on its way could land after the DELETE and bring the draft back.
         awaitInFlight()

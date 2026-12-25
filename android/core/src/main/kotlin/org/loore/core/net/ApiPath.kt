@@ -109,6 +109,7 @@ object ApiPath {
     const val STREAMING_INIT = "/api/drafts/streaming/init"
     fun streamingChunk(sid: String) = "/api/drafts/streaming/${escape(sid)}/audio-chunk"
     fun streamingStatus(sid: String) = "/api/drafts/streaming/${escape(sid)}/status"
+    fun streamingSettings(sid: String) = "/api/drafts/streaming/${escape(sid)}/settings"
     fun streamingFinalize(sid: String) = "/api/drafts/streaming/${escape(sid)}/finalize"
     fun streamingDiscard(sid: String) = "/api/drafts/streaming/${escape(sid)}/discard"
     fun streamingRelease(sid: String) = "/api/drafts/streaming/${escape(sid)}/release"
