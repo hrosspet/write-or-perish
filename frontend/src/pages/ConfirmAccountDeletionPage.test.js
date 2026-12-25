@@ -12,7 +12,7 @@ jest.mock('../api', () => ({
 
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ConfirmAccountDeletionPage from './ConfirmAccountDeletionPage';
 
 let assign;
@@ -62,6 +62,26 @@ test('a link for another account says so', async () => {
   await waitFor(() => expect(screen.getByText(/different Loore account/)).toBeTruthy());
   expect(screen.getByText(/Sign out and use the other account/)).toBeTruthy();
   expect(assign).not.toHaveBeenCalled();
+});
+
+test('"Keep my account" waits for the answer while the confirmation runs', async () => {
+  let refuse;
+  mockPost.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+  mockUserCtx = { user: alice, loading: false };
+  render(
+    <MemoryRouter initialEntries={['/confirm-account-deletion?token=tok']}>
+      <Routes>
+        <Route path="/confirm-account-deletion" element={<ConfirmAccountDeletionPage />} />
+        <Route path="/account" element={<p>The Account page</p>} />
+      </Routes>
+    </MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: /delete my account/i }));
+  fireEvent.click(screen.getByRole('link', { name: /keep my account/i }));
+  expect(screen.queryByText('The Account page')).toBeNull();
+  refuse({ response: { data: { error: 'Not now. Please try again.' } } });
+  await waitFor(() => expect(screen.getByText('Not now. Please try again.')).toBeTruthy());
+  fireEvent.click(screen.getByRole('link', { name: /keep my account/i }));
+  expect(screen.getByText('The Account page')).toBeTruthy();
 });
 
 test('signed out: sign in first, then come back', () => {
