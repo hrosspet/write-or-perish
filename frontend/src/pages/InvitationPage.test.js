@@ -354,7 +354,7 @@ test('back from Sign in with X: the invitation is accepted and the private part 
   // No heading over the reflection's cards; its line is under them.
   expect(screen.queryByRole('heading', { name: 'Reflect in private' })).toBeNull();
   const reflectLine = screen.getByText(
-    'Loore has a question prepared for you. Only you can read this conversation.');
+    'Loore has a question prepared for you. No other user can read this conversation.');
   expect(document.querySelector('.loore-choice-row')
     .compareDocumentPosition(reflectLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // One row of three cards (Peter, 2026-12-04): Not for me beside the
@@ -594,7 +594,7 @@ test('the reflection begun: Continue opens it where it is, without a new request
     open: { text: '/node/44', voice: '/voice?parent=44' },
   };
   await renderPage();
-  expect(screen.getByText('Your private reflection. Only you can read it.')).toBeInTheDocument();
+  expect(screen.getByText('Your private reflection. No other user can read it.')).toBeInTheDocument();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue by voice' }));
   });
@@ -626,8 +626,8 @@ test('free days ended: Read your reflection opens the thread; no Continue, no Vo
   ]);
   expect(screen.queryByRole('button', { name: /Continue/ })).toBeNull();
   expect(screen.getByText(
-    'Your private reflection, open for reading. Only you can read it.')).toBeInTheDocument();
-  expect(screen.queryByText('Your private reflection. Only you can read it.')).toBeNull();
+    'Your private reflection, open for reading. No other user can read it.')).toBeInTheDocument();
+  expect(screen.queryByText('Your private reflection. No other user can read it.')).toBeNull();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read your reflection' }));
   });

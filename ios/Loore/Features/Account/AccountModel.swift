@@ -669,7 +669,7 @@ final class AccountModel {
     /// whole leaves the pre-filled tweets out (backend `withheld_prefill_clauses`).
     static func tweetSeedHelp(_ user: CurrentUser) -> String {
         let text = "With Yes, Loore fills your account with your public tweets as @\(tweetSeedHandle(user)) "
-            + "from the Community Archive, as private entries that only you can read, and "
+            + "from the Community Archive, as private entries that no other user can read, and "
             + "drafts your profile from them. With No, it brings in no more of them and leaves the ones it "
             + "brought in out whenever it reads through your writing. What it already "
             + "made stays: those tweets, which you can delete, and your profile and "

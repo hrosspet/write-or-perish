@@ -37,7 +37,7 @@ enum PrefillText {
     /// them on the Account page"), on Home, once (web `PreparedAccountNotice`,
     /// `utils/tweetSeed.js`).
     private static let preparedStart = "Loore started your account from your public tweets"
-    private static let preparedRest = "so that you begin with your own words. Only you can read them. If you do "
+    private static let preparedRest = "so that you begin with your own words. No other user can read them. If you do "
         + "not want them, \"Delete all my content\" on the Account page removes them."
     static let preparedLink = "Account"
     static let preparedDismiss = "Got it"
@@ -54,7 +54,7 @@ enum PrefillText {
     }
 
     private static let start = "Loore can start from them. Your tweets come into your account as private "
-        + "entries that only you can read"
+        + "entries that no other user can read"
     private static let ask = "Should Loore fill your account with them?"
 
     /// The body for what a Yes brings in (web `prefillQuestionBody`).
