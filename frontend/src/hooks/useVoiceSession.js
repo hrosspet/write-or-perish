@@ -1343,7 +1343,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // /drafts/interrupted payload — required so the recorder records in the
   // same family chunk 0 was uploaded with (otherwise the server rejects with
   // mime_mismatch).
-  const handleResumeSession = useCallback(({ sessionId, draftId, chunkCount, parentId: draftParentId, mimeType }) => {
+  const handleResumeSession = useCallback(({
+    sessionId, draftId, chunkCount, parentId: draftParentId, mimeType, takeOver,
+  }) => {
     turnRef.current += 1;
     // Restore thread context so finalization uses the correct parent
     if (draftParentId != null) {
@@ -1359,7 +1361,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     setHasError(false);
     startSilentAudio();
     armLongRecordingAlert();
-    streaming.resumeStreaming(sessionId, draftId, chunkCount, mimeType);
+    streaming.resumeStreaming(sessionId, draftId, chunkCount, mimeType, { takeOver });
   }, [streaming, startSilentAudio, armLongRecordingAlert]);
 
   const handlePauseRecording = useCallback(() => {

@@ -2139,6 +2139,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
         create_llm_placeholder, enqueue_reply_job, reply_ai_usage,
     )
+    from backend.utils.recording_ai_usage import draft_entry_ai_usage
     from backend.utils.context_artifacts import attach_context_artifacts
     from backend.tasks.llm_completion import generate_llm_response
 
@@ -2159,6 +2160,10 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
         parent_node = Node.query.get(parent_id)
         ai_usage = (reply_ai_usage(parent_node, User.query.get(user_id))
                     if parent_node else draft.ai_usage) or "none"
+        if draft_entry_ai_usage(draft) == "none":
+            # A late part of an entry set to None, continued in Voice
+            # (recording_pieces.settle).
+            ai_usage = "none"
         user_parent_id = parent_id
     elif refused is not None:
         # No reply will come, so no Voice prompt either: an entry of its own.

@@ -2259,6 +2259,12 @@ def release_streaming(session_id):
     return jsonify({"released": bool(released)}), 200
 
 
+# When a form may save a recording as an entry. "failed": its last job gave
+# up; what it has of text and audio is the person's all the same, and nothing
+# else will end it.
+_CAN_BE_SAVED = ("completed", "finalizing", "failed")
+
+
 def _close_for_saving(session_id):
     """Close the recording that is about to become an entry
     (recording_pieces.close). Commits. (its draft as it is now, None), or
@@ -2270,7 +2276,7 @@ def _close_for_saving(session_id):
     except SessionBusy:
         return None, session_busy_response()
     if draft is not None:
-        if draft.streaming_status not in ("completed", "finalizing"):
+        if draft.streaming_status not in _CAN_BE_SAVED:
             db.session.rollback()
             return None, (jsonify({
                 "error": "Streaming session is not complete"}), 400)
@@ -2329,7 +2335,7 @@ def save_streaming_as_node(session_id):
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
 
-    if draft.streaming_status not in ["completed", "finalizing"]:
+    if draft.streaming_status not in _CAN_BE_SAVED:
         return jsonify({"error": "Streaming session is not complete"}), 400
 
     err = _parent_error(draft.parent_id)

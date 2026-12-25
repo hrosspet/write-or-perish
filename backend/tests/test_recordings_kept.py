@@ -16,7 +16,7 @@ from backend.tests.recording_world import (
     Device, Form, Piece, World, db, head, piece_bytes,
 )
 from backend.models import (
-    Node, StreamingPiece, StreamingRecording, User,
+    Draft, Node, StreamingPiece, StreamingRecording, User,
 )
 
 
@@ -593,6 +593,23 @@ class TestPaused:
         assert form.text.endswith(
             "*Note: Part of this recording did not reach Loore, so its text "
             "is missing here.*")
+
+    def test_one_whose_last_job_failed_is_sent_with_its_audio(
+            self, world, phone):
+        phone.start()
+        phone.say("w1", "w2")
+        phone.stop()
+        phone.send()
+        world.work_off()
+        with world.app.app_context():
+            Draft.query.update({"streaming_status": "failed"})
+            db.session.commit()
+        form = Form(world)
+        form.open()
+        assert _words(form.text) == ["w1", "w2"]
+        entry = form.send().get_json()["id"]
+        assert world.folders() == {
+            f"nodes/{world.user_id}/{entry}": ["w1", "w2"]}
 
     def test_a_form_with_ai_usage_none_gets_the_audio(self, world, phone):
         phone.start()
