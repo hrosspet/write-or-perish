@@ -617,7 +617,7 @@ describe('a dictation', () => {
       itFollowsTheEntry();
     });
 
-    test('a draft that comes in after the dictation began does not open them', async () => {
+    test('a draft that comes in after the dictation began is offered, with its settings', async () => {
       let comes;
       mockServer.draftAnswer = () => new Promise((resolve) => { comes = resolve; });
       mockUser.default_privacy_level = 'private';
@@ -629,12 +629,12 @@ describe('a dictation', () => {
           updated_at: '2026-12-25T01:00:00',
         } });
       });
-      expect(pickers()).toEqual(['public', 'train']);
       await words('Said');
-      expect(box()).toHaveValue('Typed before.\n\nSaid');
+      expect(screen.getAllByRole('textbox').map(({ value }) => value))
+        .toEqual(['Said', 'Typed before.']);
       expect(pickers()).toEqual(['private', 'chat']);
       expect(mockServer.forRecording).toEqual([]);
-      // What the person chooses now counts for both.
+      // What the person chooses now counts.
       await choose(privacy, 'public');
       await words('Said aloud');
       expect(pickers()).toEqual(['public', 'chat']);
