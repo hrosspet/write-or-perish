@@ -6,7 +6,7 @@
       "type": "summaryBox",
       "title": "The short version",
       "items": [
-        "**Your writing is private by default.** Only you can read it, unless you make an entry public.",
+        "**Your writing is private by default.** No other user can read it, unless you make an entry public.",
         "**It is encrypted, but not end to end.** Loore's server decrypts it to show it to you and to send it to AI. We don't read it.",
         "**AI reads what you allow, and new entries and saved references allow it by default.** You can set the AI usage of any entry to None. Setting your account's Default AI usage to None stops every new AI request for your account: replies, recording and dictation, read-aloud, Voice, search and background work, also in threads and entries marked Chat or Train. Those marks stay, and they apply again when you change the setting back. What is already stored stays too: you can still read earlier replies and play earlier recordings and speech.",
         "**No ads, no tracking services, no selling.** We never sell your data or use it for advertising. If we invite you with a letter, we keep a record of how it was read (section 7).",
