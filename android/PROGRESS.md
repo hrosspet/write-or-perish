@@ -2160,10 +2160,12 @@ Android's half of #769, #752 and #987; the server's is
   counts as any other. What was chosen for the recording comes into the
   selectors with its text, not before: a text that doesn't come leaves the form
   as it was. Until then only a stricter choice reaches the recording.
-- The text of a dictation goes after what stands in the box and never replaces
-  what was typed before it or meanwhile (`SpokenText`); the draft is saved with
-  both. The caret stays where the person writes (`caretIn`), and a letter typed
-  in the moment in which words come in is kept with them (`typedInto`).
+- The box can be changed while a dictation becomes text, and what was changed
+  stays (`SpokenText`, the web's `utils/lateWords.js`): only paragraphs that are
+  new are added, at their place in the recording, or at the end where the person
+  changed that place, which the form says. The caret stays at its letter
+  (`caretIn`), and a letter typed in the moment in which words come in is kept
+  with them (`typedInto`).
 - A form that loads the text of a finished recording keeps its session, so the
   entry gets the audio. When that session is gone at Send, the form says so
   and the next Send saves the text as a typed one. "Discard draft" ends it,

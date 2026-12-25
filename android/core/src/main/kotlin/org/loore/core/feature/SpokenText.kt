@@ -1,94 +1,149 @@
 package org.loore.core.feature
 
 /**
- * A recording's text in a form's box, while it is dictated or recovered (port
- * of `SpokenText.swift`). The server answers the whole text so far each time,
- * and the person may write in the box meanwhile: what they write stays, and
- * what the recording adds goes after it. [box]: the form's text when the
- * recording begins.
+ * A recording's text in a form's box, while it is dictated or recovered (port of the web's `utils/lateWords.js`,
+ * `docs/DRAFTS.md`). The server answers the whole text so far each time, and the person can change the box meanwhile.
+ * What they changed stays, and nothing is taken out of the box. The paragraphs that are new are added at their place
+ * in the recording; where the person changed the text at that place, at the end, and the form says so ([moved]).
+ * [box]: the form's text when the recording begins.
  */
 internal class SpokenText(box: String = "") {
-    /** The box as the person last left it, and what of the recording's text stood in it then. */
-    private var written = box
-    private var inWritten = ""
+    /** What stood in the box when the recording began, and the recording's text as it came last. */
+    private var typed = box
+    private var had = ""
 
-    /** The recording's text and the whole box as they were last put together. */
-    private var spoken = ""
+    /** The box as the person last left it, and as it was last put together. */
+    private var written = box
     private var shown = box
 
-    /** Whether words of the recording have come. */
-    val hasWords: Boolean get() = spoken.isNotEmpty()
+    /** Something is at the end that belongs elsewhere. */
+    var moved = false
+        private set
 
-    /** The text for the [box], with the recording's [text] as it is now. */
-    fun put(text: String, box: String): String {
-        if (box != shown) {
-            written = box
-            inWritten = spoken
-        }
-        spoken = text
-        shown = join(written, inWritten, text)
+    /** Whether words of the recording have come. */
+    val hasWords: Boolean get() = had.isNotEmpty()
+
+    /** The text for the [box], with the recording's text as it [has] it now. */
+    fun put(has: String, box: String): String {
+        if (box != shown) written = box
+        shown = withLateWords(box, has)
+        had = has
         return shown
     }
 
     /** "Discard draft" while the recording goes on: what was written goes, its text so far stays in the box. */
     fun discardWritten(): String {
+        typed = ""
         written = ""
-        inWritten = ""
-        shown = spoken
+        moved = false
+        shown = had
         return shown
     }
 
     /** The text for the [box] when the form doesn't get the recording after all: as the person last left it. */
     fun without(box: String): String = if (box == shown) written else box
 
-    private companion object {
-        /** A word, and where it stands in its text. */
-        class Word(val text: String, val start: Int) {
-            val end: Int get() = start + text.length
-        }
+    private fun withLateWords(box: String, has: String): String {
+        val start = typed + gapAfter(typed)
+        val before = if (had.isEmpty()) typed else start + had
+        val known = paragraphs(had)
+        val now = paragraphs(has)
+        val new = whatIsNew(known, now)
+        // The recording's text is another one, and nobody changed it here.
+        if (new == null && box == before) return if (has.isEmpty()) box else start + has
 
-        fun words(text: String): List<Word> {
-            val words = mutableListOf<Word>()
-            var start = 0
-            for (i in 0..text.length) {
-                if (i < text.length && !text[i].isWhitespace()) continue
-                if (i > start) words += Word(text.substring(start, i), start)
-                start = i + 1
+        val inserts = mutableListOf<Insert>()
+        val atEnd = mutableListOf<String>()
+        for (run in new ?: listOf(Run(PLACE_UNKNOWN, now.filter { it !in known }))) {
+            if (run.after == known.size) {
+                atEnd += run.words
+                continue
             }
-            return words
+            // Before the first words: right after what was typed before.
+            val isFirst = run.after == 0 && box.startsWith(start)
+            val at = when {
+                isFirst -> start.length
+                run.after > 0 -> samePlace(box, before, start.length + known.take(run.after).joinToString(GAP).length)
+                run.after == 0 && typed.isNotBlank() -> samePlace(box, before, start.length - GAP.length)
+                else -> null
+            }
+            val hasHeading = run.words.firstOrNull()?.let(HEADING::containsMatchIn) == true
+            val words = if (hasHeading && (at == null || box.substring(at).isBlank())) run.words.drop(1) else run.words
+            if (words.isEmpty()) continue
+            if (at == null) {
+                atEnd += words
+                if (box.isNotBlank()) moved = true
+            } else {
+                val text = words.joinToString(GAP)
+                inserts += Insert(at, if (isFirst) text + GAP else GAP + text)
+            }
         }
+        if (atEnd.isNotEmpty()) inserts += Insert(box.length, gapAfter(box) + atEnd.joinToString(GAP))
+        return inserts.sortedBy { it.at }.foldRight(box) { insert, text ->
+            text.substring(0, insert.at) + insert.text + text.substring(insert.at)
+        }
+    }
 
-        fun List<Word>.sameAs(others: List<Word>) = map { it.text } == others.map { it.text }
+    companion object {
+        const val WORDS_AT_THE_END =
+            "Some of what you said became text later. It is at the end, because you had changed the text where it belongs."
 
-        fun sameFromStart(a: List<Word>, b: List<Word>): Int = a.zip(b).takeWhile { (x, y) -> x.text == y.text }.size
+        private const val GAP = "\n\n"
+        private const val PLACE_UNKNOWN = -1
 
         /**
-         * [written] (in which the recording's text [had] stands already, as the person left it) and what [now] has
-         * more. A blank line between them, unless the box ends where the recording goes on.
+         * INTRODUCED HEURISTIC (the web's `NEXT_TO_IT`): a place between two paragraphs is found again when so many
+         * characters before it, or after it, stand in the box as they came, once, with the empty line.
          */
-        fun join(written: String, had: String, now: String): String {
-            val old = words(had)
-            val new = words(now)
-            val same = sameFromStart(old, new)
-            val added = more(old.drop(same), new.drop(same)).filter { it.isNotEmpty() }
-                .joinToString(" ") { now.substring(it.first().start, it.last().end) }
-            if (added.isEmpty()) return written
-            val before = written.trimEnd()
-            if (before.isEmpty()) return added
-            val goesOn = old.isNotEmpty() && same == old.size && words(before).takeLast(3).sameAs(old.takeLast(3))
-            return before + (if (goesOn) now.substring(new[same - 1].end, new[same].start) else "\n\n") + added
-        }
+        private const val NEXT_TO_IT = 40
 
         /**
-         * What of [new] isn't in [old], both from the first word on that differs. Where a piece came late, all of
-         * [old] stands in [new] after it. Where words were put differently, everything up to the common end counts
-         * as new: a word twice, but none lost.
+         * What the server puts above the text of a finished dictation that begins a thread. Nobody said it, so it may
+         * be left out.
          */
-        fun more(old: List<Word>, new: List<Word>): List<List<Word>> {
-            if (old.isEmpty()) return listOf(new)
-            val place = (0..new.size - old.size).firstOrNull { new.subList(it, it + old.size).sameAs(old) }
-            if (place != null) return listOf(new.take(place), new.drop(place + old.size))
-            return listOf(new.dropLast(sameFromStart(old.asReversed(), new.asReversed())))
+        private val HEADING = Regex("""^# \d{4}-\d\d-\d\d \d\d:\d\d:\d\d """)
+
+        /** [words] come after the first [after] paragraphs of the recording's earlier text. */
+        private class Run(val after: Int, words: List<String>) {
+            val words = words.toMutableList()
+        }
+
+        private class Insert(val at: Int, val text: String)
+
+        private fun paragraphs(text: String): List<String> = if (text.isEmpty()) emptyList() else text.split(GAP)
+
+        /** What makes an empty line between [text] and what comes after it. */
+        private fun gapAfter(text: String): String = when {
+            text.isBlank() || text.endsWith(GAP) -> ""
+            text.endsWith("\n") -> "\n"
+            else -> GAP
+        }
+
+        /** The paragraphs of [has] that aren't in [had] yet; null when [has] isn't [had] with something added. */
+        private fun whatIsNew(had: List<String>, has: List<String>): List<Run>? {
+            val runs = mutableListOf<Run>()
+            var after = 0
+            for (paragraph in has) {
+                val last = runs.lastOrNull()
+                when {
+                    paragraph == had.getOrNull(after) -> after++
+                    last != null && last.after == after -> last.words += paragraph
+                    else -> runs += Run(after, listOf(paragraph))
+                }
+            }
+            return runs.takeIf { after == had.size }
+        }
+
+        /** Where [box] has the empty line that [text] has at [at]; null if it can't be said. */
+        private fun samePlace(box: String, text: String, at: Int): Int? {
+            if (box == text) return at
+            val after = at + GAP.length
+            return listOf(maxOf(0, at - NEXT_TO_IT) to after, at to minOf(text.length, after + NEXT_TO_IT))
+                .firstNotNullOfOrNull { (from, to) ->
+                    val part = text.substring(from, to)
+                    val found = box.indexOf(part)
+                    (found + at - from).takeIf { found >= 0 && box.indexOf(part, found + 1) < 0 }
+                }
         }
     }
 }

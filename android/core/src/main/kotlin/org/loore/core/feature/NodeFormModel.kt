@@ -131,8 +131,9 @@ data class NodeFormResult(
  * dictation ([dictation], saved with `save-as-node`) and a recording that
  * waits in this place ([offer]: the person is asked before its text comes into
  * the box, A.247). The text of a recording goes after what stands in the box
- * and never replaces what was typed meanwhile ([SpokenText]). Audio files are
- * not built on Android yet (the picker needs a device to verify).
+ * and never replaces what was typed or corrected meanwhile ([SpokenText]).
+ * Audio files are not built on Android yet (the picker needs a device to
+ * verify).
  *
  * Privacy and AI usage go to the server exactly as the selectors show them;
  * nothing is sent before the person presses Send, except the draft of what
@@ -211,7 +212,7 @@ class NodeFormModel(
         val isDiscardingRecording: Boolean = false,
         /** What became of the last press at the offer, when it did not work. */
         val offerProblem: String? = null,
-        /** What the server says about the recording whose text is in the box. */
+        /** What the server says about the recording whose text is in the box, or the form about a dictation's words. */
         val recordingNote: String? = null,
     ) {
         /** Not while another recording's text is in the box, or on its way: an entry has the audio of one. */
@@ -462,10 +463,11 @@ class NodeFormModel(
 
     /**
      * A draft becomes the form's text, with what was chosen for it. That of a finished recording keeps its session,
-     * so that Send makes the entry of it, with its audio (A.247).
+     * so that Send makes the entry of it, with its audio (A.247). A dictation that runs goes on after it.
      */
     private fun show(draft: Draft) {
         takeKey()
+        if (isRecording) spoken = SpokenText(draft.content)
         if (draft.sessionId == null) takeSettings(draft.chosen) else takeRecordingsSettings(draft.chosen)
         draftText = draft.content
         _state.update {
@@ -1263,16 +1265,26 @@ class NodeFormModel(
     fun dictationStarted() {
         spoken = SpokenText(content)
         recordingSettings.begin()
-        _state.update { it.copy(isRecording = true, offerProblem = null) }
+        _state.update { it.copy(isRecording = true, offerProblem = null, recordingNote = it.noteOnRecording) }
     }
 
-    /** The recording's text so far goes after what the person wrote, before it or meanwhile (A.247). */
-    private fun put(text: String) = _state.update { it.copy(content = spoken.put(text, it.content)) }
+    /**
+     * The recording's text so far comes into the box, each part at its place; what the person wrote, before it or
+     * meanwhile, stays (A.247). A part whose place is gone goes to the end, and the form says so.
+     */
+    private fun put(text: String) = _state.update {
+        val whole = spoken.put(text, it.content)
+        it.copy(content = whole, recordingNote = if (spoken.moved) SpokenText.WORDS_AT_THE_END else it.recordingNote)
+    }
+
+    /** What the server said about the recording whose text is in the box: not what the form says about a dictation's words. */
+    private val State.noteOnRecording: String? get() = recordingNote.takeIf { it != SpokenText.WORDS_AT_THE_END }
 
     fun dictationTranscript(transcript: String) = put(transcript)
 
     fun dictationFinished(sessionId: String, transcript: String) {
-        _state.update { it.copy(isRecording = false, loading = false) }
+        // What the server said is about another recording, whose text goes on as this one's.
+        _state.update { it.copy(isRecording = false, loading = false, recordingNote = null) }
         put(transcript)
         streamingSessionId = sessionId
         recordingSettings.end()
@@ -1310,7 +1322,7 @@ class NodeFormModel(
         d.leave()
         if (recording) {
             leftOneBehind = true
-            content = spoken.without(content)
+            _state.update { it.copy(content = spoken.without(it.content), recordingNote = it.noteOnRecording) }
         }
     }
 

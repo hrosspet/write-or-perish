@@ -38,6 +38,7 @@ private const val LOOK = "GET /api/drafts/streaming/s1/status"
 private const val DISCARD = "DELETE /api/drafts/streaming/s1/discard"
 private const val SEND = "POST /api/drafts/streaming/s1/save-as-node"
 private const val SEND_TYPED = "POST /api/textmode/start"
+private const val HEADING = "# 2026-12-25 07:00:00 Voice note"
 
 /**
  * A recording that waits in a writing form's place (#389, #752, A.247; port of
@@ -88,8 +89,10 @@ class LeftRecordingTest : StubbedAppTest() {
     /** Another device holds it; nothing else is in the form's place. */
     private fun heldElsewhere(more: String = "") = place(null, """"live_elsewhere":{"id":3,"session_id":"s1","chunk_count":4$more}""")
 
-    private fun status(state: String, text: String, more: String = "") =
-        answer(LOOK, 200, """{"session_id":"s1","streaming_status":"$state","content":"$text","chunks":[]$more}""")
+    /** The recording's text as the server has it: a paragraph for each piece. */
+    private fun status(state: String, text: String, more: String = "") = answer(
+        LOOK, 200, """{"session_id":"s1","streaming_status":"$state","content":"${text.replace("\n", "\\n")}","chunks":[]$more}""",
+    )
 
     private fun form() = NodeFormModel(
         WriteNewEntry.config(craftMode = true), app, scope, debounceMs = 60_000, intervalMs = 60_000,
@@ -162,9 +165,9 @@ class LeftRecordingTest : StubbedAppTest() {
         assertTrue(model.dictationDisabled)
         assertEquals(NodeFormModel.RECOVERING, model.audioDisabledReason)
 
-        status("completed", "One. Two.")
+        status("completed", "One.\n\nTwo.")
         model.offerJob!!.join()
-        assertEquals("Typed.\n\nOne. Two.", model.content)
+        assertEquals("Typed.\n\nOne.\n\nTwo.", model.content)
         assertTrue(model.canSubmit)
         assertNull(model.audioDisabledReason)
 
@@ -172,7 +175,7 @@ class LeftRecordingTest : StubbedAppTest() {
         model.drafts.flush()
         assertEquals(model.content, body(SAVE)?.str("content"))
         model.submit()
-        assertEquals("Typed.\n\nOne. Two.", body(SEND)?.str("content"))
+        assertEquals("Typed.\n\nOne.\n\nTwo.", body(SEND)?.str("content"))
         assertNull(model.error)
     }
 
@@ -770,12 +773,71 @@ class LeftRecordingTest : StubbedAppTest() {
         model.dictationTranscript("One.")
         assertEquals("Typed before.\n\nOne.", model.content)
         model.type("Typed before.\n\nOne, corrected.")
-        model.dictationTranscript("One. Two.")
+        model.dictationTranscript("One.\n\nTwo.")
         assertEquals("Typed before.\n\nOne, corrected.\n\nTwo.", model.content)
-        model.dictationFinished("s1", "One. Two. Three.")
-        assertEquals("Typed before.\n\nOne, corrected.\n\nTwo. Three.", model.content)
+        model.dictationFinished("s1", "One.\n\nTwo.\n\nThree.")
+        assertEquals("Typed before.\n\nOne, corrected.\n\nTwo.\n\nThree.", model.content)
+        assertNull(model.note)
         model.drafts.flush()
         assertEquals(model.content, body(SAVE)?.str("content"))
+    }
+
+    /** The place is found by what stands next to it; the heading of the finished text stands above its first words. */
+    @Test
+    fun aCorrectionStaysWhileTheRestBecomesText() = test {
+        val (first, second, third) = listOf("I walked to the rivr.", "Nobody else was there.", "Then I met an old friend.")
+        val model = open()
+        model.type("Typed before.")
+        model.dictationStarted()
+        model.dictationTranscript("$first\n\n$third")
+        model.type(model.content.replace("rivr", "river"))
+        model.dictationTranscript("$first\n\n$second\n\n$third")
+        val corrected = first.replace("rivr", "river")
+        assertEquals("Typed before.\n\n$corrected\n\n$second\n\n$third", model.content)
+        model.dictationFinished("s1", "$HEADING\n\n$first\n\n$second\n\n$third\n\nAnd home.")
+        assertEquals("Typed before.\n\n$HEADING\n\n$corrected\n\n$second\n\n$third\n\nAnd home.", model.content)
+        assertNull(model.note)
+    }
+
+    /** Until the next dictation, Send or "Discard draft". */
+    @Test
+    fun wordsWhosePlaceIsGoneAreAtTheEndAndTheFormSaysSo() = test {
+        val over = mapOf<String, suspend (NodeFormModel) -> Unit>(
+            "the next dictation" to { it.dictationStarted() },
+            "Discard draft" to { it.discardDraft() },
+            "Send" to { it.submit() },
+        )
+        for ((what, ends) in over) {
+            val model = open()
+            model.dictationStarted()
+            model.dictationTranscript("One.\n\nThree.")
+            model.type("One. Three.")
+            model.dictationTranscript("One.\n\nTwo.\n\nThree.")
+            assertEquals("One. Three.\n\nTwo.", model.content)
+            assertEquals(SpokenText.WORDS_AT_THE_END, model.note)
+            model.dictationFinished("s1", "$HEADING\n\nOne.\n\nTwo.\n\nThree.")
+            assertEquals("$HEADING\n\nOne. Three.\n\nTwo.", model.content)
+            assertEquals(SpokenText.WORDS_AT_THE_END, model.note)
+            ends(model)
+            assertNull(what, model.note)
+        }
+    }
+
+    /** The draft of the place arrives after the dictation was begun, maybe after its first words. */
+    @Test
+    fun aDraftThatComesInDuringADictationTakesNoWordsAway() = test {
+        for (words in listOf("", "One.")) {
+            place(draft("Yesterday."))
+            answers[PLACE] = answers[PLACE]!!.let { found -> { found().setHeadersDelay(200, TimeUnit.MILLISECONDS) } }
+            val model = form()
+            val opens = launch { model.start() }
+            delay(50)
+            model.dictationStarted()
+            model.dictationTranscript(words)
+            opens.join()
+            model.dictationFinished("s1", "One.\n\nTwo.")
+            assertEquals("Yesterday.\n\nOne.\n\nTwo.", model.content)
+        }
     }
 
     @Test

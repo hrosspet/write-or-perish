@@ -62,10 +62,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -207,7 +209,8 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         s.recordingNote?.let { note ->
             Text(
                 note, style = LooreType.sans(13.6f), color = c.textSecondary,
-                modifier = Modifier.padding(bottom = 8.dp).testTag("nodeForm.recordingNote"),
+                modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("nodeForm.recordingNote"),
             )
         }
         Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
@@ -647,20 +650,61 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, recove
 }
 
 /**
- * Where the caret goes in a [text] that comes into the [field] from the model: to its end, but it stays where the
- * person is writing in what stands in both, while a recording's text comes in after it (A.247).
+ * Where the caret goes in a [text] that comes into the [field] from the model: to its end, but it stays at its letter
+ * where the person is writing further up, while a recording's words come in around it (A.247).
  */
 internal fun caretIn(text: String, field: TextFieldValue): TextRange {
-    val writing = field.selection.max < field.text.length && field.text.regionMatches(0, text, 0, field.selection.max)
-    return if (writing) field.selection else TextRange(text.length)
+    if (field.selection.max < field.text.length) {
+        val start = placeIn(text, field.text, field.selection.start)
+        val end = placeIn(text, field.text, field.selection.end)
+        if (start != null && end != null) return TextRange(start, end)
+    }
+    return TextRange(text.length)
 }
 
 /**
- * What the person has [typed] into a [field] that doesn't show yet what a recording has added at the end of the form's
- * [text]: with that, so that neither is lost.
+ * What the person has [typed] into a [field] that doesn't show yet which words of a recording have come into the form's
+ * [text]: with those, so that neither is lost.
  */
-internal fun typedInto(field: TextFieldValue, typed: TextFieldValue, text: String): TextFieldValue =
-    if (text.startsWith(field.text)) typed.copy(text = typed.text + text.substring(field.text.length)) else typed
+internal fun typedInto(field: TextFieldValue, typed: TextFieldValue, text: String): TextFieldValue {
+    val old = field.text
+    if (text == old) return typed
+    // One piece of the old text was replaced, maybe an empty one.
+    val before = old.commonPrefixWith(typed.text).length
+    val after = old.substring(before).commonSuffixWith(typed.text.substring(before)).length
+    val start = placeIn(text, old, before) ?: return typed
+    val end = placeIn(text, old, old.length - after) ?: return typed
+    if (start > end || text.substring(start, end) != old.substring(before, old.length - after)) return typed
+    val longer = typed.text.length - old.length
+    fun place(at: Int): Int = when {
+        at < before -> placeIn(text, old, at) ?: start
+        at <= typed.text.length - after -> start + at - before
+        else -> (placeIn(text, old, at - longer) ?: end) + longer
+    }
+    fun places(range: TextRange) = TextRange(place(range.start), place(range.end))
+    return typed.copy(
+        text = text.substring(0, start) + typed.text.substring(before, typed.text.length - after) + text.substring(end),
+        selection = places(typed.selection), composition = typed.composition?.let(::places),
+    )
+}
+
+/**
+ * Where a [place] in the [old] text is in [text], which has more before it, after it or both; null: another text.
+ * Words of a recording come in between paragraphs, so the paragraph around the place is in both.
+ */
+private fun placeIn(text: String, old: String, place: Int): Int? {
+    // HEURISTIC (as the web's NEXT_TO_IT): 40 letters to each side tell it from others, if they stand in the text once.
+    val from = maxOf(place - 40, old.lastIndexOf("\n\n", place - 2).let { if (it < 0) 0 else it + 2 })
+    val to = minOf(place + 40, old.indexOf("\n\n", maxOf(from, place - 1)).let { if (it < 0) old.length else maxOf(it, place) })
+    val paragraph = old.substring(from, to)
+    val found = text.indexOf(paragraph)
+    return when {
+        paragraph.isNotEmpty() && found >= 0 && text.indexOf(paragraph, found + 1) < 0 -> found + place - from
+        text.startsWith(old.substring(0, place)) && (place > 0 || text.startsWith(paragraph)) -> place
+        text.endsWith(old.substring(place)) && (place < old.length || text.endsWith(paragraph)) -> text.length - (old.length - place)
+        else -> null
+    }
+}
 
 /** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`). */
 @Composable

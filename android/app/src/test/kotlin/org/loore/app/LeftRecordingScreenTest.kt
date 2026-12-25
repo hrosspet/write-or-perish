@@ -26,6 +26,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -167,6 +168,13 @@ class LeftRecordingScreenTest {
         assertEquals("a selection, too", TextRange(1, 4), caretIn("Typed. One.", field("Typed.", 4, from = 1)))
         assertEquals("another text", TextRange(5), caretIn("Other", field("Typed.", 3)))
         assertEquals(TextRange(0), caretIn("", field("Typed.", 3)))
+        // Words above it, too, and in between.
+        val whole = "# A heading\n\nOne.\n\nTwo.\n\nThree.\n\nFour."
+        for (letters in listOf("O", "One", "One.\n\n", "One.\n\nTh", "One.\n\nThree")) {
+            val caret = caretIn(whole, field("One.\n\nThree.", letters.length))
+            assertTrue("$letters: $caret", whole.substring(0, caret.end).endsWith(letters.substringAfterLast("\n")))
+            assertTrue(whole.substring(caret.end).startsWith("One.\n\nThree.".substring(letters.length).substringBefore("\n")))
+        }
     }
 
     /** A letter typed in the moment in which the recording's next words come in: the box gets both. */
@@ -177,5 +185,23 @@ class LeftRecordingScreenTest {
         assertEquals(typed.copy(text = "Typed!. One. Two."), typedInto(field, typed, "Typed. One. Two."))
         assertEquals("nothing came in", typed, typedInto(field, typed, "Typed. One."))
         assertEquals("another text: what is typed now", typed, typedInto(field, typed, "Another text"))
+        // They came in further up: what the keyboard is working on moves down with its letters.
+        val both = typedInto(field, typed, "Early.\n\nTyped. One.\n\nTwo.")
+        assertEquals("Early.\n\nTyped!. One.\n\nTwo.", both.text)
+        assertEquals("Early.\n\nTyped!", both.text.substring(0, both.selection.end))
+        assertEquals("Typed!", both.composition!!.let { both.text.substring(it.start, it.end) })
+    }
+
+    /** Whatever is typed over what, and wherever words come in, the box has both. */
+    @Test
+    fun aKeyAndWordsInTheSameMoment() {
+        val old = "One.\n\nThree."
+        val whole = "Zero.\n\nOne.\n\nTwo.\n\nThree.\n\nFour."
+        for ((from, to) in listOf(0 to 0, 2 to 2, 2 to 3, 4 to 4, 5 to 5, 6 to 6, 8 to 10, 12 to 12, 11 to 12)) {
+            val typed = TextFieldValue(old.replaceRange(from, to, "x"), TextRange(from + 1))
+            val both = typedInto(TextFieldValue(old, TextRange(to)), typed, whole)
+            assertEquals("$from to $to", whole, both.text.replaceFirst("x", old.substring(from, to)))
+            assertEquals("$from to $to", both.text.indexOf('x') + 1, both.selection.end)
+        }
     }
 }
