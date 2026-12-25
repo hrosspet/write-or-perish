@@ -30,6 +30,11 @@ What it changes (with --apply):
        it can't hold an own upload, so they came from a pre-fill, the X
        API's or the Community Archive's, which the record can't tell
        apart; they are read the safe way.
+  3. Shares proposed in a reply that was written from X API posts
+     (``Node.unlicensed_input``), made before a share kept that mark:
+     the share and its public entry get it, and the licence reads the
+     entry as Chat. A share whose reply is gone (deleted, and purged
+     after its 30 days) can't be told apart any more.
 ``updated_at`` is kept. Nothing else.
 
 What it reports, never changes on its own: unlabelled tweets in accounts
@@ -52,7 +57,7 @@ Runbook (prod, from the repo root, in the app's virtualenv):
     python backend/scripts/cap_x_api_train.py --apply
 
 Verify after: the dry run reports 0 entries at Train and nothing to
-label.
+label or mark.
 """
 import argparse
 import json
@@ -66,9 +71,9 @@ sys.path.insert(0, os.getcwd())
 from sqlalchemy import distinct, func, select  # noqa: E402
 
 from backend.extensions import db  # noqa: E402
-from backend.models import APICostLog, Node  # noqa: E402
+from backend.models import APICostLog, Node, ShareDraft  # noqa: E402
 from backend.utils.privacy import (  # noqa: E402
-    X_API_PREFILL_REQUEST, X_API_PROVENANCES,
+    X_API_INPUT, X_API_PREFILL_REQUEST, X_API_PROVENANCES,
 )
 
 X_API = X_API_PROVENANCES[0]
@@ -236,6 +241,29 @@ def label_user(user_id, apply=False, batch_size=500, tweet_ids=None):
     return counts
 
 
+def mark_shares(apply=False):
+    """Give the shares proposed in a marked reply, and their public
+    entries, the reply's mark where they have none. Returns the counts
+    (shares, public entries): changed with *apply*, to change without."""
+    shares = [row_id for (row_id,) in db.session.query(ShareDraft.id).join(
+        Node, Node.id == ShareDraft.source_node_id).filter(
+        Node.unlicensed_input == X_API_INPUT)]
+    entries = [row_id for (row_id,) in db.session.query(
+        ShareDraft.public_node_id).filter(
+        ShareDraft.id.in_(shares), ShareDraft.public_node_id.isnot(None))]
+    counts = []
+    for model, ids in ((ShareDraft, shares), (Node, entries)):
+        rows = model.query.filter(
+            model.id.in_(ids), model.unlicensed_input.is_(None))
+        counts.append(rows.update(
+            {model.unlicensed_input: X_API_INPUT,
+             model.updated_at: model.updated_at},
+            synchronize_session=False) if apply else rows.count())
+    if apply:
+        db.session.commit()
+    return tuple(counts)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Lower stored Train to Chat on entries fetched through "
@@ -295,6 +323,10 @@ def run(apply=False, label_users=(), batch_size=500, out=print, dumps=None):
     verb = "lowered" if apply else "would lower"
     n = cap(apply=apply, batch_size=batch_size)
     out(f"{verb} Train -> Chat on {n} X API entr{'y' if n == 1 else 'ies'}")
+    shares, entries = mark_shares(apply=apply)
+    out(f"{'marked' if apply else 'would mark'} {shares} share(s) and "
+        f"{entries} public entr{'y' if entries == 1 else 'ies'} that come "
+        "from a reply written from X API posts")
 
     ok = True
     for user_id in label_users:
