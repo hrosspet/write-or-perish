@@ -178,13 +178,17 @@ final class DraftAutosaver {
     }
 
     /// - Parameter beside: chosen for another text, as anything may be once the recording's doesn't
-    ///   come: only what is stricter than what the recording has is for it too.
+    ///   come: only what is stricter than what the recording has is for it too, by then also as the
+    ///   server knows it.
     private func chooseForRecording(_ its: ChosenSettings, beside: Bool = false) {
         guard let recording else { return }
-        let its = beside || recording.hasFailed ? its.stricter(than: recording.has) : its
+        let beside = beside || recording.hasFailed
+        let its = beside ? its.stricter(than: recording.has) : its
         guard its != ChosenSettings() else { return }
         self.recording?.has = its.after(recording.has)
-        if let sessionId = recording.sessionId { recordingSettings.save(its, for: sessionId, api: api) }
+        if let sessionId = recording.sessionId {
+            recordingSettings.save(its, for: sessionId, beside: beside, api: api)
+        }
     }
 
     /// The draft's text with what is chosen for it now.

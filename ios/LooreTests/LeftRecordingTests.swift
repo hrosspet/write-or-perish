@@ -359,6 +359,39 @@ final class LeftRecordingTests: StubbedAppTestCase {
         }
     }
 
+    /// Chat and Private were chosen here for something else, and None for the recording on another device
+    /// since it was offered. The server compares them too: it is told which ones are only this form's.
+    func testWhatWasChosenBeforeRecoverCountsOnlyWhereItIsStricterThanWhatTheRecordingHasByThen() async {
+        app.recordingSettings.again = 0.05
+        leftBehind("")
+        server.add(["session_id": "s1", "has_stored_chunks": true,
+                    "recorded": ["privacy_level": "public", "ai_usage": "train"]], to: "")
+        server.answer(choice, 503)
+        status("finalizing", "Spo")
+        let model = await open()
+        model.chooseAIUsage(.chat)
+        model.choosePrivacy(.private)
+        model.takeRecording()
+        await wait("the text so far") { model.content == "Spo" }
+        await wait("they are on their way") { calls.contains(choice) }
+        XCTAssertEqual(body(of: choice)?["privacy_level"] as? String, "private")
+        XCTAssertEqual(body(of: choice)?["ai_usage"] as? String, "chat")
+        XCTAssertEqual(body(of: choice)?["only_stricter"] as? [String], ["ai_usage", "privacy_level"])
+
+        status("completed", "Spoken.", more: #","recorded":{"privacy_level":"public","ai_usage":"none"}"#)
+        await model.offerTask?.value
+        XCTAssertEqual(model.content, "Spoken.")
+        XCTAssertEqual(shown(model), "private none")
+
+        // A choice made since is for its words, whatever it is.
+        model.chooseAIUsage(.chat)
+        XCTAssertEqual(shown(model), "private chat")
+        await wait("it follows") { body(of: choice)?["only_stricter"] as? [String] == ["privacy_level"] }
+        XCTAssertEqual(body(of: choice)?["ai_usage"] as? String, "chat")
+        server.answer(choice, 200, "{}")
+        await app.recordingSettings.arrived()
+    }
+
     /// A choice still on its way to the recording when another form reads its text as a draft.
     func testAChoiceStillOnItsWayComesWithTheText() async {
         leftBehind("")
