@@ -795,6 +795,8 @@ class MergePlan:
     groups: list = field(default_factory=list)       # member lists to send
     final_inputs: list = None                        # None: not due
     user_versions: list = field(default_factory=list)   # the user's: ids
+    stands_for: list = field(default_factory=list)   # and those of the base
+    base: object = None                              # the final's, if any
     waiting: bool = False                            # something in flight
     nothing_read: bool = False                       # every input skipped
     _sent: list = None                               # final_inputs_to_send
@@ -838,10 +840,11 @@ def final_user_versions(user, base, windows):
     saved them: every one the profile in use contains and every one that
     waits (#183, #421, #619), without what the set's ``base`` contains.
     Also a version the user went back to after the set was started.
-    Metadata only."""
-    return [db.session.get(UserProfile, vid)
-            for vid in profile_edits.ids_for_final(
-                user, base, _set_started_at(windows))]
+    Metadata only. Returns (the versions, the ids of all the final stands
+    for, those of the base included)."""
+    every, ids = profile_edits.ids_for_final(
+        user, base, _set_started_at(windows))
+    return [db.session.get(UserProfile, vid) for vid in ids], every
 
 
 def _with_user_versions(inputs, versions):
@@ -866,17 +869,18 @@ def _with_user_versions(inputs, versions):
 def final_inputs_to_send(user, plan):
     """The final's inputs as the merge reads them: each older round of the
     user's edits without the lines a newer round changed, and left out when
-    none of its own changes is left (exports.user_merge_input; Peter,
-    2026-11-10: option (c)). Decrypts those rounds, so it runs only when
-    the final goes out, not when ``merge_plan`` is asked whether it is
-    due. Once per plan."""
+    none of its own changes is left (exports.edits_to_read; Peter,
+    2026-11-10: option (c)). Decrypts those rounds, so it runs only when the
+    final goes out, not when ``merge_plan`` is asked whether it is due. Once
+    per plan."""
     if plan.final_inputs is None:
         return None
     if plan._sent is None:
-        sent = [_exports.user_merge_input(user, p)
-                if p.id in plan.user_versions else p
-                for p in plan.final_inputs]
-        plan._sent = [p for p in sent if p is not None]
+        edits = [p for p in plan.final_inputs if p.id in plan.user_versions]
+        others = [p for p in plan.final_inputs if p not in edits]
+        base, edits = _exports.edits_to_read(user, plan.base, edits)
+        plan._sent = _with_user_versions(
+            [base if p is plan.base else p for p in others], edits)
     return plan._sent
 
 
@@ -950,7 +954,7 @@ def merge_plan(user, state, grouped=None, redo_final=False):
     base = state.base if (state.base is not None
                           and state.base.ai_usage in AI_ALLOWED) else None
     inputs = ([base] if base is not None else []) + mid
-    users = final_user_versions(user, base, windows)
+    users, stands_for = final_user_versions(user, base, windows)
     if all(p.generation_type == "window_skip" for p in inputs + users):
         plan.nothing_read = True
         return plan
@@ -958,13 +962,14 @@ def merge_plan(user, state, grouped=None, redo_final=False):
     if (not redo_final and final is not None
             and final.parent_profile_id == tip.id
             and all(final.created_at > p.created_at for p in inputs)
-            and profile_edits.contains(user, final,
-                                       [v.id for v in users])):
+            and profile_edits.contains(user, final, stands_for)):
         return plan
     # #421: every round of the user's edits, each at its date; the older
     # ones are read reduced when the final goes out (final_inputs_to_send).
     plan.final_inputs = _with_user_versions(inputs, users)
     plan.user_versions = [v.id for v in users]
+    plan.stands_for = stands_for
+    plan.base = base
     return plan
 
 
@@ -1935,9 +1940,12 @@ def _merge_requests(user, state, models, sub, keys, history):
         "set": state.set_id, "base_id": base_id, "attempt": attempt,
         "start": None, "cutoff": _iso(tip.source_data_cutoff),
         "tip_id": tip.id, "inputs": [p.id for p in inputs],
-        # Every version of the user's the final stands for, also one left
-        # out because newer ones changed all of its lines (#619).
-        "user_version_ids": plan.user_versions,
+        "user_version_id": (plan.user_versions[-1] if plan.user_versions
+                            else None),
+        # Every version of the user's the final stands for: also one its
+        # base has, and one left out because newer ones changed all of its
+        # lines (#619).
+        "user_version_ids": plan.stands_for,
         "built_at": _iso(sub.read_at),
         "cumulative": tip.source_tokens_used,
         "origin_stats": tip.source_origin_stats, "model_id": models.merge,
@@ -2702,16 +2710,15 @@ def _collect_merge(user, item, result, job, gen_template, history, notes):
         UserProfile.created_at >= job.submitted_at).first()
     if existing is not None:
         return "saved"
-    # A final sent before #619 names only the newest version it merged.
-    merged = item.get("user_version_ids")
     final = _exports._save_profile(
         user, item["model_id"], response["content"], response,
         source_tokens_used=item.get("cumulative"), source_data_cutoff=cutoff,
         generation_type="integration", parent_profile_id=item.get("tip_id"),
         batch=True, source_origin_stats=item.get("origin_stats"),
-        merged_profile_id=(merged[-1] if merged
-                           else item.get("user_version_id")),
-        merged_profile_ids=merged, window_set=item["set"],
+        merged_profile_id=item.get("user_version_id"),
+        # None for a final sent before #619: it names the newest only.
+        merged_profile_ids=item.get("user_version_ids"),
+        window_set=item["set"],
         read_at=item_read_at(item))
     user.profile_batch_attempts = 0
     db.session.commit()

@@ -35,15 +35,15 @@ The rule, line by line:
   removed or wrote, or as similar to one as difflib's Differ counts two
   lines as versions of one: SIMILAR_LINE_RATIO over the characters of the
   whitespace-collapsed lines.
-- A newer round written on a text that did not hold the older one (#619:
-  an edit of a rebuild's unfinished step, or from a form open since before
-  the older one) cannot have changed a line of it there, so the mapping
-  says nothing. Such a round touches a line only as "moved lines" does, or
-  when both wrote theirs in place of the same line (``_in_place_of``): the
-  user corrected that line twice, and the later correction stands. Both
-  are then compared with the text they had in common.
 - What the merge reads: the older version without its touched lines. An
   own change whose lines are touched is dropped; none left means no merge.
+
+This holds for a newer round written on a text that has the older one: what
+is left of the older one's words is in it. Two edits that never saw each
+other (#619: one was made on a rebuild's unfinished step, or in a form open
+since before the other) are compared by sentences instead (below): a line of
+a profile is often a whole paragraph, and what each of the two changed in it
+stands in one of them only.
 """
 import difflib
 import re
@@ -55,6 +55,19 @@ from dataclasses import dataclass
 SIMILAR_LINE_RATIO = 0.75
 
 _WORD = re.compile(r"\w")
+
+# What a line begins with, a list's sign say, and then its sentences: up to
+# a full stop, a question or an exclamation mark, with what closes after it.
+_LINE_START = re.compile(r"\s*(?:[-*+]\s+|\d+[.)]\s+)?")
+_SENTENCE = re.compile(
+    r"\S.*?(?:[.!?\u2026]+[\"'\u201d\u2019)\]*_]*(?=\s)"
+    r"|[\u3002\uff01\uff1f]+[\u201d\u300d\uff09]*|$)")
+# Not the profile's text: headings, and the dates above a generated profile
+# (utils/tokens.format_date_metadata).
+_NO_SENTENCE = re.compile(r"\s*(?:#|\[Covers )")
+
+# Above the sentences the user removed, in ``only_changes``.
+REMOVED_BY_USER = "Removed by the user:"
 
 
 def line_key(line):
@@ -158,29 +171,6 @@ def _similar(a, b):
             and sm.ratio() >= SIMILAR_LINE_RATIO)
 
 
-def _in_place_of(before_keys, after_keys):
-    """{line of ``after_keys``: the key of the line it was written in place
-    of}: in a rewritten stretch, the removed line it is similar to, else,
-    when the stretch has as many lines on both sides, the one at its
-    place. A line that cannot be told is left out."""
-    out = {}
-    for tag, i1, i2, j1, j2 in _opcodes(before_keys, after_keys):
-        if tag != "replace":
-            continue
-        left = list(range(i1, i2))
-        for j in range(j1, j2):
-            i = next((i for i in left
-                      if _similar(before_keys[i], after_keys[j])), None)
-            if i is not None:
-                left.remove(i)
-                out[j] = before_keys[i]
-        if i2 - i1 == j2 - j1:
-            for i, j in zip(range(i1, i2), range(j1, j2)):
-                if i in left and j not in out:
-                    out[j] = before_keys[i]
-    return out
-
-
 def _nonblank_before(keys):
     """For each place 0..len(keys) between lines: how many non-blank lines
     come before it. Turns a range of lines into a range of non-blank ones."""
@@ -228,18 +218,10 @@ class _Newer:
     rewritten paragraphs are the only equal lines, and paragraphs pair by
     position, one off when the rewrite added or dropped a paragraph."""
 
-    def __init__(self, older_keys, base_text, text, older_base=None):
-        base_keys, keys = _keys(base_text), _keys(text)
-        self.changes = line_changes(base_keys, keys)
+    def __init__(self, older_keys, base_text, text):
+        base_keys = _keys(base_text)
+        self.changes = line_changes(base_keys, _keys(text))
         self.keys = [c.key for c in self.changes if _distinctive(c.key)]
-        self.same_lines = None
-        if older_base is not None:
-            replaced = [k for k in _in_place_of(base_keys, keys).values()
-                        if _distinctive(k)]
-            self.same_lines = {
-                line for line, k in _in_place_of(
-                    _keys(older_base), older_keys).items()
-                if any(_similar(k, r) for r in replaced)}
         self._older = _nonblank_before(older_keys)
         base = _nonblank_before(base_keys)
         self._before = [(base[c.before[0]], base[c.before[1]])
@@ -251,8 +233,6 @@ class _Newer:
         """Whether ``region`` (lines of the older version) maps onto lines
         this round changed."""
         lo, hi = region
-        if self.same_lines is not None:
-            return any(line in self.same_lines for line in range(lo, hi))
         mapped = _map((self._older[lo], self._older[hi]), self.ops)
         return any(_overlaps(mapped, q) for q in self._before)
 
@@ -262,16 +242,14 @@ def older_edit(base_text, text, newer):
 
     ``text``: the round's version; ``base_text``: the version the round
     edited ("" when there is none, as for a profile written by hand);
-    ``newer``: (base text, text) of each newer save of the user's; for one
-    written on a text that did not hold this round, also what this round
-    was at the point where the two parted: (base text, text, that text).
-    Returns an OlderEdit whose ``text`` is ``text`` itself when no line is
-    touched, ``text`` without its touched lines (blank runs closed up) when
-    some own change is left, and None when none is."""
+    ``newer``: (base text, text) of each newer save of the user's. Returns
+    an OlderEdit whose ``text`` is ``text`` itself when no line is touched,
+    ``text`` without its touched lines (blank runs closed up) when some
+    own change is left, and None when none is."""
     lines = (text or "").splitlines()
     keys = [line_key(line) for line in lines]
     own = line_changes(_keys(base_text), keys)
-    rounds = [r for r in (_Newer(keys, *n) for n in newer) if r.changes]
+    rounds = [r for r in (_Newer(keys, b, t) for b, t in newer) if r.changes]
     newer_keys = [k for r in rounds for k in r.keys]
     similar = {}
 
@@ -314,3 +292,67 @@ def _without(lines, gone):
     while out and not out[-1].strip():
         out.pop()
     return "\n".join(out)
+
+
+# ── by sentences: edits that never saw each other (#619) ─────────────────
+
+def _sentences(line):
+    """The sentences of a line of a profile, each as (its key, start, end)."""
+    if _NO_SENTENCE.match(line):
+        return []
+    start = _LINE_START.match(line).end()
+    found = [(line_key(m.group()), *m.span())
+             for m in _SENTENCE.finditer(line, start)]
+    return [s for s in found if _distinctive(s[0])]
+
+
+def _sentence_keys(text):
+    return [key for line in (text or "").splitlines()
+            for key, _start, _end in _sentences(line)]
+
+
+def changed_sentences(before, after):
+    """What an edit changed, from the text ``before`` to ``after``: (the
+    sentences the user wrote, those they removed). One they moved is
+    neither."""
+    was, now = _sentence_keys(before), _sentence_keys(after)
+    return ([key for key in now if key not in was],
+            [key for key in was if key not in now])
+
+
+def without_sentences(text, gone):
+    """``text`` without the sentences ``gone``, and without the lines of
+    which nothing is left. ``text`` itself when it has none of them."""
+    lines, empty = (text or "").splitlines(), []
+    changed = False
+    for i, line in enumerate(lines):
+        found = _sentences(line)
+        left = [line[start:end] for key, start, end in found
+                if key not in gone]
+        empty.append(bool(found) and not left)
+        if len(left) < len(found):
+            changed = True
+            lines[i] = line[:found[0][1]] + " ".join(left)
+    return _without(lines, empty) if changed else text
+
+
+def only_changes(before, after, gone=()):
+    """What the user changed from ``before`` to ``after`` and nothing else,
+    as a text: the sentences they wrote, without those in ``gone``, each
+    under the heading it stands under, then the sentences they removed.
+    None when there are none."""
+    written, removed = changed_sentences(before, after)
+    left = set(written).difference(gone)
+    out, heading = [], None
+    for line in (after or "").splitlines():
+        if line.lstrip().startswith("#"):
+            heading = line
+        own = [line[start:end] for key, start, end in _sentences(line)
+               if key in left]
+        if own:
+            out += ["", heading] if heading is not None else []
+            heading = None
+            out.append(" ".join(own))
+    if removed:
+        out += ["", REMOVED_BY_USER, *removed]
+    return "\n".join(out).strip("\n") or None

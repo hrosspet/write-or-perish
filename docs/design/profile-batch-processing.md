@@ -429,16 +429,19 @@ interpolated from `.env.staging`.
 ## What the user wrote into the profile (#183, #421, #619)
 
 Code: `backend/utils/profile_edits.py` (the rule),
-`exports.next_user_merge` and `user_merge_input`,
+`exports.next_user_merge` and `edits_to_read`,
 `profile_windows.final_user_versions`, `utils/profile_edit_diff.py`.
 
 **The rule.** Every version the user saved is contained in the profile in
 use, or it waits to be merged into it. Only the user ends that: by changing
-the same lines again, or by going back to a version from before it.
+the same words again, or by going back to a version from before it.
 
 **Contained.** The profile descends from the version (`parent_profile_id`),
 or a merge among its predecessors read it (`UserProfile.merged_profile_ids`,
-all the versions a merge stands for; `merged_profile_id`, the newest).
+all the versions a merge stands for; `merged_profile_id`, the newest it
+read). A window set's final names every version it stands for, those its base
+contains included: when the user went back past an edit while the set was
+built, the base still has that edit, and the final does not name it.
 
 **Waiting.** `UserProfile.waiting_profile_ids`, written once on every version
 that becomes the profile in use (`note_waiting`): what the profile before it
@@ -452,12 +455,26 @@ version the user goes back to brings its own list back.
 **Merging.** A chain merges what waits oldest first, each version at its
 date, one request each; a window set's final reads all of it. The newest is
 read whole, an older one without the lines a newer one changed (#421, option
-(c)); one with none of its changes left is recorded without a request. When
-the user edited a text that lacked an earlier edit, the earlier one is merged
-after the later: its label in that merge says "Older than the user's own
-changes in Profile No. N". An edit made on a merge also holds the still
-earlier edit that merge read; when a newer one lacks both, each of the two
-waits by itself, because nothing may be left to read of the one in between.
+(c)); one with none of its changes left is recorded without a request. The
+profile a merge starts from is read without the sentences the user removed or
+replaced in edits it does not contain, and without those of an edit they went
+back past (`exports._as_left`). So are a chain's versions from before such a
+merge when the chain is integrated: a later version that lacks a sentence does
+not tell that the user took it out. Only the same words count as the same
+sentence: one a model has put in other words since may stay.
+
+**Edits that never saw each other.** When the user edited a text that lacked
+an earlier edit, each of the two texts still has what they corrected in the
+other, and both are "written by the user". A merge then reads one of them
+whole, the one that has seen the most of the user's other edits (a version
+made on a merge holds what that merge read), and of the others only what the
+user changed there: the sentences they wrote and those they removed, oldest
+first, below everything they count more than (`profile_edits.apart`,
+`exports.edits_to_read`, `profile_edit_diff.only_changes`). By sentences, not
+by lines: a line of a profile is often a whole paragraph, and the two edits
+may have changed different sentences of it. The same list follows the
+versions of a chain that holds such edits when the chain is integrated. Once
+the user has edited a profile that holds them all, merges are as before.
 
 **Versions from before the two columns** (NULL): a merge with only
 `merged_profile_id` stands for that version and the older rounds of edits it
@@ -471,9 +488,9 @@ edits are not in this version yet. The next update adds them."
 (`edits_waiting` in `/dashboard`'s `latest_profile`).
 
 **Tests.** `tests/test_profile_edits_kept.py` tells random stories in a small
-world (`tests/profile_world.py`: the real routes and jobs, a stand-in model
-that keeps marks) and checks the rule after every step. Many more than CI
-runs: `PROFILE_STORIES=1000 python -m pytest
+world (`tests/profile_world.py`: the real routes and jobs, and a stand-in
+model that knows what the labels say and no more) and checks the rule after
+every step. Many more than CI runs: `PROFILE_STORIES=1000 python -m pytest
 backend/tests/test_profile_edits_kept.py`.
 
 ## Independent versions for large builds (#545, 2026-10-22)

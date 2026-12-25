@@ -2,12 +2,15 @@
 
 The rule (#183, #421, #619): every version the user saved is contained in
 the profile in use, or it waits to be merged into it. Only the user ends
-that: by changing the same lines again, or by going back to a version from
+that: by changing the same words again, or by going back to a version from
 before it.
 
 *Contained*: the profile descends from the version (parent_profile_id), or
 a merge among its predecessors read it (UserProfile.merged_profile_ids), or
-one of those contains it in turn (``Versions.contained``).
+one of those contains it in turn (``Versions.contained``). A window set's
+final names every version of the user's it stands for, also those its base
+contains: one the user went back past while the set was built is not among
+them.
 
 *Waiting*: UserProfile.waiting_profile_ids, written when a version that
 becomes the profile in use is saved (``note_waiting``): what the profile in
@@ -33,11 +36,19 @@ _COLUMNS = (
     UserProfile.id, UserProfile.parent_profile_id, UserProfile.generated_by,
     UserProfile.generation_type, UserProfile.ai_usage,
     UserProfile.created_at, UserProfile.merged_profile_id,
-    UserProfile.merged_profile_ids, UserProfile.waiting_profile_ids)
+    UserProfile.merged_profile_ids, UserProfile.waiting_profile_ids,
+    UserProfile.window_set)
 
 
 def _by_user(row):
     return row.generated_by == "user" and row.ai_usage in AI_ALLOWED
+
+
+def _names_all(row):
+    """Whether ``row`` is a window set's final that names every version of
+    the user's it stands for (saved since #619)."""
+    return (row.window_set is not None and row.merged_profile_ids is not None
+            and row.generation_type not in SET_INTERNAL_TYPES)
 
 
 def _in_use(user_id, other_than=None):
@@ -93,24 +104,30 @@ class Versions:
             row = self.rows.get(to_read.pop())
             if row is not None and row.id not in found:
                 found.add(row.id)
-                to_read += [row.parent_profile_id, *self.merged(row)]
+                to_read += self.merged(row)
+                if not _names_all(row):
+                    to_read.append(row.parent_profile_id)
         return found
 
     def rounds(self, version_id):
         """The rounds of the user's edits the version contains, each as the
         version that holds it, oldest first. Saves of the user's in a row
         are one round, the last of them. So is a merge the user then
-        edited: what it merged is in the text they saved (``folded``)."""
+        edited: what it merged is in the text they saved."""
         if version_id not in self._rounds:
             self._rounds[version_id] = []   # ends a circle of links
-            found, after = [], None
+            found, after, named = [], None, None
             for row in self.lineage(version_id):
-                if row.ai_usage in AI_ALLOWED and not (
-                        after is not None and _by_user(after)):
-                    if _by_user(row):
-                        found.append(self._original(row).id)
-                    else:
-                        found += self.merged(row)
+                if row.ai_usage in AI_ALLOWED:
+                    if after is None or not _by_user(after):
+                        found += [i for i in (
+                            [self._original(row).id] if _by_user(row)
+                            else self.merged(row))
+                            if named is None or i in named]
+                    if _names_all(row):
+                        named = set(row.merged_profile_ids).intersection(
+                            row.merged_profile_ids if named is None
+                            else named)
                 after = row
             self._rounds[version_id] = self.in_order(found)
         return self._rounds[version_id]
@@ -123,48 +140,33 @@ class Versions:
             row = self.rows[row.parent_profile_id]
         return row
 
-    def folded(self, version_id):
-        """The versions the round ``version_id`` took in: those merged by
-        the version the user edited there."""
-        found = []
-        for row in self.lineage(version_id):
-            if row.ai_usage in AI_ALLOWED:
-                found += self.merged(row)
-            if not _by_user(row):
-                break
-        return found
+    def saves(self, ids):
+        """Every version the user saved that the versions ``ids`` contain,
+        oldest first. A copy of one (a re-tip, a revert) is not one."""
+        return self.in_order(
+            i for i in self.contained(*ids) if _by_user(self.rows[i])
+            and self.rows[i].generation_type != "revert")
 
-    def taken_in(self, ids):
-        """What the rounds ``ids`` took in, and what those took in."""
-        found, to_read = set(), list(ids)
-        while to_read:
-            more = set(self.folded(to_read.pop())) - found
-            found |= more
-            to_read += more
-        return found
+    def saved_from(self, version_id):
+        """The version ``version_id`` was saved from: its nearest
+        predecessor that a model may read. None for a first one."""
+        return next((row.id for row in self.lineage(version_id)
+                     if row.id != version_id
+                     and row.ai_usage in AI_ALLOWED), None)
 
     def not_in(self, version_id, ids):
-        """What of the rounds ``ids`` has to wait while the version
-        ``version_id`` is in use, oldest first: those it does not contain.
-        A merge reads the newest round whole; of an older one nothing may
-        be left to read (``later_edits``). So what an older one took in
-        waits by itself, unless the newest contains it too."""
+        """What of the rounds ``ids`` waits while the version
+        ``version_id`` is in use, oldest first: those it does not
+        contain."""
         contained = self.contained(version_id)
-        newest = self.in_order([*ids, *self.rounds(version_id)])[-1:]
-        read = contained | self.contained(*newest)
-        return self.in_order([i for i in ids if i not in contained]
-                             + [i for i in self.taken_in(ids)
-                                if i not in read])
+        return [i for i in self.in_order(ids) if i not in contained]
 
-    def edited(self, version_id, shared=()):
+    def edited(self, version_id):
         """The version the round ``version_id`` edited: the first one in
-        its lineage that the user did not write, or that is in ``shared``.
-        None for a profile written by hand."""
-        for row in self.lineage(version_id):
-            if row.id != version_id and (row.generated_by != "user"
-                                         or row.id in shared):
-                return row.id
-        return None
+        its lineage that the user did not write. None for a profile written
+        by hand."""
+        return next((row.id for row in self.lineage(version_id)
+                     if row.generated_by != "user"), None)
 
     def waiting(self, user, profile):
         """What waits to be merged while ``profile`` (a row) is in use,
@@ -225,8 +227,11 @@ def note_went_back(user, version, old, also=()):
         # From before the list: of what is known now, what was saved
         # before ``old``.
         before = _in_use(user.id, other_than=version.id)
-        ids = [i for i in (versions.known(user, before) if before else [])
-               if versions.saved(i) < versions.saved(old.id)]
+        ids = [i for i in versions.saves(
+            versions.known(user, before) if before else [])
+            if versions.saved(i) < versions.saved(old.id)]
+        ids = [i for i in ids if not any(
+            i in versions.contained(j) for j in ids if j != i)]
     _write(user, version, versions.not_in(version.id, [*ids, *also]))
 
 
@@ -238,8 +243,10 @@ def note_settled(user, version_id):
     versions = Versions(user.id)
     profile = db.session.get(UserProfile, row.id)
     ids = [i for i in versions.waiting(user, row) if i != version_id]
-    profile.merged_profile_ids = versions.in_order(
-        versions.merged(row) + [version_id])
+    # A window set's final names all it stands for (``_names_all``).
+    merged = (versions.merged(row) if row.window_set is None
+              else versions.rounds(row.id))
+    profile.merged_profile_ids = versions.in_order(merged + [version_id])
     _write(user, profile, ids)
 
 
@@ -261,30 +268,88 @@ def known_ids(user):
     return Versions(user.id).known(user, row) if row is not None else []
 
 
-def later_edits(user, version_id):
-    """What the user changed after the round ``version_id``, among what the
-    profile in use contains and what waits there. Returns (the version that
-    round edited, the later rounds, oldest first): each as (the version it
-    edited, the round), or, for one written on a text that did not hold
-    ``version_id``, as (the version the two had in common, or the one it
-    edited since; the round; the same for ``version_id``). All ids."""
-    row = _in_use(user.id)
-    versions = Versions(user.id)
-    if row is None or version_id not in versions.rows:
-        return None, []
-    known = versions.known(user, row)
-    mine = versions.contained(version_id)
-    found = []
-    for i in versions.in_order([*known, *versions.taken_in(known)]):
-        if versions.saved(i) <= versions.saved(version_id):
-            continue
-        theirs = versions.contained(i)
-        if version_id in theirs:
-            found.append((versions.edited(i), i))
-        else:
-            found.append((versions.edited(i, shared=mine), i,
-                          versions.edited(version_id, shared=theirs)))
-    return versions.edited(version_id), found
+def edited(user, version_id):
+    """The version the round ``version_id`` of the user's edited."""
+    return Versions(user.id).edited(version_id)
+
+
+class _Now:
+    """The user's versions, and of their saves those that count now:
+    ``saves``, every one that the profile in use contains or that waits
+    there, oldest first."""
+
+    def __init__(self, user):
+        self.versions = Versions(user.id)
+        self.row = _in_use(user.id)
+        self.saves = [] if self.row is None else self.versions.saves(
+            [self.row.id, *self.versions.waiting(user, self.row)])
+
+    def undone(self, version_id):
+        """The saves the version contains though the user went back since to
+        a version from before them. (Of a profile in use from before #619
+        nobody can tell.)"""
+        if self.row is None or self.row.waiting_profile_ids is None:
+            return []
+        return [i for i in self.versions.saves([version_id])
+                if i not in self.saves]
+
+    def contained(self, version_id):
+        """What the version contains, and its text has as the user left it:
+        nothing from before a save that is undone."""
+        undone = self.undone(version_id)
+        return self.versions.contained(version_id).difference(
+            *(self.versions.contained(i) for i in undone))
+
+    def with_origin(self, ids):
+        return [(self.versions.saved_from(i), i) for i in ids]
+
+
+def changed_since(user, version_id):
+    """What the user saved after the version ``version_id``, on a text that
+    contains it, oldest first: each save as (the version it was saved from,
+    the save). Of the saves that count now."""
+    now = _Now(user)
+    return now.with_origin(
+        i for i in now.saves
+        if i != version_id and version_id in now.versions.contained(i))
+
+
+def missing_and_undone(user, version_id):
+    """How the version ``version_id`` differs from what the user has saved,
+    as two lists of (the version it was saved from, the save), oldest
+    first: the saves it does not contain, and those it contains though the
+    user went back since to a version from before them."""
+    now = _Now(user)
+    contained = now.versions.contained(version_id)
+    return (now.with_origin(i for i in now.saves if i not in contained),
+            now.with_origin(now.undone(version_id)))
+
+
+def apart(user, base_id, ids):
+    """How a merge of the versions ``ids`` into the version ``base_id``
+    (None: a window set without a base) reads the user's edits, when some
+    of those it then holds never saw each other: one was written on a
+    rebuild's unfinished step, or in a form that was open since before the
+    other. None in the ordinary case: the newest has seen all the others.
+
+    Else (lead, contained, others). ``lead``: the version that has seen the
+    most of them, one of the base's or the oldest when several have; it is
+    read whole. ``contained``: the ids of what it contains. ``others``: the
+    saves it has not seen, and what it contains that is newer than one of
+    those, oldest first: they are read by what the user changed there. Each
+    is (the version it was saved from, the save)."""
+    now = _Now(user)
+    undone = now.undone(base_id)
+    every = [i for i in now.versions.saves([base_id, *ids])
+             if i not in undone]
+    seen = {i: now.versions.contained(i) for i in every}
+    if not every or set(every) <= seen[every[-1]]:
+        return None
+    held = now.contained(base_id)
+    lead = max(every, key=lambda i: (
+        len(seen[i].intersection(every)), i in held, -every.index(i)))
+    first = next(k for k, i in enumerate(every) if i not in seen[lead])
+    return lead, seen[lead], now.with_origin(every[first:])
 
 
 def contains(user, version, ids):
@@ -293,18 +358,18 @@ def contains(user, version, ids):
 
 
 def ids_for_final(user, base, since):
-    """The versions of the user's a window set's final merges, oldest
-    first: what the profile in use contains and what waits there, without
-    what the set's ``base`` contains. Also a version the user went back to
-    after ``since``, when the set was started: the final is not to undo
-    that choice."""
-    row = _in_use(user.id)
+    """The versions of the user's a window set's final stands for, oldest
+    first, as (all of them, those it has to read): what the profile in use
+    contains and what waits there; the set's ``base`` may have it already.
+    Also a version the user went back to after ``since``, when the set was
+    started: the final is not to undo that choice."""
+    now = _Now(user)
+    row = now.row
     if row is None:
-        return []
-    versions = Versions(user.id)
-    ids = versions.known(user, row)
+        return [], []
+    ids = now.versions.known(user, row)
     if (row.generation_type == "revert" and row.generated_by != "user"
             and since is not None and row.created_at > since):
-        ids = versions.in_order(ids + [row.id])
-    contained = versions.contained(base.id) if base is not None else ()
-    return [i for i in ids if i not in contained]
+        ids = now.versions.in_order(ids + [row.id])
+    contained = now.contained(base.id) if base is not None else ()
+    return ids, [i for i in ids if i not in contained]

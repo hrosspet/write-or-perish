@@ -4,7 +4,9 @@ merges for an older round of the user's profile edits
 is invented."""
 import pytest
 
-from backend.utils.profile_edit_diff import older_edit
+from backend.utils.profile_edit_diff import (
+    REMOVED_BY_USER, changed_sentences, older_edit, only_changes,
+    without_sentences)
 
 BASE = ("### SURFACE MAP\n"
         "Likes long walks.\n"
@@ -229,43 +231,79 @@ def test_a_moved_sentence_with_a_small_rewording_is_found():
     assert older_edit(BASE, first, [(update, second)]).text is None
 
 
-# ── two edits that never saw each other (#619) ───────────────────────────
-# A rebuild's unfinished step does not have the first round's changes. The
-# user edits it while the first round waits to be merged.
-STEP = _lines("### SURFACE MAP", "Walks a lot.", "WRONG GUESS", "",
-              "### SHADOW MAP", "Avoids crowds.")
+# ── by sentences: two edits that never saw each other (#619) ─────────────
+# A line of a profile is a paragraph. The user corrects its first sentence;
+# in a form that was open since before that, they correct its second.
+PARAGRAPH = _lines(
+    "### SURFACE MAP",
+    "Works as a night nurse. Walks by the river every day. Has a cat.",
+    "- Plays the cello.", "", "### SHADOW MAP", "An old quarrel.")
+STOPPED = PARAGRAPH.replace("Works as a night nurse.", "I stopped nursing.")
+SWIMS = PARAGRAPH.replace("Walks by the river every day.",
+                          "I swim in the river.").replace(
+                              "An old quarrel.", "")
 
 
-def _first_after(second, step=STEP):
-    return older_edit(BASE, FIRST, [(step, second, BASE)])
+def test_what_an_edit_changed_is_its_sentences_not_its_paragraphs():
+    assert changed_sentences(PARAGRAPH, STOPPED) == (
+        ["I stopped nursing."], ["Works as a night nurse."])
+    assert only_changes(PARAGRAPH, SWIMS) == _lines(
+        "### SURFACE MAP", "I swim in the river.", "", REMOVED_BY_USER,
+        "Walks by the river every day.", "An old quarrel.")
 
 
-def test_an_edit_of_a_text_without_the_older_round_leaves_it_whole():
-    """The later edit adds a line and changes nothing the first round
-    wrote, whatever stands at the same place."""
-    second = STEP.replace("WRONG GUESS", "WRONG GUESS\nA NEW LINE")
-    assert _first_after(second).text == FIRST
+def test_one_edit_is_read_whole_without_what_the_other_removed():
+    """The sentence they removed in the form is gone from the first edit's
+    text, and the correction in the same paragraph stays."""
+    _written, removed = changed_sentences(PARAGRAPH, SWIMS)
+    assert without_sentences(STOPPED, removed) == _lines(
+        "### SURFACE MAP", "I stopped nursing. Has a cat.",
+        "- Plays the cello.", "", "### SHADOW MAP")
+    # And the other way round: the old sentence in the form is not theirs.
+    _written, removed = changed_sentences(PARAGRAPH, STOPPED)
+    assert "nurse" not in without_sentences(SWIMS, removed)
+    assert "I swim in the river." in without_sentences(SWIMS, removed)
 
 
-def test_the_same_line_corrected_in_both_edits_is_the_later_one():
-    second = STEP.replace("WRONG GUESS", "SOMETHING ELSE ENTIRELY")
-    result = _first_after(second)
-    assert "RIGHT GUESS" not in result.text
-    assert CELLO in result.text
+def test_a_sentence_nearly_like_a_removed_one_stays():
+    """Only the very words the user removed are left out: "twelve" may be
+    their correction of "eleven"."""
+    text = "Has been a nurse for twelve years. Has a cat."
+    assert without_sentences(text, ["Has been a nurse for eleven years."]) \
+        is text
 
 
-def test_a_line_deleted_from_the_step_does_not_come_back():
-    second = STEP.replace("\nAvoids crowds.", "")
-    result = _first_after(second)
-    assert "Avoids crowds." not in result.text
-    assert "RIGHT GUESS" in result.text and CELLO in result.text
+def test_moving_and_spacing_are_no_changes():
+    moved = PARAGRAPH.replace("Works as a night nurse. ", "").replace(
+        "- Plays the cello.",
+        "Plays  the cello.\n\nWorks as a night nurse.")
+    assert changed_sentences(PARAGRAPH, moved) == ([], [])
+    assert only_changes(PARAGRAPH, moved) is None
 
 
-def test_two_edits_of_one_version():
-    """The second form was open since before the first was saved."""
-    second = BASE.replace("Likes long walks.", "Never walks anywhere.")
-    result = _first_after(second, step=BASE)
-    assert result.text == FIRST.replace("Likes long walks.\n", "")
-    same = BASE.replace("WRONG GUESS", "SOMETHING ELSE ENTIRELY")
-    only = BASE.replace("WRONG GUESS", "RIGHT GUESS")
-    assert older_edit(BASE, only, [(BASE, same, BASE)]).text is None
+def test_headings_and_the_dates_above_a_profile_are_no_sentences():
+    dated = "[Covers data through 2026-03-01 (90K tokens)]\n" + PARAGRAPH
+    assert changed_sentences(dated, PARAGRAPH) == ([], [])
+    assert changed_sentences("### OLD\nTea.", "### NEW\nTea.") == ([], [])
+
+
+def test_what_a_later_edit_removed_again_is_no_change_any_more():
+    twice = STOPPED.replace("Has a cat.", "Has two cats.")
+    assert only_changes(PARAGRAPH, twice, {"Has two cats."}) == _lines(
+        "### SURFACE MAP", "I stopped nursing.", "", REMOVED_BY_USER,
+        "Works as a night nurse.", "Has a cat.")
+
+
+@pytest.mark.parametrize("line, sentences", [
+    ('**Work.** A "good" one (they say.) For 3.5 years! Why? Yes',
+     ["**Work.**", 'A "good" one (they say.)', "For 3.5 years!", "Why?",
+      "Yes"]),
+    ("1. First. Second", ["First.", "Second"]),
+    ("* no full stop at the end", ["no full stop at the end"]),
+    ("\u4ed6\u4f4f\u5728\u8fd9\u91cc\u3002\u4ed6\u4f1a\u6e38\u6cf3\u3002",
+     ["\u4ed6\u4f4f\u5728\u8fd9\u91cc\u3002",
+      "\u4ed6\u4f1a\u6e38\u6cf3\u3002"]),
+    ("---", []),
+])
+def test_where_a_sentence_ends(line, sentences):
+    assert changed_sentences("", line) == (sentences, [])

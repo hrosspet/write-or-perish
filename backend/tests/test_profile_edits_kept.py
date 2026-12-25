@@ -40,13 +40,23 @@ FINISHED = [("import_writing", {"months_ago": 26, "months": 24,
                                 "units": 200_000}), REST]
 
 
-def edit(subject="river", change="add", of=0):
-    return "edit", {"change": change, "subject": subject, "of": of}
+def edit(subject="river", change="add", of=0, also=None):
+    return "edit", {"change": change, "subject": subject, "of": of,
+                    "also": also}
 
 
 def writing_from(months_ago):
     return "import_writing", {"months_ago": months_ago, "units": 20_000,
                               "months": 1}
+
+
+def new_writing_and_meanwhile(step):
+    """New writing is read, in several requests; ``step`` comes when the
+    first results are saved (a task's third request, or the next request
+    after a batch)."""
+    return [("write", {"units": 260_000}), ("hour", {}),
+            ("run", {"during": (3, *step)}),
+            ("collect", {"during": (1, *step)})]
 
 
 # The import of older writing makes the page show the chain's version from
@@ -69,21 +79,85 @@ STORIES = {
     # did not help here, nor in the next three.
     "an edit of a version from before the last edit":
         [edit("river"), edit("clinic", of=1), REST, writing_from(60), REST],
+    # The same, and the old form still has a line the person corrected in
+    # the last edit: their text of today holds it, unchanged.
+    "an old form with a line that was corrected since":
+        [edit("clinic", "rewrite"), edit("clinic", "rewrite"),
+         edit("garden", of=1), REST],
     # Three edits, each of a text that lacks the ones before.
     "three edits that never saw each other":
         [edit("river"), edit("clinic", of=1), edit("garden", of=2), REST,
          ("write", {"units": 90_000}), REST],
+    # One version edited on in two forms, beside an edit that neither has
+    # seen: what the two have in common is in both texts and in no other.
+    "one version edited in two forms":
+        [edit("river", "rewrite"), edit("sister", of=1), edit("clinic"),
+         edit("cello", of=1), REST],
+    # Two sentences of one paragraph, each corrected in a form without the
+    # other: to a comparison by lines they are one line, changed twice.
+    "two sentences of one paragraph":
+        [edit("river", "rewrite"), edit("cello", "rewrite", of=1), REST,
+         writing_from(60), REST],
+    # The second edit corrects the line of the first without having seen it;
+    # the third, in the form with the first, is about another line.
+    "a form with a line that was corrected in another form":
+        [edit("clinic", "rewrite"), edit("clinic", "rewrite", of=1),
+         edit("garden", "trim", of=1), REST],
+    # The second edit was made on the first; the third, in the form with the
+    # first alone, corrects that one's sentence again.
+    "the first edit corrected in a form without the second":
+        [edit("cello", "rewrite"), edit("river", "rewrite"),
+         edit("cello", "rewrite", of=1), REST, writing_from(60), REST],
+    # A chain's older versions still have the deleted sentence when the
+    # chain is integrated at the end of a rebuild.
+    "a sentence deleted before a rebuild":
+        [edit("cello", "trim"), writing_from(14), REST],
+    # A sentence they had replaced, written again word for word, in a form
+    # that has not seen the one in its place.
+    "a replaced sentence written again in another form":
+        [edit("cello", "rewrite"), edit("river", "rewrite"),
+         edit("river", "rewrite"), edit("clinic", "rewrite", of=2),
+         edit("garden", "rewrite"), edit("river", "again"), REST,
+         writing_from(60), REST],
+    # The line is deleted while new writing is read: the build began with
+    # the text that still has it.
+    "a line deleted while an update runs":
+        [edit("river"), *new_writing_and_meanwhile(edit(change="drop")),
+         REST, writing_from(60), REST],
+    # The same with an edit the person goes back past.
+    "back past an edit while an update runs":
+        [edit("river"), *new_writing_and_meanwhile(("go_back", {"to": 1})),
+         REST, writing_from(60), REST],
+    # The same, back to their own earlier words: the build began with the
+    # text in which they had replaced them.
+    "back to an earlier edit while an update runs":
+        [edit("river", "rewrite"), edit("river", "rewrite"),
+         *new_writing_and_meanwhile(("go_back", {"to": 1})), REST,
+         writing_from(60), REST],
+    # And then an edit in a form that was open since before both.
+    "back to an earlier edit, then an edit of an old form":
+        [edit("river", "rewrite"), edit("river", "rewrite"),
+         *new_writing_and_meanwhile(("go_back", {"to": 1})),
+         edit("cello", "rewrite", of=FIRST_FORM), REST, writing_from(60),
+         REST],
+    # Back past a deletion, then an edit in the form without the sentence:
+    # it is deleted again.
+    "back past a deletion, then an edit of the form without the sentence":
+        [edit("river", "rewrite"), edit(change="drop"),
+         ("go_back", {"to": 1}), edit("cello", "rewrite", of=1), REST,
+         writing_from(60), REST],
     # The second edit was made on the merge of the first; the third, in an
     # old form, changes the second's line again: nothing is left of the
     # second, whose text was the only one that held the first.
     "the edit between the first and the last is replaced":
         [edit("river"), ("rebuild", {}), REST, edit("cello", "rewrite"),
          edit("cello", "rewrite", of=FIRST_FORM), REST],
-    # The same with two edits in between, each on a merge of the last one.
-    "both edits between the first and the last are replaced":
+    # The same with two edits in between, the second made on a merge of the
+    # first of them. The save in the old form changes both of their lines.
+    "two edits between the first and the last are replaced":
         [edit("river"), ("rebuild", {}), REST, edit("cello", "rewrite"),
-         ("rebuild", {}), REST, edit("cello", "rewrite"),
-         edit("cello", "rewrite", of=FIRST_FORM), REST],
+         ("rebuild", {}), REST, edit("clinic", "rewrite"),
+         edit("cello", "rewrite", of=FIRST_FORM, also="clinic"), REST],
     # Nothing was lost here before: the edit lands while the rebuild's
     # first request is out.
     "an edit while the rebuild's first step runs":
@@ -100,6 +174,11 @@ STORIES = {
     "the repair arrives between the two edits":
         [edit("river"), writing_from(14), ("repair", {}), edit("clinic"),
          REST, writing_from(60), REST],
+    # Back to a version without a list, saved while the first edit waited;
+    # the second was made in the form with the first.
+    "back to a version from before the repair":
+        [edit("river"), writing_from(14), edit("clinic", of=1),
+         ("repair", {}), ("go_back", {"to": 1}), REST],
 }
 
 
@@ -107,6 +186,23 @@ STORIES = {
 @pytest.mark.parametrize("name", list(STORIES))
 def test_a_story_keeps_every_edit(world, name, way):
     pw.tell(world, 1, way, FINISHED + STORIES[name])
+
+
+# Where the final merge is what the person sees and edits next.
+@pytest.mark.parametrize("way", ["windows", "windows, task", "both"])
+def test_a_merged_line_the_person_deleted_does_not_come_back(world, way):
+    """The merge put their edit in words of its own, and they deleted that
+    line. Then an old form is saved. The first edit is read as the second
+    left it: merged by itself, nobody could tell that its line is the
+    deleted one."""
+    pw.tell(world, 1, way, FINISHED + [
+        ("own_words", {}), edit("river"), ("rebuild", {}), REST,
+        edit(change="drop"), edit("clinic", of=FIRST_FORM)])
+    assert world.said.gone == {"{u1}"}
+    waiting = _in_use(world)[2]
+    assert len(waiting) == 1
+    world.do(*REST)                          # fails if {u1} came back
+    assert _in_use(world)[2] == []
 
 
 # How many random stories each way of building gets here; many more run
@@ -190,7 +286,7 @@ def test_a_chain_notes_what_waits_and_what_it_merged(world):
         assert merge.waiting_profile_ids == []
 
 
-def test_a_window_sets_final_names_every_edit_it_read(world):
+def test_a_window_sets_final_names_every_edit_it_stands_for(world):
     pw.tell(world, 1, "windows", FINISHED)
     first = _saved_id(world.do(*edit("river")))
     second = _saved_id(world.do(*edit("clinic", of=1)))
@@ -198,17 +294,27 @@ def test_a_window_sets_final_names_every_edit_it_read(world):
     world.do("rebuild")
     world.do(*REST)
     assert _in_use(world)[1:] == ([first, second], [])
-
-
-def test_a_line_changed_in_two_forms_is_the_later_one_without_a_request(
-        world):
-    """The second form was open since before the first was saved, and both
-    change the same line only: nothing of the first is left to merge."""
-    pw.tell(world, 1, "chain", FINISHED)
-    first = _saved_id(world.do(*edit("river", "rewrite")))
-    second = _saved_id(world.do(*edit("river", "rewrite", of=1)))
-    assert _in_use(world) == (second, None, [first])
-    calls = len(world.model.calls)
+    # The next build begins with a third edit, made on that final: the text
+    # of the third holds the two. Its final reads no edit again and names it.
+    third = _saved_id(world.do(*edit("garden")))
+    world.do("write", {"units": 260_000})
     world.do(*REST)
-    assert len(world.model.calls) == calls
-    assert _in_use(world) == (second, [first], [])
+    assert _in_use(world)[1:] == ([third], [])
+    with world.process():
+        assert world.profile().generation_type == "integration"
+        assert world.profile().merged_profile_id is None
+
+
+def test_an_edit_of_which_nothing_is_left_is_settled_without_a_request(
+        world):
+    """The person deletes the sentence of their first edit. A rebuild later
+    merges the second edit alone and stands for both."""
+    pw.tell(world, 1, "chain",
+            FINISHED + [edit("river"), ("rebuild", {}), REST])
+    second = _saved_id(world.do(*edit(change="drop")))
+    calls = len(world.model.calls)
+    world.do(*writing_from(60))
+    assert _in_use(world) == (second, None, [])
+    world.do(*REST)                          # fails if one is not recorded
+    assert _in_use(world)[2] == []
+    assert not any("{u1}" in marks for _kind, marks in world.model.calls[calls:])

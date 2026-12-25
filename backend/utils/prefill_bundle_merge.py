@@ -356,7 +356,7 @@ def _merge_once(load):
         source_origin_stats=tip.source_origin_stats,
         merged_profile_id=(plan.user_versions[-1] if plan.user_versions
                            else None),
-        merged_profile_ids=plan.user_versions, window_set=set_id)
+        merged_profile_ids=plan.stands_for, window_set=set_id)
     db.session.commit()
     logger.info("Pre-fill bundle load %s: final merge of set %s (%d inputs) "
                 "by %s saved for user %s", load.id, set_id, len(inputs),

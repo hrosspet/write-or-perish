@@ -758,12 +758,15 @@ def discard_step_output(user, model_id, response, job, batch=False):
 #
 # #619: which versions still wait is noted on the profile in use, whenever
 # one is saved, and a merge records every version it read
-# (utils/profile_edits, which holds the rule).
+# (utils/profile_edits, which holds the rule). Of edits that never saw each
+# other a merge reads one whole and what the user changed in the others
+# (``edits_to_read``).
 
 def _diff_text(user_id, version_id, texts):
     """A version's text for #421 (c)'s line diff, read once per call
     (``texts``): "" for none, a missing version, another user's, or one no
-    model may read. Only the older round's own text is ever sent."""
+    model may read. Only the round's own text is ever sent, and of the
+    version it edited the lines the user removed (``edits_to_read``)."""
     if version_id not in texts:
         version = (db.session.get(UserProfile, version_id)
                    if version_id else None)
@@ -774,14 +777,17 @@ def _diff_text(user_id, version_id, texts):
 
 
 class ReducedUserVersion:
-    """A version of the user's as an older round's merge reads it (#421
-    (c)): the version, with ``content`` (its text without the lines a
-    newer round of the user's changed) in place of its text. Everything
-    else, the id and the dates the labels give included, is the version's."""
+    """A version as a merge reads it: ``content`` in place of its text (of
+    an older round of the user's edits, what no newer round changed: #421
+    (c)). Everything else, the id and the dates the labels give included,
+    is the version's, unless ``instead`` names it. ``only_changes``:
+    ``content`` is no profile, only what the user changed (#619)."""
+    only_changes = False
 
-    def __init__(self, version, content):
+    def __init__(self, version, content, **instead):
         self._version = version
         self._content = content
+        self.__dict__.update(instead)
 
     def get_content(self):
         return self._content
@@ -796,29 +802,111 @@ def user_merge_input(user, version):
     one is read without every line a newer one of theirs changed
     (utils/profile_edit_diff), a ReducedUserVersion, or as itself when no
     line was; None when none of its own changes is left: it is not merged.
-    The newer ones are those the profile in use contains and those that
-    wait, with the merged versions they took in
-    (utils/profile_edits.later_edits). Decrypts the round, the newer ones
-    and the versions each edited, never anything else."""
-    edited, newer = profile_edits.later_edits(user, version.id)
-    if not newer:
+    The newer ones are those saved on a text that contains it. Of an edit
+    that never saw it only the very sentences removed there are left out
+    (``_as_left``, #619). Decrypts the version, the other saves and the
+    versions each edited, never anything else."""
+    newer = profile_edits.changed_since(user, version.id)
+    if newer:
+        from backend.utils.profile_edit_diff import older_edit
+        texts = {}
+
+        def text(version_id):
+            return _diff_text(user.id, version_id, texts)
+        result = older_edit(
+            text(profile_edits.edited(user, version.id)), text(version.id),
+            [(text(before), text(save)) for before, save in newer])
+        logger.info("User %s: the user's version %s against %d newer saves: "
+                    "%d of its %d changed lines left, %d lines left out "
+                    "(#421)", user.id, version.id, len(newer), result.kept,
+                    result.changes, result.removed)
+        if result.text is None:
+            return None
+        if result.removed:
+            version = ReducedUserVersion(version, result.text)
+    return _as_left(user, version)
+
+
+def edits_to_read(user, base, versions):
+    """What a merge into ``base`` (None: a window set without one) reads of
+    the user's ``versions`` (oldest first), as (``base``, the inputs).
+    Ordinarily each version as ``user_merge_input`` gives it.
+
+    When some of the user's edits never saw each other (#619,
+    utils/profile_edits.apart), what the user corrected in one of them still
+    stands uncorrected in another, and nothing in the texts tells which of
+    the two is theirs. So one is read whole, the one that has seen the most
+    of the others; after it come, oldest first, the changes the user made in
+    those it has not seen, and nothing else of them. ``base`` is not called
+    the user's then, unless it contains the one read whole. No inputs:
+    nothing is left to merge.
+
+    ``base`` and the version read whole are read as the user would have
+    them now (``_as_left``)."""
+    apart = profile_edits.apart(
+        user, base.id if base is not None else None,
+        [v.id for v in versions])
+    if base is not None:
+        base = _as_left(user, base)
+    if apart is None:
+        read = [user_merge_input(user, v) for v in versions]
+        return base, [v for v in read if v is not None]
+    lead, contained, others = apart
+    read = [_as_left(user, v) if v.id == lead else user_merge_input(user, v)
+            for v in versions
+            if v.id in contained or v.generation_type == "revert"]
+    read = [v for v in read if v is not None]
+    changes = _changes_alone(user, others)
+    if base is not None and lead in {v.id for v in versions}:
+        base = ReducedUserVersion(base, base.get_content(),
+                                  generated_by=None)
+    elif base is not None and not read and profile_edits.contains(
+            user, base, [v.id for v in changes]):
+        changes = []
+    return base, read + changes
+
+
+def _as_left(user, version, texts=None):
+    """``version`` without the sentences the user removed in edits it does
+    not contain (it is from before them, or it was written on a text
+    without them), and without those they wrote in an edit they went back
+    past since. ``version`` itself when it has none of them. ``texts``: as
+    in ``_diff_text``, for several calls."""
+    from backend.utils.profile_edit_diff import (
+        changed_sentences, without_sentences)
+    missing, undone = profile_edits.missing_and_undone(user, version.id)
+    texts, gone = {} if texts is None else texts, set()
+    for saves, which in ((missing, 1), (undone, 0)):
+        for before, save in saves:
+            gone.update(changed_sentences(
+                _diff_text(user.id, before, texts),
+                _diff_text(user.id, save, texts))[which])
+    if not gone:
         return version
-    from backend.utils.profile_edit_diff import older_edit
-    texts = {}
+    content = version.get_content()
+    left = without_sentences(content, gone)
+    return version if left == content else ReducedUserVersion(version, left)
+
+
+def _changes_alone(user, saves):
+    """``saves``, each (the version it was saved from, the save), by what
+    the user changed there, without what they removed again later."""
+    from backend.utils.profile_edit_diff import (
+        changed_sentences, only_changes)
+    texts, found = {}, []
 
     def text(version_id):
-        return _diff_text(version.user_id, version_id, texts)
-    result = older_edit(text(edited), text(version.id), [
-        tuple(text(vid) for vid in ids) for ids in newer])
-    logger.info("User %s: the user's version %s against %d newer saves: "
-                "%d of its %d changed lines left, %d lines left out (#421)",
-                user.id, version.id, len(newer), result.kept, result.changes,
-                result.removed)
-    if result.text is None:
-        return None
-    if result.removed == 0:
-        return version
-    return ReducedUserVersion(version, result.text)
+        return _diff_text(user.id, version_id, texts)
+    for before, save in saves:
+        gone = {key for earlier, later in profile_edits.changed_since(
+                    user, save)
+                for key in changed_sentences(text(earlier), text(later))[1]}
+        changes = only_changes(text(before), text(save), gone)
+        if changes is not None:
+            found.append(ReducedUserVersion(
+                db.session.get(UserProfile, save), changes,
+                only_changes=True))
+    return found
 
 
 def waiting_user_versions(user):
@@ -829,13 +917,13 @@ def waiting_user_versions(user):
 
 
 def next_user_merge(user, base, more_to_read):
-    """The merge step due on the chain's version ``base`` (#183, #421), as
-    what the merge reads (``user_merge_input``), or None. The user's
-    versions that wait are taken oldest first; the first one not due
-    (``merge_due``) ends the search. One with none of its own changes left
-    is settled without a call (Peter, 2026-11-10: option (c)).
-    ``more_to_read``: a callable, asked only when a version waits, saying
-    whether the run has older writing left to read."""
+    """The version of the user's that the merge step due on the chain's
+    version ``base`` merges (#183, #421), or None. Those that wait are taken
+    oldest first; the first one not due (``merge_due``) ends the search. One
+    of which nothing is left to read (``edits_to_read``) is settled without
+    a call (Peter, 2026-11-10: option (c)). ``more_to_read``: a callable,
+    asked only when a version waits, saying whether the run has older
+    writing left to read."""
     waiting = waiting_user_versions(user) if base is not None else []
     if not waiting:
         return None
@@ -843,9 +931,8 @@ def next_user_merge(user, base, more_to_read):
     for version in waiting:
         if not merge_due(user, base, version, more):
             return None
-        merged = user_merge_input(user, version)
-        if merged is not None:
-            return merged
+        if edits_to_read(user, base, [version])[1]:
+            return version
         profile_edits.note_settled(user, version.id)
         db.session.commit()
         logger.info("User %s: every change of the user's version %s was "
@@ -897,10 +984,13 @@ def _merge_generation_type(base):
 
 def build_merge_messages(user_id, base, version):
     """The merge call's messages: the rebuilt chain's version, then the
-    user's version, with main's integration prompt and message format and
-    main's user note before the user's version. Both are full profiles
-    covering the writing from the start, so both spans start at "start"."""
-    return _integration_messages(user_id, [base, version], cumulative=True)
+    user's version as the merge reads it (``edits_to_read``), with main's
+    integration prompt and message format and main's user note before the
+    user's version. Both are full profiles covering the writing from the
+    start, so both spans start at "start"."""
+    base, edits = edits_to_read(db.session.get(User, user_id), base,
+                                [version])
+    return _integration_messages(user_id, [base, *edits], cumulative=True)
 
 
 def save_merge(user, model_id, response, base, version, batch=False,
@@ -1351,7 +1441,9 @@ def _retip_window_set(user_id, set_id, earliest):
             return None
         valid = next((p for p in _retip_lineage(base)
                       if p.source_data_cutoff
-                      and p.source_data_cutoff < earliest), None)
+                      and p.source_data_cutoff < earliest
+                      and not profile_edits.missing_and_undone(
+                          user, p.id)[1]), None)
         if valid is None:
             return None
         return "revert", retip_profile_chain(user_id, valid)
@@ -1964,12 +2056,26 @@ def build_integration_messages(user_id, last_iterative_profile_id):
     """Build the integration message list — one user message per profile
     version in the chain, then the integration prompt. Returns
     (messages, chain), or (None, None) if there are < 2 versions to merge.
-    Versions whose ai_usage is not AI-readable are left out (#346)."""
+    Versions whose ai_usage is not AI-readable are left out (#346). The
+    versions from before a merge of the user's edit are read without the
+    sentences removed there: a later version that lacks one does not tell
+    that the user took it out (#619). When the chain holds edits that never
+    saw each other, what the user changed in them follows, as in the merge
+    that brought them together."""
     chain = [p for p in _collect_iterative_chain(last_iterative_profile_id)
              if p.ai_usage in AI_ALLOWED]
     if len(chain) < 2:
         return None, None
-    return _integration_messages(user_id, chain), chain
+    user, texts = db.session.get(User, user_id), {}
+    read = [_as_left(user, p, texts) for p in chain]
+    apart = profile_edits.apart(user, chain[-1].id, [])
+    if apart is not None:
+        lead, _contained, others = apart
+        read = [p if p.generated_by != "user"
+                or profile_edits.contains(user, p, [lead])
+                else ReducedUserVersion(p, p.get_content(), generated_by=None)
+                for p in read] + _changes_alone(user, others)
+    return _integration_messages(user_id, read), chain
 
 
 def _day(ts):
@@ -1981,11 +2087,17 @@ def _written_by_user_on(profile):
     was saved. An edit that changes the words is saved as a new version
     (routes/profile._save_edit_as_new_version), so this is the edit's
     date, not the date of the writing it covers (its cutoff is the edited
-    version's). None for a generated version."""
-    if profile is None or profile.generated_by != "user" \
-            or profile.created_at is None:
+    version's). A copy of it, by a re-tip or a revert, was written when the
+    version was: an edit made since is newer (#619). None for a generated
+    version."""
+    if profile is None or profile.generated_by != "user":
         return None
-    return _day(profile.created_at)
+    while profile.generation_type == "revert":
+        copied = db.session.get(UserProfile, profile.parent_profile_id or 0)
+        if copied is None:
+            break
+        profile = copied
+    return _day(profile.created_at) if profile.created_at else None
 
 
 def _merged_version(profile):
@@ -2057,31 +2169,17 @@ def _has_output_heading(template):
                for line in template.splitlines())
 
 
-def _older_than(chain):
-    """{i: j}, counted from 1: in a merge, version i, which the user wrote,
-    is older than an edit of theirs that version j above it is or contains.
-    A merge's versions otherwise come oldest first. It happens when the user
-    edited a rebuild's unfinished step, or an old form, while an earlier
-    edit waited (#619); the label of version i then says so
-    (``_integration_messages``). A generated version's own label does not
-    say that it contains an edit, and the integration prompt lets a version
-    the user wrote stand against a generated one, so the earlier edit would
-    win over the later. Metadata only."""
-    from backend.utils.profile_versions import SET_INTERNAL_TYPES
-    if not any(p.generated_by == "user" for p in chain[1:]):
-        return {}
-    versions = profile_edits.Versions(chain[0].user_id)
-    above, found = [], {}
-    for i, profile in enumerate(chain, 1):
-        rounds = ([] if profile.generation_type in SET_INTERNAL_TYPES
-                  else versions.rounds(profile.id))
-        if not rounds:
-            continue
-        saved = versions.saved(rounds[-1])
-        if profile.generated_by == "user" and above and max(above)[0] > saved:
-            found[i] = max(above)[1]
-        above.append((saved, i))
-    return found
+def _changes_label(i, profile):
+    """The lines above what the user changed in ``profile``, a version read
+    by that alone (``edits_to_read``, #619). It stands after the versions it
+    has to win over, and says so: the integration prompt lets the user's
+    statement stand from the day they wrote it, and these two days may be in
+    the other order, or the same."""
+    return [f"Profile No. {i}",
+            "- Not a whole profile: only what the user changed in theirs on "
+            f"{_written_by_user_on(profile)}",
+            "- What they wrote here and what they removed counts more than "
+            "anything above"]
 
 
 def _independent_label(i, profile, start):
@@ -2139,8 +2237,8 @@ def _integration_messages(user_id, chain, cumulative=False,
 
     With ``independent`` (a window set's group or final merge, #545) the
     inputs are labelled by ``_independent_label``; the integration prompt
-    is the same. In both merges a version the user wrote says when it is
-    older than their changes in a version above it (``_older_than``)."""
+    is the same. An input that is only what the user changed has a label of
+    its own, and no note (``_changes_label``)."""
     cutoffs = [p.source_data_cutoff for p in chain if p.source_data_cutoff]
     end = max(cutoffs) if cutoffs else None
     start = _first_writing_date(
@@ -2160,20 +2258,18 @@ def _integration_messages(user_id, chain, cumulative=False,
         integration_prompt = (integration_prompt.rstrip() + "\n\n"
                               + INTEGRATION_OUTPUT_SECTION)
 
-    older_than = _older_than(chain) if cumulative or independent else {}
     messages = []
     for i, profile in enumerate(chain, 1):
         content = profile.get_content()
+        only_changes = getattr(profile, "only_changes", False)
         # The chain root can be the user's hand-written profile — flag it so
         # the integration treats it as the user's own words.
-        if profile.generated_by == "user":
+        if profile.generated_by == "user" and not only_changes:
             content = f"{USER_WRITTEN_PROFILE_NOTE}\n\n{content}"
         label = "\n".join(
-            _independent_label(i, profile, start) if independent
+            _changes_label(i, profile) if only_changes
+            else _independent_label(i, profile, start) if independent
             else _version_label(i, profile, chain, start, cumulative))
-        if i in older_than:
-            label += ("\n- Older than the user's own changes in Profile No. "
-                      f"{older_than[i]}")
         messages.append({
             "role": "user",
             "content": [{

@@ -1765,9 +1765,10 @@ class UserProfile(db.Model):
     merged_profile_id = db.Column(db.Integer, nullable=True)
     # Every version of the user's this one merged, oldest first, also one
     # of which nothing was left to merge because newer ones changed its
-    # lines again (#619; utils/profile_edits). A later rebuild finds the
-    # user's versions through it. Null where nothing was merged, and on a
-    # merge saved before the list existed: that one read
+    # lines again (#619; utils/profile_edits). A window set's final names
+    # every one it stands for, those its base contains too. A later rebuild
+    # finds the user's versions through it. Null where nothing was merged,
+    # and on a merge saved before the list existed: that one read
     # ``merged_profile_id`` and the older rounds of edits it carries.
     merged_profile_ids = db.Column(db.JSON, nullable=True)
     # The versions of the user's this one does not contain and that are

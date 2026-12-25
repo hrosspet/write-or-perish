@@ -7,17 +7,20 @@ export they read. What stands in: the clock, the model and the provider's
 batch queue. A web request and a running job have a session each.
 
 The stand-in model keeps what it is given, so that a lost edit shows:
-every line the person writes carries a mark ("{u7}"), an update keeps the
-marks of the profile it updates, and a merge keeps the marks of all the
-versions it reads (of two lines about one subject, the later version's).
+every sentence the person writes carries a mark ("{u7}"), and every one of
+its own another ("{m7}"); an update keeps the sentences of the profile it
+updates, and a merge those of all the versions it reads, one about each
+subject. Which one, it knows from the labels alone (``Model._merged``): a
+mark is for the test, not for the model. A section of a profile is one
+paragraph, or has a line for each sentence.
 
 The world keeps its own account of what the person said (``Said``), and
 ``check`` compares it with the database after every step. What must hold:
 every version the person saved is contained in the profile in use (it
 descends from it, or a merge read it and recorded that) or still waits to
-be merged, unless they went back to a version from before it; and every
-line they wrote, and did not change again themselves, is in the text of
-the one or the other.
+be merged, unless they went back to a version from before it; every
+sentence they wrote, and did not change again themselves, is in the text
+of the one or the other; and none that they removed comes back.
 """
 import ast
 import contextlib
@@ -31,9 +34,16 @@ from types import SimpleNamespace
 
 REAL_DATETIME = datetime_module.datetime
 START = REAL_DATETIME(2026, 3, 1, 12)
-MARK = re.compile(r"\{u\d+\}")
+MARK = re.compile(r"\{u\d+\}")          # of the person's sentences
+ANY_MARK = re.compile(r"\{[um]\d+\}")   # and of the model's
+SENTENCE = re.compile(r"[^.]*[^.\s][^.]*\.")
 UNITS = re.compile(r"\((\d+) units\)")
-OLDER = re.compile(r"Older than the user's own changes in Profile No\. (\d+)")
+# What the labels of a merge's inputs say (exports._integration_messages).
+WRITTEN = re.compile(r"- Written by the user on (\S+)")
+MERGES = re.compile(r"- Merges Profile No\. .* the user wrote on ([^\s;]+)")
+UPDATES = re.compile(r"- (?:Updates|Merges) Profile No\. ")
+ONLY_CHANGES = "- Not a whole profile: only what the user changed"
+REMOVED = "Removed by the user:"
 
 # How the builds run. The keys are the settings of the server
 # (backend/config.py); what is not named is off.
@@ -58,7 +68,7 @@ WAYS = {
 }
 WAY_SETTINGS = sorted({key for way in WAYS.values() for key in way})
 
-# The subjects a profile has a line about: the word that names the
+# The subjects a profile has a sentence about: the word that names the
 # subject, its section, and how the model may put it.
 SUBJECTS = {
     "river": ("SURFACE MAP", (
@@ -160,22 +170,37 @@ def marks(text):
     return frozenset(MARK.findall(text or ""))
 
 
-def read_lines(text):
-    """[(section, line)] of a profile text: what stands under its three
-    headings. The dates above them and a window's events are left out."""
+def all_marks(text):
+    return frozenset(ANY_MARK.findall(text or ""))
+
+
+def _parts(text):
+    """The lines of a profile text, each as (its section, its sentences).
+    What stands under no heading of the three (the dates above them, a
+    window's events), and a heading itself, has the section None."""
     out, section = [], None
     for line in (text or "").splitlines():
         if line.startswith("#"):
             section = next((s for s in SECTIONS if s in line.upper()), None)
-        elif line.strip() and section:
-            out.append((section, line.strip()))
+            out.append((None, [line]))
+        elif section and line.strip():
+            out.append((section, [s.strip() for s in SENTENCE.findall(line)]))
+        else:
+            out.append((None, [line]))
     return out
 
 
-def write_text(lines, events=False):
+def read_lines(text):
+    """[(section, sentence)] of a profile text."""
+    return [(section, sentence) for section, found in _parts(text)
+            if section for sentence in found]
+
+
+def write_text(lines, events=False, paragraphs=False):
+    """A profile text of the sentences ``lines``."""
     parts = []
     for section in SECTIONS:
-        parts.append(f"### {section}\n" + "\n".join(
+        parts.append(f"### {section}\n" + (" " if paragraphs else "\n").join(
             line for s, line in lines if s == section))
     if events:
         parts.append("### EVENTS IN THIS WINDOW\n- 2025-01: a synthetic day")
@@ -188,19 +213,26 @@ def subject_of(line):
 
 
 def _place(line):
-    """What makes two lines the same line for a reader: their subject,
+    """What makes two sentences the same one for a reader: their subject,
     else the mark, else the words."""
     found = MARK.findall(line)
     return subject_of(line) or (found[0] if found else line)
+
+
+def _marked(words, own):
+    """A sentence with the marks ``own``."""
+    return " ".join([words.replace(".", "").strip(), *own]) + "."
 
 
 class Model:
     """The stand-in for every model. ``answer`` returns the text it writes
     for a prompt; the wording changes from call to call, the marks stay."""
 
-    def __init__(self, seed):
-        self.seed = seed
+    def __init__(self, seed, paragraphs):
+        self.seed, self.paragraphs = seed, paragraphs
         self.calls = []      # (kind, marks in the prompt)
+        self.sentences = 0
+        self.own_words = False   # a merge rewrites the person's sentences
 
     def answer(self, messages):
         texts = [m["content"][0]["text"] for m in messages]
@@ -216,100 +248,151 @@ class Model:
         else:
             kind, events = "merge", False
             lines = self._merged(texts[:-1])
+            if self.own_words:
+                lines = self._in_its_own_words(lines, rng)
         self.calls.append((kind, frozenset().union(*map(marks, texts))))
         units = sum(int(n) for t in texts for n in UNITS.findall(t))
         tokens = int(units * 1.2) + 2000
-        return {"content": write_text(lines, events), "input_tokens": tokens,
+        return {"content": write_text(lines, events, self.paragraphs),
+                "input_tokens": tokens,
                 "output_tokens": 900, "total_tokens": tokens + 900}
 
-    @staticmethod
-    def _fresh(rng):
-        return [(section, rng.choice(wordings))
+    def _sentence(self, words):
+        self.sentences += 1
+        return _marked(words, ["{m%d}" % self.sentences])
+
+    def _fresh(self, rng):
+        return [(section, self._sentence(rng.choice(wordings)))
                 for section, wordings in SUBJECTS.values()]
 
-    @staticmethod
-    def _reworded(lines, rng):
-        """An update keeps every line, some of them in other words; a line
-        of the person's keeps its mark."""
-        out = []
+    def _reworded(self, lines, rng):
+        """An update keeps every sentence, some of them in other words; one
+        of the person's keeps its mark, and is put in other words once at
+        most (after more of that nobody could tell it is theirs)."""
+        out, so_far = [], "In their own words, on "
         for section, line in lines:
             subject, own = subject_of(line), MARK.findall(line)
             if subject and not own and rng.random() < 0.3:
-                line = rng.choice(SUBJECTS[subject][1])
-            elif own and rng.random() < 0.2:
-                line = (f"In their own words, on {subject or 'this'}: "
-                        f"{MARK.sub('', line).strip()} {' '.join(own)}")
+                line = self._sentence(rng.choice(SUBJECTS[subject][1]))
+            elif own and so_far not in line and rng.random() < 0.2:
+                line = _marked(f"{so_far}{subject or 'this'}: "
+                               f"{MARK.sub('', line)}", own)
             out.append((section, line))
         return out
 
     @staticmethod
+    def _in_its_own_words(lines, rng):
+        """Nothing of the person's wording is left, only the mark."""
+        return [(section, _marked(" ".join([
+            "Of the", subject_of(line) or "rest", "one could say:",
+            *rng.sample(WORDS, 9)]), MARK.findall(line))
+            if MARK.search(line) else line) for section, line in lines]
+
+    @staticmethod
     def _merged(texts):
-        """One line per subject: the one the person wrote last, else the
-        last one; and every other line of the person's. What the person
-        wrote last it knows from the labels alone: the versions come oldest
-        first, unless a label says otherwise."""
-        out, ranks = {}, []
-        for text in texts:
-            older = OLDER.search(text.split("###", 1)[0])
-            above = (ranks[int(older.group(1)) - 1] if older
-                     else max(ranks, default=0) + 2)
-            below = max((r for r in ranks if r < above), default=0)
-            ranks.append((above + below) / 2)
+        """One sentence per subject, and every one about none. Of two the
+        later version's stands, the user's over any other's, of two of the
+        user's that of the later day; over all of them what the user
+        changed, where the label says that an input is only that. A label
+        "written by the user" goes for every sentence below it: the model
+        cannot see which of them the user has touched. In a chain a
+        sentence dates from the version that brought it in. (Only among
+        versions that are nobody's words does one with a mark count more:
+        what a merge took over from the user, the next is trusted to
+        keep.)"""
+        best, before = {}, {}   # place -> (rank, (section, line))
+        for i, text in enumerate(texts):
+            label = text.split("\n\n", 1)[0]
+            wrote, merges = WRITTEN.search(label), MERGES.search(label)
+            text, _, removed = text.partition(REMOVED)
+            for line in removed.splitlines():
+                there = best.get(_place(line))
+                if there and all_marks(there[1][1]) == all_marks(line):
+                    del best[_place(line)]
+            now = {}
             for section, line in read_lines(text):
-                key, rank = _place(line), (bool(marks(line)), ranks[-1])
-                if key not in out or out[key][0] <= rank:
-                    out[key] = (rank, (section, line))
-        return [line for _rank, line in out.values()]
+                place = _place(line)
+                old = before.get(place)
+                rank = ((2, "", i) if ONLY_CHANGES in label
+                        else (1, wrote[1], i) if wrote
+                        else (1, merges[1], i) if merges
+                        else (0, "own" if marks(line) else "", i))
+                now[place] = (
+                    old[0] if old and UPDATES.search(label)
+                    and marks(old[1][1]) == marks(line) else rank,
+                    (section, line))
+                if place not in best or best[place][0] <= now[place][0]:
+                    best[place] = now[place]
+            before = now
+        return [line for _rank, line in best.values()]
 
 
 # ── what the person said ──────────────────────────────────────────────────
 
 class Said:
-    """The person's own account: ``kept``, the marks of the lines that
-    must stay; ``gone``, those they replaced, deleted or went back past;
-    ``versions``, their saved versions that must be contained or wait.
-    A mark in neither set may stay or go: the person changed the same line
-    again on a text that did not show it."""
+    """The person's own account: ``kept``, the marks of the sentences that
+    must stay; ``gone``, those they replaced, deleted or went back past,
+    the model's too; ``versions``, their saved versions that must be
+    contained or wait. A mark in neither set may stay or go: the person
+    changed the same sentence again on a text that did not show it."""
 
     def __init__(self):
         self.kept = frozenset()
         self.gone = frozenset()
         self.versions = frozenset()
-        self.at = {}         # version id -> the three, when it was saved
+        self.written = frozenset()   # every mark of theirs so far
+        self.aside = frozenset()     # the versions they went back past
+        self.at = {}         # version id -> the five, when it was saved
+        self.changes = {}    # version id -> the marks and subjects it removed
+        self.deleted = {}    # mark -> the version that left it out, the words
         self.unread = set()  # marks written under AI usage None
 
     def now(self):
-        return self.kept, self.gone, self.versions
+        return (self.kept, self.gone, self.versions, self.written,
+                self.aside)
 
-    def edited(self, before, after, version_id, subjects):
+    def edited(self, before, after, version_id, subjects, held):
         """The person turned the text ``before`` into ``after``.
-        ``subjects``: {mark: the subject of its line}."""
-        had, has = marks(before), marks(after)
+        ``subjects``: {mark: the subject of its sentence}; ``held``: what
+        the version they had before them contains."""
+        had, has = all_marks(before), all_marks(after)
         added, removed = has - had, had - has
         changed = {subject_of(line) for _s, line in
                    set(read_lines(before)) ^ set(read_lines(after))} - {None}
-        # The same line changed again, on a text that did not show the
+        self.changes[version_id] = removed, changed
+        # An edit they went back past counts again once they save a text
+        # that was made on it.
+        again = [self.changes[i] for i in self.aside & held]
+        # The same sentence changed again, on a text that did not show the
         # earlier change.
-        replaced = {m for m in self.kept - had if subjects.get(m) in changed}
-        # Lines of an old text saved again unchanged, which the person had
-        # replaced or deleted since.
+        replaced = {m for m in self.kept - had if any(
+            m in left_out or subjects.get(m) in about
+            for left_out, about in [(removed, changed), *again])}
+        # Sentences of an old text saved again unchanged, which the person
+        # had replaced or deleted since.
         old = (has - added) & self.gone
         self.kept = (self.kept - removed - replaced) | added
         self.gone = (self.gone - old - added) | removed
+        self.deleted.update({mark: (version_id, sentence)
+                             for _s, sentence in read_lines(before)
+                             for mark in all_marks(sentence) & removed})
         self.versions |= {version_id}
+        self.written |= added
+        self.aside -= held
 
-    def went_back_to(self, version_id, text, every, known=None):
+    def went_back_to(self, version_id, text, known=None):
         """The profile is as it was at ``version_id``: what was saved
         after it is put aside. ``known``, for a version from before the
         repair, which has no list of what waited then: the marks and the
         versions it holds or that are known now."""
-        kept, gone, versions = self.at.get(version_id, self.now())
+        kept, gone, versions, written, aside = self.at.get(
+            version_id, self.now())
+        self.kept, self.versions = kept, versions
         if known is not None:
-            kept, versions = kept & known[0], versions & known[1]
-        has = marks(text)
-        self.kept = kept
-        self.versions = versions
-        self.gone = (every - kept - has) | (gone - has)
+            self.kept, self.versions = kept & known[0], versions & known[1]
+        self.aside = aside | {i for i in self.changes if i > version_id}
+        self.gone = (gone | (self.written - written) | (kept - self.kept)
+                     ) - all_marks(text)
 
 
 class World:
@@ -330,7 +413,9 @@ class World:
             APICostLog, Node, ProfileBatchJob, User, UserProfile)
         self.seed, self.trace, self.n_marks = seed, [], 0
         self.queue, self.batches, self.states = [], {}, {}
-        self.said, self.model = Said(), Model(seed)
+        # A story with an odd number has paragraphs.
+        self.paragraphs = bool(seed % 2)
+        self.said, self.model = Said(), Model(seed, self.paragraphs)
         self.before_repair = frozenset()
         self.subjects, self.texts = {}, {}
         self.n_batches = self.n_tasks = self.n_users = 0
@@ -661,6 +746,11 @@ class World:
             self.user().default_ai_usage = "chat" if on else "none"
             db.session.commit()
 
+    def own_words(self):
+        """From now on a merge puts the person's sentences in words of its
+        own."""
+        self.model.own_words = True
+
     def switch(self, way):
         """The server's settings change."""
         self.set_way(way)
@@ -681,7 +771,7 @@ class World:
         def state():
             user, row = self.user(), _in_use(self.user_id)
             versions = Versions(self.user_id)
-            return (versions.contained(row.id), versions.rounds(row.id),
+            return (versions.saves([row.id]), versions.rounds(row.id),
                     versions.waiting(user, row)) if row else None
         with self.process():
             before, versions = state(), Versions(self.user_id)
@@ -696,10 +786,12 @@ class World:
             for job in ProfileBatchJob.query.filter_by(status="pending"):
                 for item in job.items:
                     ids = item.pop("user_version_ids", None)
+                    newest = item.get("user_version_id")
                     if ids is not None:
-                        item["user_version_id"] = ids[-1] if ids else None
-                        could &= not ids or set(ids) == {
-                            *versions.rounds(ids[-1]), ids[-1]}
+                        base = item.get("base_id")
+                        could &= set(ids) == {
+                            *versions.rounds(base), *versions.rounds(newest),
+                            newest} - {None}
                 flag_modified(job, "items")
             db.session.flush()
             if not could or state() != before:
@@ -731,56 +823,98 @@ class World:
         rng = random.Random(f"{self.seed}/words/{self.n_marks}")
         return " ".join(rng.sample(WORDS, count))
 
+    def _removed_from(self, text):
+        """The sentences of the person's own that they have removed and
+        that ``text`` does not have, as they were, oldest first."""
+        return [sentence for mark, (_version, sentence)
+                in self.said.deleted.items()
+                if MARK.match(mark) and mark in self.said.gone
+                and not marks(sentence) & marks(text)]
+
+    def _inserted(self, parts, section, words):
+        """``words`` as a new sentence of ``section``, if there is one."""
+        there = [found for s, found in parts if s == section]
+        heading = next((i for i, (_s, found) in enumerate(parts)
+                        if found and found[0].startswith("#")
+                        and section in found[0].upper()), None)
+        if self.paragraphs and there:
+            there[0].insert(0, words)
+        elif heading is not None:
+            parts.insert(heading + 1, (section, [words]))
+        else:
+            return False
+        return True
+
     def _changed(self, text, change, subject):
         """``text`` as the person leaves it, or None when there is nothing
         of that kind to change."""
-        lines = text.splitlines()
-        at = next((i for i, line in enumerate(lines)
-                   if subject_of(line) == subject
-                   and not line.startswith("#")), None)
-        own = [i for i, line in enumerate(lines) if MARK.search(line)]
+        parts = _parts(text)
+        places = [(found, i) for section, found in parts if section
+                  for i in range(len(found))]
+        at = next(((found, i) for found, i in places
+                   if subject_of(found[i]) == subject), None)
+        own = [(found, i) for found, i in places if MARK.search(found[i])]
         if change == "reword" and at is not None:
-            words = MARK.sub("", lines[at]).strip().rstrip(".").split()
-            words[-1] = "lately"
-            lines[at] = f"{' '.join(words)}. {self._mark(subject)}"
+            found, i = at
+            words = ANY_MARK.sub("", found[i]).replace(".", "").split()[:-1]
+            found[i] = _marked(" ".join([*words, "lately"]),
+                               [self._mark(subject)])
         elif change == "rewrite" and at is not None:
-            words = self._own_words()
-            lines[at] = f"On the {subject}: {words}. {self._mark(subject)}"
+            found, i = at
+            found[i] = _marked(f"On the {subject}: {self._own_words()}",
+                               [self._mark(subject)])
         elif change == "add":
-            heading = next((i for i, line in enumerate(lines)
-                            if SUBJECTS[subject][0] in line.upper()), None)
-            if heading is None:
+            words = _marked(self._own_words(), [self._mark(None)])
+            if not self._inserted(parts, SUBJECTS[subject][0], words):
                 return None
-            words = self._own_words()
-            lines.insert(heading + 1, f"{words}. {self._mark(None)}")
+        elif change == "again" and self._removed_from(text):
+            words = self._removed_from(text)[-1]
+            about = subject_of(words)
+            there = [(found, i) for found, i in places
+                     if about and subject_of(found[i]) == about]
+            if there:
+                found, i = there[0]
+                found[i] = words
+            elif not self._inserted(
+                    parts, SUBJECTS[about or subject][0], words):
+                return None
         elif change == "drop" and own:
-            del lines[own[len(own) // 2]]
+            found, i = own[len(own) // 2]
+            del found[i]
         elif change == "trim" and at is not None:
-            del lines[at]
+            found, i = at
+            del found[i]
         else:
             return None
-        return "\n".join(lines) + "\n"
+        return "\n".join(" ".join(found) for section, found in parts
+                         if found or not section) + "\n"
 
-    def edit(self, change="rewrite", subject="river", of=0):
-        """The person changes a line and saves. ``of`` 0: of the version
-        on the page; 1, 2, ...: in a form left open since the page showed
-        that older one."""
+    def edit(self, change="rewrite", subject="river", of=0, also=None):
+        """The person changes a sentence and saves. ``of`` 0: of the
+        version on the page; 1, 2, ...: in a form left open since the page
+        showed that older one. ``also``: a subject whose sentence they
+        rewrite in the same save."""
         from backend.extensions import db
         from backend.models import UserProfile
         from backend.utils.privacy import AI_ALLOWED
         with self.process():
             shown = self.shown()
             before = version_id = None
+            held = frozenset()
             if shown:
                 version = shown[min(of, len(shown) - 1)]
                 version_id, before = version.id, version.get_content()
+                held = self._held(self._rows(), version_id)
         if version_id is None:
-            after = write_text([(SUBJECTS[subject][0],
-                                 f"On the {subject}: {self._own_words()}. "
-                                 f"{self._mark(subject)}")])
+            after = write_text([(SUBJECTS[subject][0], _marked(
+                f"On the {subject}: {self._own_words()}",
+                [self._mark(subject)]))])
             new_id = self._request("POST", "/profile/", {"content": after})
         else:
             after = self._changed(before, change, subject)
+            if also:
+                after = self._changed(after or before, "rewrite",
+                                      also) or after
             if after is None:
                 return "nothing to change"
             new_id = self._request("PUT", f"/profile/{version_id}",
@@ -791,7 +925,8 @@ class World:
             readable = db.session.get(
                 UserProfile, new_id).ai_usage in AI_ALLOWED
         if readable:
-            self.said.edited(before or "", after, new_id, self.subjects)
+            self.said.edited(before or "", after, new_id, self.subjects,
+                             held)
             self.saved(new_id)
         else:
             self.said.unread |= marks(after) - marks(before)
@@ -815,8 +950,7 @@ class World:
         if new_id is None:
             return "already the current version"
         if readable:
-            self.said.went_back_to(old_id, text, frozenset(self.subjects),
-                                   known)
+            self.said.went_back_to(old_id, text, known)
             self.saved(new_id)
         return f"{old_id} -> {new_id}"
 
@@ -829,15 +963,18 @@ class World:
     def _known(self, version):
         """The marks and the ids that ``version`` holds, or that the
         profile in use and the versions waiting there hold."""
-        from backend.models import UserProfile
         from backend.tasks import exports
-        rows = {r.id: r for r in UserProfile.query.filter_by(
-            user_id=self.user_id)}
+        rows = self._rows()
         known = [version, *exports.waiting_user_versions(self.user())]
         if self.profile() is not None:
             known.append(self.profile())
         return (frozenset().union(*(marks(v.get_content()) for v in known)),
                 frozenset().union(*(self._held(rows, v.id) for v in known)))
+
+    def _rows(self):
+        from backend.models import UserProfile
+        return {r.id: r for r in UserProfile.query.filter_by(
+            user_id=self.user_id)}
 
     def _held(self, rows, row_id):
         """The ids version ``row_id`` contains: its predecessors, the
@@ -851,9 +988,24 @@ class World:
             stack += [row.parent_profile_id, *_recorded(row)]
         return seen
 
+    def _in_an_older_text(self, rows, profile, waiting, mark):
+        """Whether a sentence the person deleted is there because an import
+        went back to a version from before that. It may be while the edit
+        that deleted it waits, and afterwards in other words than those
+        they deleted: nothing tells then that it is the same."""
+        deleted, words = self.said.deleted.get(mark, (None, None))
+        row, back = profile, False
+        while deleted and not back and row is not None and row.id > deleted:
+            back = (row.generation_type == "revert"
+                    and mark in all_marks(row.get_content()))
+            row = rows.get(row.parent_profile_id)
+        return back and (
+            any(deleted in self._held(rows, v.id) for v in waiting)
+            or words not in [sentence for _s, sentence in read_lines(
+                profile.get_content())])
+
     def check(self, at_rest=False):
         """The sentence at the top of this file, read from the database."""
-        from backend.models import UserProfile
         from backend.tasks import exports
         with self.process():
             profile = self.profile()
@@ -863,17 +1015,17 @@ class World:
                 return
             waiting = exports.waiting_user_versions(self.user())
             text = profile.get_content()
-            there = marks(text)
+            there = all_marks(text)
             then = frozenset().union(*(marks(v.get_content())
                                        for v in waiting))
             lost = self.said.kept - there - (frozenset() if at_rest else then)
             if lost:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
-            back = self.said.gone & there
+            rows = self._rows()
+            back = {m for m in self.said.gone & there
+                    if not self._in_an_older_text(rows, profile, waiting, m)}
             if back:
                 self._fail(f"came back: {sorted(back)}", profile, waiting)
-            rows = {r.id: r for r in UserProfile.query.filter_by(
-                user_id=self.user_id)}
             held = self._held(rows, profile.id)
             nowhere = self.said.versions - held.union(
                 *(self._held(rows, v.id) for v in waiting))
@@ -881,6 +1033,8 @@ class World:
                 self._fail(f"neither contained nor waiting: "
                            f"{sorted(nowhere)}", profile, waiting)
             for row in rows.values():
+                if getattr(row, "window_set", None):
+                    continue    # a final names those of its base too
                 twice = set(_recorded(row)) & self._held(
                     rows, row.parent_profile_id)
                 if twice:
@@ -1009,18 +1163,21 @@ def open_world(monkeypatch, path):
 
 # ── stories ───────────────────────────────────────────────────────────────
 
-CHANGES = ("rewrite", "rewrite", "reword", "add", "add", "drop", "trim")
+# "again": the person writes a sentence of theirs again, word for word, that
+# they had removed.
+CHANGES = ("rewrite", "rewrite", "reword", "add", "add", "drop", "trim",
+           "again")
 
 
 def _a_person_step(rng):
     roll = rng.random()
-    if roll < 0.62:
-        return "edit", {"change": rng.choice(CHANGES),
-                        "subject": rng.choice(list(SUBJECTS)), "of": 0}
     if roll < 0.76:
-        return "edit", {"change": rng.choice(CHANGES),
-                        "subject": rng.choice(list(SUBJECTS)),
-                        "of": rng.randint(1, 4)}
+        step = {"change": rng.choice(CHANGES),
+                "subject": rng.choice(list(SUBJECTS)),
+                "of": 0 if roll < 0.62 else rng.randint(1, 4)}
+        if rng.random() < 0.25:
+            step["also"] = rng.choice(list(SUBJECTS))
+        return "edit", step
     if roll < 0.86:
         return "go_back", {"to": rng.randint(1, 4)}
     if roll < 0.95:
