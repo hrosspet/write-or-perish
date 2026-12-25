@@ -11,8 +11,10 @@ finished, and then:
 2. no device deleted audio the server did not confirm;
 3. what had no place any more is a recording the person was told of, and no
    entry that was sent has changed;
-4. nothing went to the provider that the person's settings, or a recording
-   that waits for them, kept from it.
+4. nothing went to the provider that the person kept from it: their
+   settings as they were at that moment, also those of the entry that the
+   piece's recording had become, and a part that came after they had
+   discarded its recording or deleted its entry, before they took it up.
 
 A seed that fails is put into FOUND, with what it found. More seeds than the
 usual few: LOORE_RECORDING_SEEDS=1000:3000 pytest <this file>.
@@ -68,6 +70,14 @@ class Person(Device):
         for piece in self.queue[-len(words):]:
             self.run.said[piece.word] = (self.rec.begun, piece.number)
 
+    def post(self, piece, **more):
+        answer = super().post(piece, **more)
+        if answer.status_code == 202:
+            own = answer.get_json()["session_id"]
+            if own != piece.session and self.run.is_over(piece.session):
+                self.run.must_wait.add(own)
+        return answer
+
     def _handle(self, piece, answer):
         body = answer.get_json()
         assert answer.status_code < 500, body
@@ -94,6 +104,7 @@ class Run:
         self.said = {}              # word: (begin of its stretch, number)
         self.taken = set()
         self.thrown_away = set()    # by the person
+        self.must_wait = set()      # recordings nobody may hear yet
         self.sent = {}              # entry: (text, audio) as it was sent
         self.begun = 0
         self.capped = False
@@ -319,12 +330,37 @@ class Run:
             pass
         assert not waiting & set(self.world.heard[heard:])
 
+    def is_over(self, session):
+        """Whether the person wants no more of the recording, or may not:
+        its entry is deleted, it was discarded, its draft was deleted with
+        no entry made of it, or nobody remembers it."""
+        memory = self.world.memory(session)
+        if memory is None or memory.node_id is not None:
+            entry = memory and self.world.entry(memory.node_id)
+            return entry is None or entry.deleted_at is not None
+        return self.world.draft(session) is None \
+            and memory.ended_how != "empty"
+
     def words_no_model_may_have(self):
         words = set()
         for session in self.world.drafts():
-            memory = self.world.memory(session)
-            if self.world.draft(session).ai_usage == "none" \
-                    or (memory is not None and memory.held):
+            draft, memory = self.world.draft(session), \
+                self.world.memory(session)
+            settings = [draft.ai_usage]
+            waits = False
+            if memory is not None and memory.recovered_from is not None \
+                    and memory.stretches == memory.own_from:
+                # Not taken up yet: what holds for the recording it came
+                # from holds for it.
+                waits = session in self.must_wait
+                assert memory.held or not waits
+                first = self.world.draft(memory.recovered_from)
+                first_memory = self.world.memory(memory.recovered_from)
+                entry = first_memory and self.world.entry(
+                    first_memory.node_id)
+                settings += [s.ai_usage for s in (
+                    first or first_memory, entry) if s is not None]
+            if waits or "none" in settings:
                 words |= set(self.world.folder(session))
         return words
 
@@ -349,6 +385,18 @@ class Run:
         self.capped = not self.capped
         self.world.set_capped(self.capped)
 
+    def change_draft(self):
+        """The person sets AI usage to None in the form that shows the text
+        of a finished dictation."""
+        shown = [s for s in self.world.drafts()
+                 if self.world.draft(s).streaming_status == "completed"]
+        if not shown:
+            return False
+        with self.world.app.app_context():
+            Draft.query.filter_by(session_id=self.rng.choice(shown)).update(
+                {"ai_usage": "none"})
+            db.session.commit()
+
     def change_entry(self):
         """The person sets a sent entry to None, or deletes it."""
         from datetime import datetime
@@ -368,8 +416,9 @@ class Run:
         "send_while_something_happens": 8, "pause": 3, "still_paused": 3,
         "resume": 3, "stop": 5, "closed_and_opened": 4, "continue_one": 6,
         "discard_one": 1, "open_form": 5, "look_into_form": 8,
-        "send_form": 6, "typed_instead": 1, "work": 12, "lose_task": 2,
-        "time_goes_by": 9, "clean_up": 2, "month": 1, "change_entry": 1,
+        "send_form": 6, "typed_instead": 2, "work": 12, "lose_task": 2,
+        "time_goes_by": 9, "clean_up": 2, "month": 1, "change_entry": 4,
+        "change_draft": 1,
     }
 
     def step(self):

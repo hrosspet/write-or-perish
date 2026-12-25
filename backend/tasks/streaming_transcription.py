@@ -1162,6 +1162,21 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                 'status': 'not_transcribed',
             }
 
+        # Queued before the recording began to wait for the person (a later
+        # piece came after they had discarded the first one,
+        # recording_pieces.follow_first): its chunks wait with it.
+        if recording_pieces.is_held(draft):
+            NodeTranscriptChunk.query.filter(
+                NodeTranscriptChunk.session_id == session_id,
+                NodeTranscriptChunk.chunk_index.in_(chunk_indices),
+            ).update({"status": "stored"}, synchronize_session=False)
+            db.session.commit()
+            return {
+                'session_id': session_id,
+                'chunk_indices': chunk_indices,
+                'status': 'held',
+            }
+
         # Family-only mime drives the on-disk extension. Defensive None
         # handling in case a row was inserted before the default backfill;
         # falling back to .webm preserves the pre-MP4 behavior.

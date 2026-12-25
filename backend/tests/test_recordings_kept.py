@@ -13,7 +13,7 @@ import uuid
 import pytest
 
 from backend.tests.recording_world import (
-    Device, Form, World, db, head, piece_bytes,
+    Device, Form, Piece, World, db, head, piece_bytes,
 )
 from backend.models import (
     Node, StreamingPiece, StreamingRecording, User,
@@ -304,6 +304,29 @@ class TestPaused:
         assert phone.stop().status_code == 202
         assert _words(_finished(world, session)) == ["w1", "w2"]
 
+    def test_a_phone_in_the_pocket(self, world, phone, laptop):
+        # The app is suspended as soon as the screen is off: it says so
+        # once, and asks nothing more.
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        phone.pause()
+        body = phone.alive(asleep=True).get_json()
+        assert body["recording"] == "open"
+        assert 3 * 3600 - 5 <= body["valid_for"] <= 3 * 3600
+        world.pass_time(hours=2)
+        form = Form(world)
+        assert "session_id" not in form.open()
+        assert form.elsewhere["session_id"] == phone.rec.session
+        # Awake again, it asks as before.
+        assert phone.resume().get_json()["valid_for"] == 180
+        phone.say("w2")
+        phone.send()
+        # Never for longer than three hours after the last audio.
+        phone.alive(asleep=True)
+        world.pass_time(hours=3, minutes=1)
+        assert Form(world).open()["session_id"] == phone.rec.session
+
     def test_two_missed_words_are_not_the_end(self, world, phone):
         phone.start()
         phone.say("w1")
@@ -391,6 +414,56 @@ class TestPaused:
             (True, 2)]
         assert listed[0]["note"] == (
             "This part of a recording reached Loore after it had ended.")
+
+    def test_a_laptop_that_was_closed_for_a_minute(self, world, laptop):
+        # All its pieces are text; the page asks first of all, before it is
+        # heard of again.
+        laptop.start()
+        laptop.say(*[f"w{n}" for n in range(20)])
+        laptop.send()
+        world.work_off()
+        world.pass_time(minutes=1)
+        session = laptop.rec.session
+        url = f"/api/drafts/streaming/{session}/status"
+        body = world.client.get(
+            f"{url}?recording=1&device_key={laptop.key}").get_json()
+        assert body["streaming_status"] == "recording"
+        # A form that takes what was left behind ends it, as before.
+        assert world.client.get(url).get_json()[
+            "streaming_status"] == "completed"
+
+    def test_a_piece_that_comes_while_a_form_makes_the_text(
+            self, world, phone):
+        # The form has asked for the text of what was there; it waits for
+        # one text, not for five minutes.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send_one()
+        session = phone.rec.session
+        phone.release(session)
+        form = Form(world)
+        form.open()
+        phone.send()
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        assert _words(form.text) == ["w1", "w2"]
+
+    def test_pieces_that_come_after_the_form_was_left(self, world, phone):
+        # Nobody waits any more: they are kept until they are asked for.
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send_one()
+        phone.release(phone.rec.session)
+        Form(world).open()
+        world.pass_time(minutes=20)
+        phone.send()
+        assert world.sent_tasks == ["transcribe_chunk_batch"]
+        # Nor while somebody goes on recording.
+        assert Form(world).open()["has_stored_chunks"]
+        phone.claim(phone.rec.session)
+        phone.say("w3")
+        phone.send()
+        assert world.sent_tasks == ["transcribe_chunk_batch"] * 2
 
     def test_alive_does_not_bring_back_a_released_recording(
             self, world, phone):
@@ -846,11 +919,14 @@ class TestTheWorker:
 # ── Privacy and the AI setting ──────────────────────────────────────────
 
 class TestSettings:
-    def _changed_entry(self, world, **values):
-        entry = _saved_by_a_form(world)
+    def _change(self, world, entry, **values):
         with world.app.app_context():
             Node.query.filter_by(id=entry).update(values)
             db.session.commit()
+
+    def _changed_entry(self, world, **values):
+        entry = _saved_by_a_form(world)
+        self._change(world, entry, **values)
         return entry
 
     def test_place_and_settings_are_kept(self, world, phone):
@@ -895,6 +971,129 @@ class TestSettings:
         self._changed_entry(world, deleted_at=datetime.utcnow())
         phone.send_one()
         assert world.memory(world.drafts()[-1]).held
+
+    def _with_a_late_part(self, world, phone, more=1):
+        """The recording became an entry, its second piece came late, and
+        *more* pieces are still on the phone. (the recording of its own, the
+        entry)"""
+        _left_with_one_unsent(world, phone)
+        entry = _saved_by_a_form(world)
+        phone.say(*[f"w{n}" for n in range(3, 3 + more)])
+        own = phone.send_one().get_json()["session_id"]
+        assert not world.memory(own).held
+        assert world.draft(own).ai_usage == "chat"
+        return own, entry
+
+    def _waits(self, world, own):
+        """Nothing of *own* goes to a model before the person takes it up:
+        not when a form is opened, nor when one asks for its text."""
+        world.pass_time(minutes=1)
+        heard = list(world.heard)
+        assert Form(world).open().get("session_id") != own
+        refused = world.client.post(
+            f"/api/drafts/streaming/{own}/transcribe-remaining")
+        assert refused.get_json()["code"] == "recording_held"
+        world.work_off()
+        return world.heard == heard
+
+    def test_the_entry_set_to_none_between_two_late_pieces(
+            self, world, phone):
+        own, entry = self._with_a_late_part(world, phone)
+        self._change(world, entry, ai_usage="none", privacy_level="private")
+        assert phone.send_one().get_json()["session_id"] == own
+        assert world.folder(own) == ["w2", "w3"]
+        assert (world.draft(own).ai_usage, world.draft(own).label) == (
+            "none", None)
+        world.pass_time(minutes=1)
+        heard = list(world.heard)
+        assert Form(world).open()["session_id"] == own
+        world.work_off()
+        assert world.heard == heard
+
+    def test_the_entry_set_to_none_before_the_part_became_text(
+            self, world, phone):
+        # No other piece comes: asked right before the audio goes out.
+        own, entry = self._with_a_late_part(world, phone)
+        world.pass_time(minutes=1)
+        self._change(world, entry, ai_usage="none")
+        heard = list(world.heard)
+        assert Form(world).open()["session_id"] == own
+        world.work_off()
+        assert world.heard == heard
+
+    def test_the_entry_deleted_between_two_late_pieces(self, world, phone):
+        from datetime import datetime
+        own, entry = self._with_a_late_part(world, phone)
+        self._change(world, entry, deleted_at=datetime.utcnow())
+        assert phone.send_one().get_json()["session_id"] == own
+        assert self._waits(world, own)
+
+    def test_discarded_between_two_late_pieces(self, world, phone, laptop):
+        # A dictation that a form finished; its text is still there.
+        _left_with_one_unsent(world, phone)
+        form = Form(world)
+        form.open()
+        world.work_off()
+        form.poll()
+        phone.say(*[f"w{n}" for n in range(3, 24)])
+        for _ in range(20):
+            own = phone.send_one().get_json()["session_id"]
+        assert len(world.queue) == 1    # a batch of twenty waits its turn
+        assert world.client.delete("/api/drafts/").status_code == 200
+
+        # One more comes: what is in the queue waits with it.
+        assert phone.send_one().get_json()["session_id"] == own
+        assert self._waits(world, own)
+
+        assert laptop.claim(own).status_code == 200
+        # Taken up: what comes now is part of it.
+        assert phone.send_one().get_json()["session_id"] == own
+        assert not world.memory(own).held
+        laptop.stop()
+        assert _words(_finished(world, own)) == [
+            f"w{n}" for n in range(2, 24)]
+
+    def test_the_entry_deleted_while_its_draft_is_still_there(
+            self, world, phone):
+        # A Voice turn's draft stays a while beside its entry.
+        from datetime import datetime
+        phone.start()
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        phone.stop()
+        _finished(world, session)
+        with world.app.app_context():
+            entry = Node(user_id=world.user_id, human_owner_id=world.user_id,
+                         node_type="user", ai_usage="chat",
+                         privacy_level="private",
+                         deleted_at=datetime.utcnow())
+            entry.set_content("w1")
+            db.session.add(entry)
+            db.session.flush()
+            StreamingRecording.query.filter_by(session_id=session).update(
+                {"node_id": entry.id})
+            db.session.commit()
+        phone.queue = [Piece(session, 1, "w2", piece_bytes(1, 1, "w2"))]
+        own = phone.send_one().get_json()["session_id"]
+        assert world.draft(session) is not None and own != session
+        assert self._waits(world, own)
+
+    def test_taken_up_it_is_the_persons_own(self, world, phone, laptop):
+        # They go on with the late part; then the entry is set to None. What
+        # still comes of the first recording is None, not what they say now.
+        own, entry = self._with_a_late_part(world, phone, more=2)
+        assert laptop.claim(own, take_over=True).status_code == 200
+        laptop.say("w9")
+        laptop.send()
+        self._change(world, entry, ai_usage="none")
+        other = phone.send_one().get_json()["session_id"]
+        assert other not in (own, None)
+        assert phone.send_one().get_json()["session_id"] == other
+        assert world.draft(other).ai_usage == "none"
+        assert world.draft(own).ai_usage == "chat"
+        laptop.stop()
+        assert _words(_finished(world, own)) == ["w2", "w9"]
 
     def test_an_entry_deleted_for_good_leaves_nothing(self, world, phone):
         session = _left_with_one_unsent(world, phone)

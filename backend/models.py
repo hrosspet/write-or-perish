@@ -2358,6 +2358,10 @@ class StreamingRecording(db.Model):
     # Its audio goes to nobody before the person takes the recording up
     # (Continue): the other one was discarded, or is not remembered.
     held = db.Column(db.Boolean, nullable=False, default=False)
+    # When a form last asked for the text of what was left behind here
+    # (transcribe-remaining): what comes while it waits becomes text at
+    # once. NULL again once somebody goes on recording.
+    text_asked_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     # Written when it ends.

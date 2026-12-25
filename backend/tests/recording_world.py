@@ -345,6 +345,15 @@ class World:
                 **{c.name: getattr(row, c.name)
                    for c in StreamingRecording.__table__.columns})
 
+    def entry(self, node_id):
+        """A plain copy of the entry's row, also of one in the trash; None
+        when it is gone."""
+        with self.app.app_context():
+            row = db.session.get(Node, node_id) if node_id else None
+            return None if row is None else SimpleNamespace(
+                **{c.name: getattr(row, c.name)
+                   for c in Node.__table__.columns})
+
     def drafts(self):
         with self.app.app_context():
             return [s for (s,) in db.session.query(Draft.session_id).filter(
@@ -388,6 +397,15 @@ class World:
         return self.client.get(url).get_json()
 
 
+class Piece(SimpleNamespace):
+    """A piece of audio on a device: the recording it was made for, its
+    number, the one word in it, its bytes."""
+
+    def __init__(self, session, number, word, data):
+        super().__init__(session=session, number=number, word=word,
+                         data=data)
+
+
 class Device:
     """An app on a phone, or a page: its recorder, its queue of pieces that
     the server has not confirmed yet, and what it told the person.
@@ -426,9 +444,9 @@ class Device:
         """The person says *words*; each becomes a piece, not sent yet."""
         for word in words:
             rec = self.rec
-            self.queue.append(SimpleNamespace(
-                session=rec.session, number=rec.first + rec.own, word=word,
-                data=piece_bytes(rec.stream, rec.own, word)))
+            self.queue.append(Piece(
+                rec.session, rec.first + rec.own, word,
+                piece_bytes(rec.stream, rec.own, word)))
             rec.own += 1
 
     def post(self, piece, **more):
@@ -530,10 +548,12 @@ class Device:
         if self.knows:
             return self.alive(resumed=True)
 
-    def alive(self, resumed=False, session=None):
+    def alive(self, session=None, **more):
+        """*more*: resumed (the person pressed Resume), asleep (the phone is
+        about to suspend the app)."""
         answer = self.http.post(
             self._url(session or self.rec.session, "alive"),
-            json={"device_key": self.key, "resumed": resumed})
+            json={"device_key": self.key, **more})
         body = answer.get_json()
         if body.get("message"):
             self._tell(body["message"])
