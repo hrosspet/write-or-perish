@@ -4683,11 +4683,12 @@ def prewarm_live_call(user_id, started_iso, parent_id=None):
     None: a new thread, whose first node does not exist yet.
 
     A thread without a prompt of its own gets one with the first entry:
-    nothing to warm there."""
+    nothing to warm there. Nor where Loore reads only the thread
+    (Circles): the call's replies carry no prompt."""
     with flask_app.app_context():
         try:
             from backend.tasks.streaming_transcription import (
-                _find_thread_system_node)
+                _find_thread_system_node, _reads_only_thread)
             from backend.utils.llm_nodes import voice_turn_model
             user = db.session.get(User, user_id)
             if user is None:
@@ -4695,6 +4696,8 @@ def prewarm_live_call(user_id, started_iso, parent_id=None):
             parent = (db.session.get(Node, parent_id)
                       if parent_id is not None else None)
             system_node_id = None
+            if _reads_only_thread(user_id, parent_id):
+                return {"status": "skipped", "reason": "reads_only_thread"}
             if parent_id is not None:
                 system_node = _find_thread_system_node(parent_id)
                 if system_node is None:
