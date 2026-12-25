@@ -65,18 +65,14 @@ class WritingFormTestCase: StubbedAppTestCase {
 
     func arrived(_ model: NodeFormModel) async { await app.writings.arrived(at: model.writing.place) }
 
-    func eventually(_ what: String, _ condition: () -> Bool) async {
-        var isSo = condition(), rounds = 0
-        while !isSo, rounds < 200 {
-            try? await Task.sleep(nanoseconds: 20_000_000)
-            isSo = condition()
-            rounds += 1
-        }
-        XCTAssertTrue(isSo, "timed out waiting: \(what)")
+    /// Final: the compiler refuses a closure that doesn't escape in an asynchronous method that can be overridden.
+    final func eventually(_ what: String, _ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting: \(what)")
     }
 
     /// Send, and what happens before its answer is there.
-    func send(_ model: NodeFormModel, _ place: Place, meanwhile: () async -> Void = {}) async {
+    final func send(_ model: NodeFormModel, _ place: Place, meanwhile: () async -> Void = {}) async {
         server.delay(place.send, 0.4)
         let before = calls.filter { $0 == place.send }.count
         let sending = Task { await model.submit() }
