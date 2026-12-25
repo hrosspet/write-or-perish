@@ -17,8 +17,8 @@ stamp ``Draft.streaming_heartbeat_at``:
   recording is paused, and
 - a word from its app, POST /streaming/<id>/alive (#752): the recording is
   only paused, or its audio is still on its way. It holds for ALIVE_FOR
-  (``Draft.streaming_alive_until``), so a phone in the background asks
-  once a minute and may miss two.
+  (``Draft.streaming_alive_until``), so the app asks once a minute and may
+  miss two; a phone about to suspend the app says so once.
 
 The last two need no audio, so they hold a recording only for
 ALIVE_WITHOUT_AUDIO after its last audio (``Draft.streaming_audio_at``):
@@ -52,9 +52,10 @@ from backend.models import Draft
 LIVE_SESSION_WINDOW_SEC = 45
 
 # INTRODUCED HEURISTICS (#752). An app that holds a paused recording says so
-# every ALIVE_AGAIN_IN_SEC (a phone in the background can keep to a minute,
-# and it is one small request), and each word holds for ALIVE_FOR, so two
-# may get lost.
+# every ALIVE_AGAIN_IN_SEC (a minute is what a page in the background can
+# keep to, and it is one small request), and each word holds for ALIVE_FOR,
+# so two may get lost. A phone that suspends the app says it once
+# (keep_alive, asleep).
 ALIVE_FOR = timedelta(minutes=3)
 ALIVE_AGAIN_IN_SEC = 60
 # How long signs of life without audio hold a recording: longer than a
@@ -126,26 +127,35 @@ def quiet_clause(now=None):
     )
 
 
-def keep_alive(draft, resumed=False, now=None):
+def keep_alive(draft, resumed=False, asleep=False, now=None):
     """The writer's app says it still holds the recording (paused, or its
-    audio on its way). True while that counts: for ALIVE_WITHOUT_AUDIO
-    after the last audio. *resumed*: the person pressed Resume, so audio is
-    on its way, and the recording is live again also when it was released.
-    Without it a released recording stays released, as in
-    stamp_session_alive. The caller commits; ``updated_at`` stays."""
+    audio on its way). For how many seconds that counts, at most until
+    ALIVE_WITHOUT_AUDIO after the last audio; 0 when it doesn't.
+
+    *resumed*: the person pressed Resume, so audio is on its way, and the
+    recording is live again also when it was released. Without it a released
+    recording stays released, as in stamp_session_alive. *asleep*: the phone
+    is about to suspend the app, which can't ask again before it is opened;
+    the word then counts for as long as one may. The caller commits;
+    ``updated_at`` stays."""
     now = now or datetime.utcnow()
-    values = {Draft.streaming_alive_until: now + ALIVE_FOR,
-              Draft.updated_at: Draft.updated_at}
+    values = {Draft.updated_at: Draft.updated_at}
     query = Draft.query.filter(Draft.id == draft.id,
                                Draft.streaming_status == "recording")
+    until = now + ALIVE_FOR
     if resumed:
         values[Draft.streaming_heartbeat_at] = now
         values[Draft.streaming_audio_at] = now
     elif _silent_too_long(draft, now):
-        return False
+        return 0
     else:
         query = query.filter(Draft.streaming_heartbeat_at.isnot(None))
-    return bool(query.update(values, synchronize_session=False))
+    if asleep:
+        said = now if resumed else draft.streaming_audio_at or now
+        until = said + ALIVE_WITHOUT_AUDIO
+    values[Draft.streaming_alive_until] = until
+    held = query.update(values, synchronize_session=False)
+    return int((until - now).total_seconds()) if held else 0
 
 
 def stamp_session_alive(session_id, only_if_unreleased=False, now=None,

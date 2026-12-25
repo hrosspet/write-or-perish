@@ -124,10 +124,14 @@ def draft_entry_ai_usage(draft):
 
 def draft_may_transcribe(draft):
     """Whether a streaming draft's audio may be sent to be transcribed:
-    its entry's AI usage and its account both allow AI."""
+    its entry's AI usage and its account both allow AI. For a recording made
+    for the late pieces of another one also that one's, as it is now
+    (recording_pieces.first_allows_ai)."""
     from backend.utils.llm_nodes import account_allows_requests
+    from backend.utils.recording_pieces import first_allows_ai
     return (may_transcribe(draft_entry_ai_usage(draft))
-            and account_allows_requests(draft.user_id))
+            and account_allows_requests(draft.user_id)
+            and first_allows_ai(draft))
 
 
 def voice_note_content(node, filename, text):

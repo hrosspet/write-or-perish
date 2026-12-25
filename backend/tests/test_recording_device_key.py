@@ -559,10 +559,19 @@ class TestTranscriptionStream:
         monkeypatch.setattr(sse_module, "time", MagicMock(
             time=lambda: clock["t"], sleep=sleep))
 
+        looks = []
+        from backend.utils import recording_device
+        real = recording_device.is_taken_over
+        monkeypatch.setattr(
+            recording_device, "is_taken_over",
+            lambda *a: looks.append(clock["t"]) or real(*a))
+
         events = _events(self._stream(client, d, KEY_A, keeps_audio=False))
 
-        # Up to the end of a stream's longest time.
-        assert {e for e, _ in events} == {"heartbeat", "close"}
+        # A heartbeat every 15 seconds for a quarter of an hour, and one
+        # look at the database, at the start.
+        assert [e for e, _ in events] == ["heartbeat"] * 60 + ["close"]
+        assert set(looks) == {1000.0} and clock["t"] == 1900.0
         assert _fresh(d) is not None
         assert _fresh(d).streaming_heartbeat_at == d.streaming_heartbeat_at
 

@@ -2,6 +2,7 @@ from flask import Blueprint, jsonify, request, current_app
 from flask_login import login_required, current_user
 from backend.utils.error_privacy import describe_exception
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import ObjectDeletedError
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.extensions import db
 from backend.utils.privacy import (
@@ -39,7 +40,7 @@ from backend.utils.webm_utils import (
     chunk_is_init_bearing, init_segment_name, persist_init_segment,
 )
 from backend.utils.streaming_session import (
-    ALIVE_AGAIN_IN_SEC, ALIVE_FOR, draft_user_node_id, keep_alive,
+    ALIVE_AGAIN_IN_SEC, draft_user_node_id, keep_alive,
     not_live_clause, quiet_clause, release_session, session_is_live,
     session_is_quiet, stamp_session_alive,
 )
@@ -1127,11 +1128,14 @@ def keep_streaming_alive(session_id):
     ALIVE_WITHOUT_AUDIO it no longer does; other devices may take it over by
     hand earlier, once no audio came for LIVE_SESSION_WINDOW_SEC.
 
-    Request body: { "device_key": "...", "resumed": true (optional) }:
-    *resumed* when the person pressed Resume, so audio is about to come.
+    Request body: { "device_key": "...", "resumed": true, "asleep": true
+    (both optional) }: *resumed* when the person pressed Resume, so audio is
+    about to come; *asleep* when the phone is about to suspend the app, which
+    then can't ask again: valid for as long as a pause may last.
 
     Returns { "recording": "open" | "continued_elsewhere" | "ended" (as a
-    chunk's answer), "valid_for": 180 or 0, "again_in": seconds until the
+    chunk's answer), "valid_for": seconds (180; longer for *asleep*; 0 when
+    the recording isn't held for the device), "again_in": seconds until the
     app says so again, or null: not before the next audio or Resume,
     "message": as a chunk's answer }. 404 for a recording the server does
     not know.
@@ -1145,16 +1149,17 @@ def keep_streaming_alive(session_id):
             "error": "Streaming session not found",
             "code": "session_unknown",
         }), 404
-    held = False
+    valid_for = 0
     if (draft is not None and draft.streaming_status == "recording"
             and not is_taken_over(draft, device_key)):
-        held = keep_alive(draft, resumed=data.get("resumed") is True)
+        valid_for = keep_alive(draft, resumed=data.get("resumed") is True,
+                               asleep=data.get("asleep") is True)
         db.session.commit()
     state, message = recording_pieces.tell(draft, memory, device_key)
     body = {
         "recording": state,
-        "valid_for": int(ALIVE_FOR.total_seconds()) if held else 0,
-        "again_in": ALIVE_AGAIN_IN_SEC if held else None,
+        "valid_for": valid_for,
+        "again_in": ALIVE_AGAIN_IN_SEC if valid_for else None,
     }
     if message:
         body["message"] = message
@@ -1619,10 +1624,12 @@ def _take_in(piece):
         # The account's lock comes before the draft row's, as in a claim.
         # For a recording that holds audio this asks nothing and takes no
         # lock.
-        refused = audio_refusal(draft)
-        if refused is not None:
-            return refused
-        answer = _store(piece, draft_id, stored_in, staged, header)
+        draft = _own_session(stored_in)
+        if draft is not None:
+            refused = audio_refusal(draft)
+            if refused is not None:
+                return refused
+            answer = _store(piece, draft_id, stored_in, staged, header)
     finally:
         # What was not moved into place, whichever way this ended.
         upload_path.unlink(missing_ok=True)
@@ -1652,8 +1659,11 @@ def _store(piece, draft_id, stored_in, staged, header):
         db.session.rollback()
         return answer
     memory = recording_pieces.memory_of(current_user.id, stored_in)
-    if memory is None or recording_pieces.why_no_place(
-            draft, memory, piece) is not None:
+    if (memory is None
+            or recording_pieces.why_no_place(draft, memory, piece) is not None
+            or stored_in != piece.session_id
+            and not recording_pieces.follow_first(current_user, draft,
+                                                  memory)):
         db.session.rollback()
         return None
     chunk_dir = _session_dir(current_user.id, stored_in)
@@ -1713,8 +1723,10 @@ def _stored_answer(piece, draft_id, stored_in):
         session_id=stored_in, status='stored',
     ).order_by(NodeTranscriptChunk.chunk_index).all()
     draft = db.session.get(Draft, draft_id)
+    memory = recording_pieces.memory_of(current_user.id, stored_in)
+    enough = 1 if recording_pieces.text_is_awaited(memory) else BATCH_CHUNKS
     more = {}
-    if len(stored_chunks) < BATCH_CHUNKS or draft is None \
+    if len(stored_chunks) < enough or draft is None \
             or recording_pieces.is_held(draft):
         # Held: nothing of it goes to a model before the person takes it up
         # (recording_pieces).
@@ -1810,7 +1822,12 @@ def upload_streaming_chunk(session_id):
     if answer is not None:
         return answer
     for _attempt in range(_PLACE_ATTEMPTS):
-        answer = _take_in(piece)
+        try:
+            answer = _take_in(piece)
+        except ObjectDeletedError:
+            # Its recording was discarded or sent in this very moment.
+            db.session.rollback()
+            continue
         if answer is not None:
             return answer
     return session_busy_response()
@@ -2042,6 +2059,8 @@ def transcribe_remaining(session_id):
             "error": "Continue this recording first.",
             "code": "recording_held",
         }), 409
+    recording_pieces.ensure_memory(draft).text_asked_at = datetime.utcnow()
+    db.session.commit()
 
     # Find all stored (untranscribed) chunks
     stored_chunks = NodeTranscriptChunk.query.filter_by(
@@ -2103,6 +2122,10 @@ def get_streaming_status(session_id):
     Get the current streaming transcription status.
 
     Returns status of all chunks and overall transcription progress.
+
+    ``?recording=1&device_key=...``: asked by the page or app that is
+    recording it, which only looks. A laptop that was closed for a minute
+    asks before its recording counts as live again, and must not end it.
     """
     draft = _own_session(session_id)
     if not draft:
@@ -2132,8 +2155,10 @@ def get_streaming_status(session_id):
     # recording that is still going, and completing it there ends the
     # recording in the tab that owns it (#320).
     live = session_is_live(draft)
+    by_its_recorder = (request.args.get("recording") == "1"
+                       and not is_taken_over(draft, request_device_key()))
     if (draft.streaming_status == 'recording'
-            and not live
+            and not live and not by_its_recorder
             and chunks and pending_count == 0):
         draft = _complete_left_behind(draft, chunks)
         if draft is None:
@@ -2231,22 +2256,28 @@ def release_streaming(session_id):
     return jsonify({"released": bool(released)}), 200
 
 
-def _close_for_saving(draft_id):
+def _close_for_saving(session_id):
     """Close the recording that is about to become an entry
-    (recording_pieces.close). Commits. An answer instead when it is gone
-    or was taken up again since the caller read it."""
+    (recording_pieces.close). Commits. (its draft as it is now, None), or
+    (None, the answer) when it is gone or was taken up again since the
+    caller read it."""
+    draft = _own_session(session_id)
     try:
-        draft = recording_pieces.locked_draft(draft_id)
+        draft = draft and recording_pieces.locked_draft(draft.id)
     except SessionBusy:
-        return session_busy_response()
+        return None, session_busy_response()
+    if draft is not None:
+        if draft.streaming_status not in ("completed", "finalizing"):
+            db.session.rollback()
+            return None, (jsonify({
+                "error": "Streaming session is not complete"}), 400)
+        recording_pieces.close(draft)
+        db.session.commit()
+        draft = _own_session(session_id)
     if draft is None:
-        return jsonify({"error": "Streaming session not found"}), 404
-    if draft.streaming_status not in ("completed", "finalizing"):
-        db.session.rollback()
-        return jsonify({"error": "Streaming session is not complete"}), 400
-    recording_pieces.close(draft)
-    db.session.commit()
-    return None
+        return None, (jsonify({
+            "error": "Streaming session not found"}), 404)
+    return draft, None
 
 
 @drafts_bp.route("/streaming/<session_id>/save-as-node", methods=["POST"])
@@ -2375,7 +2406,7 @@ def save_streaming_as_node(session_id):
     # now finishes first and its file moves with the rest; one that comes
     # later gets a recording of its own (utils/recording_pieces), and is
     # never added to an entry that is already there.
-    err = _close_for_saving(draft.id)
+    draft, err = _close_for_saving(session_id)
     if err is not None:
         return err
 
