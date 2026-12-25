@@ -63,6 +63,15 @@ test('kept audio is sent when the app opens, and that is said once', async () =>
   expect(disk.rows('chunks')).toEqual([]);
 });
 
+test('in Voice, whose page has the buttons, it sends nobody to Voice', async () => {
+  window.history.pushState({}, '', '/voice');
+  await keep();
+  page();
+  await wait();
+  expect(screen.getByText('The rest of your recording has reached Loore.')).toBeInTheDocument();
+  window.history.pushState({}, '', '/');
+});
+
 test('without kept audio nothing is asked of the server and nothing said', async () => {
   page();
   await wait();

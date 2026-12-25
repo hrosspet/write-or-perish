@@ -17,7 +17,10 @@ import {
 const TRY_AGAIN_MS = 60000;
 const UNTIL_CLICKED_MS = 24 * 3600 * 1000;
 
-const ARRIVED = 'The rest of your recording has reached Loore: open Voice to continue or discard it.';
+// Voice itself has the two buttons on its page.
+const arrivedText = () => (window.location.pathname === '/voice'
+  ? 'The rest of your recording has reached Loore.'
+  : 'The rest of your recording has reached Loore: open Voice to continue or discard it.');
 
 /**
  * The recorded audio an earlier page of this browser could not send
@@ -70,7 +73,7 @@ export default function UnsentAudio() {
       const { arrived, unreadable, waits } = await sendKept(userId);
       if (over) return;
       if (waits?.reason === NO_ANSWER) timer = setTimeout(send, TRY_AGAIN_MS);
-      new Set(arrived.map((message) => message || ARRIVED))
+      new Set(arrived.map((message) => message || arrivedText()))
         .forEach((text) => addToast(text, 10000));
       unreadable.forEach(offer);
     };
