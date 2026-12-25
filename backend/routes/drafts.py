@@ -26,6 +26,9 @@ from backend.utils.draft_settings import (
     chosen_settings, settings_for_form, store_settings,
 )
 from backend.utils.recording_files import piece_name
+from backend.utils.recording_finish import (
+    announced_and_missing, text_left_behind,
+)
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, MAX_STREAMING_CHUNK_BYTES,
 )
@@ -428,7 +431,7 @@ def get_draft():
 
     response_data = {
         "id": draft.id,
-        "content": draft.get_content(),
+        "content": _text_of(draft),
         "node_id": draft.node_id,
         "parent_id": None if parent_deleted else draft.parent_id,
         "created_at": draft.created_at.isoformat() + "Z",
@@ -493,17 +496,39 @@ def _first_not_held(query):
                  if not recording_pieces.allowed_now(draft).held), None)
 
 
+def _is_being_finished(draft):
+    """A dictation whose Stop is still being worked on (the page was left
+    or reloaded meanwhile, or another device pressed it): its text is about
+    to be in the draft. A Voice turn becomes an entry by itself."""
+    return draft.streaming_status == "finalizing" and draft.label is None
+
+
+def _text_of(draft):
+    """What GET answers as the draft's text. While a dictation is being
+    finished the draft's own copy can lack what became text last."""
+    chunks = _is_being_finished(draft) and NodeTranscriptChunk.query.filter_by(
+        session_id=draft.session_id,
+    ).order_by(NodeTranscriptChunk.chunk_index).all()
+    return text_left_behind(draft, chunks) if chunks else draft.get_content()
+
+
 def _text_to_come(draft):
     """Whether *draft* is a recording whose text isn't whole yet: a form
-    offers it, and asks for the text when the person takes it. One that
-    nobody ended counts also when all of it is text already, or another form
-    has just asked: its /status ends it. Loaded as it is, half of a text
-    would look like all of it, and a Send would leave the recording behind,
-    to be offered again."""
-    return draft.session_id is not None and (
-        draft.streaming_status == "recording"
-        or db.session.query(NodeTranscriptChunk.query.filter_by(
-            session_id=draft.session_id, status="stored").exists()).scalar())
+    offers it, and asks for the text when the person takes it. Loaded as it
+    is, half of a text would look like all of it, and what is saved of it
+    would go over the rest. A recording that nobody ended counts also when
+    all of it is text already, or another form has just asked: its /status
+    ends it, and a Send would leave it behind, to be offered again."""
+    if draft.session_id is None or draft.streaming_status == "recording":
+        return draft.session_id is not None
+    waiting = {"stored"}
+    if _is_being_finished(draft):
+        if announced_and_missing(draft):
+            return True
+        waiting |= {"pending", "processing"}
+    return not waiting.isdisjoint(status for (status,) in db.session.query(
+        NodeTranscriptChunk.status).filter_by(
+        session_id=draft.session_id).distinct())
 
 
 def _interrupted_beside(query, draft):
@@ -2353,7 +2378,6 @@ def _complete_left_behind(draft, chunks):
     be a moment older (a batch writes it after its chunks), and doesn't say
     which audio has no text."""
     from backend.utils.encryption import encrypt_content
-    from backend.utils.recording_finish import text_left_behind
     draft_id = draft.id
     text = text_left_behind(draft, chunks)
     content = encrypt_content(text) if text else None

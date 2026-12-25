@@ -61,8 +61,9 @@ a form has changed that text since, the text stays, as a typed draft.
 
 **A text and a recording at one place** (#1027). A recording whose text is still
 to come (`has_stored_chunks`: nobody pressed Stop, or some of its audio isn't
-text yet) is only offered. Its text comes into the form when the person takes
-it, and the other text at the place is the form's meanwhile. `GET` names both,
+text yet, also while a Stop is still being worked on) is only offered. Its text
+comes into the form when the person takes it, and the other text at the place is
+the form's meanwhile. `GET` names both,
 whichever is newer: the text under such a recording is its `older_draft`; the
 recording beside a newer text is `interrupted`, with `id`, `session_id`, `label`,
 `chunk_count`, `streaming_mime_type`, `updated_at`, `privacy_level`, `ai_usage`,
@@ -186,6 +187,7 @@ gets.
 | Typed, then dictated in the same form | One draft, the recording's, with both |
 | Typed, then dictated, and closed before Stop | The next form has the typed text and offers the recording. Taken, its text goes after the typed one, in one draft. Discarded, the typed text stays. |
 | Dictated, closed before Stop, then typed | The same |
+| Dictated, Stop, and the page reloaded before all of it is text | The recording is offered until then. Loaded as it is, half of the text would look like all of it. |
 | Dictated and not sent, then dictated again and closed before Stop | The next form has the text of the first one, for an entry with its audio. The second one is offered once the first is sent or discarded. |
 | Closed right after the last letter | It is saved. The next form at the place waits for that. |
 | Closed without a connection, opened again | The form goes on with text and settings, and they are saved when the connection is back |

@@ -8,6 +8,7 @@ with are at the end there.
 """
 import hashlib
 import io
+import re
 import uuid
 
 import pytest
@@ -16,7 +17,7 @@ from backend.tests.recording_world import (
     Device, Form, Piece, World, db, head, piece_bytes,
 )
 from backend.models import (
-    Draft, Node, StreamingPiece, StreamingRecording, User,
+    Draft, Node, NodeTranscriptChunk, StreamingPiece, StreamingRecording, User,
 )
 
 
@@ -1782,6 +1783,84 @@ class TestATextBesideIt:
         assert [d for d in world.drafts()] == [left]
         body = Form(world, key="form-more").open()
         assert body["session_id"] == left and "older_draft" not in body
+
+    def _stopped(self, world, device, *words, label=None):
+        """Stop was pressed, and the worker hasn't done anything yet. The
+        recording."""
+        device.start(label=label)
+        device.say(*words)
+        device.send()
+        session = device.rec.session
+        assert device.stop().status_code == 202
+        return session
+
+    def test_a_form_opened_while_it_is_being_finished(
+            self, world, laptop, monkeypatch):
+        """Half of the text is no text for the form: what is saved of it
+        would go over the rest."""
+        from backend.utils import recording_limits
+        monkeypatch.setattr(recording_limits, "BATCH_CHUNKS", 2)
+        self._typed(world)
+        session = self._stopped(world, laptop, "w1", "w2", "w3", "w4")
+        while "w1" not in (world.draft(session).text or ""):
+            world.work()
+        assert "w4" not in world.draft(session).text
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert (body["session_id"], body["has_stored_chunks"]) == (
+            session, True)
+        assert body["older_draft"]["content"] == "Typed."
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        assert re.findall(r"w\d", form.text) == ["w1", "w2", "w3", "w4"]
+
+    def test_a_piece_that_its_stop_announced_is_waited_for(
+            self, world, laptop):
+        session = self._stopped(world, laptop, "w1", "w2")
+        with world.app.app_context():
+            Draft.query.filter_by(session_id=session).update(
+                {"streaming_end_index": 3})
+            db.session.commit()
+        world.work_off()
+        assert world.draft(session).streaming_status == "finalizing"
+        assert Form(world, key="form-again").open()["has_stored_chunks"]
+
+    def test_all_of_it_is_text_and_only_the_end_is_missing(
+            self, world, laptop):
+        """What the form saves of it stays, also when the end of the Stop
+        comes after that."""
+        session = self._stopped(world, laptop, "w1", "w2")
+        with world.app.app_context():
+            from backend.utils.encryption import encrypt_content
+            NodeTranscriptChunk.query.update({"status": "completed"})
+            for chunk in NodeTranscriptChunk.query:
+                chunk.text = encrypt_content(f"w{chunk.chunk_index + 1}")
+            db.session.commit()
+        assert not world.draft(session).text
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert (body["has_stored_chunks"], body["content"]) == (
+            False, "w1\n\nw2")
+        assert form.write("w1\n\nw2, typed").status_code == 200
+        world.work_off()
+        assert world.draft(session).streaming_status == "completed"
+        assert form.write("w1\n\nw2, typed on").status_code == 200
+        assert self._texts(world) == [("w1\n\nw2, typed on", True)]
+        entry = form.send().get_json()["id"]
+        assert world.entries()[entry] == "w1\n\nw2, typed on"
+        assert world.folder(session) == [] and self._texts(world) == []
+
+    def test_a_voice_turn_being_finished_is_no_draft_to_wait_for(
+            self, world, laptop):
+        # It becomes an entry by itself.
+        self._stopped(world, laptop, "w1", label="Voice")
+        world.queue[:] = [one for one in world.queue
+                          if one[0].name == "finalize_draft_streaming"]
+        with world.app.app_context():
+            NodeTranscriptChunk.query.update({"status": "processing"})
+            db.session.commit()
+        assert not Form(world, key="form-again").open().get(
+            "has_stored_chunks")
 
     def test_one_recording_at_a_time(self, world, phone, laptop):
         one = self._dictated(world, phone, "w1")

@@ -664,11 +664,12 @@ class Form:
         body = answer.get_json()
         self.elsewhere = body.get("live_elsewhere")
         if answer.status_code == 200:
-            self.text = body["content"]
             self.session = body.get("session_id")
             self.version = body.get("version")
             if body.get("has_stored_chunks"):
-                self.transcribe()
+                self.transcribe()   # poll() has the text once it is whole
+            else:
+                self.text = body["content"]
         return body
 
     def transcribe(self):

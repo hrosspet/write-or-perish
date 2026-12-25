@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1045, 1160, 1411, 1480]
+FOUND = [1045, 1160, 1411, 1480, 2027]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -386,12 +386,17 @@ class Run:
         memory = self.world.memory(session)
         return self.entry_of.get(session) or (memory and memory.node_id)
 
+    def forgotten(self, session):
+        """Whether Loore doesn't remember the recording any more. A piece
+        that comes even later leaves a mark of that, for the ones after it."""
+        memory = self.world.memory(session)
+        return memory is None or memory.ended_how == "forgotten"
+
     def is_over(self, session):
         """Whether the person wants no more of the recording, or may not:
         they threw it away or deleted its entry, or nobody remembers it."""
-        memory, entry = self.world.memory(session), self._entry(session)
-        if session in self.unwanted or memory is None \
-                or memory.ended_how == "forgotten":
+        entry = self._entry(session)
+        if session in self.unwanted or self.forgotten(session):
             return True
         entry = self.world.entry(entry) if entry else None
         return entry is not None and entry.deleted_at is not None
@@ -403,9 +408,10 @@ class Run:
         memory = self.world.memory(session)
         if session in self.fixed:
             sound, text = self.fixed[session]
-        elif memory is not None and memory.recovered_from is not None:
+        elif memory is not None and memory.recovered_from is not None \
+                and not self.forgotten(memory.recovered_from):
             # Not taken up yet: what holds for the recording it came from
-            # holds for it.
+            # holds for it, as long as Loore remembers that one.
             first = memory.recovered_from
             sound, text = self.settings_of(first)
             entry = self.world.entry(self._entry(first))
@@ -453,7 +459,7 @@ class Run:
         for session in settings:
             memory = self.world.memory(session)
             if memory is not None and memory.recovered_from is not None \
-                    and self.world.memory(memory.recovered_from) is None:
+                    and self.forgotten(memory.recovered_from):
                 # What it followed is forgotten: from here on what held then.
                 self.fixed.setdefault(session, settings[session])
 
