@@ -40,6 +40,7 @@ START = REAL_DATETIME(2026, 3, 1, 12)
 MARK = re.compile(r"\{u\d+\}")          # of the person's sentences
 ANY_MARK = re.compile(r"\{[um]\d+\}")   # and of the model's
 HEADING = re.compile(r"#+ ")
+REWORDED = re.compile(r"In their own words, \w+, on \w+: ")
 UNITS = re.compile(r"\((\d+) units\)")
 # What the labels of a merge's inputs say (exports._integration_messages).
 WRITTEN = re.compile(r"- Written by the user on (\S+)")
@@ -1138,7 +1139,9 @@ class World:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
             for _section, sentence in read_lines(text):
                 for mark in marks(sentence) & self.said.kept:
-                    if (_words(self.said.wrote[mark]) not in sentence
+                    # (They may have taken over what the model put before.)
+                    if (_words(REWORDED.sub("", self.said.wrote[mark]))
+                            not in sentence
                             and "one could say:" not in sentence):
                         self._fail(f"cut: {mark}, they wrote: "
                                    f"{self.said.wrote[mark]}", profile,
