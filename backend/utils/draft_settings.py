@@ -182,11 +182,11 @@ def _own_start(field, user, node, parent):
     if node is not None:
         return shown_ai_usage(node) or "none"
     if parent is not None:
-        return _reply_ai_usage(parent, user)
+        return reply_start_ai_usage(parent, user)
     return user.default_ai_usage if account_allows_ai(user) else "none"
 
 
-def _reply_ai_usage(parent, user):
+def reply_start_ai_usage(parent, user):
     """``reply_ai_usage`` as GET /nodes/<parent> answers it: the entry's
     own, but in the person's own Glean thread the one above the read
     (llm_nodes.reply_ai_usage)."""
