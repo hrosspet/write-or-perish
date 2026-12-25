@@ -617,7 +617,7 @@ describe('a dictation', () => {
       itFollowsTheEntry();
     });
 
-    test('a draft that comes in after the dictation began does not open them', async () => {
+    test('a draft that comes in after the dictation began is offered, with its settings', async () => {
       let comes;
       mockServer.draftAnswer = () => new Promise((resolve) => { comes = resolve; });
       mockUser.default_privacy_level = 'private';
@@ -629,12 +629,12 @@ describe('a dictation', () => {
           updated_at: '2026-12-25T01:00:00',
         } });
       });
-      expect(pickers()).toEqual(['public', 'train']);
       await words('Said');
-      expect(box()).toHaveValue('Typed before.\n\nSaid');
+      expect(screen.getAllByRole('textbox').map(({ value }) => value))
+        .toEqual(['Said', 'Typed before.']);
       expect(pickers()).toEqual(['private', 'chat']);
       expect(mockServer.forRecording).toEqual([]);
-      // What the person chooses now counts for both.
+      // What the person chooses now counts.
       await choose(privacy, 'public');
       await words('Said aloud');
       expect(pickers()).toEqual(['public', 'chat']);
@@ -974,6 +974,16 @@ describe('a dictation', () => {
       await choose(aiUsage, 'chat');
       expect(mockServer.forRecording).toEqual(
         waits ? [[settingsOf('s'), { ai_usage: 'none' }]] : []);
+    });
+
+    test('after a failure only what is stricter than what the recording has goes to it', async () => {
+      mockServer.recoverAnswer = noAnswer;
+      await recover({}, 'train');  // Private and Train were chosen for it
+      await choose(privacy, 'private');
+      expect(mockServer.forRecording).toEqual([]);
+      await choose(aiUsage, 'none');
+      await choose(aiUsage, 'chat');
+      expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
     });
 
     test('a "Recover" that failed: of what was chosen beside it the stricter goes there', async () => {

@@ -142,6 +142,20 @@ describe.each(PLACES)('%s', (_name, place, props, start) => {
     expect(server.onSaving).not.toHaveBeenCalled();
   });
 
+  test('under the draft it went on with lies another one: that is offered', async () => {
+    leftDraft('Long ago.', { place });
+    leftDraft('Yesterday.', { place });
+    const form = await openForm(props);
+    connection(false);
+    write('Yesterday. Today.');
+    await form.close();
+    connection(true);
+    server.onSaving = unreachable;
+    await openForm(props);
+    expect(box()).toHaveValue('Yesterday. Today.');
+    expect(older()).toHaveValue('Long ago.');
+  });
+
   test('the draft it went on with is not offered below it, one from elsewhere is', async () => {
     leftDraft('Yesterday.', { place });
     let form = await openForm(props);

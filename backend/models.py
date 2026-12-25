@@ -2366,7 +2366,7 @@ class StreamingRecording(db.Model):
     own: the label, the place and the settings. Nothing that was said.
 
     Written at the recording's start and kept for MEMORY_KEPT_FOR after its
-    end (recording_pieces.forget_ended, daily). Gone earlier with the
+    end and the last piece of it (recording_pieces.forget_ended, daily). Gone earlier with the
     account (utils/user_purge) and with an entry that is deleted for good
     (tasks/node_cleanup). The entry and the place are plain numbers, not
     foreign keys: a deleted entry never waits for this row."""
