@@ -1099,8 +1099,9 @@ class Errand(db.Model):
     AT_WORK = ("writing", "away")
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
-                        index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     # The entry where it was agreed: what came back goes under it, and the
     # errand goes with it (utils/errands.entries_gone, called wherever an
     # entry is removed for good; the database does the same for a row
@@ -1693,8 +1694,9 @@ class Circle(db.Model):
     circle, its name and who is in it."""
     __tablename__ = "circle"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     name = db.Column(db.String(80), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
@@ -1709,8 +1711,9 @@ class CircleMember(db.Model):
     circle_id = db.Column(
         db.Integer, db.ForeignKey("circle.id", ondelete="CASCADE"),
         nullable=False, index=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     entries_from = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
@@ -1748,8 +1751,9 @@ class NodeReader(db.Model):
     node_id = db.Column(
         db.Integer, db.ForeignKey("node.id", ondelete="CASCADE"),
         nullable=False, index=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
     # Only in a thread of two (utils/thread_of_two): the other person's
@@ -1775,10 +1779,12 @@ class ThreadOfTwo(db.Model):
     node_id = db.Column(
         db.Integer, db.ForeignKey("node.id", ondelete="SET NULL"),
         nullable=True, unique=True)
-    first_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                              nullable=False, index=True)
-    second_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                               nullable=False, index=True)
+    first_user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    second_user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
 
@@ -1790,10 +1796,12 @@ class CircleMute(db.Model):
     ``user_id`` ever sees it."""
     __tablename__ = "circle_mute"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
-    muted_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                              nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    muted_user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
     __table_args__ = (
@@ -2483,8 +2491,9 @@ class YearReview(db.Model):
     STATES = ("waiting", "running", "done", "failed")
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
-                        index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     # The calendar year looked back at, in the person's time zone.
     year = db.Column(db.Integer, nullable=False)
     state = db.Column(db.String(16), nullable=False, default="waiting")
@@ -2534,8 +2543,9 @@ class OwnHome(db.Model):
     # One row per person, the newest (own_home.row_of). Not a unique key:
     # a row hidden by a waiting "Delete all my content" would be in the
     # way of a new one (utils/hidden_rows).
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     # False: Home is Loore's own, and the person's page waits.
     active = db.Column(db.Boolean, nullable=False, default=False)
     # What the person agreed that their page may read, space-separated
@@ -2565,8 +2575,9 @@ class OwnHomeProposal(db.Model):
     them. All text is encrypted."""
     __tablename__ = "own_home_proposal"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     # writing -> ready | failed
     status = db.Column(db.String(16), nullable=False, default="writing")
     # The person's wish; for a repair, the wish the page was written for.
@@ -2708,8 +2719,9 @@ class ShareLook(db.Model):
     that entry, so ``note`` is encrypted."""
     __tablename__ = "share_look"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     # The one entry it reads, or null: the person's private writing. No
     # foreign key: the entry may be deleted.
     node_id = db.Column(db.Integer, nullable=True)
@@ -2757,17 +2769,20 @@ class ShareSuggestion(db.Model):
     (share_looks.tidy). Once kept, the text is in the draft only."""
     __tablename__ = "share_suggestion"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
-    look_id = db.Column(db.Integer, db.ForeignKey("share_look.id"),
-                        nullable=True, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    look_id = db.Column(
+        db.Integer, db.ForeignKey("share_look.id", ondelete="CASCADE"),
+        nullable=True, index=True)
     position = db.Column(db.Integer, nullable=False, default=1)
     # new; kept: it is the draft share_draft_id; put_away: refused, never
     # to be proposed again, nor anything close to it.
     state = db.Column(db.String(16), nullable=False, default="new",
                       index=True)
-    share_draft_id = db.Column(db.Integer, db.ForeignKey("share_draft.id"),
-                               nullable=True, index=True)
+    share_draft_id = db.Column(
+        db.Integer, db.ForeignKey("share_draft.id", ondelete="SET NULL"),
+        nullable=True, index=True)
     content = db.Column(db.Text, nullable=False)
     # JSON list of the ids of all entries it was made from. Never shortened,
     # also when one is deleted: what may still be done with the text is
@@ -3425,8 +3440,9 @@ class UserNotification(db.Model):
     node_id = db.Column(
         db.Integer, db.ForeignKey("node.id", ondelete="CASCADE"),
         nullable=True, index=True)
-    actor_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                              nullable=True, index=True)
+    actor_user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=True, index=True)
 
     user = db.relationship("User", backref="notifications",
                            foreign_keys=[user_id])
@@ -5025,8 +5041,9 @@ class DeletedIntention(db.Model):
     __tablename__ = "deleted_intention"
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     entry = db.Column(db.Text, nullable=False)
     # Those of the version it was deleted from (UserArtifact): what may
     # read the version may be told what is gone from it.
@@ -5053,8 +5070,9 @@ class IntroductionCard(db.Model):
     __tablename__ = "introduction_card"
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, unique=True, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True)
     card = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
@@ -5081,8 +5099,9 @@ class IntroductionSearch(db.Model):
     )
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False)
     # "queued", "reading", "writing", "choosing", "done" or "failed".
     state = db.Column(db.String(16), nullable=False, default="queued")
     # How many of the user's published intentions it compares.
@@ -5130,8 +5149,9 @@ class Introduction(db.Model):
     __tablename__ = "introduction"
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                        nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     # CASCADE: a search that stored its last rows while "Delete all my
     # content" was hiding it never keeps the purge from deleting it.
     search_id = db.Column(
@@ -5139,11 +5159,12 @@ class Introduction(db.Model):
                                   ondelete="CASCADE"),
         nullable=False, index=True)
     # Exactly one of the two.
-    public_person_id = db.Column(db.Integer,
-                                 db.ForeignKey("public_person.id"),
-                                 nullable=True, index=True)
-    other_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
-                              nullable=True, index=True)
+    public_person_id = db.Column(
+        db.Integer, db.ForeignKey("public_person.id", ondelete="CASCADE"),
+        nullable=True, index=True)
+    other_user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=True, index=True)
     # The two published intentions the page shows (ShareDraft; all it was
     # written from: "rests_on" in ``content``). Plain numbers, not
     # foreign keys: a piece that is deleted is one nobody can read, which
@@ -5258,8 +5279,9 @@ class FixRequest(db.Model):
               "declined")
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True,
-                        index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=True, index=True)
     issue_number = db.Column(db.Integer, nullable=False, index=True)
     filed_issue_number = db.Column(db.Integer, nullable=False, unique=True)
     # The issue's title as filed: public on GitHub from that moment.
@@ -5334,12 +5356,15 @@ class FixAnswer(db.Model):
     GitHub but one fixed sentence (utils/fix_requests.PUBLIC_SENTENCES)."""
     __tablename__ = "fix_answer"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
-                        index=True)
-    request_id = db.Column(db.Integer, db.ForeignKey("fix_request.id"),
-                           nullable=False, index=True)
-    version_id = db.Column(db.Integer, db.ForeignKey("fix_version.id"),
-                           nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    request_id = db.Column(
+        db.Integer, db.ForeignKey("fix_request.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    version_id = db.Column(
+        db.Integer, db.ForeignKey("fix_version.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     answer = db.Column(db.String(16), nullable=False)
     content = db.Column(db.Text, nullable=True)
     # The fixed sentence on GitHub: pending, posting (one process writes
@@ -5366,12 +5391,15 @@ class FixCopy(db.Model):
     says whose it is. No content."""
     __tablename__ = "fix_copy"
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
-                        index=True)
-    request_id = db.Column(db.Integer, db.ForeignKey("fix_request.id"),
-                           nullable=False, index=True)
-    version_id = db.Column(db.Integer, db.ForeignKey("fix_version.id"),
-                           nullable=False, index=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    request_id = db.Column(
+        db.Integer, db.ForeignKey("fix_request.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    version_id = db.Column(
+        db.Integer, db.ForeignKey("fix_version.id", ondelete="CASCADE"),
+        nullable=False, index=True)
     seed = db.Column(db.String(8), nullable=False)
     # asking: the service hasn't answered yet. Then as it last said:
     # making, ready, failed, erasing, gone.
