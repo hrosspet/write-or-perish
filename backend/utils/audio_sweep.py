@@ -57,8 +57,8 @@ Never touched:
   speech changed (audio_storage.mark_speech_superseded), so a playback
   that started before is not cut;
 * a streaming session a node not yet finalized or a draft names, one that
-  Loore still remembers as a recording (StreamingRecording,
-  utils/recording_pieces), or one that changed within the grace period;
+  is a recording which hasn't ended (StreamingRecording), or one that
+  changed within the grace period;
 * an upload's pieces while its entry still takes pieces (activity within
   recording_limits.UPLOAD_COUNTS_FOR), whatever the folder's age;
 * anything outside those folders, and anything behind a symlink (never
@@ -374,10 +374,10 @@ def _uploads(folders, now):
 def _sessions_in_use(session_ids, cutoff):
     """The streaming sessions a node not yet finalized names (live, in
     the grace period, or hidden; any node when *cutoff* is None), a draft
-    names, or StreamingRecording still remembers (for a while after the
-    recording has ended, recording_pieces.forget_ended). A node past the
-    grace period does not count: the cleanup deletes its session folder
-    when it finalizes it."""
+    names, or a recording that hasn't ended has (StreamingRecording). One
+    that has ended is only remembered: what still comes of it needs neither
+    its files nor its transcript. A node past the grace period does not
+    count: the cleanup deletes its session folder when it finalizes it."""
     from backend.extensions import db
     from backend.models import Draft, Node, StreamingRecording
     sids = sorted(session_ids)
@@ -391,9 +391,12 @@ def _sessions_in_use(session_ids, cutoff):
         else:
             finalizing[nid] = sid
     in_use |= {finalizing[nid] for nid in _hidden("node", finalizing)}
-    for names in (Draft.session_id, StreamingRecording.session_id):
-        in_use |= {s for (s,) in db.session.query(names).filter(
-            names.in_(sids))}
+    in_use |= {s for (s,) in db.session.query(Draft.session_id).filter(
+        Draft.session_id.in_(sids))}
+    in_use |= {s for (s,) in db.session.query(
+        StreamingRecording.session_id).filter(
+        StreamingRecording.session_id.in_(sids),
+        StreamingRecording.ended_at.is_(None))}
     return in_use
 
 

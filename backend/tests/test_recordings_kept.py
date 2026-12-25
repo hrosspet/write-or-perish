@@ -9,6 +9,7 @@ with are at the end there.
 import hashlib
 import io
 import re
+import shutil
 import uuid
 
 import pytest
@@ -667,6 +668,14 @@ def _saved_by_a_form(world):
     return form.send().get_json()["id"]
 
 
+def _in_use(world, session):
+    """Whether the clean-up of files (utils/audio_sweep) leaves the
+    recording's, however old they are."""
+    from backend.utils.audio_sweep import _sessions_in_use
+    with world.app.app_context():
+        return _sessions_in_use({session}, None) == {session}
+
+
 class TestGone:
     def test_sent_elsewhere(self, world, phone):
         session = _left_with_one_unsent(world, phone)
@@ -811,6 +820,48 @@ class TestGone:
         assert answer.get_json()["code"] == "session_discarded"
         assert phone.queue == [] and world.drafts() == []
 
+    def test_a_discarded_text_leaves_its_files_to_nobody(self, world, phone):
+        """No draft and no entry has them, and what Loore remembers of the
+        recording is enough for what still comes of it."""
+        session = _left_with_one_unsent(world, phone)
+        held = Piece(session, 0, "w1", piece_bytes(1, 0, "w1"))
+        form = Form(world)
+        form.open()
+        world.work_off()
+        assert form.poll()["content"] == "w1"
+        assert _in_use(world, session)
+        assert form.discard_text().status_code == 200
+        assert world.folder(session) == ["w1"]
+        assert not _in_use(world, session)
+        # A month later a clean-up has taken them.
+        world.pass_time(days=31)
+        world.clean_up()
+        shutil.rmtree(world.root / "drafts" / str(world.user_id) / session)
+        with world.app.app_context():
+            NodeTranscriptChunk.query.filter_by(session_id=session).delete()
+            db.session.commit()
+
+        # A piece it had: nothing new. One it didn't have goes to nobody
+        # before the person takes it up, and can be read then.
+        assert phone.post(held).status_code == 200
+        assert world.drafts() == []
+        assert phone.send_one().status_code == 202
+        own, = world.drafts()
+        assert world.allowed(own).held
+        assert phone.claim(own).status_code == 200
+        phone.stop()
+        assert _words(_finished(world, own)) == ["w2"]
+
+    def test_one_that_never_ended_keeps_its_files(self, world, phone):
+        # Its draft went in a bulk deletion: the daily clean-up ends it.
+        session = _left_with_one_unsent(world, phone)
+        with world.app.app_context():
+            Draft.query.delete()
+            db.session.commit()
+        assert _in_use(world, session)
+        world.clean_up()
+        assert not _in_use(world, session)
+
     def test_no_discard_while_somebody_speaks(self, world, phone, laptop):
         phone.start()
         assert laptop.discard(phone.rec.session).status_code == 200
@@ -863,36 +914,6 @@ class TestGone:
         assert answer.get_json()["code"] == "session_unknown"
         assert [p.word for p in old_phone.queue] == ["w2"]
         assert old_phone.lost == []
-
-    def test_the_clean_up_of_folders_leaves_it_until_then(
-            self, world, phone):
-        """utils/audio_sweep asks which recordings are still named. This
-        one had its text discarded in a form: no draft and no entry names
-        it, only the row that remembers it."""
-        from backend.utils.audio_sweep import _sessions_in_use
-
-        def named():
-            with world.app.app_context():
-                return _sessions_in_use({session, "another"}, None)
-        phone.start()
-        phone.say("w1")
-        phone.send()
-        session = phone.rec.session
-        phone.stop()
-        world.work_off()
-        form = Form(world)
-        assert form.open()["content"] and form.discard_text().status_code == 200
-        assert world.drafts() == [] and world.folder(session) == ["w1"]
-        assert named() == {session}
-        world.pass_time(days=44)
-        world.clean_up()
-        assert named() == {session}
-        world.pass_time(days=2)
-        world.clean_up()
-        # Its header, kept longer, names no recording.
-        assert named() == set()
-        with world.app.app_context():
-            assert StreamingPiece.query.one().header is not None
 
     def test_what_comes_after_that_can_still_be_read(self, world, phone):
         # Its stream's header came with the first piece, which the entry
