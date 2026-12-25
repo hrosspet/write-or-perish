@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -25,7 +27,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -122,6 +123,16 @@ private fun helper() = LooreType.sans(12.8f).copy(lineHeight = 18.sp)
 @Composable
 private fun Helper(text: String) = Text(text, style = helper(), color = Loore.colors.textMuted)
 
+/**
+ * A deletion's sheet stays open while its request runs ([busy]), as on the
+ * iPhone: hidden by a swipe down or Back, it would not say when the request
+ * failed.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberDeletionSheetState(busy: () -> Boolean): SheetState =
+    rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !busy() })
+
 /** The web's `DeleteAccountDialog` as a sheet; the delete choice stays disabled until the username is typed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,7 +141,7 @@ private fun DeleteAccountSheet(model: DeleteAccountModel, onClose: () -> Unit) {
     // The session's scope: a rotation while the request runs neither cancels it nor loses its answer.
     val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberDeletionSheetState { model.state.value.busy }
     fun confirm() {
         if (!model.canConfirm) return
         session.launch { model.requestDeletion() }
@@ -183,7 +194,8 @@ private fun DeleteAccountSheet(model: DeleteAccountModel, onClose: () -> Unit) {
 @Composable
 private fun ConfirmAccountDeletionContent(app: AppState, token: String?, onKeep: () -> Unit) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
+    // The session's scope: the confirmation goes on, and its answer applies, when the sheet is closed meanwhile.
+    val session = org.loore.app.state.rememberSessionScope()
     val model = org.loore.app.state.rememberKept("confirmDeletion/$token") { ConfirmAccountDeletionModel(app, token) }
     val state by model.state.collectAsState()
     val signOut = rememberSignOutRequest(app)
@@ -196,7 +208,7 @@ private fun ConfirmAccountDeletionContent(app: AppState, token: String?, onKeep:
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.testTag("confirmAccountDeletion.confirm")) {
                     ChoiceButton(if (state.busy) "One moment…" else "Delete my account", accent = true, enabled = !state.busy) {
-                        scope.launch { model.confirm() }
+                        session.launch { model.confirm() }
                     }
                 }
                 Column(Modifier.testTag("confirmAccountDeletion.keep")) { ChoiceButton("Keep my account", onClick = onKeep) }

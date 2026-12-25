@@ -15,7 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -131,7 +130,8 @@ private fun SectionText(text: String) =
  * The web's `DeleteWritingDialog` as a sheet (long, with a text field the
  * keyboard must not cover), as "Delete my account" is. The delete choice
  * stays disabled until the username is typed; "Keep my content", a swipe
- * down and Back change nothing.
+ * down and Back change nothing (the last two do not close it while the
+ * request runs).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,7 +140,7 @@ private fun DeleteContentSheet(model: DeleteContentModel, onClose: () -> Unit) {
     // The session's scope: a rotation while the request runs neither cancels it nor loses its answer.
     val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberDeletionSheetState { model.state.value.busy }
     fun confirm() {
         if (!model.canConfirm) return
         session.launch { model.requestDeletion() }
