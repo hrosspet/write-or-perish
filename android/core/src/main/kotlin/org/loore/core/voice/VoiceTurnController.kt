@@ -387,6 +387,7 @@ class VoiceTurnController(
     data class Timings(
         var statusPoll: Double = 1.0,
         var statusGiveUp: Double = 15.0 * 60,
+        var textLate: Double = RecordingLimits.TEXT_LATE_SECONDS,
         var llmPoll: Double = 1.5,
         var llmGiveUp: Double = 30.0 * 60,
         var reconcile: Double = 7.0,
@@ -1028,47 +1029,61 @@ class VoiceTurnController(
      * mode (it deletes the draft at `all_complete`, C §10.3).
      */
     private suspend fun waitForTranscript(sid: String, gen: Int) {
-        val deadline = now() + timings.statusGiveUp
-        var notFound = 0
-        while (currentCoroutineContext().isActive && gen == generation && now() < deadline) {
-            val result = attempt { backend.sessionStatus(sid) }
-            val status = result.getOrNull()
-            if (status != null) {
-                if (gen != generation) return
-                when (status.streamingStatus) {
-                    StreamingStatus.COMPLETED -> {
-                        recorder.forget(sid)
-                        transcriptReady(status, sid, gen)
-                        return
+        var lateToast: Int? = null
+        try {
+            val began = now()
+            val deadline = began + timings.statusGiveUp
+            var notFound = 0
+            while (currentCoroutineContext().isActive && gen == generation && now() < deadline) {
+                val result = attempt { backend.sessionStatus(sid) }
+                val status = result.getOrNull()
+                if (status != null) {
+                    if (gen != generation) return
+                    when (status.streamingStatus) {
+                        StreamingStatus.COMPLETED -> {
+                            recorder.forget(sid)
+                            transcriptReady(status, sid, gen)
+                            return
+                        }
+                        StreamingStatus.FAILED -> {
+                            recorder.forget(sid)
+                            endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
+                            return
+                        }
+                        StreamingStatus.RECORDING -> {
+                            recorder.forget(sid)
+                            endTurnWithError(GIVEN_BACK_MESSAGE, sound = true)
+                            return
+                        }
+                        else -> {}
                     }
-                    StreamingStatus.FAILED -> {
-                        recorder.forget(sid)
-                        endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
-                        return
+                } else {
+                    val error = result.exceptionOrNull()
+                    if (error is ApiError && error.status == 404) {
+                        notFound += 1
+                        if (notFound >= 3) {
+                            if (gen != generation) return
+                            endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
+                            return
+                        }
                     }
-                    StreamingStatus.RECORDING -> {
-                        recorder.forget(sid)
-                        endTurnWithError(GIVEN_BACK_MESSAGE, sound = true)
-                        return
-                    }
-                    else -> {}
+                    // Otherwise transient: poll again.
                 }
-            } else {
-                val error = result.exceptionOrNull()
-                if (error is ApiError && error.status == 404) {
-                    notFound += 1
-                    if (notFound >= 3) {
-                        if (gen != generation) return
-                        endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
-                        return
-                    }
+                if (lateToast == null && gen == generation && now() - began >= timings.textLate) {
+                    audio.playLongRecordingWarning()
+                    notices.notify(LocalNotice.TEXT_LATE)
+                    lateToast = notices.toast(RecordingLimits.TEXT_LATE_MESSAGE, 24.0 * 60 * 60)
                 }
-                // Otherwise transient: poll again.
+                delay(millis(timings.statusPoll))
             }
-            delay(millis(timings.statusPoll))
-        }
-        if (gen == generation && currentCoroutineContext().isActive) {
-            endTurnWithError(TRANSCRIPTION_SLOW_MESSAGE, sound = true)
+            if (gen == generation && currentCoroutineContext().isActive) {
+                endTurnWithError(TRANSCRIPTION_SLOW_MESSAGE, sound = true)
+            }
+        } finally {
+            lateToast?.let {
+                notices.dismissToast(it)
+                notices.withdraw(LocalNotice.TEXT_LATE)
+            }
         }
     }
 

@@ -14,7 +14,7 @@ jest.mock('../api', () => ({
 
 import { fakeIndexedDB } from '../testing/fakeBrowserStore';
 import { discardRecording, recordingOnOffer, recordingText } from './leftRecording';
-import { keepChunk } from './unsentAudio';
+import { holdRecording, keepChunk } from './unsentAudio';
 
 const refusal = (status, data) => () => Promise.reject({ response: { status, data } });
 const offline = () => Promise.reject(new Error('Network Error'));
@@ -156,7 +156,21 @@ describe('audio of it that this browser still has', () => {
       url.endsWith('/audio-chunk') ? Number(body.get('chunk_index')) : url));
     expect(asked.slice(0, 2)).toEqual([4, 5]);
     expect(asked.at(-1)).toBe('/drafts/streaming/s1/transcribe-remaining');
-    expect(disk()).toEqual([]);
+    // Another recording's does not hold it up.
+    expect(disk()).toEqual(['s2 0']);
+  });
+
+  test('does not get there: the recording is not ended without it', async () => {
+    mockPost.mockImplementation(offline);
+    expect(await take()).toEqual({
+      text: null, stays: true,
+      problem: "Part of your recording hasn't reached Loore yet (no connection?). It is kept in this browser and uploads when you're back online.",
+    });
+    mockPost.mockImplementation(refusal(402, { message: 'You have reached the limit.' }));
+    expect((await take()).problem).toBe(
+      'You have reached the limit. What you recorded is kept in this browser, and Loore tries again later.');
+    expect(mockPost.mock.calls.every(([url]) => url.endsWith('/audio-chunk'))).toBe(true);
+    expect(disk()).toEqual(['s1 4', 's1 5', 's2 0']);
   });
 
   test('goes with the recording when it is discarded, and only then', async () => {
@@ -177,4 +191,9 @@ test('which recording a form offers', () => {
   expect(recordingOnOffer({ draft: { ...left, has_stored_chunks: false }, elsewhere: null }))
     .toBeNull();
   expect(recordingOnOffer({ draft: null, elsewhere: null })).toBeNull();
+  // This page still sends it.
+  const letGo = holdRecording('s1');
+  expect(recordingOnOffer({ draft: left, elsewhere: null })).toBeNull();
+  letGo();
+  expect(recordingOnOffer({ draft: left, elsewhere: null })).toBe(left);
 });

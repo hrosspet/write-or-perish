@@ -235,6 +235,7 @@ final class VoiceTurnController {
     struct Timings {
         var statusPoll: Double = 1
         var statusGiveUp: Double = 15 * 60
+        var textLate: Double = RecordingLimits.textLateSeconds
         var llmPoll: Double = 1.5
         var llmGiveUp: Double = 30 * 60
         var reconcile: Double = 7
@@ -892,8 +893,16 @@ final class VoiceTurnController {
     /// Polls `/status` (~1 s) after finalize; never the draft SSE in voice mode
     /// (it deletes the draft at `all_complete`, C §10.3).
     private func waitForTranscript(_ sid: String, _ gen: Int) async {
-        let deadline = Date().addingTimeInterval(timings.statusGiveUp)
+        let began = Date()
+        let deadline = began.addingTimeInterval(timings.statusGiveUp)
         var notFound = 0
+        var lateToast: Int?
+        defer {
+            if let lateToast {
+                notices.dismissToast(lateToast)
+                notices.withdraw(.textLate)
+            }
+        }
         while !Task.isCancelled, gen == generation, Date() < deadline {
             do {
                 let status = try await backend.sessionStatus(sessionId: sid)
@@ -923,6 +932,11 @@ final class VoiceTurnController {
                 }
             } catch {
                 // Transient: poll again.
+            }
+            if lateToast == nil, gen == generation, Date().timeIntervalSince(began) >= timings.textLate {
+                audio.playLongRecordingWarning()
+                notices.notify(.textLate)
+                lateToast = notices.toast(RecordingLimits.textLateMessage, duration: 24 * 60 * 60)
             }
             try? await Task.sleep(nanoseconds: UInt64(timings.statusPoll * 1_000_000_000))
         }

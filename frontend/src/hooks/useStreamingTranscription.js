@@ -65,6 +65,12 @@ const GIVEN_BACK_MESSAGE =
   "Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it.";
 const FINISHED_MESSAGE = 'This recording is finished. What you said is in your Log.';
 
+// INTRODUCED HEURISTIC: the text of a recording comes within seconds after
+// Loore has all of it. Not there after a minute, that is said.
+const TEXT_LATE_MS = 60 * 1000;
+const TEXT_LATE_MESSAGE = 'The text of your recording is taking longer than usual. '
+  + "What you said is saved, and Loore keeps trying. You don't have to wait here.";
+
 // #388: why "Continue recording" could not claim the session.
 const CLAIM_ENDED_MESSAGE = "This recording has already ended, so it can't be continued.";
 const CLAIM_REFUSED_MESSAGES = {
@@ -175,6 +181,8 @@ export function useStreamingTranscription(options = {}) {
   const [textEnded, setTextEnded] = useState(false);
   // The server has everything, and finishes the recording.
   const [finalized, setFinalized] = useState(false);
+  // Its text is not there a minute later.
+  const [late, setLate] = useState(false);
   // Why the recording is held paused: a key of INTERRUPTION_MESSAGES.
   const [interruption, setInterruption] = useState(null);
   // #388: a continued session's claim is out. Its transcription stream
@@ -510,6 +518,7 @@ export function useStreamingTranscription(options = {}) {
     let inFlight = false;
     let done = false;
     let notFound = 0;
+    const since = Date.now();
 
     const checkStatus = async () => {
       if (cancelled || done || inFlight || !sessionIdRef.current) return;
@@ -555,6 +564,7 @@ export function useStreamingTranscription(options = {}) {
       }
       // Not completed yet — schedule another check
       if (!cancelled) {
+        if (finalized && Date.now() - since >= TEXT_LATE_MS) setLate(true);
         pollTimer = setTimeout(checkStatus, 5000);
       }
     };
@@ -735,6 +745,7 @@ export function useStreamingTranscription(options = {}) {
     let initialized = false;
     finalizeRequestedRef.current = null;
     setFinalized(false);
+    setLate(false);
     setClaimPending(false);
     // A new session starts from fresh SSE state even when the previous
     // one ended without cancelStreaming (e.g. voice mode back to ready).
@@ -816,6 +827,7 @@ export function useStreamingTranscription(options = {}) {
     let sender = null;
     finalizeRequestedRef.current = null;
     setFinalized(false);
+    setLate(false);
     // This page may have been the device that lost the session before.
     endedSessionRef.current = null;
     const listedCount = existingChunkCount || 0;
@@ -913,10 +925,14 @@ export function useStreamingTranscription(options = {}) {
     setClaimPending(false);
   }, [disconnectSSE, resetMediaRecorder, resetSSE, letGo]);
 
+  const textLate = late && sessionState === 'finalizing';
+
   // What the recording screen says in a line for as long as it is so.
   let notice = null;
   if (unsent) {
     notice = { text: unsentMessage(unsent), signIn: unsent.reason === SIGNED_OUT };
+  } else if (textLate) {
+    notice = { text: TEXT_LATE_MESSAGE, signIn: false };
   } else if (isOffline && sessionState === 'recording') {
     notice = { text: unsentMessage({ reason: NO_ANSWER, stage: 'recording' }), signIn: false };
   }
@@ -931,6 +947,8 @@ export function useStreamingTranscription(options = {}) {
     errorMessage,
     // Past the length one recording is turned into text.
     textEnded,
+    // Said in `notice`; the caller chimes (useLongRecordingWarning).
+    textLate,
 
     // The recorder
     isPaused: recorderStatus === 'paused',
@@ -939,7 +957,8 @@ export function useStreamingTranscription(options = {}) {
     interruptionLine: (interrupted && INTERRUPTION_LINES[interruption]) || null,
 
     // { text, signIn } or null: audio that waits here for Loore
-    // (utils/recordingSender), and whether to offer signing in.
+    // (utils/recordingSender), and whether to offer signing in; or a text
+    // that is late.
     notice,
 
     // Media

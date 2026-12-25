@@ -470,7 +470,11 @@ class FakeNotices : VoiceNotices {
         lasting += text
     }
 
-    override fun dismissToast(id: Int) {}
+    val dismissed = mutableListOf<Int>()
+
+    override fun dismissToast(id: Int) {
+        dismissed += id
+    }
 
     override fun notify(notice: LocalNotice, body: String?) {
         notified += notice

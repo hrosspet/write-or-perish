@@ -13,7 +13,8 @@ import {
   SIGNED_OUT, UNUSABLE,
 } from './recordingPiece';
 import {
-  AUDIO_ARRIVED, forgetChunk, forgetRecording, holdRecording, keepChunk, setAside,
+  AUDIO_ARRIVED, forgetChunk, forgetRecording, holdRecording, isRecordedHere, keepChunk,
+  sendRestOf, setAside,
 } from './unsentAudio';
 
 // INTRODUCED HEURISTICS.
@@ -59,6 +60,7 @@ export function unsentMessage({ reason, message, kept, stage }) {
     + (stage === 'left' ? ': then open Voice to continue or discard it.' : '.');
 }
 
+const STILL_SENT = 'Part of this recording is still on its way to Loore. Please try again in a moment.';
 const REST_UNUSABLE = "Loore can't read the audio from here on, so recording stopped. "
   + 'What you recorded before is kept on Loore: open Voice to continue or discard it.';
 
@@ -74,12 +76,11 @@ function release(sessionId, pageGoes) {
   return api.post(path).catch(() => {});
 }
 
-// By recording, the newest: one that is left with audio to send and then
-// continued here has two, and the first must not offer it to other devices.
-const living = new Map();
-
 /**
- * The sender of one recording. The callbacks:
+ * The sender of one recording. A page has one for each: a second one would
+ * go on recording what the first one, once everything is there, finalizes or
+ * offers to other devices. So a recording isn't offered here while it has a
+ * sender (isRecordedHere), and a second one throws. The callbacks:
  * - onUnsent(unsent): null, or audio waits here: { reason (NO_ANSWER,
  *   SIGNED_OUT, REFUSED), message (REFUSED: the server's words), kept (by
  *   the browser, not only by this page), stage ('recording', 'stopped', or
@@ -90,11 +91,13 @@ const living = new Map();
  * - onMessage(message): a sentence for the person, once each.
  */
 export function createSender({ sessionId, userId, onUnsent, onRecording, onMessage }) {
+  if (isRecordedHere(sessionId)) throw Object.assign(new Error(STILL_SENT), { fatal: true });
   const path = `/drafts/streaming/${sessionId}`;
   const queue = [];           // { blob, digest, number, kept } not confirmed yet
   const others = new Set();   // recordings of their own that got pieces of this one
   const told = new Set();     // sentences
   let next = null;            // the next piece's number; none before begin()
+  let continued = false;      // an earlier page, or another device, began it
   let end = null;             // one past the last piece held in this recording
   let state = 'open';
   let kept = true;            // this browser keeps the pieces
@@ -221,7 +224,6 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     stopListening();
     window.removeEventListener('beforeunload', askBeforeLeaving);
     window.removeEventListener('pagehide', pageGoes);
-    if (living.get(sessionId) === sender) living.delete(sessionId);
     show();
     letGo();
     ending?.done?.(outcome);
@@ -230,6 +232,9 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
   // After the last piece: whether it is settled.
   const finish = async () => {
     if (ending.finalize && !takenAway() && state !== 'unusable') {
+      trouble = continued ? await sendRestOf(sessionId, userId) : null;
+      if (over) return true;
+      if (trouble) return false;
       try {
         await api.post(`${path}/finalize`, {
           ...ending.finalize, total_chunks: end, device_key: RECORDING_DEVICE_KEY,
@@ -251,12 +256,12 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     } else if (state === 'unusable' && end === 0) {
       // Nothing of it is there.
       await api.delete(`${path}/discard`).catch(() => {});
-    } else if (living.get(sessionId) === sender) {
+    } else {
       others.add(sessionId);
     }
     await Promise.all([...others].map((id) => release(id)));
-    if (others.size > 0) window.dispatchEvent(new Event(AUDIO_ARRIVED));
     close();
+    if (others.size > 0) window.dispatchEvent(new Event(AUDIO_ARRIVED));
     return true;
   };
 
@@ -304,9 +309,7 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
   // The page goes: its recording is offered at once, unless audio is left
   // here, which a later page sends first.
   const pageGoes = () => {
-    if (!ending && next !== null && queue.length === 0 && living.get(sessionId) === sender) {
-      release(sessionId, true);
-    }
+    if (!ending && next !== null && queue.length === 0) release(sessionId, true);
   };
 
   const clock = setInterval(tick, 1000);
@@ -315,9 +318,10 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
   window.addEventListener('pagehide', pageGoes);
   const letGo = holdRecording(sessionId, drop);
 
-  const sender = {
+  return {
     /** The number of this recording's first piece here. */
     begin(first) {
+      continued = first > 0;
       next = first;
       end = first;
       queue.forEach(number);
@@ -340,8 +344,9 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
       alive(value ? {} : { resumed: true });
     },
     /** Stop was pressed and the recorder has handed over its last piece:
-     * finalize with *payload* once everything is there. Resolves when that
-     * is done, or when there is nothing to finalize any more. */
+     * finalize with *payload* once everything is there, also what an earlier
+     * page left. Resolves when that is done, or when there is nothing to
+     * finalize any more. */
     finish(payload) {
       return new Promise((done) => {
         if (over) { done(); return; }
@@ -361,6 +366,4 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     /** Nothing of it is wanted. */
     drop,
   };
-  living.set(sessionId, sender);
-  return sender;
 }

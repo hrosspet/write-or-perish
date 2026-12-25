@@ -38,7 +38,7 @@ beforeEach(() => {
 });
 
 const render = () => renderHook(
-  ({ duration, active, textEnded }) => useLongRecordingWarning(duration, active, textEnded),
+  ({ duration, active, textEnded, textLate }) => useLongRecordingWarning(duration, active, textEnded, textLate),
   { initialProps: { duration: 0, active: false } },
 );
 
@@ -133,4 +133,17 @@ test('the server can say it first; the 59-minute warning does not follow', () =>
   rerender({ duration: 0, active: true, textEnded: false });
   rerender({ duration: TEXT_ENDS_SEC, active: true, textEnded: false });
   expect(mockAddToast).toHaveBeenCalledTimes(2);
+});
+
+test('a text that is late: the chime, once, on the context armed in the gesture', () => {
+  const { result, rerender } = render();
+  act(() => { result.current.armAlertContext(); });
+  rerender({ duration: 60, active: true, textLate: false });
+  expect(created[0].createOscillator).not.toHaveBeenCalled();
+  rerender({ duration: 60, active: true, textLate: true });
+  const chime = created[0].createOscillator.mock.calls.length;
+  expect(chime).toBeGreaterThan(0);
+  rerender({ duration: 60, active: true, textLate: true });
+  expect(created[0].createOscillator).toHaveBeenCalledTimes(chime);
+  expect(mockAddToast).not.toHaveBeenCalled();
 });

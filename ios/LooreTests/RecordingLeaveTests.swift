@@ -318,7 +318,8 @@ final class DictationLeaveTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var launch = LaunchOptions()
-        launch.debugAudioFile = try toneFile(in: root, seconds: 8).path
+        // Its end is a Stop: longer than a busy machine lets a test hang.
+        launch.debugAudioFile = try toneFile(in: root, seconds: 30).path
         app = AppState(launch: launch, secureStore: InMemorySecureStore(),
                        defaults: UserDefaults(suiteName: "loore-tests-\(UUID().uuidString)")!)
         app.useForTesting(api: makeStubbedClient(environment: .local),
@@ -472,6 +473,26 @@ final class DictationLeaveTests: XCTestCase {
             XCTAssertEqual(said, [sentence])
             XCTAssertNotEqual(dictation.state, .finalizing)
         }
+    }
+
+    // A.249: said while it lasts, not only when the phone gives up.
+    func testATextThatIsLateIsShownUntilItIsThere() async throws {
+        status = "finalizing"
+        let dictation = DictationController(app: app, uploader: uploader)
+        dictation.statusPoll = 0.05
+        dictation.textLateAfter = 0.2
+        var text: String?
+        dictation.callbacks.finished = { _, content in text = content }
+        dictation.start(parentId: nil, privacy: "private", aiUsage: "chat")
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+        dictation.stop()
+        await wait("said") { !app.toasts.toasts.isEmpty }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(app.toasts.toasts.map(\.message), [RecordingLimits.textLateMessage], "once")
+        XCTAssertEqual(dictation.state, .finalizing)
+        status = "completed"
+        await wait("the text") { text != nil }
+        await wait("gone") { app.toasts.toasts.isEmpty }
     }
 
     // #768: Logout while a recording runs asks first, and what was said since

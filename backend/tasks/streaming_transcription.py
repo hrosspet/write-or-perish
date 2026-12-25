@@ -1395,8 +1395,6 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                             sub_text = _transcribe_files(
                                 client, plan.files, plan.seconds)
                         except APITimeoutError:
-                            if unanswered >= len(UNANSWERED_PAUSES):
-                                raise
                             # Counted once, when there is an answer.
                             batch_duration_sec -= plan.seconds
                             no_answer, reason = True, _LATER
@@ -1422,9 +1420,16 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                         except Exception:
                             pass
 
-            # After the last follow-up run, the parts still left are kept
-            # without their text.
-            if (later and not no_answer
+            # After the last run, the parts still left are kept without
+            # their text.
+            given_up = []
+            if no_answer and unanswered >= len(UNANSWERED_PAUSES):
+                logger.error(
+                    f"Session {session_id}: no answer from the provider for "
+                    f"chunks {later} in {unanswered + 1} runs; kept without "
+                    "their text")
+                given_up, later = later, []
+            elif (later and not no_answer
                     and follow_up >= MAX_FOLLOW_UP_RUNS):
                 logger.warning(
                     f"Session {session_id}: parts {later} not reached in "
@@ -1447,8 +1452,9 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                 if chunk_record and idx in untranscribed:
                     recording_limits.mark_untranscribed(
                         [chunk_record], untranscribed[idx])
-                elif chunk_record and idx in without_file:
-                    # Its audio is gone from the disk.
+                elif chunk_record and (idx in given_up
+                                       or idx in without_file):
+                    # No answer, or its audio is gone from the disk.
                     chunk_record.status = 'failed'
                     chunk_record.error = TRANSCRIPTION_FAILED_TEXT
                     chunk_record.completed_at = datetime.utcnow()

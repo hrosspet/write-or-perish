@@ -1528,6 +1528,35 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         wait("deactivated after the sound") { deactivatedAfterTheSound() }
     }
 
+    /** A.249: Loore has the recording, but its text is not there a minute later. */
+    @Test
+    fun aTextThatIsLateIsSaidOnce() = test {
+        turn.timings.statusPoll = 1.0
+        turn.timings.statusGiveUp = 15.0 * 60
+        backend.statuses = mutableListOf(status("finalizing"))
+        recordAndStop()
+        wait("transcribing") { turn.state == State.TRANSCRIBING }
+        delay(58_000)
+        assertEquals(emptyList<String>(), notices.toasts)
+        delay(4_000)
+        val late = "The text of your recording is taking longer than usual. What you said is saved, and Loore keeps trying. You don't have to wait here."
+        assertEquals(listOf(late), notices.toasts)
+        delay(300_000)
+        assertEquals("once", listOf(late), notices.toasts)
+        assertEquals("one chime", 1, audio.events.count { it == "sound.59" })
+        assertEquals("nothing failed", 0, errorSounds)
+        assertEquals(listOf(LocalNotice.TEXT_LATE), notices.notified)
+        assertEquals(late, "${LocalNotice.TEXT_LATE.title}. ${LocalNotice.TEXT_LATE.body}")
+        assertEquals(State.TRANSCRIBING, turn.state)
+        assertEquals(emptyList<Int>(), notices.dismissed)
+        assertFalse(notices.withdrawn.contains(LocalNotice.TEXT_LATE))
+
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        wait("the text is there") { turn.state != State.TRANSCRIBING }
+        assertEquals("it goes with the wait", listOf(1), notices.dismissed)
+        assertEquals(LocalNotice.TEXT_LATE, notices.withdrawn.last())
+    }
+
     /** The server could not finish it and offers it as an unfinished one (A.249). */
     @Test
     fun aRecordingTheServerGaveBackSounds() = test {

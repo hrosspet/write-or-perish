@@ -663,7 +663,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // mode had no warning at all, so a long voice turn walked into the
   // ~60-minute cliff silently. Armed in each record-press gesture below.
   const { armAlertContext } = useLongRecordingWarning(
-    streaming.duration || 0, phase === 'recording', streaming.textEnded);
+    streaming.duration || 0, phase === 'recording', streaming.textEnded, streaming.textLate);
   // Called in the record-press gesture, after startSilentAudio(): on iOS
   // the chime reuses the silent-audio context that gesture just started
   // instead of opening a second one next to the live mic; elsewhere the

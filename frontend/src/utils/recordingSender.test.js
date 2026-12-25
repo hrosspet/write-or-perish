@@ -3,7 +3,9 @@
 // kept in the browser until then, and what waits is said once.
 import { createSender, unsentMessage } from './recordingSender';
 import { NO_ANSWER, REFUSED, SIGNED_OUT } from './recordingPiece';
-import { AUDIO_ARRIVED, forgetRecording, sendKept } from './unsentAudio';
+import {
+  AUDIO_ARRIVED, forgetRecording, isRecordedHere, keepChunk, sendKept,
+} from './unsentAudio';
 import { RECORDING_DEVICE_KEY } from './recordingDevice';
 import { fakeIndexedDB, fakeLocks } from '../testing/fakeBrowserStore';
 import {
@@ -418,22 +420,72 @@ describe('the screen is left without a Stop', () => {
     expect(mockServer.asked.at(-1).what).toBe('release');
   });
 
-  test('continued on this page while the first part is still on its way: it stays this page’s', async () => {
-    open().begin(0);
+});
+
+// What is still being sent would be finalized, or offered to other devices,
+// while the person goes on recording it.
+test.each([
+  ['stopped', () => { sender.finish({ label: 'Voice' }); }, 'finalize', []],
+  ['left', () => { sender.leave(); }, 'release', ['to offer']],
+])('%s, and not all there yet: neither offered nor continued on this page before', async (_, end, last, looked) => {
+  open().begin(0);
+  await speak(1);
+  mockServer.refuse = lost;
+  sender.add(audio('words 1'));
+  end();
+  await pass(20);
+  expect(isRecordedHere('s1')).toBe(true);
+  expect(() => open()).toThrow('still on its way');
+
+  const seen = [];
+  const onArrived = () => { seen.push(isRecordedHere('s1') ? 'still sent' : 'to offer'); };
+  window.addEventListener(AUDIO_ARRIVED, onArrived);
+  mockServer.refuse = () => undefined;
+  await comeBack();
+  window.removeEventListener(AUDIO_ARRIVED, onArrived);
+  expect(mockServer.held()).toEqual([0, 1]);
+  expect(mockServer.asked.at(-1).what).toBe(last);
+  expect(isRecordedHere('s1')).toBe(false);
+  expect(seen).toEqual(looked);
+});
+
+describe('continued here, with audio that an earlier page left', () => {
+  const goOn = () => open({ sessionId: 's2' }).begin(10000);
+  const leave = (number) => keepChunk({
+    userId: 7, sessionId: 's2', chunkIndex: number, blob: audio(`before ${number}`), sha256: null, deviceKey: 'the page before',
+  });
+
+  test('finalized only once that is there too', async () => {
+    await Promise.all([leave(1), leave(2)]);
+    goOn();
     await speak(1);
-    mockServer.refuse = lost;
-    sender.add(audio('words 1'));
-    sender.leave();
-    await pass(20);
-    const first = sender;
-    open().begin(10000);
+    mockServer.refuse = ({ what, body }) => (what === 'audio-chunk' && Number(body.get('chunk_index')) < 10000
+      ? lost() : undefined);
+    const done = jest.fn();
+    sender.finish({ label: 'Voice' }).then(done);
+    await pass(120);
+    expect(said).toEqual([`${NO_ANSWER}, stopped, kept`]);
+    expect(mockServer.of('finalize')).toEqual([]);
+
     mockServer.refuse = () => undefined;
     await comeBack();
-    expect(mockServer.held()).toEqual([0, 1]);
-    expect(mockServer.of('release')).toEqual([]);
-    first.drop();
+    expect(mockServer.held('s2')).toEqual([1, 2, 10000]);
+    expect(mockServer.asked.at(-1)).toMatchObject({ what: 'finalize', body: { total_chunks: 10001 } });
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(said.at(-1)).toBeNull();
+    expect(kept()).toEqual([]);
+  });
+
+  test('taken over while that is being sent: the server says so, nothing is finalized twice', async () => {
+    await leave(1);
+    goOn();
+    await speak(1);
+    mockServer.refuse = ({ what }) => (what === 'finalize'
+      ? refusal(409, { code: 'session_taken_over', error: 'Continued elsewhere.' }) : undefined);
+    sender.finish({});
     await settle();
-    expect(await isHere()).toBe(true);
+    expect(said).toEqual(['continued_elsewhere: Continued elsewhere.']);
+    expect(mockServer.of('finalize')).toHaveLength(1);
   });
 });
 

@@ -4,7 +4,8 @@
 // (`live_elsewhere`). The server's side: backend/utils/recording_pieces.py.
 import api from '../api';
 import { RECORDING_DEVICE_KEY } from './recordingDevice';
-import { forgetRecording, sendKept } from './unsentAudio';
+import { unsentMessage } from './recordingSender';
+import { forgetRecording, isRecordedHere, sendRestOf } from './unsentAudio';
 
 const DISCARD_FAILED = "The recording couldn't be discarded. Please try again.";
 const TEXT_FAILED = "The recording couldn't be turned into text. Please try again.";
@@ -38,9 +39,11 @@ const wordsOf = (err) => {
 };
 
 /** The recording a form offers, of what useDraft found for its place: one
- * left behind there, before one that is held elsewhere; or null. */
+ * left behind there, before one that is held elsewhere; or null. None that
+ * this page still sends: the form asks again when it has arrived. */
 export function recordingOnOffer({ draft, elsewhere }) {
-  return draft?.session_id && draft.has_stored_chunks ? draft : elsewhere;
+  const recording = draft?.session_id && draft.has_stored_chunks ? draft : elsewhere;
+  return recording && !isRecordedHere(recording.session_id) ? recording : null;
 }
 
 /** Discard the recording. Resolves to null once it is gone, else to a
@@ -80,7 +83,12 @@ async function takeFromElsewhere(sessionId) {
 export async function recordingText(recording, { userId, onText, isOver }) {
   const { session_id: sessionId } = recording;
   const notHere = (problem) => ({ text: null, problem, stays: false });
-  await sendKept(userId);
+  const waits = await sendRestOf(sessionId, userId);
+  if (waits) {
+    // Its text would lack that: nothing is ended.
+    const problem = unsentMessage({ ...waits, kept: true, stage: 'stopped' });
+    return { text: null, problem, stays: true };
+  }
   try {
     if (recording.live_elsewhere) await takeFromElsewhere(sessionId);
     await api.post(`${pathOf(sessionId)}/transcribe-remaining`);

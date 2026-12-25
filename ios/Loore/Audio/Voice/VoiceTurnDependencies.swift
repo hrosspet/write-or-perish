@@ -204,6 +204,8 @@ enum LocalNotice: String {
     /// Two hours of one recording are turned into text: from here on it is
     /// kept as audio (A.249).
     case textEnded = "org.loore.voice.text-ended"
+    /// The text of a finished recording is late (`RecordingLimits.textLateMessage`).
+    case textLate = "org.loore.voice.text-late"
     /// The server ended the sign-in while a recording ran or was being sent
     /// (A.249; `AudioCenter.sayRecordingKept`).
     case signedOut = "org.loore.voice.signed-out"
@@ -218,6 +220,7 @@ enum LocalNotice: String {
         case .gleanFailed: return "Loore could not start the glean"
         case .gleanNothingNew: return "Nothing new to glean"
         case .textEnded: return RecordingLimits.tooLongTitle
+        case .textLate: return RecordingLimits.textLateTitle
         case .signedOut: return "You’ve been signed out"
         }
     }
@@ -238,6 +241,8 @@ enum LocalNotice: String {
             return GleanSources.nothingNewText
         case .textEnded:
             return RecordingLimits.tooLongAdvice
+        case .textLate:
+            return RecordingLimits.textLateAdvice
         case .signedOut:
             return AudioCenter.keptAfterSignOut
         }

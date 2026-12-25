@@ -63,6 +63,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
 import { LONGEST_RECORDING_MESSAGE, RECORDING_LIMIT_MESSAGE } from '../utils/recordingLimits';
 import { audio } from '../testing/fakeRecordingServer';
+import { forgetRecording } from '../utils/unsentAudio';
 
 const KEPT = ' Keep this page open: Loore tries again later.';   // (jsdom keeps nothing)
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -89,6 +90,7 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
+afterEach(() => forgetRecording('s1'));   // what a test's recording still sends
 afterEach(() => {
   console.warn.mockRestore();
   console.error.mockRestore();

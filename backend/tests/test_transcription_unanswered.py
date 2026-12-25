@@ -93,11 +93,14 @@ def test_no_answer_at_all_ends_with_a_word_about_it(world):
     assert recording_limits.NOTE_FAILED in draft.text
     assert len(world.timeouts) == 5
     assert world.folder(session) == ["w0", "w1", "w2"]
+    assert _counted(world) == 0
 
 
-def test_the_parts_answered_before_keep_their_text(world, monkeypatch):
-    # A recording continued elsewhere has two streams, so its batch has two
-    # parts; the second one gets no answer.
+@pytest.fixture
+def two_parts(world, monkeypatch):
+    """A stopped recording that was continued elsewhere: it has two streams,
+    so its batch has two parts. Called with the numbers of the requests that
+    are answered."""
     device, session = _speak(world, 2)
     device.release(session)
     other = Device(world, "tablet")
@@ -106,13 +109,31 @@ def test_the_parts_answered_before_keep_their_text(world, monkeypatch):
     other.stop()
     real, asked = world._transcribe, []
 
-    def second_is_silent(**kwargs):
-        asked.append(1)
-        world.silent = 1 if len(asked) == 2 else 0
-        return real(**kwargs)
-    monkeypatch.setattr(
-        world.tasks.OpenAI.return_value.audio.transcriptions, "create",
-        second_is_silent)
+    def answered(numbers):
+        def create(**kwargs):
+            asked.append(1)
+            world.silent = 0 if len(asked) in numbers else 1
+            return real(**kwargs)
+        monkeypatch.setattr(
+            world.tasks.OpenAI.return_value.audio.transcriptions, "create",
+            create)
+        return session
+    return answered
+
+
+def test_the_last_try_keeps_the_part_that_was_answered(world, two_parts):
+    session = two_parts({5})
+    _minutes(world, 30)
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert "w0 w1" in draft.text
+    assert recording_limits.NOTE_FAILED in draft.text
+    assert world.heard == ["w0", "w1"]
+    assert _counted(world) == 30
+
+
+def test_the_parts_answered_before_keep_their_text(world, two_parts):
+    session = two_parts({1, 3, 4, 5})
     while not world.draft(session).text:
         assert world.minute < 5
         _minutes(world, 1)

@@ -28,6 +28,14 @@ enum RecordingLimits {
     static let longRecordingAdvice = "One recording is turned into text up to two hours; for longer, continue in a new recording."
     static let longRecordingWarning = "\(longRecordingTitle). \(longRecordingAdvice)"
 
+    /// After Stop: the text comes within seconds; when it isn't there after a
+    /// minute (heuristic, as on the web), that is said once, with the chime
+    /// and a notification, and shown until it is there (A.249).
+    static let textLateSeconds: Double = 60
+    static let textLateTitle = "The text of your recording is taking longer than usual"
+    static let textLateAdvice = "What you said is saved, and Loore keeps trying. You don't have to wait here."
+    static let textLateMessage = "\(textLateTitle). \(textLateAdvice)"
+
     /// The message for a `chunk_error` code, or nil for a failure.
     static func untranscribedMessage(_ code: String?) -> String? {
         switch code {

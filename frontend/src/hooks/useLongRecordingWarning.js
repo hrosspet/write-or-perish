@@ -66,7 +66,7 @@ export function playWarningSound(sessionCtx) {
  * (StreamingMicButton) and voice mode (useVoiceSession): at 59 minutes that
  * its text ends at two hours (#320, #243), and at two hours that from there
  * on it is audio only. Each once per recording, with a sound as well as a
- * toast.
+ * toast. After Stop, the sound for a text that is late.
  *
  * @param {number} duration - seconds recorded so far (a resumed session
  *   continues from its offset, so this is the session's total)
@@ -74,13 +74,15 @@ export function playWarningSound(sessionCtx) {
  *   turns false the alert context armed for it is closed
  * @param {boolean} textEnded - the server said that this recording is past
  *   the length turned into text, whatever this page counted
+ * @param {boolean} textLate - its text takes longer than usual: only the
+ *   sound, the screen shows a line (useStreamingTranscription)
  * @returns {{ armAlertContext: Function }} call armAlertContext() INSIDE
  *   the record-press user gesture: that activation is what lets the chime,
  *   and the recorder's error sounds (utils/errorSound), start while the page
  *   is backgrounded. Pass an AudioContext the caller
  *   already keeps running for the recording to reuse it (not closed here).
  */
-export function useLongRecordingWarning(duration, active, textEnded = false) {
+export function useLongRecordingWarning(duration, active, textEnded = false, textLate = false) {
   const { addToast } = useToast();
   const warnedRef = useRef(false);
   const textEndedRef = useRef(false);
@@ -105,6 +107,10 @@ export function useLongRecordingWarning(duration, active, textEnded = false) {
       addToast(text, 10000);
     }
   }, [duration, textEnded, addToast]);
+
+  useEffect(() => {
+    if (textLate) playWarningSound(alertRef.current?.ctx);
+  }, [textLate]);
 
   const releaseAlertContext = useCallback(() => {
     const alert = alertRef.current;

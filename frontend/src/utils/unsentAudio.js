@@ -112,7 +112,7 @@ export async function forgetChunk(sessionId, chunkIndex) {
 
 /** The person discarded the recording: what is left of it here goes. */
 export async function forgetRecording(sessionId) {
-  recordedHere.get(sessionId)?.forEach((onForget) => onForget?.());
+  recordedHere.get(sessionId)?.();
   try {
     await deleteRows((await allChunks())
       .filter((row) => row.sessionId === sessionId).map((row) => row.key));
@@ -190,12 +190,16 @@ export function dropEnded(userId) {
 // alone. (A browser without Web Locks: both send, which the server takes
 // once, and no tab releases the recording.)
 const lockName = (sessionId) => `loore-recording-${sessionId}`;
-const recordedHere = new Map();  // by recording, the onForget of each holder
+const recordedHere = new Map();  // by recording, its holder's onForget
 
-/** This page records *sessionId*, or still sends it, until the returned
- * function is called. *onForget*: the person discards it (forgetRecording). */
+/** Whether this page records *sessionId*, or still sends it. Then it isn't
+ * offered here: the server can't tell it from one that was left behind. */
+export const isRecordedHere = (sessionId) => recordedHere.has(sessionId);
+
+/** This page does, until the returned function is called. *onForget*: the
+ * person discards it (forgetRecording). */
 export function holdRecording(sessionId, onForget) {
-  recordedHere.set(sessionId, [...(recordedHere.get(sessionId) || []), onForget]);
+  recordedHere.set(sessionId, onForget);
   let letGo;
   const over = new Promise((resolve) => { letGo = resolve; });
   // Resolves once the lock is free again: a tab that looks finds it so.
@@ -204,9 +208,7 @@ export function holdRecording(sessionId, onForget) {
     : over;
   released.then(() => window.dispatchEvent(new Event(AUDIO_LEFT)));
   return () => {
-    const left = (recordedHere.get(sessionId) || []).filter((other) => other !== onForget);
-    if (left.length > 0) recordedHere.set(sessionId, left);
-    else recordedHere.delete(sessionId);
+    recordedHere.delete(sessionId);
     letGo();
   };
 }
@@ -238,11 +240,12 @@ let sending = null;
  * - arrived: a server's sentence, or null, per recording that got new audio;
  * - unreadable: the recordings with audio the server can't use, which stays
  *   here (unreadableAudio);
- * - noAnswer: something is left because nothing answered.
+ * - waits: null, or why the last recording's audio is not all there:
+ *   { reason (NO_ANSWER, SIGNED_OUT, REFUSED), message (the server's words) }.
  */
 export function sendKept(userId) {
   if (!sending) {
-    const nothing = { arrived: [], unreadable: [], noAnswer: false };
+    const nothing = { arrived: [], unreadable: [], waits: null };
     sending = Promise.resolve(alone(() => send(userId), nothing)).catch((err) => {
       console.warn('[UnsentAudio] Not sent:', err?.name || err);
       return nothing;
@@ -251,12 +254,23 @@ export function sendKept(userId) {
   return sending;
 }
 
-async function send(userId) {
+/** What an earlier page left of one recording, before this page ends it: its
+ * text would lack that. Resolves to sendKept's `waits`. */
+export async function sendRestOf(sessionId, userId) {
+  try {
+    return (await send(userId, sessionId)).waits;
+  } catch (err) {
+    console.warn('[UnsentAudio] Not sent:', err?.name || err);
+    return null;  // this browser keeps nothing
+  }
+}
+
+async function send(userId, only) {
   const locked = await lockedNames();
   const recordings = new Map();
   const unreadable = new Set();
   (await allChunks()).forEach((row) => {
-    if (row.userId !== userId) return;
+    if (row.userId !== userId || (only && row.sessionId !== only)) return;
     // What an earlier page left of a recording that goes on here is sent too.
     if (recordedHere.has(row.sessionId) ? row.deviceKey === RECORDING_DEVICE_KEY
       : locked?.has(lockName(row.sessionId))) return;
@@ -264,10 +278,11 @@ async function send(userId) {
     else recordings.set(row.sessionId, [...(recordings.get(row.sessionId) || []), row]);
   });
   const arrived = [];
-  let noAnswer = false;
+  let waits = null;
   for (const [sessionId, chunks] of recordings) {
     const holders = new Set();  // the recordings on the server that got something
     let message = null;
+    waits = null;
     for (const row of chunks) {
       const kept = await transact('readonly', (_, audio) => audio.get(row.key));
       if (!kept) continue;  // discarded meanwhile
@@ -280,12 +295,14 @@ async function send(userId) {
         message = message || answer.message;
         continue;
       }
-      if (answer.result === DISCARDED) await forgetRecording(sessionId);
-      if (answer.result === UNUSABLE) {
+      if (answer.result === DISCARDED) {
+        await forgetRecording(sessionId);
+      } else if (answer.result === UNUSABLE) {
         unreadable.add(sessionId);
         setAside(sessionId, row.chunkIndex);
+      } else {
+        waits = { reason: answer.result, message: answer.message || null };
       }
-      noAnswer = answer.result === NO_ANSWER;
       break;
     }
     if (locked) {
@@ -296,10 +313,10 @@ async function send(userId) {
       }
     }
     if (holders.size > 0) arrived.push(message);
-    if (noAnswer) break;
+    if (waits?.reason === NO_ANSWER) break;
   }
   if (arrived.length > 0) window.dispatchEvent(new Event(AUDIO_ARRIVED));
-  return { arrived, unreadable: [...unreadable], noAnswer };
+  return { arrived, unreadable: [...unreadable], waits };
 }
 
 /** A recording's audio that the server can't use: { blob, forget }. */

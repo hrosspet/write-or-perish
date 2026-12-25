@@ -61,7 +61,7 @@ test('kept audio outlives the page and is sent in order by the next one', async 
   const arrived = jest.fn();
   window.addEventListener(store.AUDIO_ARRIVED, arrived);
   expect(await store.holdsUnsentAudio(7)).toBe(true);
-  expect(await store.sendKept(7)).toEqual({ arrived: [null], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [null], unreadable: [], waits: null });
 
   expect(asked()).toEqual(['s1 9', 's1 10', 's1 10000', 's1/release?device_key=key-1']);
   const sent = mockServer.asked[0].body;
@@ -73,14 +73,14 @@ test('kept audio outlives the page and is sent in order by the next one', async 
   expect(arrived).toHaveBeenCalledTimes(1);
   expect(await store.holdsUnsentAudio(7)).toBe(false);
   expect(disk.rows('audio')).toEqual([]);
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: null });
 });
 
 test('a chunk the server had already goes without a word', async () => {
   await store.keepChunk(chunk('s1', 3));
   newPage();
   mockServer.answer = (url, body) => stored(url, body).then((answer) => ({ ...answer, status: 200 }));
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: null });
   expect(asked()).toEqual(['s1 3']);
   expect(kept()).toEqual([]);
 });
@@ -88,7 +88,7 @@ test('a chunk the server had already goes without a word', async () => {
 test('another account sends nothing of it, and it stays', async () => {
   await store.keepChunk(chunk('s1', 0));
   newPage();
-  expect(await store.sendKept(8)).toEqual({ arrived: [], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(8)).toEqual({ arrived: [], unreadable: [], waits: null });
   expect(mockServer.asked).toEqual([]);
   expect(await store.holdsUnsentAudio(8)).toBe(false);
   expect(await store.holdsUnsentAudio(7)).toBe(true);
@@ -103,12 +103,12 @@ test.each([
   await store.keepChunk(chunk('s2', 0));
   newPage();
   mockServer.answer = answer;
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: true });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: { reason: 'no_answer', message: null } });
   expect(mockServer.asked).toHaveLength(1);
   expect(kept()).toHaveLength(3);
 
   mockServer.answer = stored;
-  expect(await store.sendKept(7)).toEqual({ arrived: [null, null], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [null, null], unreadable: [], waits: null });
   expect(kept()).toEqual([]);
 });
 
@@ -117,7 +117,7 @@ test('the sign-in ended: everything stays, and the clock need not ask again', as
   await store.keepChunk(chunk('s1', 1));
   newPage();
   mockServer.answer = () => refuse(401);
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: { reason: 'signed_out', message: null } });
   expect(asked()).toEqual(['s1 0']);
   expect(kept()).toHaveLength(2);
 });
@@ -130,9 +130,33 @@ test('a recording the server does not take now waits, and the next one goes', as
   mockServer.answer = (url, body) => (url.includes('/s1/')
     ? refuse(402, { error: 'monthly_spend_limit_reached', message: 'You have reached the limit.' })
     : stored(url, body));
-  expect(await store.sendKept(7)).toEqual({ arrived: [null], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [null], unreadable: [], waits: null });
   expect(asked()).toEqual(['s1 0', 's2 0', 's2/release?device_key=key-1']);
   expect(kept()).toEqual(['s1/0', 's1/1']);
+});
+
+test('the rest of one recording: another one that is older does not hold it up', async () => {
+  await store.keepChunk(chunk('s0', 0));
+  await store.keepChunk(chunk('s1', 0));
+  await store.keepChunk(chunk('s1', 1));
+  newPage();
+  mockServer.answer = (url, body) => (body?.get('chunk_index') === '1' ? refuse() : stored(url, body));
+  expect(await store.sendRestOf('s1', 7)).toEqual({ reason: 'no_answer', message: null });
+  mockServer.answer = () => refuse(402, { message: 'You have reached the limit.' });
+  expect(await store.sendRestOf('s1', 7)).toEqual({ reason: 'refused', message: 'You have reached the limit.' });
+  mockServer.answer = stored;
+  expect(await store.sendRestOf('s1', 7)).toBeNull();
+  expect(asked().filter((what) => !what.includes('release'))).toEqual(['s1 0', 's1 1', 's1 1', 's1 1']);
+  expect(kept()).toEqual(['s0/0']);
+  // Nothing there, or a browser that keeps nothing.
+  expect(await store.sendRestOf('s1', 7)).toBeNull();
+  disk.dead = true;
+  jest.useFakeTimers();
+  const waiting = store.sendRestOf('s1', 7);
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  jest.advanceTimersByTime(5000);
+  expect(await waiting).toBeNull();
+  jest.useRealTimers();
 });
 
 test('the server put it into a recording of its own: its sentence, and that one is offered', async () => {
@@ -149,7 +173,7 @@ test('a confirmation of other audio deletes nothing', async () => {
   await store.keepChunk(chunk('s1', 0));
   newPage();
   mockServer.answer = () => Promise.resolve({ status: 200, data: { sha256: 'somebody else' } });
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: true });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: { reason: 'no_answer', message: null } });
   expect(kept()).toEqual(['s1/0']);
 });
 
@@ -158,13 +182,13 @@ test('a chunk the server can’t read stays with what follows, and can be saved'
   await store.keepChunk(chunk('s1', 1));
   newPage();
   mockServer.answer = () => refuse(400, { code: 'init_parse_failed' });
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: ['s1'], noAnswer: false });
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: ['s1'], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: ['s1'], waits: null });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: ['s1'], waits: null });
   expect(asked()).toEqual(['s1 0']);
   expect(kept()).toEqual(['s1/0', 's1/1']);
 
   newPage();  // tries once more
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: ['s1'], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: ['s1'], waits: null });
   expect(asked()).toEqual(['s1 0']);
   const { blob, forget } = await store.unreadableAudio('s1');
   expect(blob.size).toBe('audio s1 0audio s1 1'.length);
@@ -227,7 +251,7 @@ test('one tab at a time sends, and two calls in one tab send once', async () => 
   expect(tabOne).toHaveLength(1);
 
   newPage();  // the other tab
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: null });
   expect(mockServer.asked).toEqual([]);
 
   answerNow();
@@ -241,7 +265,7 @@ test('a browser that keeps nothing says so', async () => {
   delete window.indexedDB;
   expect(await store.keepChunk(chunk('s1', 0))).toBe(false);
   expect(await store.holdsUnsentAudio(7)).toBe(false);
-  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], noAnswer: false });
+  expect(await store.sendKept(7)).toEqual({ arrived: [], unreadable: [], waits: null });
   await store.forgetChunk('s1', 0);
   await store.forgetRecording('s1');
 });

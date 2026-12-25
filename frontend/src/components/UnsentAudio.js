@@ -4,6 +4,7 @@ import { useToast } from '../contexts/ToastContext';
 import { useUser } from '../contexts/UserContext';
 import { forgetCohortOnSignOut } from '../utils/cohort';
 import { onPageReturn } from '../utils/pageReturn';
+import { NO_ANSWER } from '../utils/recordingPiece';
 import {
   AUDIO_LEFT, deleteUnsentAudio, dropEnded, holdsUnsentAudio, sendKept, unreadableAudio,
 } from '../utils/unsentAudio';
@@ -66,9 +67,9 @@ export default function UnsentAudio() {
     };
     const send = async () => {
       clearTimeout(timer);
-      const { arrived, unreadable, noAnswer } = await sendKept(userId);
+      const { arrived, unreadable, waits } = await sendKept(userId);
       if (over) return;
-      if (noAnswer) timer = setTimeout(send, TRY_AGAIN_MS);
+      if (waits?.reason === NO_ANSWER) timer = setTimeout(send, TRY_AGAIN_MS);
       new Set(arrived.map((message) => message || ARRIVED))
         .forEach((text) => addToast(text, 10000));
       unreadable.forEach(offer);

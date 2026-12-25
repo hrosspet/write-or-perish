@@ -150,6 +150,7 @@ class DictationController(
         val tick: Double = 0.25,
         val statusPoll: Double = 2.0,
         val statusGiveUp: Double = 15.0 * 60,
+        val textLate: Double = RecordingLimits.TEXT_LATE_SECONDS,
         val longRecording: Double = 59.0 * 60,
         val untranscribed: Double = RecordingLimits.TRANSCRIBED_SECONDS,
         val stream: SseClient.Options = STREAM_OPTIONS,
@@ -512,40 +513,55 @@ class DictationController(
      * person may have put the phone away (A.249).
      */
     private suspend fun pollUntilDone(sid: String, gen: Int) {
-        val deadline = System.nanoTime() + (timings.statusGiveUp * 1e9).toLong()
-        while (gen == generation && state == State.FINALIZING && System.nanoTime() < deadline &&
-            currentCoroutineContext().isActive
-        ) {
-            delay(millis(timings.statusPoll))
-            if (gen != generation || state != State.FINALIZING) return
-            val status = try {
-                app.api.get(ApiPath.streamingStatus(sid), poll = true, read = StreamingSessionStatus::from)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
+        var lateToast: Int? = null
+        try {
+            val began = System.nanoTime()
+            val deadline = began + (timings.statusGiveUp * 1e9).toLong()
+            while (gen == generation && state == State.FINALIZING && System.nanoTime() < deadline &&
+                currentCoroutineContext().isActive
+            ) {
+                delay(millis(timings.statusPoll))
+                if (gen != generation || state != State.FINALIZING) return
+                val status = try {
+                    app.api.get(ApiPath.streamingStatus(sid), poll = true, read = StreamingSessionStatus::from)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                when (status?.streamingStatus) {
+                    StreamingStatus.COMPLETED -> {
+                        complete(sid, status.content)
+                        return
+                    }
+                    StreamingStatus.FAILED -> {
+                        platform.playErrorSound()
+                        fail(TRANSCRIPTION_FAILED_MESSAGE)
+                        return
+                    }
+                    StreamingStatus.RECORDING -> {
+                        platform.playErrorSound()
+                        fail(VoiceTurnController.GIVEN_BACK_MESSAGE)
+                        return
+                    }
+                    else -> Unit
+                }
+                if (gen != generation || state != State.FINALIZING) return
+                if (lateToast == null && System.nanoTime() - began >= (timings.textLate * 1e9).toLong()) {
+                    platform.playLongRecordingWarning()
+                    platform.postNotice(LocalNotice.TEXT_LATE)
+                    lateToast = app.toasts.show(RecordingLimits.TEXT_LATE_MESSAGE, 24.0 * 60 * 60)
+                }
             }
-            when (status?.streamingStatus) {
-                StreamingStatus.COMPLETED -> {
-                    complete(sid, status.content)
-                    return
-                }
-                StreamingStatus.FAILED -> {
-                    platform.playErrorSound()
-                    fail(TRANSCRIPTION_FAILED_MESSAGE)
-                    return
-                }
-                StreamingStatus.RECORDING -> {
-                    platform.playErrorSound()
-                    fail(VoiceTurnController.GIVEN_BACK_MESSAGE)
-                    return
-                }
-                else -> Unit
+            if (gen == generation && state == State.FINALIZING) {
+                platform.playErrorSound()
+                fail(VoiceTurnController.TRANSCRIPTION_SLOW_MESSAGE)
             }
-        }
-        if (gen == generation && state == State.FINALIZING) {
-            platform.playErrorSound()
-            fail(VoiceTurnController.TRANSCRIPTION_SLOW_MESSAGE)
+        } finally {
+            lateToast?.let {
+                app.toasts.dismiss(it)
+                platform.withdrawNotice(LocalNotice.TEXT_LATE)
+            }
         }
     }
 

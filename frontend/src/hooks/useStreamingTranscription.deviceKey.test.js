@@ -56,6 +56,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
 import { audio } from '../testing/fakeRecordingServer';
+import { forgetRecording } from '../utils/unsentAudio';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -93,6 +94,8 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
+// What a test's recording still sends.
+afterEach(() => Promise.all(['s1', 's9'].map(forgetRecording)));
 afterEach(() => {
   console.warn.mockRestore();
   console.error.mockRestore();

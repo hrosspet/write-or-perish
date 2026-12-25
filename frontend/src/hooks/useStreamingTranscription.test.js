@@ -78,6 +78,7 @@ jest.mock('../api', () => ({
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
 import { audio } from '../testing/fakeRecordingServer';
+import { forgetRecording } from '../utils/unsentAudio';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const callsTo = (what) => mockPost.mock.calls.filter(([url]) => url.includes(what));
@@ -95,14 +96,19 @@ beforeEach(() => {
   // A status check that never answers, unless a test says otherwise.
   mockGet.mockReset();
   mockGet.mockImplementation(() => new Promise(() => {}));
+  let started = 0;
   mockPost.mockImplementation((url) => {
     if (url === '/drafts/streaming/init') {
-      return Promise.resolve({ data: { draft_id: 7, session_id: 's1' } });
+      started += 1;
+      return Promise.resolve({ data: { draft_id: 7, session_id: `s${started}` } });
     }
     return Promise.resolve({ data: {} });
   });
   navigator.sendBeacon = jest.fn(() => true);
 });
+
+// What a test's recording still sends.
+afterEach(() => Promise.all(['s1', 's2'].map(forgetRecording)));
 
 async function startRecording(options = {}) {
   const hook = renderHook(() => useStreamingTranscription(options));
@@ -524,6 +530,57 @@ describe('finalizing poll on a return to the page (#374)', () => {
     expect(onError.mock.calls.map(([err]) => err.message)).toEqual([
       'This recording is finished. What you said is in your Log.']);
     expect(result.current.sessionState).toBe('error');
+  });
+
+  test('no text a minute after Loore has all of it: said until it is there', async () => {
+    jest.useFakeTimers();
+    mockGet.mockImplementation(() => Promise.resolve(processingAnswer()));
+    const { result } = await startFinalizing();
+    const look = async (times) => {
+      for (let i = 0; i < times; i += 1) {
+        await act(async () => { jest.advanceTimersByTime(5000); });
+        await settle();
+      }
+    };
+    await look(11);
+    expect([result.current.notice, result.current.textLate]).toEqual([null, false]);
+    await look(1);
+    expect(result.current.notice).toEqual({
+      text: 'The text of your recording is taking longer than usual. What you said is saved, '
+        + "and Loore keeps trying. You don't have to wait here.",
+      signIn: false,
+    });
+    expect(result.current.textLate).toBe(true);
+    // Nothing answers: it stays.
+    mockGet.mockImplementation(() => Promise.reject(new Error('Network Error')));
+    await look(3);
+    expect(result.current.textLate).toBe(true);
+    mockGet.mockImplementation(() => Promise.resolve(completedAnswer()));
+    await look(1);
+    expect([result.current.notice, result.current.textLate]).toEqual([null, false]);
+
+    // Not at once for the next recording.
+    mockGet.mockImplementation(() => Promise.resolve(processingAnswer()));
+    await act(async () => { await result.current.startStreaming(); });
+    await act(async () => { await result.current.stopStreaming(); });
+    await look(11);
+    expect(result.current.textLate).toBe(false);
+    await look(1);
+    expect(result.current.textLate).toBe(true);
+  });
+
+  test('a page that slept while the text was made does not call it late', async () => {
+    jest.useFakeTimers();
+    mockGet.mockImplementation(() => Promise.resolve(completedAnswer()));
+    const { result } = await startFinalizing();
+    const seen = [];
+    jest.setSystemTime(Date.now() + 10 * 60 * 1000);
+    act(() => becomeVisible());
+    seen.push(result.current.textLate);
+    await settle();
+    seen.push(result.current.textLate);
+    expect(seen).toEqual([false, false]);
+    expect(result.current.sessionState).toBe('complete');
   });
 
   test('before the server has the Stop, a recording is only waited for', async () => {

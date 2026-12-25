@@ -40,6 +40,7 @@ export default function StreamingMicButton({
     sessionState,
     duration,
     textEnded,
+    textLate,
     mediaBlob,
     notice,
     isInterrupted,
@@ -66,7 +67,7 @@ export default function StreamingMicButton({
   // sound as well as a toast — these sessions often run with the screen off,
   // so a visual-only warning would go unnoticed.
   const { armAlertContext } = useLongRecordingWarning(
-    duration, !['idle', 'complete', 'error'].includes(sessionState), textEnded);
+    duration, !['idle', 'complete', 'error'].includes(sessionState), textEnded, textLate);
 
   const { addToast } = useToast();
   const isOnline = useOnlineStatus();

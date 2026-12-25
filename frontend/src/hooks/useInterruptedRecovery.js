@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../api';
 import { discardRecording } from '../utils/leftRecording';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
-import { AUDIO_ARRIVED } from '../utils/unsentAudio';
+import { AUDIO_ARRIVED, isRecordedHere } from '../utils/unsentAudio';
 
 // A recording that another tab or device holds is offered in Voice only to
 // go on recording it here, which needs its audio format. One that was left
@@ -13,9 +13,10 @@ const canGoOnHere = ({ live_elsewhere: elsewhere, streaming_mime_type: format })
 
 /**
  * The recordings that were left unfinished, whatever thread they belong to,
- * looked up when the page opens: Voice offers them one after the other. They
- * are looked up again when the last audio of one, which this browser still
- * had, has reached Loore; not in the middle of a conversation.
+ * looked up when the page opens: Voice offers them one after the other, but
+ * none that this page still sends. They are looked up again when the last
+ * audio of one, which this browser still had, has reached Loore; not in the
+ * middle of a conversation.
  *
  * @returns {Object}
  *   - interruptedDraft: the one on offer, or null
@@ -42,7 +43,7 @@ export function useInterruptedRecovery() {
         params: { device_key: RECORDING_DEVICE_KEY },
       });
       const found = res.data.filter((one) => canGoOnHere(one)
-        && !doneRef.current.has(one.session_id));
+        && !doneRef.current.has(one.session_id) && !isRecordedHere(one.session_id));
       // The one on offer stays in its place.
       setRecordings((shown) => {
         const isShown = (one) => shown.some((other) => other.session_id === one.session_id);

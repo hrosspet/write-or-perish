@@ -290,6 +290,27 @@ class DictationControllerTest : StubbedAppTest() {
     }
 
     @Test
+    fun aTextThatIsLateIsShownUntilItIsThere() = test {
+        var answer = finalizing
+        stubServer(status = { json(200, answer) })
+        val d = dictation(timings.copy(textLate = 0.1))
+        recording(d)
+        d.stop()
+        assertTrue(eventually { app.toasts.toasts.value.isNotEmpty() })
+        delay(100)
+        assertEquals("once", listOf(RecordingLimits.TEXT_LATE_MESSAGE), app.toasts.toasts.value.map { it.message })
+        assertEquals(1, platform.events.count { it == "post TEXT_LATE" })
+        assertEquals("the chime: nothing failed", 1, platform.events.count { it == "sound.59" })
+        assertFalse(platform.events.contains("sound.error"))
+        assertEquals(DictationController.State.FINALIZING, d.state)
+
+        answer = completed
+        assertTrue(eventually { d.state == DictationController.State.IDLE })
+        assertTrue(eventually { app.toasts.toasts.value.isEmpty() })
+        assertTrue(platform.events.contains("withdraw TEXT_LATE"))
+    }
+
+    @Test
     fun missingChunksKeepTheRecordingInsteadOfFinalizing() = test {
         stubServer()
         recorder.outcome = UploadOutcome(produced = 3, stored = 2, failed = listOf(2))

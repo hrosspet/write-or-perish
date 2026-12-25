@@ -345,7 +345,8 @@ final class FakeNotices: VoiceNotices {
     var capped = 0
     func toast(_ text: String, duration: TimeInterval) -> Int { toasts.append(text); return toasts.count }
     func lastingToast(_ text: String) { lasting.append(text) }
-    func dismissToast(_ id: Int) {}
+    func dismissToast(_ id: Int) { dismissed.append(id) }
+    var dismissed: [Int] = []
     func notify(_ notice: LocalNotice, body: String?) {
         notified.append(notice)
         notifiedBodies.append(body)
@@ -1949,6 +1950,28 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(notices.toasts, ["Transcription is taking too long. Your recording is saved; try again in a moment."])
         XCTAssertEqual(errorSounds, 1)
         await wait("deactivated after the sound") { deactivatedAfterTheSound() }
+    }
+
+    // A.249: Loore has the recording, but its text is not there a minute later.
+    func testATextThatIsLateIsSaidOnce() async throws {
+        turn.timings.textLate = 0.1
+        backend.statuses = [try status("finalizing")]
+        await recordAndStop()
+        await wait("said") { !notices.toasts.isEmpty }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(turn.state, .transcribing)
+        XCTAssertEqual(notices.toasts, ["The text of your recording is taking longer than usual. What you said is saved, and Loore keeps trying. You don't have to wait here."])
+        XCTAssertEqual(audio.events.filter { $0 == "sound.59" }.count, 1, "the chime, once")
+        XCTAssertEqual(errorSounds, 0, "nothing failed")
+        XCTAssertEqual(notices.notified, [.textLate])
+        XCTAssertEqual("\(LocalNotice.textLate.title). \(LocalNotice.textLate.body)", RecordingLimits.textLateMessage)
+        XCTAssertEqual(notices.dismissed, [])
+        XCTAssertFalse(notices.withdrawn.contains(.textLate))
+
+        backend.statuses = [try status("completed", llm: 101)]
+        await wait("the text is there") { turn.state != .transcribing }
+        XCTAssertEqual(notices.dismissed, [1], "it goes with the wait")
+        XCTAssertEqual(notices.withdrawn.last, .textLate)
     }
 
     // The server could not finish it and offers it as an unfinished one (A.249).

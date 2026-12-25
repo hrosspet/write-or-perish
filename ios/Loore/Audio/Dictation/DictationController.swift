@@ -59,6 +59,8 @@ final class DictationController {
     /// (tests shorten both).
     @ObservationIgnored var statusPoll: TimeInterval = 2
     @ObservationIgnored var statusGiveUp: TimeInterval = 15 * 60
+    /// The text is said to be late after this long (tests shorten it).
+    @ObservationIgnored var textLateAfter = RecordingLimits.textLateSeconds
     @ObservationIgnored private var interruptionToast: Int?
     /// The current hold left the microphone running (a lost headset mic, #423).
     @ObservationIgnored private var holdKeepsCapture = false
@@ -362,7 +364,15 @@ final class DictationController {
     /// phone away (A.249).
     private func pollUntilDone(_ sid: String, _ gen: Int) async {
         guard let app else { return }
-        let deadline = Date().addingTimeInterval(statusGiveUp)
+        let began = Date()
+        let deadline = began.addingTimeInterval(statusGiveUp)
+        var lateToast: Int?
+        defer {
+            if let lateToast {
+                app.toasts.dismiss(lateToast)
+                LocalNotifier.withdraw(.textLate)
+            }
+        }
         while gen == generation, state == .finalizing, Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: UInt64(statusPoll * 1_000_000_000))
             guard gen == generation, state == .finalizing else { return }
@@ -377,6 +387,12 @@ final class DictationController {
                                                            : VoiceTurnController.givenBackMessage)
                     return
                 }
+            }
+            guard gen == generation, state == .finalizing else { return }
+            if lateToast == nil, Date().timeIntervalSince(began) >= textLateAfter {
+                app.audio.sounds.playLongRecordingWarning()
+                LocalNotifier.post(.textLate)
+                lateToast = app.toasts.show(RecordingLimits.textLateMessage, duration: 24 * 60 * 60)
             }
         }
         guard gen == generation, state == .finalizing, !Task.isCancelled else { return }

@@ -49,7 +49,7 @@ import { MemoryRouter } from 'react-router-dom';
 import VoicePage, { VOICE_NEEDS_AI_TEXT, FINISH_WITHOUT_REPLY_TEXT } from './VoicePage';
 import { WELCOME_QUESTION } from '../utils/entryPrompt';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
-import { AUDIO_ARRIVED } from '../utils/unsentAudio';
+import { AUDIO_ARRIVED, holdRecording } from '../utils/unsentAudio';
 
 const byThisPage = { params: { device_key: RECORDING_DEVICE_KEY } };
 
@@ -371,6 +371,17 @@ test('a recording whose last audio has just arrived is offered, and none twice',
   expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
   expect(mockDelete.mock.calls.map(([url]) => url)).toEqual([
     '/drafts/streaming/sess-1/discard', '/drafts/streaming/sess-6/discard']);
+});
+
+test('one that this page still sends is offered once it has arrived', async () => {
+  const letGo = holdRecording('sess-1');
+  answerGets({ interrupted: [INTERRUPTED] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(screen.queryByText(OFFERED)).not.toBeInTheDocument();
+  letGo();
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  expect(await screen.findByText(OFFERED)).toBeInTheDocument();
 });
 
 test('one that arrives in the middle of a conversation is offered after it', async () => {
