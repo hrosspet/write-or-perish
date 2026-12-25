@@ -615,7 +615,13 @@ class ChunkUploader(
         removeEnded()
     }
 
-    /** Removes the sessions of deleted accounts whose date has passed (#777). Never the signed-in account's. */
+    /**
+     * Removes the sessions of deleted accounts whose date has passed (#777):
+     * the account can no longer be restored, so their audio can never be
+     * sent. Runs at the app's start, when it comes to the front, at every
+     * sign-in and when the phone learns of a deletion. Never the signed-in
+     * account's.
+     */
     fun removeEnded() {
         val current = now()
         for (dir in sessionDirectories()) {
