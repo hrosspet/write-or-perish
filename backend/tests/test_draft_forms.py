@@ -699,16 +699,19 @@ def test_a_change_beside_the_ending_of_a_recording_stays(
     assert _texts() == ["Said aloud. Changed."]
 
 
-def test_the_voice_screen_leaves_a_text_a_form_has_changed(client, ines):
+@pytest.mark.parametrize("text,left", [
+    ("Said aloud.", []), ("Said aloud. Changed.", ["Said aloud. Changed."])])
+def test_the_voice_screen_leaves_a_text_a_form_has_changed(
+        client, ines, text, left):
     from backend.utils.audio_storage import attach_streaming_audio_to_node
     _recording(ines, label="Voice")
-    entry = _entry(ines, "Said aloud.")
+    entry = _entry(ines, "Said aloud. And more on the Voice screen.")
     form = Form(client, "form")
     form.open()
-    form.save("Said aloud. Changed.")
+    form.save(text)
     attach_streaming_audio_to_node("s1", entry, ines.id)
-    assert _texts() == ["Said aloud. Changed."]
-    assert Draft.query.one().session_id is None
+    assert _texts() == left
+    assert not Draft.query.filter(Draft.session_id.isnot(None)).count()
 
 
 @pytest.mark.parametrize("written", [False, True])
