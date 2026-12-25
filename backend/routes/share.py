@@ -76,11 +76,12 @@ _READ_BY = {"public": "everybody", "circles": "people"}
 def _who_reads(share):
     """For a share that is out: "read_by" (everybody, people, only_you, or
     gone: the entry is deleted), with the "readers" of a circle, and
-    whether it is Chat because of the entries it was made from."""
-    if share.status not in OUT:
-        return {}
+    whether it is Chat because of the entries it was made from. Only for
+    whoever has suggestions: the Share page shows it only to them."""
     from backend.utils.share_audience import readers
-    from backend.utils.share_looks import chat_only
+    from backend.utils.share_looks import chat_only, suggestions_available
+    if share.status not in OUT or not suggestions_available(current_user):
+        return {}
     node = (db.session.get(Node, share.public_node_id)
             if share.public_node_id else None)
     if node is None or node.deleted_at is not None:
@@ -124,7 +125,9 @@ def list_shares():
     shares = ShareDraft.query.filter_by(user_id=current_user.id).order_by(
         ShareDraft.created_at.desc()).all()
     from backend.utils.share_audience import people_ready
-    from backend.utils.share_looks import suggestion_of
+    from backend.utils.share_looks import suggestion_of, suggestions_available
+    if not suggestions_available(current_user):
+        return jsonify({"shares": [_serialize(s) for s in shares]}), 200
     made_of = suggestion_of(current_user)
     return jsonify({"shares": [{**_serialize(s),
                                 "suggestion_id": made_of.get(s.id)}
@@ -168,8 +171,11 @@ def update_share(share_id):
     if not share:
         return jsonify({"error": "Not found"}), 404
     if share.status in OUT:
+        from backend.utils.share_looks import suggestions_available
         return jsonify({
-            "error": "Take it back before you change it."}), 409
+            "error": "Take it back before you change it."
+            if suggestions_available(current_user)
+            else "Revoke before editing a published share"}), 409
     data = request.get_json() or {}
     content = data.get("content")
     if content is not None:

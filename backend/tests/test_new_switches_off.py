@@ -1,0 +1,111 @@
+"""With the switches of the new features off, the server answers as it did
+before they were built: the account's data has no key of theirs, the Share
+page's list says nothing new, and Save on the edit form goes by #799 and
+#1008 alone, without the rules that came with Circles.
+
+The whole app and the people of test_circles_review; no model is called.
+"""
+import pytest
+
+from backend.extensions import db as _db
+from backend.models import Node, ShareDraft
+from backend.tests.test_circles_review import (  # noqa: F401 (fixture)
+    _client, _user, app)
+
+# What each switch adds to the account's data (GET /api/dashboard/).
+KEYS = {
+    "CIRCLES_V1": {"circles_enabled"},
+    "LIVE_CALL_V1": {"live_call"},
+    "INTRODUCTIONS_V1": {"introductions_available"},
+    "SHARE_SUGGEST_V1": {"share_suggest_available"},
+    "YEAR_V1": {"year_v1_enabled", "year_line"},
+    "FIX_REQUESTS_V1": {"fix_requests_enabled", "has_fix_requests"},
+}
+
+
+@pytest.fixture
+def off(app):  # noqa: F811
+    from backend.utils import privacy
+    app.config["CIRCLES_USER_IDS"] = set()
+    for name in (*KEYS, "OWN_HOME_V1", "ERRANDS_V1"):
+        app.config[name] = False
+    privacy._pointers_seen.update(any=False, at=0.0)
+    yield app
+    privacy._pointers_seen.update(any=False, at=0.0)
+
+
+def _account(app):  # noqa: F811
+    res = _client(app, "anna").get("/api/dashboard/?profile=0")
+    assert res.status_code == 200, res.get_json()
+    return set(res.get_json()["user"])
+
+
+def test_the_accounts_data_has_a_key_of_a_feature_only_while_it_is_on(off):
+    before = _account(off)
+    for switch, keys in KEYS.items():
+        off.config[switch] = True
+        assert _account(off) - before == keys, switch
+        off.config[switch] = False
+    assert _account(off) == before
+
+
+def _published(app):  # noqa: F811
+    share = ShareDraft(user_id=_user("anna").id, share_type="insight",
+                       status="draft")
+    share.set_content("Bread needs time.")
+    _db.session.add(share)
+    _db.session.commit()
+    anna = _client(app, "anna")
+    res = anna.post(f"/api/share/{share.id}/publish", json={})
+    assert res.status_code == 200, res.get_json()
+    return anna, share.id, res.get_json()
+
+
+def test_the_share_pages_list_is_as_it_was(off):
+    anna, share_id, published = _published(off)
+    data = anna.get("/api/share").get_json()
+    assert set(data) == {"shares"}
+    assert data["shares"] == [published]
+    assert set(published) == {
+        "id", "share_type", "content", "status", "source_node_id",
+        "public_node_id", "permalink", "created_at", "updated_at",
+        "published_at", "revoked_at"}
+    refused = anna.patch(f"/api/share/{share_id}", json={"content": "x"})
+    assert (refused.status_code, refused.get_json()["error"]) == (
+        409, "Revoke before editing a published share")
+
+
+def test_with_suggestions_the_list_says_who_reads_each(off):
+    anna, share_id, _published_one = _published(off)
+    off.config.update(SHARE_SUGGEST_V1=True, SHARE_SUGGEST_FOR_ALL=True)
+    data = anna.get("/api/share").get_json()
+    assert (data["can_publish"], data["shares"][0]["read_by"],
+            data["shares"][0]["suggestion_id"]) == (True, "everybody", None)
+    refused = anna.patch(f"/api/share/{share_id}", json={"content": "x"})
+    assert refused.get_json()["error"] == "Take it back before you change it."
+
+
+@pytest.mark.parametrize("circles", [False, True])
+def test_a_second_save_goes_by_the_rules_of_circles_only_where_there_are_any(
+        off, circles):
+    """Save with a new text and AI usage None; the answer is lost. In
+    another tab the entry goes back to Chat, and Save is pressed again.
+    #1008 lets that press through, as it opens nothing. With Circles what
+    the author changed since stays (test_send_once_shared)."""
+    if circles:
+        off.config["CIRCLES_V1"] = True
+    anna = _client(off, "anna")
+    entry = anna.post("/api/nodes/", json={
+        "content": "Old.", "privacy_level": "private",
+        "ai_usage": "chat"}).get_json()["id"]
+
+    def save(**changes):
+        return anna.put(f"/api/nodes/{entry}", json={
+            "content": "New.", "base_content": "Old.",
+            "privacy_level": "private", "ai_usage": "none", **changes})
+    assert save().status_code == 200
+    assert save(base_content="New.", ai_usage="chat").status_code == 200
+    assert save().status_code == (409 if circles else 200)
+    _db.session.expire_all()
+    assert _db.session.get(Node, entry).ai_usage == (
+        "chat" if circles else "none")

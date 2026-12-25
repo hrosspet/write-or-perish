@@ -107,6 +107,14 @@ def live_call_allowed(user, config=None):
                     cfg.get("LIVE_CALL_USER_IDS") or ()))
 
 
+def live_call_user_fields(user):
+    """The current-user payload's flag; no key while LIVE_CALL_V1 is off
+    (the clients read a missing one as off)."""
+    if not current_app.config.get("LIVE_CALL_V1"):
+        return {}
+    return {"live_call": live_call_allowed(user)}
+
+
 # ── The call's token ─────────────────────────────────────────────────────
 
 Call = namedtuple("Call", "id user_id started")

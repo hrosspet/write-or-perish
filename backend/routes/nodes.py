@@ -1486,8 +1486,9 @@ def update_node(node_id):
     # the author has changed since who or what reads the entry or the
     # discussion above it: that stays, and nothing is saved. Nor does a
     # form opened on an older text change who reads a reply below the
-    # entry, unless it closes it.
-    if stale_base and (
+    # entry, unless it closes it. Both came with Circles: where nothing
+    # can be shared with a circle, #799 and #1008 alone decide.
+    if stale_base and pointers_may_exist() and (
             saved_already
             and _access_as_set(node, current_user.id) != access_before
             or any(n.privacy_level != "private"

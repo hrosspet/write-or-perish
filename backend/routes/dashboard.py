@@ -39,7 +39,7 @@ from backend.utils.year_page import user_fields as year_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.fix_requests import user_fields as fix_request_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
-from backend.utils.live_call import live_call_allowed
+from backend.utils.live_call import live_call_user_fields
 from backend.utils.news_glean import news_glean_available
 from backend.utils.own_home import user_fields as own_home_user_fields
 from backend.utils.glean_sources import (
@@ -197,14 +197,16 @@ def _serialize_current_user():
         # no key while the switch is off.
         **introductions_user_fields(current_user),
         # Circles: every Circles screen and the Circles choice in the
-        # pickers key off this (dark: CIRCLES_V1 / CIRCLES_USER_IDS).
+        # pickers key off this (CIRCLES_V1 / CIRCLES_USER_IDS; no key while
+        # both are off).
         **circles_user_fields(current_user),
         # The news glean (NEWS_GLEAN_V1): true where the switch is on, for
         # an admin, and with NEWS_GLEAN_FOR_ALL for every account inside
         # Glean's rollout gate (news_glean.source_granted).
         "news_glean_available": news_glean_available(current_user),
-        # A live voice call with Loore (LIVE_CALL_V1, docs/LIVE-CALL.md).
-        "live_call": live_call_allowed(current_user),
+        # A live voice call with Loore (LIVE_CALL_V1, docs/LIVE-CALL.md;
+        # no key while the switch is off).
+        **live_call_user_fields(current_user),
         # Glean's sources (NEWS_GLEAN_V1): the enabled ones, the chosen
         # one and the Account page's tick boxes; none of it with the
         # experiment off (utils/glean_sources.py).

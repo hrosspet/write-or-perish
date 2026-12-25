@@ -215,7 +215,7 @@ class Config:
     # A live voice call with Loore (docs/LIVE-CALL.md, #153): the person
     # speaks, Loore answers aloud at a pause and stops when they speak
     # again. Off by default: off, every route under /api/call answers 404
-    # and the user payload carries live_call false. On, it is for admins
+    # and the user payload says nothing of it. On, it is for admins
     # and the user ids in LIVE_CALL_USER_IDS (comma-separated), and for
     # everyone when LIVE_CALL_FOR_ALL is on too (utils/live_call.py).
     LIVE_CALL_V1 = os.environ.get(

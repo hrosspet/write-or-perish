@@ -107,7 +107,11 @@ def circles_enabled(user) -> bool:
 
 def circles_user_fields(user):
     """The current-user payload's flag: every Circles screen and the
-    Circles choice in the pickers key off it."""
+    Circles choice in the pickers key off it. No key while Circles is off
+    for everybody: the clients read a missing one as off."""
+    from backend.utils.privacy import circles_on_anywhere
+    if not circles_on_anywhere():
+        return {}
     return {"circles_enabled": circles_enabled(user)}
 
 
