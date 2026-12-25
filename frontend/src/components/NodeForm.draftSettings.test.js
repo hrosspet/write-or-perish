@@ -210,6 +210,25 @@ describe('a new entry', () => {
     expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'none' });
   });
 
+  test('but not over a stricter one of the draft: it was made for an empty box', async () => {
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: 'private', ai_usage: null,
+    };
+    let arrives;
+    mockServer.draftAnswer = (found) => new Promise((resolve) => { arrives = () => resolve(found); });
+    await openForm();
+    await choose(privacy, 'private');
+    await choose(privacy, 'public');
+    await choose(aiUsage, 'train');
+    await act(async () => { arrives(); });
+    expect(box()).toHaveValue('From another day.');
+    expect(pickers()).toEqual(['private', 'train']);
+    expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'train' });
+    // From now on it is a choice for this text.
+    await choose(privacy, 'public');
+    expect(draft()).toMatchObject({ privacy_level: 'public', ai_usage: 'train' });
+  });
+
   test('a draft that brings no choice saves nothing when it is opened', async () => {
     mockServer.drafts['under null'] = {
       id: 5, content: 'From another day.', privacy_level: null, ai_usage: 'none',
@@ -715,6 +734,73 @@ describe('a dictation', () => {
       await later();
       expect(box()).toHaveValue('Said aloud.');
       expect(pickers()).toEqual(['public', 'none']);
+    });
+
+    // The server names what the recording has (`recorded`). This page would fill
+    // in something more open for the null beside it.
+    describe('also when this page knows less than the server', () => {
+      const nothingStricter = { ...leftBehind, privacy_level: null, ai_usage: null };
+      const taken = async (recorded) => {
+        await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+        mockServer.status = { streaming_status: 'completed', content: 'Said aloud.', recorded };
+        await later();
+        expect(box()).toHaveValue('Said aloud.');
+      };
+
+      test('the account became Private elsewhere, like the recording', async () => {
+        const recorded = { privacy_level: 'private', ai_usage: 'chat' };
+        mockServer.drafts['under null'] = { ...nothingStricter, recorded };
+        mockServer.status = { streaming_status: 'recording', content: 'Said' };
+        await openForm();
+        expect(pickers()).toEqual(['public', 'chat']);
+        await taken(recorded);
+        expect(pickers()).toEqual(['private', 'chat']);
+        expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'chat' });
+      });
+
+      test('the same with one whose text is there already', async () => {
+        mockServer.drafts['under null'] = {
+          ...nothingStricter, content: 'Said aloud.', has_stored_chunks: false,
+          recorded: { privacy_level: 'private', ai_usage: 'chat' },
+        };
+        await openForm();
+        expect(box()).toHaveValue('Said aloud.');
+        expect(pickers()).toEqual(['private', 'chat']);
+        write('Said aloud, and changed.');
+        await autosave();
+        expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'chat' });
+      });
+
+      test('None was chosen for it on another device after it was offered here', async () => {
+        mockServer.drafts['under null'] = {
+          ...nothingStricter, recorded: { privacy_level: 'public', ai_usage: 'chat' },
+        };
+        mockServer.status = { streaming_status: 'recording', content: 'Said' };
+        await openForm();
+        await taken({ privacy_level: 'public', ai_usage: 'none' });
+        expect(pickers()).toEqual(['public', 'none']);
+        expect(draft().ai_usage).toBe('none');
+      });
+
+      test.each([
+        ['by its text', { content: 'Said aloud.', has_stored_chunks: false }, () => {}],
+        ['by "Recover"', {}, taken],
+      ])('the server doesn\'t have a choice made in the form before: taken %s', async (_how, found, take) => {
+        let arrives;
+        mockServer.recordingAnswer = () => new Promise((resolve) => { arrives = resolve; });
+        await openForm();
+        await record();
+        await choose(aiUsage, 'none');
+        expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
+        leave();
+        const recorded = { privacy_level: 'public', ai_usage: 'chat' };
+        mockServer.drafts['under null'] = { ...nothingStricter, recorded, ...found };
+        await openForm();
+        await take(recorded);
+        expect(box()).toHaveValue('Said aloud.');
+        expect(pickers()).toEqual(['public', 'none']);
+        await act(async () => { arrives({ data: {} }); });
+      });
     });
 
     test('one without words: its sound goes with the entry', async () => {

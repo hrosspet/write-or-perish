@@ -37,6 +37,10 @@ data class ChosenSettings(val privacy: PrivacyLevel? = null, val aiUsage: AIUsag
         privacy?.takeIf { level -> has.privacy?.let { level.openness < it.openness } ?: true },
         aiUsage?.takeIf { usage -> has.aiUsage?.let { usage.openness < it.openness } ?: true },
     )
+
+    companion object {
+        fun from(o: JsonObject) = ChosenSettings(o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage))
+    }
 }
 
 /**
@@ -75,6 +79,8 @@ data class Draft(
     val recordingOnOffer: InterruptedDraft? = null,
     /** The server's name for this draft as it is now (`docs/DRAFTS.md`); null: a server from before. */
     val version: String? = null,
+    /** What the recording has whose text this is, chosen by hand or not (A.247); null: a typed text, or a server from before. */
+    val recorded: ChosenSettings? = null,
 ) {
     /** Nobody has ended that recording: its text is still to come, and the form offers it. */
     val isUnfinishedRecording: Boolean get() = sessionId != null && recordingOnOffer?.sessionId == sessionId
@@ -82,7 +88,7 @@ data class Draft(
     val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
 
     /** This draft, to be offered beside the form's text. */
-    fun asOlder() = OlderEdit(id, content, updatedAt, privacyLevel, aiUsage, sessionId, note, version, olderThanEntry)
+    fun asOlder() = OlderEdit(id, content, updatedAt, privacyLevel, aiUsage, sessionId, note, version, olderThanEntry, recorded)
 
     /**
      * A draft that isn't the form's text, with the settings chosen for it: offered beside that, never loaded over it
@@ -100,13 +106,14 @@ data class Draft(
         val version: String? = null,
         /** An edit written on an older version of the entry. */
         val olderThanEntry: Boolean = false,
+        val recorded: ChosenSettings? = null,
     ) {
         val chosen: ChosenSettings get() = ChosenSettings(privacyLevel, aiUsage)
 
         /** As the draft of its place. */
         fun asDraft() = Draft(
             id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage, note = note,
-            version = version, olderThanEntry = olderThanEntry,
+            version = version, olderThanEntry = olderThanEntry, recorded = recorded,
         )
 
         companion object {
@@ -118,6 +125,7 @@ data class Draft(
                     o.string("note"), version,
                     // A server from before names no version, and only edits of that kind.
                     olderThanEntry = o.bool("older_than_entry", version == null),
+                    recorded = o.obj("recorded")?.let(ChosenSettings::from),
                 )
             }
         }
@@ -147,6 +155,7 @@ data class Draft(
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
             aiUsage = o.string("ai_usage")?.let(::AIUsage),
             note = o.string("note"),
+            recorded = o.obj("recorded")?.let(ChosenSettings::from),
             recordingOnOffer = if (o.string("session_id") != null && o.bool("has_stored_chunks", false)) InterruptedDraft.from(o) else offered(o),
             version = o.string("version"),
         )

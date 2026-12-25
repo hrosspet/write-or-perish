@@ -12,9 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.AnnotatedString
@@ -142,7 +140,7 @@ class ChangedAfterSendScreenTest {
             compose.onNodeWithContentDescription("Older draft").assertExists()
             compose.onNodeWithText("Yesterday.").assertExists()
             compose.onNodeWithText("Use my edit").assertDoesNotExist()
-            compose.onNodeWithText("Discard").performScrollTo().performClick()
+            compose.onNodeWithText("Discard").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithContentDescription("Older draft").assertDoesNotExist()
             assertEquals(1, compose.onAllNodes(holds("Today.")).fetchSemanticsNodes().size)
         }

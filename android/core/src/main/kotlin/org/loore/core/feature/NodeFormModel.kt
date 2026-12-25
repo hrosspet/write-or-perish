@@ -518,30 +518,29 @@ class NodeFormModel(
     private fun showBefore(draft: Draft) {
         takeKey()
         val whole = if (isRecording) spoken.putBefore(draft.content, content) else SpokenText().putBefore(draft.content, content)
-        chosen = chosen.after(draft.newest.allowedHere)
-        _state.update { it.copy(content = whole, hasDraft = true, draftHasSettings = !draft.newest.isEmpty) }
+        val its = draft.newest(draft.chosen).allowedHere
+        chosen = chosen.strictestWith(its)
+        _state.update { it.copy(content = whole, hasDraft = true, draftHasSettings = !its.isEmpty) }
         if (draft.sessionId == null) {
             showSettings()
         } else {
             holdRecording(draft.sessionId, draft.note)
-            takeRecorded(draft.newest.allowedHere.after(startsAt))
+            takeRecorded(draft.itsRecording)
         }
         saveDraft(atOnce = true)
     }
 
     /**
-     * As the form offers it. Where the server leaves its settings out, they are no stricter than what a new text starts
-     * with: they are what is known of it here, else what the form starts with now.
+     * As the form offers it. Where a server from before leaves its settings out, they are no stricter than what a new
+     * text starts with: they are what is known of it here, else what the form starts with now.
      */
     private fun InterruptedDraft.offeredHere(): InterruptedDraft {
-        val known = recordingSettings.knows(sessionId) ?: _state.value.recordingOnOffer?.takeIf { it.sessionId == sessionId }?.chosen
-        return having(unsavedDrafts.choices.newest(sessionId, chosen).after(known ?: startsAt))
+        val known = recordingSettings.knows(sessionId) ?: _state.value.recordingOnOffer?.takeIf { it.sessionId == sessionId }?.settings
+        return copy(settings = unsavedDrafts.choices.newest(sessionId, settings).after(known ?: startsAt))
     }
 
-    private fun InterruptedDraft.having(its: ChosenSettings) = copy(privacyLevel = its.privacy, aiUsage = its.aiUsage)
-
     /** One whose text did not come waits on offer with what was chosen for it here. */
-    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let { having(it) } ?: this
+    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let { copy(settings = it) } ?: this
 
     /**
      * A draft that the form has now ([DraftAutosaver.hold]) is its text, with what was chosen for it. That of a
@@ -555,7 +554,7 @@ class NodeFormModel(
         val chosenHere = chosen
         takeSettings(draft)
         // Chosen here before the draft was in, or not at its recording yet: saved with its text now.
-        if (chosenHere.after(draft.newest) != draft.chosen) saveChoice()
+        if (chosenHere.strictestWith(draft.newest(draft.chosen)) != draft.chosen) saveChoice()
     }
 
     /** An edit form works on the entry as the server has it now (#799 review). Offline: the page's copy. */
@@ -639,21 +638,24 @@ class NodeFormModel(
 
     /**
      * What was chosen by hand for the draft whose text the form shows holds as if it had been chosen in this
-     * form (the server answers what stands now); a choice already made here stays, for the text of a recording only
-     * where it is stricter.
+     * form (the server answers what stands now). A choice already made here was made for something else: it stays
+     * where it is stricter, or where the draft has none.
      */
     private fun takeSettings(draft: Draft) {
-        val its = draft.newest.allowedHere
-        chosen = chosen.after(its)
+        val its = draft.newest(draft.chosen).allowedHere
+        chosen = chosen.strictestWith(its)
         recorded = null
         _state.update { it.copy(draftHasSettings = !its.isEmpty) }
-        if (draft.sessionId == null) showSettings() else takeRecorded(its.after(startsAt))
+        if (draft.sessionId == null) showSettings() else takeRecorded(draft.itsRecording)
     }
 
     private val ChosenSettings.allowedHere: ChosenSettings get() = copy(privacy = privacy?.let(::sendable))
 
-    /** What was chosen for it, with what is still on its way to its recording. */
-    private val Draft.newest: ChosenSettings get() = sessionId?.let { unsavedDrafts.choices.newest(it, chosen) } ?: chosen
+    /** The settings [its] of a draft, with what is still on its way to its recording. */
+    private fun Draft.newest(its: ChosenSettings): ChosenSettings = sessionId?.let { unsavedDrafts.choices.newest(it, its) } ?: its
+
+    /** What the recording has whose text it is. */
+    private val Draft.itsRecording: ChosenSettings get() = newest(recorded ?: chosen).allowedHere.after(startsAt)
 
     /**
      * Words of a recording are in the box, or its sound goes with what is there. From now on the stricter one holds of
@@ -1045,7 +1047,7 @@ class NodeFormModel(
         // What was changed here since without being another text (a space) goes too, also when this form was closed by then.
         if (!atPlace.holdsAnother(sent)) drafts.delete()
         if (atPlace !in staying) clear()
-        staying.forEach { it.stayOpen(sent, result.entryId) }
+        staying.forEach { it.stayOpen(sent, result) }
         if (staying.isNotEmpty()) return onSavedMeanwhile(result)
         sent.olderEdit?.let { older ->
             _state.update { it.copy(olderDraft = null) }
@@ -1088,22 +1090,24 @@ class NodeFormModel(
             return content.isNotBlank() && (isAnotherText || chosen.after(sent.settings) != sent.settings)
         }
 
-        override fun stayOpen(sent: Sent, entryId: Int?) {
+        override fun stayOpen(sent: Sent, result: NodeFormResult) {
             // Not the key of a Send of its own that is on the way.
             if (!loading) ownKeyIsSpent()
             // The sound belongs to the entry: what is in the box is a typed text from now on.
             if (streamingSessionId == sent.sessionId) holdRecording(null)
             if (config.isEdit) {
-                drafts.base = sent.content
+                // As the server has it: it doesn't store a change of the spaces around a text.
+                val saved = result.editedNode?.content ?: sent.content
+                drafts.base = saved
                 openedPrivacy = sent.settings.privacy
                 openedAIUsage = sent.settings.aiUsage
                 chosen = ChosenSettings(
                     chosen.privacy.takeIf { it != openedPrivacy }, chosen.aiUsage.takeIf { it != openedAIUsage },
                 )
-                _state.update { it.copy(base = sent.content, newerVersion = false) }
+                _state.update { it.copy(base = saved, newerVersion = false) }
                 showSettings()
             }
-            _state.update { it.copy(error = null, savedMeanwhile = SavedMeanwhile(entryId)) }
+            _state.update { it.copy(error = null, savedMeanwhile = SavedMeanwhile(result.entryId)) }
             if (loading || isRecordingBusy || content.isBlank()) return
             _state.update { it.copy(hasDraft = true) }
             saveDraft()
@@ -1366,14 +1370,15 @@ class NodeFormModel(
         if (s.offer == null || s.isDiscardingRecording) return
         _state.update { it.copy(recordingOnOffer = null, offerProblem = null, isRecoveringAudio = true) }
         spoken = SpokenText(content)
-        recordingSettings.recover(recording.sessionId, recording.chosen)
+        recordingSettings.recover(recording.sessionId, recording.settings)
         offerJob = scope.launch {
             val outcome = leftRecording.text(recording, accepted = { taken(recording) }, onText = ::put)
             _state.update { it.copy(isRecoveringAudio = false) }
             when (outcome) {
                 is LeftRecording.Outcome.Text -> {
                     takeKey()
-                    // Its settings come with it. Not before: what is typed has its own until then.
+                    // Its settings come with it, as they are now. Not before: what is typed has its own until then.
+                    outcome.settings?.let(recordingSettings::hasNow)
                     takeRecorded()
                     recordingSettings.leave()
                     changedAt = unsavedDrafts.moment()
@@ -1410,7 +1415,7 @@ class NodeFormModel(
     private suspend fun taken(recording: InterruptedDraft) {
         // Maybe chosen where it was held, since it was offered here.
         val now = drafts.ask()?.recording?.takeIf { it.sessionId == recording.sessionId }
-        if (now != null) recordingSettings.hasNow(now.chosen)
+        if (now != null) recordingSettings.hasNow(now.settings)
         recordingSettings.beside(chosen)
     }
 
@@ -1635,9 +1640,9 @@ class NodeFormModel(
             return what + chosenFor(older, shown)
         }
 
-        /** The settings chosen for it, where they are stricter than the form's. */
+        /** The settings chosen for it, or that its recording has, where they are stricter than the form's. */
         private fun chosenFor(older: Draft.OlderEdit, shown: ChosenSettings): String {
-            val stricter = older.chosen.stricterThan(shown)
+            val stricter = (older.recorded ?: older.chosen).stricterThan(shown)
             val names = listOfNotNull(
                 stricter.privacy?.let { if (it == PrivacyLevel.CIRCLES) "Circles" else "Private" },
                 stricter.aiUsage?.let { if (it == AIUsage.CHAT) "AI usage Chat" else "AI usage None" },

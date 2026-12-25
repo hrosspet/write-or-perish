@@ -201,6 +201,7 @@ class DraftAutosaver(
             writing.settings = draft.chosen
             writing.sessionId = draft.sessionId
             writing.note = draft.note
+            writing.recorded = draft.recorded
             writing.version = draft.version
             writing.row = draft.id
             writing.savedAt = draft.updatedAt
@@ -220,6 +221,8 @@ class DraftAutosaver(
         unsavedDrafts.together(writing) {
             writing.text = content
             writing.settings = its
+            // While the text has words of a recording, [its] are both, and what was chosen since is in them.
+            writing.recorded = null
             writing.revision += 1
             unsavedDrafts.keep(writing)
         }

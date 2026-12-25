@@ -9,7 +9,7 @@ before.
 """
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 os.environ["ENCRYPTION_DISABLED"] = "true"
@@ -299,16 +299,55 @@ def test_only_the_older_draft_is_discarded(form):
     assert _texts() == ["On top. Longer."]
 
 
-def test_a_text_that_is_the_beginning_of_the_deleted_one_goes_with_it(client):
-    # A last save of the closed form that the new one didn't see.
+@pytest.fixture
+def lake(client):
+    """A form that goes on with another one's draft, and a last save of that
+    one which it didn't see."""
     first, again = Form(client, "first"), Form(client, "again")
     first.save("The lake")
     again.open()
     first.save("The lake was")
     again.save("The lake was frozen.")
     assert "older_draft" not in Form(client, "later").open()
-    assert again.delete()
+    return again
+
+
+def test_the_beginning_of_what_was_sent_goes_with_it(client, ines, lake):
+    entry = _entry(ines, "The lake was frozen.")
+    assert lake.delete(entry_id=entry.id)
     assert _texts() == []
+
+
+@pytest.mark.parametrize("entry", [
+    "none", "another text", "shorter", "somebody else's", "deleted", "gone"])
+def test_a_text_that_is_in_no_entry_stays(client, ines, lake, entry):
+    text = {"another text": "The sea.", "shorter": "The lake"}.get(
+        entry, "The lake was frozen.")
+    owner = _user("petra") if entry == "somebody else's" else ines
+    node = _entry(owner, text)
+    if entry == "deleted":
+        node.deleted_at = datetime.utcnow()
+        _db.session.commit()
+    assert lake.delete(**{} if entry == "none" else {
+        "entry_id": 999 if entry == "gone" else node.id})
+    assert _texts() == ["The lake was"]
+
+
+@pytest.mark.parametrize("copied", ["One. Two.", "One.", "One. Two. Three."])
+def test_what_was_copied_from_the_older_draft(form, copied):
+    # Both are there until each is discarded, whichever goes first.
+    for first in ["the older one", "the copy"]:
+        form("a " + first).save("One. Two.")
+        form("b " + first).save("On top.")
+        it = form("it " + first)
+        older = {"shown": it.open()["older_draft"]["version"]}
+        it.save(copied)
+        assert _texts() == sorted(["One. Two.", copied])
+        assert it.delete(older if first == "the older one" else None)
+        assert _texts() == [
+            copied if first == "the older one" else "One. Two."]
+        assert it.delete(None if first == "the older one" else older)
+        assert _texts() == []
 
 
 def test_in_an_edit_a_shorter_text_is_another_edit(client, ines):
@@ -319,7 +358,7 @@ def test_in_an_edit_a_shorter_text_is_another_edit(client, ines):
     it.save("One. Two. Three.")
     later = Form(client, "later", **place).open()
     assert later["older_draft"]["content"] == "One."
-    assert it.delete()
+    assert it.delete(entry_id=place["node_id"])
     assert _texts() == ["One."]
 
 
@@ -611,9 +650,15 @@ def test_an_edit_that_says_what_the_entry_says_hides_no_other(client, ines):
     assert Form(client, "it", **place).open()["content"] \
         == "An entry, on the phone."
     # Another setting is something to go on with.
-    saved.save("An entry.", ai_usage="none")
-    got = Form(client, "it", **place).open()
-    assert (got["content"], got["ai_usage"]) == ("An entry.", "none")
+    for name, chosen, own in [("privacy_level", "public", entry.privacy_level),
+                              ("ai_usage", "none", entry.ai_usage)]:
+        assert chosen != own
+        saved.save("An entry.", **{name: chosen})
+        got = Form(client, "it", **place).open()
+        assert (got["content"], got[name]) == ("An entry.", chosen)
+        saved.save("An entry.", **{name: own})
+        assert Form(client, "it", **place).open()["content"] \
+            == "An entry, on the phone."
     # Also one from before the entry was changed is offered.
     saved.save("An entry, changed.", ai_usage=None,
                base_content="An entry, changed.")
@@ -624,6 +669,30 @@ def test_an_edit_that_says_what_the_entry_says_hides_no_other(client, ines):
         "An entry, on the phone.", True)
     assert older.delete()
     assert Form(client, "it", **place).open() is None
+
+
+def test_an_edit_that_was_taken_back_is_not_offered_after_another_one(
+        client, ines):
+    entry = _entry(ines)
+    place = {"node_id": entry.id, "base_content": "An entry."}
+    back, it = Form(client, "back", **place), Form(client, "it", **place)
+    back.save("An entry. Longer.")
+    back.save("An entry.")
+    it.save("An entry, changed.")
+    entry.set_content("An entry, changed.")
+    _db.session.commit()
+    assert it.delete()
+    assert Form(client, "later", node_id=entry.id).open() is None
+    # Nor under another one.
+    it = Form(client, "again", node_id=entry.id,
+              base_content="An entry, changed.")
+    it.save("An entry, changed again.")
+    assert "older_draft" not in Form(client, "later", node_id=entry.id).open()
+    # A setting chosen there is something to go on with.
+    back.save("An entry.", ai_usage="none")
+    it.delete()
+    got = Form(client, "later", node_id=entry.id).open()
+    assert (got["content"], got["ai_usage"]) == ("An entry.", "none")
 
 
 def test_an_edit_that_goes_on_after_the_entry_was_changed_elsewhere(
@@ -987,6 +1056,16 @@ def test_discarding_a_recording_leaves_a_text_a_form_has_made_of_it(
     assert _texts() == []
 
 
+def test_discarding_a_recording_leaves_no_empty_draft(client, ines):
+    # The form's words were taken out, and its last save came after the
+    # recording was offered to another form, which discards it.
+    _recording(ines)
+    Form(client, "form").save("", session_id="s1")
+    client.delete("/drafts/streaming/s1/discard", query_string={
+        "form_key": "another", "revision": 0})
+    assert Draft.query.count() == 0
+
+
 # ── Installed apps, which send none of it ────────────────────────────────
 
 class OldForm:
@@ -1085,17 +1164,53 @@ def test_a_form_never_writes_over_what_an_installed_app_made_of_it(
     assert _texts() == ["Typed on the phone.", "Typed on the web. Longer."]
 
 
+@pytest.fixture
+def twice(form, phone):
+    """An installed app went on with a form's draft, was closed, and is given
+    what the form has written since."""
+    web = form("web")
+    web.save("One.")
+    phone.open()
+    phone.save("One. On the phone.")
+    web.save("One. On the web.")
+    assert phone.open()["content"] == "One. On the web."
+    return web
+
+
+def test_an_installed_app_deletes_what_it_was_given_last(twice, phone):
+    assert phone.delete()
+    assert _texts() == ["One. On the phone."]
+    assert phone.open()["content"] == "One. On the phone."
+    assert phone.delete()
+    assert _texts() == []
+
+
+def test_an_installed_app_writes_over_what_it_was_given_last(twice, phone):
+    phone.save("One. On the web, and the phone.")
+    assert _texts() == ["One. On the phone.", "One. On the web, and the phone."]
+
+
+def test_an_installed_app_leaves_what_it_was_given_before(twice, phone):
+    twice.save("One. On the web. Longer.")
+    phone.save("One. On the web, and the phone.")
+    texts = ["One. On the phone.", "One. On the web, and the phone.",
+             "One. On the web. Longer."]
+    assert _texts() == texts
+    assert phone.delete()
+    assert _texts() == [texts[0], texts[2]]
+
+
 def test_what_a_form_writes_while_an_installed_app_is_given_its_draft(
         form, phone, monkeypatch):
     web = form("web")
     web.save("Typed on the web.")
     hand_over = draft_forms.hand_over
 
-    def overtaken(*args):
-        states = [draft and draft_forms.seen(draft) for draft in args]
+    def overtaken(rows, *drafts):
+        states = [draft and draft_forms.seen(draft) for draft in drafts]
         web.save("Typed on the web. Longer.")
         monkeypatch.setattr(draft_forms, "seen", lambda draft: states[0])
-        hand_over(*args)
+        hand_over(rows, *drafts)
         monkeypatch.undo()
     monkeypatch.setattr(draft_forms, "hand_over", overtaken)
     assert phone.open()["content"] == "Typed on the web."
@@ -1317,9 +1432,24 @@ def test_two_installed_apps_one_types_and_one_has_dictated(
         assert dictating.save("Said aloud." + more) == recording.id
         typing.save("Typed." + more)
     assert _texts() == ["Said aloud. More. And more.", "Typed. More. And more."]
-    _save_as_entry(client, text="Said aloud. More. And more.",
+    # Changed right before it is sent.
+    _save_as_entry(client, text="Changed. More. And more.",
                    session=recording.session_id, **place)
     assert _texts() == ["Typed. More. And more."]
+
+
+def test_a_form_goes_on_with_what_an_installed_app_has_dictated(
+        client, place, dictated):
+    # The app still has the text open, and doesn't know what was added.
+    phone, web = OldForm(client, **place), Form(client, "web", **place)
+    recording = dictated()
+    assert phone.save("Said aloud.") == recording.id
+    web.open()
+    assert web.save("Said aloud. On the web.") == recording.id
+    assert phone.save("Said aloud. In the app.") != recording.id
+    assert _texts() == ["Said aloud. In the app.", "Said aloud. On the web."]
+    assert phone.delete()
+    assert _texts() == ["Said aloud. On the web."]
 
 
 def test_an_installed_app_sends_at_once_beside_a_dictated_text(
@@ -1436,7 +1566,8 @@ def test_a_malformed_field_is_refused(client, ines, bad):
 
 @pytest.mark.parametrize("bad", [
     {"form_key": "k" * 65}, {"form_key": "k", "revision": "x"},
-    {"form_key": "k", "revision": "9" * 5000}])
+    {"form_key": "k", "revision": "9" * 5000},
+    {"form_key": "k", "revision": 1, "entry_id": "x"}])
 def test_a_malformed_deletion_is_refused(client, bad):
     Form(client, "k").save("Kept.")
     assert client.delete("/drafts/", query_string=bad).status_code == 400

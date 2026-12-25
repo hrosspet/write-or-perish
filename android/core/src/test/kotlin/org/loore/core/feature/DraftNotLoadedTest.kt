@@ -11,6 +11,8 @@ import org.loore.core.audio.DictationController
 import org.loore.core.audio.FakeDictationPlatform
 import org.loore.core.audio.FakePermissions
 import org.loore.core.audio.FakeStreams
+import org.loore.core.model.AIUsage
+import org.loore.core.model.PrivacyLevel
 import org.loore.core.voice.FakeRecorder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -332,5 +334,23 @@ class DraftNotLoadedTest : DraftFormsTest() {
             server.drafts.clear()
             backend.seen.clear()
         }
+    }
+
+    /** What was chosen here before that was meant for what was typed: the stricter one counts for both. */
+    @Test
+    fun theDraftThatComesInLateIsNotOpenedByAChoiceMadeBefore() = test {
+        server.isOld = true
+        server.left("Yesterday.", privacy = "private")
+        val draftIsIn = slowOpening()
+        val form = form(newEntry.config)
+        val opening = scope.launch { form.start() }
+        assertTrue(eventually { asked > 0 })
+        form.type("Today.")
+        form.choosePrivacy(PrivacyLevel.PUBLIC)
+        form.chooseAIUsage(AIUsage.TRAIN)
+        draftIsIn.countDown()
+        opening.join()
+        assertEquals("Yesterday.\n\nToday.", form.content)
+        becomes(listOf("private" to "train")) { server.drafts.map { it.settings } }
     }
 }

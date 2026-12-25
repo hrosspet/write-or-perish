@@ -188,3 +188,10 @@ test('no line asks whether an account was prepared (Peter, 2026-12-14)', () => {
   expect(screen.queryByText(/Did someone prepare/)).toBeNull();
   expect(screen.queryByText('Sign in with X')).toBeNull();
 });
+
+test('the glow behind the text is never wider than the screen', () => {
+  renderPage();
+  const glow = screen.getByTestId('waiting-glow');
+  expect(glow.style.width).toBe('100vw');
+  expect(glow.style.maxWidth).toBe('500px');
+});

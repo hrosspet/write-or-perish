@@ -328,6 +328,21 @@ class ChangedAfterSendTest : DraftFormsTest() {
         )
     }
 
+    /** The server doesn't store a change of the spaces around a text, and the next Save is of what it has. */
+    @Test
+    fun anEditThatStaysGoesOnFromTheTextTheServerHas() = test {
+        val form = open(edit)
+        form.choosePrivacy(PrivacyLevel.PUBLIC)
+        form.type("The entry. ")
+        val answer = send(form)
+        form.type("The entry. And more.")
+        answer.reaches(form)
+        assertEquals("The entry.", form.base)
+        send(form).reaches(form)
+        assertNull(form.error)
+        assertEquals(listOf("The entry.", "The entry."), server.edits.map { it.field("base_content") })
+    }
+
     // Several forms at one place
 
     @Test
@@ -346,6 +361,24 @@ class ChangedAfterSendTest : DraftFormsTest() {
         assertEquals("On the right.", right.content)
         assertFalse(right.saidSaved)
         assertEquals(listOf("On the right."), server.texts())
+    }
+
+    /** What a recording has shows in both, and a choice made since in one of them counts in the other. */
+    @Test
+    fun theFormBehindHasTheSettingsOfTheRecordingToo() = test {
+        val behind = open(textMode)
+        behind.formDisappeared()
+        server.left("Said aloud.", session = "s1", recorded = "private" to "none")
+        val inFront = open(newEntry)
+        for (form in listOf(inFront, behind)) {
+            assertEquals("Said aloud." to "s1", form.content to form.streamingSessionId)
+            assertEquals("private" to "none", form.shown)
+        }
+        inFront.chooseAIUsage(AIUsage.TRAIN)
+        assertEquals("private" to "train", behind.shown)
+        inFront.drafts.flush()
+        assertEquals("private" to "train", behind.shown)
+        assertEquals("private" to "train", open(newEntry).shown)
     }
 
     /** Text mode's form stays open behind Write New Entry with the same draft. */

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import NodeForm from "./NodeForm";
+import { PLAYER_OFFSET } from "./PlayerRoom";
 
 // The edit / reply modal shell: overlay, card, close button, Escape. Hosts
 // a NodeForm by default, or whatever editor is passed as children (the
@@ -11,7 +12,9 @@ import NodeForm from "./NodeForm";
 // a button), if that is still on the page. With `scrollBody`, the title
 // and the close button stay in place and only what is under the title
 // scrolls (Save a reference, whose "Add from other sources" can be taller
-// than a small window); otherwise the whole card scrolls, as before.
+// than a small window); otherwise the whole card scrolls, as before. On a
+// phone the card stands above the floating audio player, which would lie
+// over its last buttons (PlayerRoom).
 const titleStyle = {
   fontFamily: "var(--serif)",
   fontSize: "1.4rem",
@@ -83,6 +86,7 @@ function NodeFormModal({ title, onClose, nodeFormProps, children, width = "1170p
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
+        paddingBottom: PLAYER_OFFSET,
         zIndex: 1000,
       }}
     >
@@ -103,7 +107,7 @@ function NodeFormModal({ title, onClose, nodeFormProps, children, width = "1170p
           borderRadius: "12px",
           width,
           maxWidth: "90vw",
-          maxHeight: "90vh",
+          maxHeight: `calc(90vh - ${PLAYER_OFFSET})`,
           ...(scrollBody ? {
             display: "flex",
             flexDirection: "column",

@@ -61,6 +61,9 @@ internal class Writing(
     var sessionId: String? = null
     var note: String? = null
 
+    /** What that recording has, as the server named it with the draft; null once something was changed. */
+    var recorded: ChosenSettings? = null
+
     /** The stored draft it goes on with, as the server named it last. */
     var version: String? = null
 
@@ -83,7 +86,7 @@ internal class Writing(
     fun asDraft(): Draft? = text?.let {
         Draft(
             row ?: 0, it, nodeId = place.nodeId, parentId = place.parentId, updatedAt = savedAt, sessionId = sessionId,
-            privacyLevel = settings.privacy, aiUsage = settings.aiUsage, note = note, version = version,
+            privacyLevel = settings.privacy, aiUsage = settings.aiUsage, note = note, version = version, recorded = recorded,
         )
     }
 
@@ -97,6 +100,7 @@ internal class Writing(
         settings = other.settings
         sessionId = other.sessionId
         note = other.note
+        recorded = other.recorded
         version = other.version
         row = other.row
         savedAt = other.savedAt
@@ -108,6 +112,7 @@ internal class Writing(
         settings = ChosenSettings()
         sessionId = null
         note = null
+        recorded = null
         version = null
         row = null
         savedAt = null
@@ -141,8 +146,8 @@ internal interface OpenForm {
     /** Whether it holds something else than what was [sent]: a text or a setting changed since, or a recording. */
     fun holdsAnother(sent: Sent): Boolean
 
-    /** It does, and what was [sent] is saved as [entryId]: its text stays, for an entry (or an edit) of its own. */
-    fun stayOpen(sent: Sent, entryId: Int?)
+    /** It does, and what was [sent] is saved ([result]): its text stays, for an entry (or an edit) of its own. */
+    fun stayOpen(sent: Sent, result: NodeFormResult)
 
     /** It doesn't: the same text goes here too. */
     fun letGo(sent: Sent)

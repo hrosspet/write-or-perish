@@ -1878,6 +1878,30 @@ session's scope): someone without an invitation is offered the free period
 only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
 `TermsTextTest`.
 
+## Small repairs around the Terms and the deletions (A.251, 2026-12-25)
+
+- The Terms screen of an account still waiting to be let in (not `approved`)
+  says "Not ready to agree? You can delete your account or sign out, without
+  agreeing.": it can't export and has no button for it
+  (`TermsAcceptance.notReady`, and `outdatedMessage` for an app with older
+  Terms). The same on the web and the iPhone.
+- The sheets of "Delete my account" and "Delete all my content" stay open
+  while their request runs (`rememberDeletionSheetState`), as on the iPhone. A
+  swipe down or Back hid them, and a request that failed then said nothing.
+  "Keep my account" and "Keep my content" are off for that time, as in the
+  web's dialogs and on the iPhone.
+- The emailed link's confirmation runs on the session's scope: closing its
+  sheet or rotating the phone no longer cuts it off.
+- The clearing of #777 (a deleted account's recordings that never reached
+  Loore, once the account can't be restored) runs whenever the app comes to
+  the front, its start included, as on the iPhone (`AppContainer`). The queue
+  is told of a deleted account when the person deletes it here, when the
+  server refuses its sign-in and says so, at the restore question
+  (`AccountRestoreModel`), and by an answer that names it while nobody is
+  signed in (`AppState.handle`).
+- Tests: `DeletionSheetsTest`, `AppContainerTest`, `RestoreQuestionTest`,
+  `TermsWaysOutTest`, `TermsTextTest`.
+
 ## A link to /pricing opens in the phone's browser (2026-12-22)
 
 - `/pricing` was an unknown address, so its links (the Beta announcement, the
@@ -2083,9 +2107,10 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   stays with its settings (A.246, below).
 - Opened again, the form takes over what the server answers with the draft
   (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
-  the form's own start. What is chosen in the form before the draft arrives
-  stays and is saved with the draft's text. An older edit brings its settings
-  when it is used ("Use my edit").
+  the form's own start. What is chosen in the form before the draft arrives was
+  meant for an empty box: it counts where it is stricter than the draft's, or
+  where the draft has none, and is saved with the draft's text. An older edit
+  brings its settings when it is used ("Use my edit").
 - Discard draft returns both selectors to the form's start, and what is
   written next is a typed text, also where a recording's was. After Send the
   next entry starts from the account's defaults.
@@ -2124,7 +2149,8 @@ Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
   (`NodeFormModel.succeed`, `OpenForm`). The deletion names the new entry
   (`entry_id`): the server then takes an earlier state of its text along. After
   an edit's Save the edit on offer goes only if it was written on an older
-  version of the entry.
+  version of the entry, and a form that stays open goes on from the entry's text
+  as the server answers it: it doesn't store a change of the spaces around one.
 - **A draft that comes in late** never takes the place of what was begun here: a
   typed text, a dictation, a Send that waits (`hasBegun`). It is offered below
   the box, like any other draft that lies under the one shown, and the line
@@ -2220,13 +2246,15 @@ Android's half of #769, #752 and #987; the server's is
   form shows the stricter of the two, without craft mode too, each save names
   both, and it stays so when the entry above becomes more open. A choice made
   after the recording began, or after "Recover", counts for the whole and goes
-  to the recording at once; one from before only where it is stricter. After
-  "Recover" the form asks for the settings again; one that the answer doesn't
-  name stays as the offer had it. A choice that is still on its way to the
-  recording counts in the next form, too (`RecordingChoices.newest`). A text
-  that doesn't come, or is discarded, leaves the form with its own settings,
-  and so does a dictation that is left with Text mode's form, unless words of it
-  are in what the person wrote.
+  to the recording at once; one from before only where it is stricter. The
+  recording's settings are those the server names beside it (`recorded`), after
+  "Recover" the ones that come with its text: what a new text starts with here
+  can be older than what the server has. An older server names only a chosen
+  setting that is stricter than that; one it leaves out stays as the offer had
+  it. A choice that is still on its way to the recording counts in the next
+  form, too (`RecordingChoices.newest`). A text that doesn't come, or is
+  discarded, leaves the form with its own settings, and so does a dictation that
+  is left with Text mode's form, unless words of it are in what the person wrote.
 - The box can be changed while a dictation becomes text, and what was changed
   stays (`SpokenText`, the web's `utils/lateWords.js`): only paragraphs that are
   new are added, at their place in the recording, or at the end where the person

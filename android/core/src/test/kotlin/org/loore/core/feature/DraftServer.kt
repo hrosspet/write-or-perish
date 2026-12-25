@@ -11,6 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
@@ -51,6 +52,8 @@ internal class DraftServer(private val backend: TestBackend) {
         val session: String? = null,
         val base: String? = null,
         val account: String? = null,
+        /** What its recording has, where nothing was chosen by hand. */
+        val recorded: Pair<String, String>? = null,
     ) {
         val version: String get() = "$id-$content/$privacy/$aiUsage"
         val settings: Pair<String?, String?> get() = privacy to aiUsage
@@ -100,8 +103,10 @@ internal class DraftServer(private val backend: TestBackend) {
     @Synchronized
     fun left(
         content: String, place: String = "new", privacy: String? = null, aiUsage: String? = null, session: String? = null,
-    ): Row = Row(++ids, place, content, if (session == null) "left $ids" else null, 1, privacy, aiUsage, session, text)
-        .also { drafts.add(0, it) }
+        recorded: Pair<String, String>? = null,
+    ): Row = Row(
+        ++ids, place, content, if (session == null) "left $ids" else null, 1, privacy, aiUsage, session, text, recorded = recorded,
+    ).also { drafts.add(0, it) }
 
     fun noAnswer(): MockResponse = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
 
@@ -147,6 +152,12 @@ internal class DraftServer(private val backend: TestBackend) {
         put("ai_usage", row.aiUsage)
         put("updated_at", "2026-12-25T01:00:00Z")
         row.session?.let { put("session_id", it) }
+        row.recorded?.let { (privacy, aiUsage) ->
+            putJsonObject("recorded") {
+                put("privacy_level", row.privacy ?: privacy)
+                put("ai_usage", row.aiUsage ?: aiUsage)
+            }
+        }
         if (!isOld) put("version", row.version)
         if (row.place.startsWith("edit") && row.base != text) put("older_than_entry", true)
         under?.let { put("older_draft", shown(it)) }
@@ -179,7 +190,7 @@ internal class DraftServer(private val backend: TestBackend) {
             into?.id ?: ++ids, place, sent.field("content")!!, key, revision,
             if ("privacy_level" in sent) sent.field("privacy_level") else into?.privacy,
             if ("ai_usage" in sent) sent.field("ai_usage") else into?.aiUsage,
-            into?.session, sent.field("base_content"), sent.field("user_id"),
+            into?.session, sent.field("base_content"), sent.field("user_id"), into?.recorded,
         )
         drafts.remove(into)
         drafts.add(0, row)
@@ -232,7 +243,8 @@ internal class DraftServer(private val backend: TestBackend) {
         synchronized(this) {
             if (sent.field("base_content") != text) return backend.json(409, """{"error":"changed","code":"content_changed"}""")
             edits += sent
-            text = sent.field("content")!!
+            // The spaces around a text make no other text of it.
+            if (sent.field("content")!!.trim() != text.trim()) text = sent.field("content")!!
         }
         return later(
             backend.json(

@@ -786,6 +786,10 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals(" It was set to AI usage None.", said(PrivacyLevel.PUBLIC to AIUsage.OFF, PrivacyLevel.PRIVATE to AIUsage.CHAT))
         assertEquals("", said(PrivacyLevel.PRIVATE to AIUsage.CHAT, PrivacyLevel.PRIVATE to AIUsage.OFF))
         assertEquals("", said(null to null, open))
+        // One that is the text of a recording: what that has, chosen by hand or not.
+        val spoken = Draft.OlderEdit(6, "x", null, version = "6-x", sessionId = "s1", recorded = ChosenSettings(PrivacyLevel.PRIVATE, AIUsage.OFF))
+        val notice = NodeFormModel.olderDraftNotice(spoken, null, isEdit = false, formShowsNewerText = true, ChosenSettings(open.first, open.second))
+        assertTrue(notice, notice.endsWith(" It was set to Private and AI usage None."))
     }
 
     /** An edit refused because the entry changed elsewhere keeps the text and saves it as a draft (#799). */

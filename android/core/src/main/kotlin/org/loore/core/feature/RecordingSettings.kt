@@ -107,9 +107,9 @@ internal class RecordingSettings(private val api: ApiClient, private val choices
     }
 
     /**
-     * What the server says that it has now: maybe chosen where it was held, since it was offered here. One that it
-     * doesn't name is no stricter than what a new text starts with there now. That can have become as strict as this
-     * recording without this app knowing: what the offer said stays.
+     * What the server says that it has now: maybe chosen where it was held, since it was offered here. One that a server
+     * from before doesn't name is no stricter than what a new text starts with there now. That can have become as strict
+     * as this recording without this app knowing: what the offer said stays.
      */
     fun hasNow(named: ChosenSettings) {
         val r = recording ?: return
