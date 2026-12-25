@@ -314,7 +314,6 @@ function CircleShareItem({ notification, onDone, onDoneFrom, onCloseModal }) {
           Read it
         </button>
       </div>
-      )}
     </div>
   );
 }

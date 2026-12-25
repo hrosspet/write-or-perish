@@ -12,6 +12,8 @@ Consent model, structurally enforced:
   (SHARE_SUGGEST_V1) without public sharing: they can keep, edit and delete
   a draft and give it to people they choose (Circles), never publish it.
 """
+from datetime import datetime
+
 from flask import Blueprint, jsonify, request, current_app
 from flask_login import login_required, current_user
 from backend.models import Draft, Node, ShareDraft
