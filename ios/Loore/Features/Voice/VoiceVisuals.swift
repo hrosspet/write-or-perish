@@ -9,7 +9,14 @@ struct EcgView: View {
 
     private static let line = "M 24,81.6 L 64,81.6 L 84,74.4 L 100,86.4 L 132,16.8 L 168,127.2 L 192,50.4 L 208,81.6 L 224,81.6 L 256,81.6"
     private static let pulse = "M 100,86.4 L 132,16.8 L 168,127.2 L 192,50.4"
-    private static let box = CGSize(width: 280, height: 168)
+    static let box = CGSize(width: 280, height: 168)
+    /// The same pulse as points, for a call's line that goes on from it (`CallLine`),
+    /// and the height of its flat ends in the box.
+    static let points: [CGPoint] = line.dropFirst(2).components(separatedBy: " L ").map {
+        let numbers = $0.split(separator: ",").compactMap { Double($0) }
+        return CGPoint(x: numbers[0], y: numbers[1])
+    }
+    static let restAt = 81.6 / 168
 
     @State private var drawn: CGFloat = 0
     @State private var breathe = false

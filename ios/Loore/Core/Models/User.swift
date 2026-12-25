@@ -15,6 +15,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var isAdmin: Bool
     var plan: Plan
     var voiceModeEnabled: Bool
+    /// A live call (`docs/LIVE-CALL.md`), behind its own setting, off by
+    /// default (`LIVE_CALL_V1`).
+    var liveCall: Bool
     var craftMode: Bool?
     var preferredModel: String?
     var profileGenerationTaskId: String?
@@ -127,6 +130,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case approved
         case isAdmin = "is_admin"
         case voiceModeEnabled = "voice_mode_enabled"
+        case liveCall = "live_call"
         case craftMode = "craft_mode"
         case preferredModel = "preferred_model"
         case profileGenerationTaskId = "profile_generation_task_id"
@@ -187,6 +191,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         isAdmin = c.tolerant(.isAdmin, default: false)
         plan = c.tolerant(.plan, default: .free)
         voiceModeEnabled = c.tolerant(.voiceModeEnabled, default: false)
+        liveCall = c.tolerant(.liveCall, default: false)
         craftMode = c.tolerant(.craftMode)
         preferredModel = c.tolerant(.preferredModel)
         profileGenerationTaskId = c.tolerant(.profileGenerationTaskId)
@@ -274,6 +279,8 @@ struct UserCapabilities: Equatable, Sendable {
     var plan: Plan = .free
     /// Server-computed: admin or plan alpha/pro. Gates TTS generation and the voice UI.
     var voiceModeEnabled = false
+    /// A live call instead of recording turns (`docs/LIVE-CALL.md`).
+    var liveCall = false
     var craftMode = false
     /// Share, Commons, "My public page", public-reply UI (env flag AND user opt-in).
     var shareEnabled = false
@@ -307,6 +314,7 @@ struct UserCapabilities: Equatable, Sendable {
         isAdmin = user.isAdmin
         plan = user.plan
         voiceModeEnabled = user.voiceModeEnabled
+        liveCall = user.voiceModeEnabled && user.liveCall
         craftMode = user.craftMode ?? craftModeFallback
         shareEnabled = user.shareV1Enabled
         shareAvailable = user.shareV1Available

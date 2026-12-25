@@ -10,6 +10,7 @@ import Foundation
 /// | `-LooreSessionCookie <value>` | inject a Flask `session` cookie (signed in the backend container) |
 /// | `-LooreRoute /node/123` | open a screen directly after sign-in |
 /// | `-LooreDebugAudioFile <path>` | feed an audio file into the recorder instead of the mic (M3) |
+/// | `-LooreDebugCallSound <folder>` | a live call's microphone and loudspeaker are files in this folder (`FileCallSound`) |
 /// | `-LooreDebugVoiceAutoStart YES` | with the audio file on `/voice`: record at once (read from UserDefaults) |
 /// | `-LooreDebugListenNode <id>` | play a node's audio in the global player at launch (UserDefaults) |
 /// | `-LooreTheme light\|dark` | force the theme for this launch (screenshots) |
@@ -22,6 +23,7 @@ struct LaunchOptions: Equatable, Sendable {
     var sessionCookie: String?
     var route: String?
     var debugAudioFile: String?
+    var debugCallSoundFolder: String?
     var theme: String?
     var resetState = false
     var skipUpdates = false
@@ -55,6 +57,7 @@ struct LaunchOptions: Equatable, Sendable {
         sessionCookie = values["LooreSessionCookie"].flatMap { $0.isEmpty ? nil : $0 }
         route = values["LooreRoute"].flatMap { $0.isEmpty ? nil : $0 }
         debugAudioFile = values["LooreDebugAudioFile"].flatMap { $0.isEmpty ? nil : $0 }
+        debugCallSoundFolder = values["LooreDebugCallSound"].flatMap { $0.isEmpty ? nil : $0 }
         theme = values["LooreTheme"].flatMap { ["light", "dark"].contains($0) ? $0 : nil }
         resetState = Self.isTruthy(values["LooreResetState"])
         skipUpdates = Self.isTruthy(values["LooreSkipUpdates"])

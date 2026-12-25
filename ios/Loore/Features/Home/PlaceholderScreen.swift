@@ -49,6 +49,7 @@ extension AppRoute {
         switch self {
         case .home: return "Home"
         case .voice: return "Voice"
+        case .call: return "Call"
         case .textMode: return "Text"
         case .log: return "Log"
         case .thread: return "Thread"
@@ -95,6 +96,7 @@ extension AppRoute {
             if let parent { items.append("parent=\(parent)") }
             if glean { items.append("glean=1") }
             return "/voice" + (items.isEmpty ? "" : "?" + items.joined(separator: "&"))
+        case .call(let node): return node.map { "/call?node=\($0)" } ?? "/call"
         case .textMode(let glean): return glean ? "/textmode?glean=1" : "/textmode"
         case .log: return "/log"
         case .thread(let id, _): return "/node/\(id)"

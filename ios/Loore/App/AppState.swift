@@ -925,6 +925,7 @@ final class AppState {
                 if let deleted { audio.uploader.accountDeleted(deleted) }
                 return
             }
+            if audio.call.waitsWithSignOut(event) { return }
             Task { await signOutLocally(deleted: deleted) }
         case .spendCapped(let message):
             spendCapped = true
