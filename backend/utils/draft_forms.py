@@ -49,8 +49,9 @@ from types import SimpleNamespace
 from flask import abort, current_app, jsonify, make_response
 
 from backend.extensions import db
-from backend.models import Draft, Node
-from backend.utils.draft_settings import settings_for_form, store_settings
+from backend.models import Draft, Node, NodeTranscriptChunk
+from backend.utils import recording_pieces
+from backend.utils.draft_settings import settings_as_typed, store_settings
 from backend.utils.encryption import encrypt_content
 
 MAX_KEY_LENGTH = 64
@@ -173,8 +174,10 @@ def write(state, values):
 
 
 def remove(state):
-    """Delete the row if it still is in *state*; whether it was."""
-    return bool(_unchanged(state).delete(synchronize_session="fetch"))
+    """Delete the row if it still is in *state*; whether it was. A
+    recording's end is written down with it (recording_pieces.ending)."""
+    return recording_pieces.ending(state.id, lambda: bool(
+        _unchanged(state).delete(synchronize_session="fetch")))
 
 
 def _unchanged(state):
@@ -204,20 +207,40 @@ def for_opening(rows, form):
     """*rows* without the ones *form* wrote itself: a form that asks once
     more, because its first question got no answer, is told about the draft
     that was there before it. And without those that hold nothing, except a
-    recording still to be turned into text."""
+    recording still to be turned into text, or one of which only the sound
+    is there."""
     return rows.filter(
         Draft.form_key.is_distinct_from(form.key),
-        db.or_(Draft.content != "", db.and_(
+        db.or_(Draft.content != "", sound_alone_clause(), db.and_(
             Draft.session_id.isnot(None),
             Draft.streaming_status != "completed")))
 
 
-def older_draft(rows, draft, entry_text=None):
+def sound_alone_clause():
+    """A dictation that ended and has no text: no word was heard in it, or
+    the person took them all out and closed the form. Its sound is still
+    there, so a form offers it like one whose text is to come, and the person
+    decides about it."""
+    return db.and_(
+        Draft.session_id.isnot(None), Draft.label.is_(None),
+        Draft.streaming_status.in_(("completed", "failed")),
+        Draft.content == "",
+        db.exists().where(NodeTranscriptChunk.session_id == Draft.session_id))
+
+
+def is_sound_alone(draft):
+    return not draft.content and db.session.query(Draft.id).filter(
+        Draft.id == draft.id, sound_alone_clause()).first() is not None
+
+
+def older_draft(rows, draft, entry_text=None, offered=False):
     """The newest of *rows* to offer beside *draft*, or None: one whose text
     isn't in the form already. *entry_text*: the entry's text, for an edit.
     There a text that is the beginning of another one is an edit of its own
-    (the rest was taken out)."""
-    shown = draft.get_content()
+    (the rest was taken out). *offered*: *draft* is a recording that the form
+    only offers, so its text isn't in the form, and the newest text beside it
+    is the form's own (#1027)."""
+    shown = "" if offered else draft.get_content()
     for row in rows.filter(Draft.id != draft.id):
         text = row.get_content()
         if entry_text is None and _holds(shown, text):
@@ -404,21 +427,25 @@ def delete(rows, form, sent=None):
 
 # ── A recording ──────────────────────────────────────────────────────────
 
-def put_transcript(draft, text):
+def put_transcript(draft, text=None, encrypted=None):
     """What is transcribed of a recording so far, into its draft, unless a
-    form has written there: then the text is that form's. The caller
-    commits."""
+    form has written there: then the text is that form's. *encrypted*: the
+    text, by a caller that has locked the row and encrypted it before. The
+    caller commits."""
+    if encrypted is None:
+        encrypted = encrypt_content(text)
     Draft.query.filter(
         Draft.id == draft.id, Draft.form_revision.is_(None)).update(
-        {"content": encrypt_content(text)}, synchronize_session=False)
+        {"content": encrypted}, synchronize_session=False)
 
 
 def end_recording(session_id, user_id, form, sent=None):
     """The draft of a recording whose sound belongs to an entry now, or is
     deleted. It goes too, unless it holds a text that another form has made
-    of it, or this one since: that one stays, as a typed draft. *form*: who
-    saved or discarded the recording (None: a client that doesn't name it);
-    *sent*: the text it was saved with. The caller commits."""
+    of it, or this one since: that one stays, as a typed draft, unless it is
+    empty. *form*: who saved or discarded the recording (None: a client that
+    doesn't name it); *sent*: the text it was saved with. The caller
+    commits."""
     row = Draft.query.populate_existing().filter_by(
         session_id=session_id, user_id=user_id)
     for _ in range(_TRIES):
@@ -428,15 +455,20 @@ def end_recording(session_id, user_id, form, sent=None):
         state = seen(draft)
         own = draft.form_key == form.key and draft.form_revision <= (
             form.revision or 0) if form else draft.form_key in (None, APART)
-        over = own or draft.form_revision is None or (
-            sent is not None and _holds(sent, draft.get_content()))
-        if over and remove(state) or not over and write(state, {
+        text = draft.get_content().strip()
+        over = own or draft.form_revision is None or not text or (
+            sent is not None and _holds(sent, text))
+        done = remove(state) if over else recording_pieces.ending(
+            state.id, lambda: write(state, {
                 "session_id": None, "streaming_status": None,
                 "streaming_total_chunks": None, "label": None,
                 "streaming_heartbeat_at": None, "streaming_device_key": None,
+                "streaming_audio_at": None, "streaming_alive_until": None,
+                "streaming_end_index": None, "streaming_closed_at": None,
                 "started_ai_usage": None,
                 # As old as it was; not the very same time, see seen().
                 "updated_at": state.updated_at + timedelta(microseconds=1),
-                **settings_for_form(draft, draft.user, node=draft.node,
-                                    parent=draft.parent)}):
+                **settings_as_typed(draft, draft.user, node=draft.node,
+                                    parent=draft.parent)}))
+        if done:
             return

@@ -395,29 +395,30 @@ def clear_tts_artifacts(entity) -> bool:
 
 
 def list_streaming_audio_files(chunk_dir: pathlib.Path) -> list:
-    """Return sorted list of streaming-recording chunk files for playback.
-
-    Searches `chunk_dir` for chunk_*.{webm,mp4}[.enc] first (recording
-    in-progress or pre-batch-transcription state), then falls back to
-    batch_*.{webm,mp4}[.enc] (the modern post-batch-transcription
-    format). Within each tier, prefers plain files over encrypted to
-    match prior endpoint behavior. Returns [] if nothing matches.
+    """The files of a streaming recording in *chunk_dir* for playback, in
+    the recording's order (utils/recording_files.audio_files): the joined
+    ones (batch_*) and pieces that were not joined (chunk_*) together, so a
+    recording whose last piece has no text still plays whole. [] when there
+    is none.
 
     The `.legacy_backup` suffix used by `backfill_legacy_chunks.py` is
     deliberately not matched — those files exist for rollback only and
     must not be served to clients.
     """
-    if not chunk_dir.exists():
-        return []
-    for prefix in ("chunk", "batch"):
-        for ext in (".webm", ".mp4"):
-            plain = sorted(chunk_dir.glob(f"{prefix}_*{ext}"))
-            if plain:
-                return plain
-            enc = sorted(chunk_dir.glob(f"{prefix}_*{ext}.enc"))
-            if enc:
-                return enc
-    return []
+    from backend.utils.recording_files import audio_files
+    return [audio.path for audio in audio_files(chunk_dir)]
+
+
+def _recorded_files(folder):
+    """The recording's own files in *folder*, for moving them; listed twice,
+    because a worker can join pieces into a new file while they are moved.
+    Not ``upload-*``: the half-finished file of a piece that is still being
+    uploaded. Its request takes it away, sees that the recording has ended
+    and gives the piece a place of its own (routes/drafts._take_in)."""
+    for _ in range(2):
+        for fp in list(folder.iterdir()):
+            if not fp.name.startswith("upload-"):
+                yield fp
 
 
 def move_draft_audio_to_node_dir(
@@ -428,32 +429,44 @@ def move_draft_audio_to_node_dir(
     """Move every audio file from a streaming-session draft dir into the
     node's permanent audio dir, then remove the emptied draft dir.
 
-    Skips `init.{webm,mp4}` (and their `.enc` variants) — those files
-    are the format-specific init segments cached on chunk-0 upload so
-    later batches can remux into valid output, and have no purpose in
-    node storage. Callers pass their own logger so the messages land
-    with the right request/task context.
+    Skips `init.*` (`init.{webm,mp4}` and `init.<number>.*`, and their
+    `.enc` variants) — those files are the format-specific init segments
+    cached when a stream's first chunk came, so that later batches can
+    remux into valid output, and have no purpose in node storage: except
+    for chunks that were never joined (their transcription failed, or AI
+    may not have them), which cannot be read without them. Callers pass
+    their own logger so the messages land with the right request/task
+    context.
 
     Best-effort: exceptions are logged at warning level rather than
     raised, since by the time this is called the DB record has already
-    been committed and a move failure shouldn't undo that.
+    been committed and a move failure shouldn't undo that. A file that goes
+    while the others are moved doesn't keep them back.
     """
+    from backend.utils.recording_files import has_single_pieces
     if not draft_audio_dir.exists():
         return
     try:
         node_audio_dir.mkdir(parents=True, exist_ok=True)
-        for fp in draft_audio_dir.iterdir():
-            # Match init.webm, init.webm.enc, init.mp4, init.mp4.enc.
+        keep_headers = has_single_pieces(draft_audio_dir)
+        for fp in _recorded_files(draft_audio_dir):
+            # Match init.webm, init.webm.enc, init.mp4, init.7.mp4.enc.
             # The dir is server-controlled, never holds user-uploaded
             # files, so a permissive prefix match is safe here.
-            if fp.name.startswith("init."):
-                fp.unlink()
+            if fp.name.startswith("init.") and not keep_headers:
+                fp.unlink(missing_ok=True)
                 continue
-            shutil.move(str(fp), str(node_audio_dir / fp.name))
-        draft_audio_dir.rmdir()
+            try:
+                shutil.move(str(fp), str(node_audio_dir / fp.name))
+            except FileNotFoundError as e:
+                logger.warning(f"Audio file not moved: {e}")
         logger.info(
             f"Moved audio from {draft_audio_dir} -> {node_audio_dir}"
         )
+        try:
+            draft_audio_dir.rmdir()
+        except OSError:
+            pass    # a piece is being uploaded: its request removes it
     except Exception as e:
         logger.warning(f"Failed to move audio files: {e}")
 
@@ -462,8 +475,11 @@ def move_session_audio_to_node(draft, node, logger, root=None) -> None:
     """Move *draft*'s streaming session to *node*: its audio files from
     ``drafts/<uid>/<session>/`` to ``nodes/<uid>/<node id>/`` and its
     transcript chunk rows (the rows with the draft's session id) onto the
-    node. The caller has made sure the draft and the node belong to the
-    same user, and commits. *root* defaults to AUDIO_STORAGE_ROOT."""
+    node. What is remembered of the recording names the node from here on
+    (utils/recording_pieces). The caller has made sure the draft and the
+    node belong to the same user, and commits. *root* defaults to
+    AUDIO_STORAGE_ROOT."""
+    from backend.utils.recording_pieces import became_entry
     root = AUDIO_STORAGE_ROOT if root is None else root
     move_draft_audio_to_node_dir(
         storage_path(root, "drafts", draft.user_id, draft.session_id),
@@ -473,6 +489,7 @@ def move_session_audio_to_node(draft, node, logger, root=None) -> None:
     NodeTranscriptChunk.query.filter_by(
         session_id=draft.session_id,
     ).update({"node_id": node.id})
+    became_entry(draft, node.id)
 
 
 def attach_streaming_audio_to_node(session_id, node, user_id):

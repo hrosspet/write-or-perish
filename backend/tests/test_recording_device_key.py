@@ -10,11 +10,13 @@ was lost, and neither device said so.
 Covers:
 - init stores the device's key; a client older than #388 sends none.
 - a claim makes the continuing device the writer, stamps the session,
-  and names the next chunk index (one past the highest stored chunk);
-  it is refused while another device records, or after the session ended.
-- chunks, finalize, release and the transcription stream sent with the
-  old key get 409 / an event `session_taken_over`; the old device's
-  chunk never replaces the new device's chunk with the same index.
+  and names the next chunk index: the first of a stretch of its own (#769,
+  utils/recording_pieces), so the two never use the same number; it is
+  refused while another device records, or after the session ended.
+- finalize, release and the transcription stream sent with the old key get
+  409 / an event `session_taken_over`; the old device's chunks are stored
+  in the stretch they were recorded in, and its answers say the recording
+  went on elsewhere.
 - requests without a key behave as before.
 """
 
@@ -249,7 +251,7 @@ class TestClaim:
         resp = _claim(client, d)
 
         assert resp.status_code == 200
-        assert resp.get_json()["next_chunk_index"] == 2
+        assert resp.get_json()["next_chunk_index"] == 10_000
         fresh = _fresh(d)
         assert fresh.streaming_device_key == KEY_B
         # Live again: no other view offers it for recovery.
@@ -257,16 +259,23 @@ class TestClaim:
         assert fresh.updated_at == updated_before
         assert client.get("/api/drafts/interrupted").get_json() == []
 
-    def test_next_index_skips_a_hole(self, app):
-        # Chunk 1 never arrived: the count (2) is an index already taken.
+    def test_a_chunk_still_on_the_first_device_keeps_its_number(self, app):
+        # Chunk 2 has not arrived: the device that continues does not get
+        # its number.
         client, alice = _setup(app)
-        d = _make_session(alice, chunk_indexes=(0, 2))
-        assert _claim(client, d).get_json()["next_chunk_index"] == 3
+        d = _make_session(alice, chunk_indexes=(0, 1))
+        assert _claim(client, d).get_json()["next_chunk_index"] == 10_000
+        assert _post_chunk(client, d, 2, key=KEY_A).status_code == 202
 
-    def test_claim_of_a_session_with_no_chunk_starts_at_zero(self, app):
+    def test_each_claim_begins_a_stretch(self, app):
+        # Also one of a session with no chunk: the first device may hold
+        # chunk 0. And a claim sent again after a lost answer.
         client, alice = _setup(app)
         d = _make_session(alice, chunk_indexes=())
-        assert _claim(client, d).get_json()["next_chunk_index"] == 0
+        assert _claim(client, d).get_json()["next_chunk_index"] == 10_000
+        assert _claim(client, d).get_json()["next_chunk_index"] == 20_000
+        assert _claim(client, d, key=KEY_B).get_json()[
+            "next_chunk_index"] == 30_000
 
     def test_a_released_session_can_be_claimed(self, app):
         client, alice = _setup(app)
@@ -327,33 +336,40 @@ class TestClaim:
 class TestChunksAfterATakeover:
     def test_the_issue_two_devices_one_session(self, app):
         # A records chunks 0 and 1, then goes quiet (paused in the
-        # background). B continues the recording; A comes back.
+        # background). B continues the recording; A comes back with what it
+        # still has. Both are kept, A's before B's.
         client, alice = _setup(app)
         d = _make_session(alice)
         start = _claim(client, d).get_json()["next_chunk_index"]
-        assert start == 2
+        assert start == 10_000
 
-        assert _post_chunk(client, d, 2, key=KEY_B,
+        assert _post_chunk(client, d, start, key=KEY_B,
                            payload=b"B" * 64).status_code == 202
         late = _post_chunk(client, d, 2, key=KEY_A, payload=b"A" * 64)
 
-        assert late.status_code == 409
-        assert late.get_json()["code"] == "session_taken_over"
-        # B's chunk is the one stored, on disk too.
-        chunk_file = _chunk_dir(alice, d) / "chunk_0002.webm"
-        assert chunk_file.read_bytes() == b"B" * 64
-        # A's next chunk index is refused as well, and stores nothing.
-        assert _post_chunk(client, d, 3, key=KEY_A).status_code == 409
-        assert NodeTranscriptChunk.query.filter_by(
-            session_id=d.session_id).count() == 3
+        assert late.status_code == 202
+        body = late.get_json()
+        assert body["session_id"] == d.session_id
+        assert body["recording"] == "continued_elsewhere"
+        assert "continued in another tab or on another device" \
+            in body["message"]
+        folder = _chunk_dir(alice, d)
+        assert (folder / "chunk_0002.webm").read_bytes() == b"A" * 64
+        assert (folder / "chunk_10000.webm").read_bytes() == b"B" * 64
+        assert [n for (n,) in NodeTranscriptChunk.query.with_entities(
+            NodeTranscriptChunk.chunk_index).filter_by(
+            session_id=d.session_id).order_by(
+            NodeTranscriptChunk.chunk_index)] == [0, 1, 2, 10_000]
 
-    def test_a_refused_chunk_does_not_stamp_the_session(self, app):
+    def test_a_late_chunk_does_not_stamp_the_session(self, app):
         client, alice = _setup(app)
-        d = _make_session(alice, key=KEY_B, heartbeat_age=None)
+        d = _make_session(alice, key=KEY_B, heartbeat_age=STALE)
+        before = _fresh(d).streaming_heartbeat_at
 
-        assert _post_chunk(client, d, 2, key=KEY_A).status_code == 409
+        assert _post_chunk(client, d, 2, key=KEY_A).status_code == 202
 
-        assert _fresh(d).streaming_heartbeat_at is None
+        assert _fresh(d).streaming_heartbeat_at == before
+        assert _fresh(d).streaming_audio_at is None
         assert not [p for p in _chunk_dir(alice, d).iterdir()
                     if p.name.startswith("upload-")]
 
@@ -373,21 +389,28 @@ class TestChunksAfterATakeover:
         d = _make_session(alice, key=None)
         assert _post_chunk(client, d, 2, key=KEY_A).status_code == 202
 
-    def test_a_claim_during_the_upload_refuses_the_chunk(self, app, monkeypatch):
-        # The claim lands after the first check: the check under the row
-        # lock refuses the chunk before its file is put in place.
+    def test_a_claim_during_the_upload(self, app, monkeypatch):
+        # The claim lands while the chunk's file is encrypted: the chunk is
+        # stored in its own stretch, and its device is told.
         client, alice = _setup(app)
-        d = _make_session(alice, key=KEY_B)
+        d = _make_session(alice)
         from backend.routes import drafts as drafts_module
-        monkeypatch.setattr(drafts_module, "is_taken_over", lambda *a: False)
+        real_stage = drafts_module.stage_encrypted_file
+        claims = []
+
+        def stage(src, dest):
+            if not claims:
+                claims.append(None)
+                claims[0] = _claim(client, d).get_json()["next_chunk_index"]
+            return real_stage(src, dest)
+        monkeypatch.setattr(drafts_module, "stage_encrypted_file", stage)
 
         resp = _post_chunk(client, d, 2, key=KEY_A)
 
-        assert resp.status_code == 409
-        assert resp.get_json()["code"] == "session_taken_over"
-        assert NodeTranscriptChunk.query.filter_by(
-            session_id=d.session_id, chunk_index=2).count() == 0
-        assert not (_chunk_dir(alice, d) / "chunk_0002.webm").exists()
+        assert resp.status_code == 202
+        assert resp.get_json()["recording"] == "continued_elsewhere"
+        assert claims == [10_000]
+        assert (_chunk_dir(alice, d) / "chunk_0002.webm").exists()
         assert not [p for p in _chunk_dir(alice, d).iterdir()
                     if p.name.startswith("upload-")]
 
@@ -447,8 +470,12 @@ class TestFinalize:
         second = self._finalize(client, d, key)
 
         assert first.status_code == 202
-        assert second.status_code == 400
-        assert "not in recording state" in second.get_json()["error"]
+        if key is None:
+            assert second.status_code == 400
+            assert "not in recording state" in second.get_json()["error"]
+        else:
+            # The same device again: its first answer was lost.
+            assert second.status_code == 200
         assert finalize_task.finalize_draft_streaming.delay.call_count == 1
 
     @pytest.mark.parametrize("key", [KEY_B, None])
@@ -471,8 +498,7 @@ class TestFinalize:
 
         resp = self._finalize(client, d, key)
 
-        assert resp.status_code == 400
-        assert "not in recording state" in resp.get_json()["error"]
+        assert resp.status_code == (400 if key is None else 200)
         finalize_task.finalize_draft_streaming.delay.assert_not_called()
 
     def test_a_finalize_without_a_key_works_as_before(self, app, finalize_task):
@@ -511,11 +537,43 @@ class TestRelease:
 
 
 class TestTranscriptionStream:
-    def _stream(self, client, d, key):
+    def _stream(self, client, d, key, keeps_audio=True):
         url = f"/api/sse/drafts/{d.session_id}/transcription-stream"
         if key is not None:
             url += f"?device_key={key}"
+            if keeps_audio:
+                url += "&keeps_audio=1"
         return client.get(url)
+
+    def test_an_app_that_would_delete_its_audio_is_not_told_here(
+            self, app, monkeypatch):
+        # Installed apps delete the audio they have not sent yet on the
+        # event; their Stop says it, and deletes nothing.
+        client, alice = _setup(app)
+        d = _make_session(alice, key=KEY_B, status="completed")
+        from backend.routes import sse as sse_module
+        clock = {"t": 1000.0}
+
+        def sleep(seconds):
+            clock["t"] += seconds
+        monkeypatch.setattr(sse_module, "time", MagicMock(
+            time=lambda: clock["t"], sleep=sleep))
+
+        looks = []
+        from backend.utils import recording_device
+        real = recording_device.is_taken_over
+        monkeypatch.setattr(
+            recording_device, "is_taken_over",
+            lambda *a: looks.append(clock["t"]) or real(*a))
+
+        events = _events(self._stream(client, d, KEY_A, keeps_audio=False))
+
+        # A heartbeat every 15 seconds for a quarter of an hour, and one
+        # look at the database, at the start.
+        assert [e for e, _ in events] == ["heartbeat"] * 60 + ["close"]
+        assert set(looks) == {1000.0} and clock["t"] == 1900.0
+        assert _fresh(d) is not None
+        assert _fresh(d).streaming_heartbeat_at == d.streaming_heartbeat_at
 
     def test_the_old_device_is_told_and_does_not_stamp(self, app):
         client, alice = _setup(app)

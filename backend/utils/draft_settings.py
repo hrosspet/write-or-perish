@@ -34,14 +34,25 @@ own start is forgotten with the text it was made for, a stricter one stays.
 A recording's draft holds the settings the recording started with
 (/streaming/init), chosen by hand or not, and what is chosen before its text
 is in (/streaming/<id>/settings). It answers one only when it is stricter
-than the form's own start, else null. When the recording is finished on the
-Voice screen instead, its AI usage counts there too (voice_turn_ai_usage).
+than the form's own start, else null. A page can start with something else than
+the server thinks: its copy of the account or of the entry is older. So each
+answer about a recording also names what it has, never null (``recorded``,
+settings_of_recording), and the form takes the stricter of that and its start.
+When the recording is finished on the Voice screen instead, its AI usage counts
+there too (voice_turn_ai_usage).
+
+Words of a recording never stand in a draft with more open settings than the
+recording's, unless the person chose them since (A.247): null clears none of a
+recording's draft, and a text that a form made of a recording keeps both as a
+typed draft too (settings_as_typed). A form that puts a recording's words to
+another text saves the stricter of the two for the whole.
 """
 from backend.utils.privacy import (
     account_allows_ai, can_user_access_node, chat_at_most, shown_ai_usage,
     shown_ai_usage_to, train_refused, validate_ai_usage,
     validate_privacy_level,
 )
+from backend.utils.recording_pieces import settings_now
 
 # The two settings with their values, the strictest first.
 _STRICTEST_FIRST = {
@@ -55,8 +66,8 @@ _VALID = {"privacy_level": validate_privacy_level,
 def chosen_settings(data):
     """``(settings, error)`` of a POST /drafts/ body: the settings it
     carries, to store with the draft. One left out is not in *settings*:
-    the draft keeps what it has. Null clears it. *error*: the message for a
-    value that is not valid."""
+    the draft keeps what it has. Null clears it, but not a recording's.
+    *error*: the message for a value that is not valid."""
     settings = {}
     for field, valid in _VALID.items():
         if field not in data:
@@ -72,14 +83,12 @@ def store_settings(draft, settings, user, node=None, parent=None):
     """Store *settings* (chosen_settings) with the text just saved to
     *draft*. *node*, *parent*: as for settings_for_form."""
     for field in _STRICTEST_FIRST:
-        stored = getattr(draft, field)
-        if field in settings:
-            value = settings[field]
-        elif (draft.session_id is None and stored is not None
-              and _openness(field, stored)
-              > _openness(field, _own_start(field, user, node, parent))):
-            value = None
-        else:
+        stored, value = getattr(draft, field), settings.get(field)
+        if value is None and draft.session_id is not None:
+            continue
+        if field not in settings and (
+                stored is None or _openness(field, stored)
+                <= _openness(field, _own_start(field, user, node, parent))):
             continue
         # Also when the same one was chosen: it counts as chosen from now on
         # (voice_turn_ai_usage).
@@ -95,15 +104,22 @@ def settings_for_form(draft, user, node=None, parent=None):
     belongs to. *parent*: the entry a reply's draft answers, None when it no
     longer exists."""
     settings = dict.fromkeys(_STRICTEST_FIRST)
-    chosen = {field: getattr(draft, field)
+    recorded = draft.session_id is not None
+    stored = {field: getattr(draft, field) for field in _STRICTEST_FIRST}
+    if recorded:
+        # What holds for it now: a part that came late follows the recording
+        # it belongs to, and that one's entry (A.247).
+        now = settings_of_recording(draft)
+        stored = {field: value and now[field]
+                  for field, value in stored.items()}
+    chosen = {field: stored[field]
               for field, order in _STRICTEST_FIRST.items()
-              if getattr(draft, field) in order}
+              if stored[field] in order}
     if not chosen:
         return settings
     if parent is not None and not can_user_access_node(parent, user.id):
         parent = None
     entry = node or parent
-    recorded = draft.session_id is not None
     limited = (
         recorded
         or (node is None and not user.craft_mode)
@@ -118,6 +134,35 @@ def settings_for_form(draft, user, node=None, parent=None):
                 value = None if recorded else start
         settings[field] = value
     return settings
+
+
+def settings_of_recording(draft):
+    """Both settings of *draft*'s recording as they are now."""
+    return dict(zip(("privacy_level", "ai_usage"), settings_now(draft)))
+
+
+def only_where_stricter(draft, settings, fields):
+    """*settings* (chosen_settings) without those of *fields* that aren't
+    stricter than what *draft*'s recording has now: a form's own ones, which it
+    adds to a recording it takes up. Another device may have chosen something
+    stricter for the recording since the form asked for it."""
+    has = settings_of_recording(draft)
+    return {
+        field: value for field, value in settings.items()
+        if field not in fields or (
+            value and _openness(field, value) < _openness(field, has[field]))}
+
+
+def settings_as_typed(draft, user, node=None, parent=None):
+    """Both settings for a text that a form made of *draft*'s recording, once
+    it is a typed draft of its own: as its form has them now. Null would follow
+    the form's own start, which can become more open than what the words were
+    spoken under. *node*, *parent*: as for settings_for_form."""
+    if parent is not None and not can_user_access_node(parent, user.id):
+        parent = None
+    shown = settings_for_form(draft, user, node=node, parent=parent)
+    return {field: value or _own_start(field, user, node, parent)
+            for field, value in shown.items()}
 
 
 def settings_without_place(draft, node=None, parent=None):

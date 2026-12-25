@@ -1,18 +1,31 @@
 import React from 'react';
 
+const ELSEWHERE_TITLE = 'You have a recording open in another tab or on another device.';
+const ELSEWHERE_NOTE = 'Continue it here, and it stops there.';
+
 /**
- * Recovery banner shown when an interrupted voice recording is detected.
+ * Recovery banner shown when an interrupted voice recording is detected,
+ * or one that another tab or device still holds (`draft.live_elsewhere`,
+ * A.247): the person may go on with it here, or leave it there, which
+ * deletes nothing.
  *
  * @param {Object} props
- * @param {Object} props.draft - The interrupted draft object
+ * @param {Object} props.draft - The recording as the server lists it. Its `note`
+ *   (what a recording made for audio that came late is) stands below the title.
  * @param {Function} props.onContinue - Called when user clicks "Continue recording"
  * @param {Function} props.onDiscard - Called when user clicks "Discard"
+ * @param {Function} props.onLeave - Called when user clicks "Leave it there"
  * @param {string} [props.continueLabel] - Label of the first button (default "Continue recording")
  * @param {string} [props.note] - Optional line between the title and the buttons (what continuing leads to)
+ * @param {string} [props.problem] - Why the last press did not work
  * @param {React.ReactNode} props.children - Optional content to render above the banner (e.g. animation)
  */
-export default function RecoveryBanner({ draft, onContinue, onDiscard, note, continueLabel, children }) {
-  const labelText = draft.label || 'Voice';
+export default function RecoveryBanner({
+  draft, onContinue, onDiscard, onLeave, note, problem, continueLabel, children,
+}) {
+  const elsewhere = draft.live_elsewhere;
+  const title = elsewhere ? ELSEWHERE_TITLE : `Unfinished ${draft.label || 'Voice'} recording`;
+  const text = [draft.note, elsewhere && ELSEWHERE_NOTE, note].filter(Boolean).join(' ');
 
   return (
     <>
@@ -24,13 +37,13 @@ export default function RecoveryBanner({ draft, onContinue, onDiscard, note, con
         fontSize: 'clamp(1rem, 2vw, 1.3rem)',
         fontWeight: 300,
         color: 'var(--text-secondary)',
-        marginBottom: note ? '16px' : '32px',
+        marginBottom: text || problem ? '16px' : '32px',
         textAlign: 'center',
       }}>
-        {`Unfinished ${labelText} recording`}
+        {title}
       </p>
 
-      {note && (
+      {text && (
         <p style={{
           fontFamily: 'var(--sans)',
           fontSize: '0.9rem',
@@ -41,7 +54,20 @@ export default function RecoveryBanner({ draft, onContinue, onDiscard, note, con
           margin: '0 0 28px 0',
           textAlign: 'center',
         }}>
-          {note}
+          {text}
+        </p>
+      )}
+
+      {problem && (
+        <p role="alert" style={{
+          fontFamily: 'var(--sans)',
+          fontSize: '0.9rem',
+          color: 'var(--accent)',
+          maxWidth: '380px',
+          margin: '0 0 28px 0',
+          textAlign: 'center',
+        }}>
+          {problem}
         </p>
       )}
 
@@ -61,11 +87,11 @@ export default function RecoveryBanner({ draft, onContinue, onDiscard, note, con
             transition: 'all 0.2s',
           }}
         >
-          {continueLabel || 'Continue recording'}
+          {elsewhere ? 'Continue here' : continueLabel || 'Continue recording'}
         </button>
         <button
           type="button"
-          onClick={onDiscard}
+          onClick={elsewhere ? onLeave : onDiscard}
           style={{
             padding: '10px 24px',
             background: 'transparent',
@@ -78,7 +104,7 @@ export default function RecoveryBanner({ draft, onContinue, onDiscard, note, con
             transition: 'all 0.2s',
           }}
         >
-          Discard
+          {elsewhere ? 'Leave it there' : 'Discard'}
         </button>
       </div>
     </>
