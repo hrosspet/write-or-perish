@@ -8,10 +8,14 @@ import Foundation
 struct ChosenSettings: Equatable, Sendable {
     var privacy: PrivacyLevel?
     var aiUsage: AIUsage?
+
+    /// These, and where nothing was chosen what was chosen before.
+    func after(_ before: ChosenSettings?) -> ChosenSettings {
+        ChosenSettings(privacy: privacy ?? before?.privacy, aiUsage: aiUsage ?? before?.aiUsage)
+    }
 }
 
-/// `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
-/// recording also carries `sessionId` + `hasStoredChunks` (run recovery).
+/// `GET/POST /api/drafts/` (typed-text autosave).
 struct Draft: Decodable, Identifiable, Sendable {
     var id: Int
     var content: String
@@ -21,8 +25,16 @@ struct Draft: Decodable, Identifiable, Sendable {
     var updatedAt: Date?
     var parentDeleted: Bool
     var warning: String?
+    /// The recording whose text this is: Send makes the entry of it, with its audio.
     var sessionId: String?
-    var hasStoredChunks: Bool
+    /// Nobody has ended that recording: its text is still to come, and the form
+    /// offers it (`recordingOnOffer`).
+    var isUnfinishedRecording: Bool { recordingOnOffer?.sessionId == sessionId && sessionId != nil }
+    /// A recording of this place that waits for the person: this one, or one that
+    /// another tab or device holds (A.247).
+    var recordingOnOffer: InterruptedDraft?
+    /// What the server says about the recording: a part that came late, for one.
+    var note: String?
     /// Chosen for this text: of an older edit they belong to the offered text.
     var chosen: ChosenSettings
     /// An edit draft last saved before its entry changed (#761): not loaded in
@@ -65,7 +77,7 @@ struct Draft: Decodable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, content, warning
+        case id, content, warning, note
         case nodeId = "node_id"
         case parentId = "parent_id"
         case createdAt = "created_at"
@@ -78,6 +90,7 @@ struct Draft: Decodable, Identifiable, Sendable {
         case olderThanEntry = "older_than_entry"
         case entryUpdatedAt = "entry_updated_at"
         case olderDraft = "older_draft"
+        case liveElsewhere = "live_elsewhere"
     }
 
     init(from decoder: Decoder) throws {
@@ -91,7 +104,9 @@ struct Draft: Decodable, Identifiable, Sendable {
         parentDeleted = c.tolerant(.parentDeleted, default: false)
         warning = c.tolerant(.warning)
         sessionId = c.tolerant(.sessionId)
-        hasStoredChunks = c.tolerant(.hasStoredChunks, default: false)
+        recordingOnOffer = sessionId != nil && c.tolerant(.hasStoredChunks, default: false)
+            ? try InterruptedDraft(from: decoder) : InterruptedDraft(heldElsewhere: c.tolerant(.liveElsewhere))
+        note = c.tolerant(.note)
         chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
         olderThanEntry = c.tolerant(.olderThanEntry, default: false)
         entryUpdatedAt = c.tolerant(.entryUpdatedAt)
@@ -99,8 +114,9 @@ struct Draft: Decodable, Identifiable, Sendable {
     }
 }
 
-/// An element of `GET /api/drafts/interrupted` (newest first).
-/// Resume at `max(chunk_index)+1` from `/status`, not at `chunkCount` (map B R3).
+/// A recording that waits for the person: an element of `GET /api/drafts/interrupted`
+/// (newest first), and the one of a writing form's place (`Draft.recordingOnOffer`).
+/// The claim names the number a continuation starts at, not `chunkCount`.
 struct InterruptedDraft: Decodable, Identifiable, Sendable {
     var id: Int
     var sessionId: String
@@ -115,9 +131,17 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
     var updatedAt: Date?
     var parentDeleted: Bool
     var warning: String?
+    /// Pieces of a recording that had no place in it any more (they came after
+    /// its end, for one), and why, for the person (A.247).
+    var note: String?
+    /// Another device still holds it, paused or without a connection. Taken up
+    /// here, it stops there.
+    var liveElsewhere: Bool
+    /// Chosen for its text (A.245).
+    var chosen: ChosenSettings
 
     enum CodingKeys: String, CodingKey {
-        case id, label, content, warning
+        case id, label, content, warning, note
         case sessionId = "session_id"
         case parentId = "parent_id"
         case chunkCount = "chunk_count"
@@ -126,7 +150,14 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case parentDeleted = "parent_deleted"
+        case liveElsewhere = "live_elsewhere"
+        case privacyLevel = "privacy_level"
+        case aiUsage = "ai_usage"
     }
+
+    /// Whether this phone can go on recording it: a browser's WebM can't be
+    /// joined with what the phone records.
+    var canContinueHere: Bool { streamingMimeType == nil || streamingMimeType == "audio/mp4" }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -142,6 +173,18 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
         updatedAt = c.tolerant(.updatedAt)
         parentDeleted = c.tolerant(.parentDeleted, default: false)
         warning = c.tolerant(.warning)
+        note = c.tolerant(.note)
+        liveElsewhere = c.tolerant(.liveElsewhere, default: false)
+        chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+    }
+
+    /// `live_elsewhere` in the answer about a writing form's place, also beside "No draft
+    /// found" (404): the recording itself, where the list above only marks it.
+    init?(heldElsewhere recording: JSONValue?) {
+        guard let recording, let data = try? JSONEncoder().encode(recording),
+              let held = try? APIClient.makeDecoder().decode(Self.self, from: data) else { return nil }
+        self = held
+        liveElsewhere = true
     }
 }
 
@@ -162,7 +205,8 @@ struct StreamingInitResponse: Decodable, Sendable {
 /// `POST /api/drafts/streaming/<sid>/claim` (200): this phone continues an
 /// interrupted recording and is its writer from now on (#388).
 struct StreamingClaimResponse: Decodable, Sendable {
-    /// One past the highest chunk the server has: the continuation starts here.
+    /// The first number of what is recorded from now on (A.247: 10,000 apart for each device
+    /// that goes on, so that no two share one; before that one past the highest it has).
     var nextChunkIndex: Int?
 
     enum CodingKeys: String, CodingKey {

@@ -28,7 +28,12 @@ struct VoiceView: View {
 
     @Environment(AppState.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var interrupted: InterruptedDraft?
+    /// Recordings that were left unfinished, offered one after the other.
+    @State private var unfinished: [InterruptedDraft] = []
+    /// A Discard waits for the server's answer.
+    @State private var discarding = false
+    /// Why the last one did not work.
+    @State private var discardProblem: String?
     @State private var recoveryChecked = false
     @State private var resumeAfterRecovery = false
     @State private var route: VoiceRouteParameters
@@ -140,7 +145,7 @@ struct VoiceView: View {
             Color.clear.frame(height: 1)
         } else if voice.phase == .ready, !recoveryChecked || !availabilityChecked {
             Color.clear.frame(height: 1)
-        } else if let draft = interrupted, voice.phase != .recording {
+        } else if let draft = unfinished.first, voice.phase != .recording {
             recoveryBanner(draft)
         } else {
             switch voice.phase {
@@ -384,23 +389,42 @@ struct VoiceView: View {
     }
 
     private func recoveryBanner(_ draft: InterruptedDraft) -> some View {
-        VStack(spacing: 0) {
+        let offer = RecordingOffer(draft)
+        return VStack(spacing: 0) {
             EcgView(active: false, showScanline: false, dim: true)
-            Text("Unfinished \(draft.label ?? "Voice") recording")
+            Text(offer.title)
                 .font(LooreFont.serif(16, .light, italic: true, relativeTo: .title3))
                 .foregroundStyle(LooreColor.textSecondary)
-                .multilineTextAlignment(.center)
-                .padding(.bottom, 32)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { recoveryButtons(draft) }
-                VStack(spacing: 12) { recoveryButtons(draft) }
+                .padding(.bottom, offer.note == nil && discardProblem == nil ? 32 : 16)
+            if let note = offer.note {
+                Text(note)
+                    .font(LooreFont.sans(14.4, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .lineSpacing(5)
+                    .frame(maxWidth: 340)
+                    .padding(.bottom, 28)
+                    .accessibilityIdentifier("voice.recovery.note")
             }
+            if let discardProblem {
+                Text(discardProblem)
+                    .font(LooreFont.sans(14.4))
+                    .foregroundStyle(LooreColor.accent)
+                    .frame(maxWidth: 340)
+                    .padding(.bottom, 28)
+                    .accessibilityIdentifier("voice.recovery.problem")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { recoveryButtons(draft, offer) }
+                VStack(spacing: 12) { recoveryButtons(draft, offer) }
+            }
+            .disabled(discarding)
         }
+        .multilineTextAlignment(.center)
     }
 
-    @ViewBuilder private func recoveryButtons(_ draft: InterruptedDraft) -> some View {
-        Button("Continue recording") {
-            interrupted = nil
+    @ViewBuilder private func recoveryButtons(_ draft: InterruptedDraft, _ offer: RecordingOffer) -> some View {
+        Button(offer.goOn) {
+            unfinished = []
             Task {
                 // Before the claim (#388): a continue whose microphone is off
                 // leaves the recording to the device that has it.
@@ -412,7 +436,8 @@ struct VoiceView: View {
         }
         .buttonStyle(RecoveryButtonStyle(accent: true))
         .accessibilityIdentifier("voice.recovery.continue")
-        Button("Discard") { discard(draft) }
+        // Another device holds it: nothing is deleted from here.
+        Button(offer.dismiss) { draft.liveElsewhere ? offerNext(after: draft) : discard(draft) }
             .buttonStyle(RecoveryButtonStyle(accent: false))
             .accessibilityIdentifier("voice.recovery.discard")
     }
@@ -739,22 +764,32 @@ struct VoiceView: View {
         // Right after a relaunch: a recording the killed app left is listed only
         // once it is released.
         await app.audio.releasingAbandoned?.value
-        if let drafts: [InterruptedDraft] = try? await app.api.get(APIPath.interruptedDrafts),
-           let first = drafts.first(where: { !VoiceRecorder.hasInHand($0.sessionId) }) {
-            interrupted = first
-            if player.isPlaying {
-                player.pause()
-                resumeAfterRecovery = true
-            }
+        // The key says that this app knows recordings another device holds (A.247).
+        guard let drafts: [InterruptedDraft] = try? await app.api.get(
+            APIPath.interruptedDrafts, query: [URLQueryItem(name: "device_key", value: RecordingDevice.key)])
+        else { return }
+        unfinished = drafts.filter { !VoiceRecorder.hasInHand($0.sessionId) && (!$0.liveElsewhere || $0.canContinueHere) }
+        if !unfinished.isEmpty, player.isPlaying {
+            player.pause()
+            resumeAfterRecovery = true
         }
     }
 
+    /// Refused (another device records it meanwhile) or without a connection: said, and the
+    /// offer stays, with what this phone still holds of the recording.
     private func discard(_ draft: InterruptedDraft) {
-        interrupted = nil
-        Task { _ = try? await app.api.data(for: APIRequest(.delete, APIPath.streamingDiscard(draft.sessionId))) }
-        // Chunks of it still queued on this phone go too (M2).
-        ChunkUploader.shared.forget(sessionId: draft.sessionId)
-        if resumeAfterRecovery {
+        discarding = true
+        discardProblem = nil
+        Task {
+            discardProblem = await LeftRecording(api: app.api, uploader: app.audio.uploader).discard(draft.sessionId)
+            discarding = false
+            if discardProblem == nil { offerNext(after: draft) }
+        }
+    }
+
+    private func offerNext(after draft: InterruptedDraft) {
+        unfinished.removeAll { $0.sessionId == draft.sessionId }
+        if unfinished.isEmpty, resumeAfterRecovery {
             resumeAfterRecovery = false
             player.play()
         }
@@ -763,7 +798,7 @@ struct VoiceView: View {
     /// Debug: `-LooreDebugVoiceAutoStart YES` with `-LooreDebugAudioFile` records at once.
     private func autoStartIfRequested() {
         #if DEBUG
-        guard app.launch.debugAudioFile != nil, interrupted == nil, voice.state == .idle, aiBlock == nil,
+        guard app.launch.debugAudioFile != nil, unfinished.isEmpty, voice.state == .idle, aiBlock == nil,
               UserDefaults.standard.bool(forKey: "LooreDebugVoiceAutoStart") else { return }
         startRecording()
         #endif

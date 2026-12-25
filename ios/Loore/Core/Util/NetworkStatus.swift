@@ -8,8 +8,12 @@ import Observation
 @Observable
 final class NetworkStatus {
     static let shared = NetworkStatus()
+    /// Posted when the connection is back: what waits for it goes now.
+    static let cameBack = Notification.Name("org.loore.app.NetworkStatus.cameBack")
 
-    private(set) var isOnline = true
+    private(set) var isOnline = true {
+        didSet { if isOnline && !oldValue { NotificationCenter.default.post(name: Self.cameBack, object: nil) } }
+    }
     @ObservationIgnored private let monitor = NWPathMonitor()
 
     private init() {

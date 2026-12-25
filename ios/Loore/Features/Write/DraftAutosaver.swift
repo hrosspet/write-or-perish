@@ -12,6 +12,8 @@ import UIKit
 @Observable
 final class DraftAutosaver {
     private(set) var draft: Draft?
+    /// A recording of this place that waits for the person (`find`), when the form opened.
+    private(set) var recordingOnOffer: InterruptedDraft?
     private(set) var isLoaded = false
     private(set) var lastSaved: Date?
     private(set) var isSaving = false
@@ -79,20 +81,41 @@ final class DraftAutosaver {
         return items
     }
 
-    /// `GET /api/drafts/?…` (404 = no draft). Starts the flush interval.
+    /// Asks for this place's draft when the form opens. Starts the flush interval.
     func load() async {
         defer { isLoaded = true }
         startInterval()
         do {
-            let loaded: Draft = try await api.get(APIPath.drafts, query: query)
-            if let recording = loaded.sessionId, VoiceRecorder.hasInHand(recording) { return }
-            draft = loaded
-            lastSaved = loaded.updatedAt
-            savedId = loaded.id
+            let found = try await find()
+            recordingOnOffer = found.recording
+            if let draft = found.draft { hold(draft) }
         } catch {
             draft = nil
-            if case .server(status: 404, _)? = error as? APIError {} else { clearsUnchosen = true }
+            clearsUnchosen = true
         }
+    }
+
+    /// What the server has for this place now, `GET /api/drafts/?…` (404: no draft): text for the
+    /// box, and a recording that waits for the person, whose text so far is not loaded as if it
+    /// were all of it (#389, A.247). The key says which recordings are this phone's. One that this
+    /// phone records or still sends is left alone.
+    func find() async throws -> (draft: Draft?, recording: InterruptedDraft?) {
+        do {
+            let found: Draft = try await api.get(
+                APIPath.drafts, query: query + [URLQueryItem(name: "device_key", value: RecordingDevice.key)])
+            let isInHand = found.sessionId.map(VoiceRecorder.hasInHand) ?? false
+            return (isInHand || found.isUnfinishedRecording ? nil : found,
+                    found.recordingOnOffer.flatMap { VoiceRecorder.hasInHand($0.sessionId) ? nil : $0 })
+        } catch APIError.server(status: 404, body: let body) {
+            return (nil, InterruptedDraft(heldElsewhere: body?.extra["live_elsewhere"]))
+        }
+    }
+
+    /// `draft` is the form's now.
+    func hold(_ draft: Draft) {
+        self.draft = draft
+        lastSaved = draft.updatedAt
+        savedId = draft.id
     }
 
     // MARK: The settings chosen for the draft (A.245)
@@ -118,7 +141,7 @@ final class DraftAutosaver {
     /// The form shows a draft (`text` nil: a recording whose text is still to come): what was
     /// chosen for it comes along. A choice made in the form before wins, and is saved with it.
     func take(_ settings: ChosenSettings, with text: String?) {
-        let both = ChosenSettings(privacy: chosen.privacy ?? settings.privacy, aiUsage: chosen.aiUsage ?? settings.aiUsage)
+        let both = chosen.after(settings)
         guard let text else { return chosen = both }
         self.text = text
         if both == settings { chosen = settings } else { choose(both) }

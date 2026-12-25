@@ -337,6 +337,7 @@ final class VoiceTurnController {
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onRefused = { [weak self] in self?.stop() }
+        recorder.onOver = { [weak self] words in self?.recordingIsOver(words) }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
     }
 
@@ -560,7 +561,7 @@ final class VoiceTurnController {
                 // left the session to that device. The claim names the index the
                 // held chunks are numbered from.
                 do {
-                    let claim = try await self.backend.claimSession(sessionId: sid)
+                    let claim = try await self.backend.claimSession(sessionId: sid, takeOver: draft.liveElsewhere)
                     guard gen == self.generation else { return }
                     self.recorder.releaseHeldChunks(firstChunkIndex: claim.nextChunkIndex ?? draft.chunkCount)
                 } catch {
@@ -749,13 +750,13 @@ final class VoiceTurnController {
                 // The conversation ended meanwhile: only a failure is still said, without
                 // a sound, since another recording may run.
                 if case .failed(let message) = sent { self.notices.toast(message, duration: 8) }
-                if case .refused(let words) = sent { self.sayRefused(words) }
+                if case .stopped(let words) = sent { self.sayStopped(words) }
                 return
             }
             switch sent {
             case .failed(let message): self.endTurnWithError(message, sound: true)
-            case .refused(let words):
-                self.sayRefused(words)
+            case .stopped(let words):
+                self.sayStopped(words)
                 self.endTurnWithError(nil, sound: true)
             case .nothing: self.finishQuietly()
             case .sent:
@@ -778,13 +779,14 @@ final class VoiceTurnController {
         case nothing
         /// The recording is kept; the message says where.
         case failed(String)
-        /// The server refused its audio (#755), with its words. It is kept on the phone.
-        case refused(String)
+        /// The server refused its audio, which is kept on the phone (#755), or it is
+        /// not this phone's to finish any more (A.247): the server's words.
+        case stopped(String)
     }
 
     /// The server's words stay until dismissed, with a notification, as at the
     /// recording's limit (#736).
-    private func sayRefused(_ words: String) {
+    private func sayStopped(_ words: String) {
         notices.lastingToast(words)
         notices.notify(.recordingStopped, body: words)
     }
@@ -801,9 +803,12 @@ final class VoiceTurnController {
     private func send(_ sid: String, _ gen: Int, parentId: Int?, model: String?, entry: String?) async -> Sent {
         // Without a turn no cue keeps the app running when the phone is locked.
         let time = BackgroundTime("loore.voice-send")
+        var finalized = false
         defer {
             sends[sid] = nil
             VoiceRecorder.finishing.remove(sid)
+            // Nobody finishes it now: offered again once all of it is on the server.
+            if !finalized { recorder.letGo(sessionId: sid) }
             time.end()
         }
         let outcome = await recorder.stop()
@@ -812,13 +817,10 @@ final class VoiceTurnController {
             audio.switchToPlayback()
             elapsed = recorder.elapsed
         }
-        if Task.isCancelled { return .nothing }
-        if let fatal = outcome.fatalMessage {
-            // #388: see uploadFailedFatally.
-            if fatal == RecordingDevice.takenOverMessage { recorder.forget(sessionId: sid) }
-            return .failed(fatal)
-        }
-        if outcome.produced == 0 && outcome.prior == 0 {
+        if Task.isCancelled || outcome.gone { return .nothing }
+        if let words = outcome.over { return .stopped(words) }
+        if let fatal = outcome.fatalMessage { return .failed(fatal) }
+        if outcome.produced == 0 && !outcome.continued {
             await backend.discard(sessionId: sid)
             recorder.forget(sessionId: sid)
             return .nothing
@@ -826,20 +828,20 @@ final class VoiceTurnController {
         // Finalizing now would leave those chunks out of the transcript (B1).
         // They stay queued on the phone; the draft stays on the server.
         guard outcome.failed.isEmpty else {
-            return outcome.refusal.map(Sent.refused) ?? .failed(Self.missingChunksMessage)
+            return outcome.refusal.map(Sent.stopped) ?? .failed(Self.missingChunksMessage)
         }
         do {
             try await backend.finalize(sessionId: sid, totalChunks: outcome.totalForFinalize,
                                        parentId: parentId, model: model, entry: entry)
         } catch let error as APIError where Self.isAlreadyFinalizing(error) {
             // A retried finalize whose first answer was lost (C §8.1).
-        } catch let error as APIError where error.code == RecordingDevice.takenOverCode {
-            // #388: another device continued the session while this phone held it.
-            return .failed(RecordingDevice.takenOverMessage)
+        } catch let error as APIError where RecordingDevice.wordsWhenOver(error) != nil {
+            return .stopped(RecordingDevice.wordsWhenOver(error)!)
         } catch {
             if Task.isCancelled { return .nothing }
             return .failed("Your recording could not be sent. It is kept on the server: open Voice again to continue or discard it.")
         }
+        finalized = true
         return .sent
     }
 
@@ -873,13 +875,29 @@ final class VoiceTurnController {
     private func uploadFailedFatally(_ message: String) {
         guard state == .recording || state == .starting else { return }
         generation += 1
-        recorder.cancel()
-        // #388: the session is another device's now. Its upload state here (a
-        // fatal chunk) would drop every chunk if this phone continues it later.
-        if message == RecordingDevice.takenOverMessage, let sid = sessionId {
-            recorder.forget(sessionId: sid)
-        }
+        leaveRecording()
+        endInterruption()
         endTurnWithError(message, sound: true)
+    }
+
+    /// The recording is not this phone's any more (A.247): another device goes on
+    /// with it, or it was ended there. It stops as when its screen goes away: the
+    /// unfinished piece is cut and sent with the rest, and nothing is finalized.
+    /// Said as at the recording's limit, since the phone may be in a pocket.
+    /// `words` nil: they were said before.
+    private func recordingIsOver(_ words: String?) {
+        guard state == .recording || state == .starting else { return }
+        generation += 1
+        leaveRecording()
+        endInterruption()
+        if let words { sayStopped(words) }
+        endTurnWithError(nil, sound: true)
+    }
+
+    @discardableResult
+    private func leaveRecording() -> Task<RecordingLeft, Never> {
+        recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
+                       discard: { [backend] sid in await backend.discard(sessionId: sid) })
     }
 
     /// Polls `/status` (~1 s) after finalize; never the draft SSE in voice mode
@@ -1917,8 +1935,7 @@ final class VoiceTurnController {
         // new session created meanwhile is discarded by the start flow.
         var left: Task<RecordingLeft, Never>?
         if state == .recording || state == .starting {
-            left = recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
-                                  discard: { [backend] sid in await backend.discard(sessionId: sid) })
+            left = leaveRecording()
         }
         resetTurn(keepQueue: false)
         state = .idle

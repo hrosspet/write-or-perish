@@ -703,7 +703,8 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   the web's `mime_mismatch` failure.
 - **Offline stop**: after one chunk used up its retries, later chunks get one attempt each and go to the
   background session (the web retries each in full). Chunk 0 is never given up while recording and nothing
-  is sent before it. At Stop every missing chunk gets one more attempt; if any is still missing the
+  is sent before it. At Stop every missing chunk gets one more attempt, up to the first that gets no answer
+  (A.247); if any is still missing the
   recording is not finalized (the web finalizes with what arrived): the chunks stay queued on the phone and
   the draft stays on the server for the recovery banner.
 - **Dictation "Save audio"** appears once the first 15 s chunk exists (the web keeps an in-memory partial
@@ -2035,3 +2036,40 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   and Android). For any other draft it shows none.
 - A new entry is never sent as Circles: where a draft brings it (a reply's, whose thread is gone), Private stands.
 - Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).
+
+## Recorded audio stays on the phone until the server has it (2026-12-25, A.247)
+
+The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recording_pieces.py`.
+
+- Every piece goes with its SHA-256 and the account it was recorded under. It leaves the phone when an answer names that
+  very digest, or says that the person discarded the recording on this phone (`session_discarded`). A server that names no
+  digest is an older one: its 2xx counts as before. Every other answer keeps the piece (`ChunkUploader.attemptUpload`).
+- What waits is tried again at the next launch, when the app or the connection is back, with the next recording and with
+  the next piece the server takes (`resumePending`, `sendWaiting`). Stop's pass over the queue ends at the first piece that
+  gets no answer at all.
+- `RecordingAnswer.State` says what a recording is for this phone. `full`: it stops and is finalized. `continued_elsewhere`
+  and `ended`: it stops, what is left is sent, nothing is finalized (`onOver`, `Outcome.over`). A piece that has no place in
+  it any more lies in a recording of its own (`Manifest.movedTo`), which is released once all of it is there. The server's
+  sentence is shown once per recording, as a toast that stays; when a recorder stopped, with the error sound and a
+  notification. An older server's refusal gets "What you recorded is kept on this phone, and Loore tries again later."
+- A recording nobody on this phone records or finishes is released once all of it is sent, however old it is
+  (`releaseIfSent`). It replaces the release within the server's 45 s after a relaunch (`mayRelease`).
+- `SignsOfLife` tells the server that a recording is still this phone's while it is paused, or while audio waits here and
+  none was confirmed for 60 s; once at Resume; once before iOS suspends the app (`…/alive`). An older server wants none.
+- Full storage: a piece that cannot be written is kept in memory and sent from there, and the recording stops and says why
+  (`ChunkUploader.storageFullMessage`, Android's words).
+- Voice offers the unfinished recordings one after the other, also one that another device holds ("Continue here", "Leave
+  it there"; not a browser's WebM), and with it the server's note (`RecordingOffer`). A Discard waits for the answer; one
+  that is refused or fails is said in the banner, and the offer stays.
+- A writing form asks before a recording's text comes into its box, as the web's does (#389): `NodeFormModel.offer`,
+  `takeRecording`, `dismissRecording`; `LeftRecording` makes the requests. It sends first what this phone still has of the
+  recording. "Continue here" stops it on the other device. If the text does not come, the box is as before and the
+  recording is offered again. After a discard the typed draft that the recording hid is shown.
+- The text of a recording, dictated or recovered, goes after what stands in the box and never replaces what was typed
+  meanwhile (`SpokenText`); the draft is saved with both.
+- A form that loads the text of a finished recording keeps its session, so the entry gets the audio. When that session is
+  gone at Send, the form says so and the next Send saves the text as a typed one.
+- Heuristics: a form gives up on a text when the server has answered for 5 min without anything new (the web's); at a
+  launch Voice waits at most 5 s for what is left to be sent and released (`AudioCenter.releaseTimeout`).
+- Tests: `RecordingsKeptTests`, `SignsOfLifeTests`, `RecordingsQueueInTheAppTests`, `RecordingOfferTests`,
+  `LeftRecordingTests`, `SpokenTextTests`; changed: `ChunkUploaderTests`, `VoiceTurnTests`, `DraftSettingsTests`.

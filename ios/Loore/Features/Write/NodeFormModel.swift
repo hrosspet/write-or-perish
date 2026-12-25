@@ -157,7 +157,31 @@ final class NodeFormModel {
     var streamingSessionId: String?
     /// True while the dictation recorder runs (M3).
     var isRecording = false
+    /// The text of a recording on offer is on its way into the box.
     private(set) var isRecoveringAudio = false
+    /// A recording's text is still coming into the box: nothing can be sent, recorded or discarded.
+    var isRecordingBusy: Bool { isRecording || isRecoveringAudio }
+
+    /// A recording that waits in this place (#389, A.247): left behind (the app was closed, the
+    /// form went away), or held by another tab or device that sends no audio. The person is asked
+    /// first: its text comes into the box, or it is discarded, or left where it is.
+    private var recordingOnOffer: InterruptedDraft?
+    /// What became of the last press there, when it did not work.
+    private(set) var offerProblem: String?
+    private(set) var isDiscardingRecording = false
+    /// What the server says about the recording whose text is in the box.
+    private(set) var recordingNote: String?
+    /// The recording's text, or its discard, on its way; tests await it.
+    @ObservationIgnored private(set) var offerTask: Task<Void, Never>?
+    /// The recording whose text comes into the box, dictated here or on offer before.
+    @ObservationIgnored private var spoken = SpokenText(after: "")
+    @ObservationIgnored private let leftRecording: LeftRecording
+
+    /// Not while another recording's text is in the box, or on its way: an entry has the audio of one.
+    var offer: RecordingOffer? {
+        guard let recordingOnOffer, !isRecordingBusy, streamingSessionId == nil, uploadedFile == nil else { return nil }
+        return RecordingOffer(recordingOnOffer, inForm: true)
+    }
 
     // Dialog chain (TTS → apply-to-replies → split → public reply), and the
     // server's "quotes an entry that isn't public" refusal after a send. One
@@ -227,10 +251,12 @@ final class NodeFormModel {
     static let newerEntryEditMessage =
         "There's a newer version of this entry, so your edit wasn't saved. Your text is still here: copy it, go back and open the entry again, then apply your changes to the newer version."
 
-    /// `saveDelay`, `saveInterval`: the draft's pauses (tests give others).
+    /// `saveDelay`, `saveInterval`: the draft's pauses; `lookInterval`: between two looks for the
+    /// text of a recording (tests give others).
     init(config: NodeFormConfig, app: AppState, defaults: UserDefaults = .standard,
-         saveDelay: TimeInterval = 1, saveInterval: TimeInterval = 3) {
+         saveDelay: TimeInterval = 1, saveInterval: TimeInterval = 3, lookInterval: TimeInterval = 3) {
         self.config = config
+        leftRecording = LeftRecording(api: app.api, uploader: app.audio.uploader, lookAgainAfter: lookInterval)
         self.app = app
         self.defaults = defaults
         drafts = DraftAutosaver(api: app.api, nodeId: config.edit?.nodeId,
@@ -327,9 +353,7 @@ final class NodeFormModel {
                     entryChangedAt = draft.entryUpdatedAt
                 }
             } else {
-                content = draft.content
-                hasDraft = true
-                takeChoice(draft.chosen, with: draft.content)
+                show(draft)
                 // Typed after an older edit was offered, which is still kept.
                 if config.isEdit, let older = draft.olderDraft, older.content != draft.content {
                     olderDraft = older
@@ -337,10 +361,18 @@ final class NodeFormModel {
                 }
             }
         }
+        recordingOnOffer = drafts.recordingOnOffer
         ready = true
-        if let draft = drafts.draft, let sid = draft.sessionId, draft.hasStoredChunks {
-            await recoverAudio(sessionId: sid, chosen: draft.content.isEmpty ? draft.chosen : nil)
-        }
+    }
+
+    /// A draft becomes the form's text. That of a finished recording keeps its session, so that
+    /// Send makes the entry of it, with its audio (A.247).
+    private func show(_ draft: Draft) {
+        content = draft.content
+        hasDraft = true
+        streamingSessionId = draft.sessionId
+        recordingNote = draft.note
+        takeChoice(draft.chosen, with: draft.content)
     }
 
     /// An edit form works on the entry as the server has it now (#799 review):
@@ -479,6 +511,7 @@ final class NodeFormModel {
     }
 
     static let publicEntryNotice = "This entry will be public."
+    static let recovering = "Transcribing recovered audio..."
 
     /// An uploaded audio file's two reply decisions (#342, the web's NodeForm):
     /// for a new top-level entry with AI usage not None, Agentic Reply (a
@@ -500,7 +533,7 @@ final class NodeFormModel {
     var aiOn: Bool { aiUsage != .off && !accountAIOff }
 
     var canSubmit: Bool {
-        (!content.jsTrimmed.isEmpty || (!config.isEdit && uploadedFile != nil)) && !loading && isOnline && !isRecording
+        (!content.jsTrimmed.isEmpty || (!config.isEdit && uploadedFile != nil)) && !loading && isOnline && !isRecordingBusy
     }
 
     /// Why Record / Upload are unavailable (the web's tooltip, #62). With the
@@ -518,6 +551,7 @@ final class NodeFormModel {
         }
         if !isOnline { return "You're offline — reconnect to record or upload audio." }
         if isRecording { return "Finish the current recording first." }
+        if isRecoveringAudio { return Self.recovering }
         return nil
     }
 
@@ -560,8 +594,10 @@ final class NodeFormModel {
     /// what it starts with again.
     func discardDraft() {
         drafts.forget()
-        // The text of a recording goes with it. One whose text is still to come goes on.
-        if !isRecoveringAudio { streamingSessionId = nil }
+        // The text of a recording goes with it.
+        streamingSessionId = nil
+        recordingNote = nil
+        offerProblem = nil
         if let older = olderDraft {
             // Only the text typed here; the older edit stays on offer (#766).
             Task { await drafts.deleteOwn(keeping: older.id) }
@@ -788,6 +824,9 @@ final class NodeFormModel {
             } else if uploadedFile != nil, SpendCap.isSpendCapError(error) {
                 app.toasts.show(SpendCap.toastMessage(.upload), duration: 8)
             } else if let apiError = error as? APIError {
+                // The recording of this text is gone (sent or discarded elsewhere), or an older
+                // server never ended it (400): the next Send saves the text as a typed one.
+                if apiError.status == 404 || (apiError.status == 400 && apiError.code == nil) { streamingSessionId = nil }
                 self.error = apiError.userMessage(fallback: "Error submitting form.")
             } else {
                 self.error = error.localizedDescription.isEmpty ? "Error submitting form." : error.localizedDescription
@@ -843,8 +882,9 @@ final class NodeFormModel {
                                   llmError: answer.llmError, llmErrorCode: answer.llmErrorCode)
         }
 
-        // A recorded transcript: the streaming draft becomes the node.
-        if let sid = streamingSessionId {
+        // A recorded transcript: the streaming draft becomes the node (a file chosen since took
+        // the place of its text).
+        if let sid = streamingSessionId, uploadedFile == nil {
             let topLevelWithAI = config.parentId == nil && aiOn
             // The settings the form shows now, which can differ from the ones the recording started with.
             var body: [String: JSONValue] = [
@@ -947,6 +987,8 @@ final class NodeFormModel {
         }
         hasDraft = false
         olderDraft = nil
+        recordingNote = nil
+        offerProblem = nil
     }
 
     // MARK: Upload and transcription
@@ -1071,43 +1113,85 @@ final class NodeFormModel {
         }
     }
 
-    // MARK: Recovered audio (a draft with stored, untranscribed chunks)
+    // MARK: A recording on offer (#389, A.247)
 
-    /// `chosen`: the settings it was recorded with, where its text is still to come;
-    /// they come with the text.
-    private func recoverAudio(sessionId: String, chosen: ChosenSettings?) async {
+    /// "Recover" or "Continue here": this form takes the recording, and its text comes into the
+    /// box after what stands there. One that another device holds stops there. While the form is
+    /// gone nothing is asked: the recording stays, and is offered again.
+    func takeRecording() {
+        guard let recording = recordingOnOffer, !isRecordingBusy, !isDiscardingRecording else { return }
+        recordingOnOffer = nil
+        offerProblem = nil
         isRecoveringAudio = true
-        streamingSessionId = sessionId
-        defer {
-            isRecoveringAudio = false
-            drafts.recordingEnds(sessionId)
+        spoken = SpokenText(after: content)
+        offerTask = Task { [weak self, leftRecording] in
+            let outcome = await leftRecording.text(
+                of: recording, accepted: { await self?.taken(recording) }, onText: { self?.put($0) },
+                isOver: { self == nil })
+            await self?.recordingAnswered(recording, outcome)
         }
-        do {
-            _ = try await app.api.post(APIPath.streamingTranscribeRemaining(sessionId), as: EmptyResponse.self)
-        } catch APIError.server(status: 409, body: _) {
-            // Another device is recording it after all: this form has nothing to do with it (web `letGo`).
-            streamingSessionId = nil
-            return
-        } catch {
-            return
+    }
+
+    /// The recording is this form's now: what was chosen for it comes along, and what was chosen
+    /// in the form before is for its text too (A.245).
+    private func taken(_ recording: InterruptedDraft) async {
+        var chosen = recording.chosen
+        // Chosen where it was held, maybe since it was offered here.
+        if recording.liveElsewhere, let now = try? await drafts.find().recording, now.sessionId == recording.sessionId {
+            chosen = now.chosen
         }
-        // Chosen in the form before: for its text too.
-        let chosenHere = drafts.chosen != ChosenSettings() && drafts.chosen != drafts.draft?.chosen
-        if let chosen { takeChoice(chosen, with: nil) }
-        drafts.recordingStarts(sessionId, unsaved: chosenHere ? drafts.chosen : nil)
-        let outcome = await Poller.run(options: .init(interval: 3, maxDuration: 5 * 60, maxConsecutiveErrors: 1),
-            fetch: { [app] in try await app.api.get(APIPath.streamingStatus(sessionId), poll: true,
-                                                    as: StreamingSessionStatus.self) },
-            isTerminal: { $0.live || $0.streamingStatus == .completed || $0.streamingStatus == .failed },
-            onUpdate: { [weak self] status in
-                if !status.live && !status.content.isEmpty { self?.content = status.content }
-            })
-        guard case .finished(let status) = outcome else { return }
-        if status.live {
-            streamingSessionId = nil
-        } else if !status.content.isEmpty {
-            drafts.save(status.content)
+        let chosenHere = drafts.chosen != ChosenSettings()
+        takeChoice(app.recordingSettings.newest(for: recording.sessionId, over: chosen), with: nil)
+        drafts.recordingStarts(recording.sessionId, unsaved: chosenHere ? drafts.chosen : nil)
+    }
+
+    private func recordingAnswered(_ recording: InterruptedDraft, _ outcome: LeftRecording.Outcome) async {
+        isRecoveringAudio = false
+        drafts.recordingEnds(recording.sessionId)
+        switch outcome {
+        case .text(let text):
+            streamingSessionId = recording.sessionId
+            recordingNote = recording.note
+            if text.isEmpty { return offerProblem = LeftRecording.noWords }
+            put(text)
+            drafts.save(content)
             hasDraft = true
+        case .stays(let problem):
+            content = spoken.without(in: content)
+            offerProblem = problem
+            recordingOnOffer = recording
+        case .notHere(let problem):
+            content = spoken.without(in: content)
+            offerProblem = problem
+            await lookAgain()
+        case .formGone:
+            break
+        }
+    }
+
+    /// "Discard", or "Leave it there" at one that another device holds, which deletes nothing.
+    func dismissRecording() {
+        guard let recording = recordingOnOffer, !isDiscardingRecording else { return }
+        offerProblem = nil
+        if recording.liveElsewhere { return recordingOnOffer = nil }
+        isDiscardingRecording = true
+        offerTask = Task {
+            offerProblem = await leftRecording.discard(recording.sessionId)
+            isDiscardingRecording = false
+            guard offerProblem == nil else { return }
+            recordingOnOffer = nil
+            await lookAgain()
+        }
+    }
+
+    /// The recording is not on offer here any more: what else waits in this place. It hid the draft
+    /// of a typed text, which the next letter would be saved over. Text in the box stays.
+    private func lookAgain() async {
+        guard let found = try? await drafts.find() else { return }
+        recordingOnOffer = found.recording
+        if let draft = found.draft, !draft.content.isEmpty, content.jsTrimmed.isEmpty {
+            drafts.hold(draft)
+            show(draft)
         }
     }
 
@@ -1115,26 +1199,27 @@ final class NodeFormModel {
 
     /// M3's recorder calls these while dictating into the form (text-mode path:
     /// finalize without the Voice label, then `save-as-node` on Send).
-    @ObservationIgnored private var preDictationContent = ""
-
     func dictationStarted() {
-        preDictationContent = content
+        spoken = SpokenText(after: content)
+        offerProblem = nil
         isRecording = true
         drafts.recordingStarts()
+    }
+
+    /// The recording's text so far goes after what the person wrote, before it or meanwhile (A.247).
+    private func put(_ text: String) {
+        content = spoken.put(text, into: content)
     }
 
     /// The server has the recording's session.
     func dictationSession(_ sessionId: String) { drafts.recordingStarted(sessionId) }
 
-    func dictationTranscript(_ transcript: String) {
-        let separator = !preDictationContent.isEmpty && !transcript.isEmpty ? "\n\n" : ""
-        content = preDictationContent + separator + transcript
-    }
+    func dictationTranscript(_ transcript: String) { put(transcript) }
 
     func dictationFinished(sessionId: String, transcript: String) {
         isRecording = false
         loading = false
-        dictationTranscript(transcript)
+        put(transcript)
         streamingSessionId = sessionId
         drafts.recordingEnds(sessionId)
         drafts.save(content)
