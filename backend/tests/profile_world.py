@@ -40,7 +40,6 @@ START = REAL_DATETIME(2026, 3, 1, 12)
 MARK = re.compile(r"\{u\d+\}")          # of the person's sentences
 ANY_MARK = re.compile(r"\{[um]\d+\}")   # and of the model's
 HEADING = re.compile(r"#+ ")
-REWORDED = re.compile(r"In their own words, \w+, on \w+: ")
 UNITS = re.compile(r"\((\d+) units\)")
 # What the labels of a merge's inputs say (exports._integration_messages).
 WRITTEN = re.compile(r"- Written by the user on (\S+)")
@@ -370,13 +369,13 @@ class Said:
         self.at = {}         # version id -> now(), when it was saved
         self.changes = {}    # version id -> the marks and subjects it removed
         self.deleted = {}    # mark -> the version that left it out, the words
-        self.wrote = {}      # mark -> the words, as they wrote them
+        self.wrote = {}      # mark -> the words, each time they wrote it
         self.past = {}       # mark -> the return past it, the words
         self.unread = set()  # marks written under AI usage None
 
     def now(self):
         return (self.kept, self.gone, self.versions, self.written,
-                self.aside, dict(self.deleted))
+                self.aside, dict(self.deleted), dict(self.wrote))
 
     def edited(self, before, after, version_id, subjects, held):
         """The person turned the text ``before`` into ``after``.
@@ -403,7 +402,7 @@ class Said:
         self.deleted.update({mark: (version_id, sentence)
                              for _s, sentence in read_lines(before)
                              for mark in all_marks(sentence) & removed})
-        self.wrote.update({mark: sentence
+        self.wrote.update({mark: (*self.wrote.get(mark, ()), sentence)
                            for _s, sentence in read_lines(after)
                            for mark in marks(sentence) & added})
         self.versions |= {version_id}
@@ -426,10 +425,12 @@ class Said:
         holds or is known now (``World._known``). Whether an edit from
         before it waited then or was put aside, nobody can tell: what they
         wrote there may be there, and what they removed there may not."""
-        kept, gone, versions, written, aside, deleted = self.at.get(
+        kept, gone, versions, written, aside, deleted, wrote = self.at.get(
             version_id, self.now())
-        # Of two removals of a sentence, the one from before that counts.
+        # Of two removals of a sentence, the one from before that counts,
+        # and of its wordings those.
         self.deleted.update(deleted)
+        self.wrote.update(wrote)
         self.kept, self.versions, there = kept, versions, all_marks(text)
         if known is not None:
             in_texts, ids, in_edits = known
@@ -446,7 +447,7 @@ class Said:
                  for mark in self.changes[i][0]} for which in (ids, unknown))
             gone = gone - in_texts - (by_unknown - by_known)
             there = there | in_edits
-        self.past.update({mark: (new_id, self.wrote[mark])
+        self.past.update({mark: (new_id, self.wrote[mark][-1])
                           for mark in self.written - written})
         self.aside = aside | {i for i in self.changes if i > version_id}
         self.gone = (gone | (self.written - written) | (kept - self.kept)
@@ -1147,14 +1148,12 @@ class World:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
             for _section, sentence in read_lines(text):
                 for mark in marks(sentence) & self.said.kept:
-                    wrote = self.said.wrote[mark]
-                    if waiting:     # taken over from the model since
-                        wrote = REWORDED.sub("", wrote)
-                    if (_words(wrote) not in sentence
-                            and "one could say:" not in sentence):
-                        self._fail(f"cut: {mark}, they wrote: "
-                                   f"{self.said.wrote[mark]}", profile,
-                                   waiting)
+                    # An earlier wording, while the save with the last waits.
+                    wrote = self.said.wrote[mark][0 if waiting else -1:]
+                    if ("one could say:" not in sentence and not any(
+                            _words(words) in sentence for words in wrote)):
+                        self._fail(f"cut: {mark}, they wrote: {wrote[-1]}",
+                                   profile, waiting)
             rows = self._rows()
             back = {m for m in self.said.gone & there
                     if not self._may_be_there(rows, profile, waiting, m)}
