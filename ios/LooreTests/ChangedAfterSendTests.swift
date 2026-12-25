@@ -509,6 +509,24 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         await arrived(behind)
         XCTAssertEqual(server.texts(""), [])
     }
+
+    /// Both were opened before anything was written, so each has a text of its own. When the same one is
+    /// sent from one of them the other lets go of it, and of the key it was once pressed with: the same
+    /// words written there again are a new entry.
+    func testTheSameTextInAnotherFormGoesWithItsKey() async {
+        let other = await open(Self.newEntry), model = await open(Self.newEntry)
+        write("The same.", in: other)
+        write("The same.", in: model)
+        XCTAssertFalse(other.writing === model.writing)
+        other.writing.sendKey = "pressed there before"
+        model.writing.sendKey = "pressed here"
+        await send(model, Self.newEntry) {
+            _ = SendKeys.key(parentId: nil, own: "pressed there before", defaults: defaults)
+        }
+        XCTAssertNil(other.writing.text)
+        XCTAssertNil(other.writing.sendKey)
+        XCTAssertNil(SendKeys.copy(parentId: nil, defaults: defaults))
+    }
 }
 
 /// The question for the place's draft gets no answer, or a late one (#1024).
