@@ -15,7 +15,7 @@ struct ChosenSettings: Equatable, Sendable {
     }
 
     /// Those of these that `other` has none of.
-    func without(_ other: ChosenSettings) -> ChosenSettings {
+    func whereMissing(in other: ChosenSettings) -> ChosenSettings {
         ChosenSettings(privacy: other.privacy == nil ? privacy : nil, aiUsage: other.aiUsage == nil ? aiUsage : nil)
     }
 
