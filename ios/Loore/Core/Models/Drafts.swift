@@ -35,6 +35,18 @@ struct ChosenSettings: Equatable, Sendable {
     }
 }
 
+extension ChosenSettings: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case privacyLevel = "privacy_level"
+        case aiUsage = "ai_usage"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+    }
+}
+
 /// `GET/POST /api/drafts/` (typed-text autosave).
 struct Draft: Decodable, Identifiable, Sendable {
     var id: Int
@@ -57,6 +69,9 @@ struct Draft: Decodable, Identifiable, Sendable {
     var note: String?
     /// Chosen for this text: of an older edit they belong to the offered text.
     var chosen: ChosenSettings
+    /// Both settings of the recording whose text this is, as they are now (A.247). nil: a typed text,
+    /// or an older server.
+    var recorded: ChosenSettings?
     /// An edit draft last saved before its entry changed (#761): not loaded in
     /// place of the entry's text.
     var olderThanEntry: Bool
@@ -74,12 +89,13 @@ struct Draft: Decodable, Identifiable, Sendable {
         var content: String
         var updatedAt: Date?
         var chosen: ChosenSettings
+        var recorded: ChosenSettings?
         /// The finished recording whose text this is, and what the server says about it.
         var sessionId: String?
         var note: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, content, note
+            case id, content, note, recorded
             case updatedAt = "updated_at"
             case sessionId = "session_id"
             case privacyLevel = "privacy_level"
@@ -99,13 +115,14 @@ struct Draft: Decodable, Identifiable, Sendable {
             content = c.tolerant(.content, default: "")
             updatedAt = c.tolerant(.updatedAt)
             chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+            recorded = c.tolerant(.recorded)
             sessionId = c.tolerant(.sessionId)
             note = c.tolerant(.note)
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, content, warning, note, interrupted
+        case id, content, warning, note, interrupted, recorded
         case nodeId = "node_id"
         case parentId = "parent_id"
         case createdAt = "created_at"
@@ -137,6 +154,7 @@ struct Draft: Decodable, Identifiable, Sendable {
             : c.tolerant(.interrupted) ?? InterruptedDraft(heldElsewhere: c.tolerant(.liveElsewhere))
         note = c.tolerant(.note)
         chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+        recorded = c.tolerant(.recorded)
         olderThanEntry = c.tolerant(.olderThanEntry, default: false)
         entryUpdatedAt = c.tolerant(.entryUpdatedAt)
         olderDraft = c.tolerant(.olderDraft)
@@ -151,6 +169,7 @@ struct Draft: Decodable, Identifiable, Sendable {
         sessionId = typed.sessionId
         note = typed.note
         chosen = typed.chosen
+        recorded = typed.recorded
         olderThanEntry = false
     }
 }
@@ -178,11 +197,12 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
     /// Another device still holds it, paused or without a connection. Taken up
     /// here, it stops there.
     var liveElsewhere: Bool
-    /// Chosen for its text (A.245).
+    /// What it was spoken under, or what was chosen for it since. An older server names only what is
+    /// stricter than what a form starts with (A.245).
     var chosen: ChosenSettings
 
     enum CodingKeys: String, CodingKey {
-        case id, label, content, warning, note
+        case id, label, content, warning, note, recorded
         case sessionId = "session_id"
         case parentId = "parent_id"
         case chunkCount = "chunk_count"
@@ -216,7 +236,7 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
         warning = c.tolerant(.warning)
         note = c.tolerant(.note)
         liveElsewhere = c.tolerant(.liveElsewhere, default: false)
-        chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+        chosen = c.tolerant(.recorded) ?? ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
     }
 
     /// `live_elsewhere` in the answer about a writing form's place, also beside "No draft
@@ -315,9 +335,11 @@ struct StreamingSessionStatus: Decodable, Sendable {
     var warningCode: String?
     /// A device is recording it right now.
     var live: Bool
+    /// Both of its settings as they are now (A.247). nil: an older server.
+    var recorded: ChosenSettings?
 
     enum CodingKeys: String, CodingKey {
-        case chunks, content, warning, live
+        case chunks, content, warning, live, recorded
         case warningCode = "warning_code"
         case sessionId = "session_id"
         case draftId = "draft_id"
@@ -346,6 +368,7 @@ struct StreamingSessionStatus: Decodable, Sendable {
         warning = c.tolerant(.warning)
         warningCode = c.tolerant(.warningCode)
         live = c.tolerant(.live, default: false)
+        recorded = c.tolerant(.recorded)
     }
 
     /// Next chunk index to use when resuming (map B R3).

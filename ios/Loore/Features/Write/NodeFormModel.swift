@@ -377,9 +377,10 @@ final class NodeFormModel {
     /// Send makes the entry of it, with its audio (A.247).
     private func show(_ draft: Draft) {
         // What was chosen for its recording can still be on the way there.
-        let newest = draft.sessionId.map { app.recordingSettings.newest(for: $0, over: draft.chosen) } ?? draft.chosen
-        drafts.take(allowedHere(newest), with: draft.content, isRecorded: draft.sessionId != nil,
-                    isUnsaved: newest != draft.chosen)
+        let its = draft.sessionId.map { newest($0, over: draft.chosen) } ?? allowedHere(draft.chosen)
+        drafts.take(its, with: draft.content,
+                    recorded: draft.sessionId.map { newest($0, over: draft.recorded ?? draft.chosen) },
+                    isUnsaved: its != allowedHere(draft.chosen))
         content = draft.content
         hasDraft = true
         streamingSessionId = draft.sessionId
@@ -1216,27 +1217,27 @@ final class NodeFormModel {
         offerProblem = nil
         isRecoveringAudio = true
         spoken = SpokenText(after: content)
-        drafts.recoveryStarts(recording.sessionId, has: newest(for: recording))
+        drafts.recoveryStarts(recording.sessionId, has: newest(recording.sessionId, over: recording.chosen))
         offerTask = Task { [weak self, leftRecording] in
             let outcome = await leftRecording.text(
-                of: recording, accepted: { await self?.taken(recording) }, onText: { self?.put($0) },
-                isOver: { self == nil })
+                of: recording, accepted: { await self?.taken(recording) },
+                onSettings: { self?.recordingHas($0, recording) }, onText: { self?.put($0) }, isOver: { self == nil })
             await self?.recordingAnswered(recording, outcome)
         }
     }
 
     /// What a recording has as the server names it, with what was chosen here and is still on its way.
-    private func newest(for recording: InterruptedDraft) -> ChosenSettings {
-        allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: recording.chosen))
+    private func newest(_ sessionId: String, over its: ChosenSettings) -> ChosenSettings {
+        allowedHere(app.recordingSettings.newest(for: sessionId, over: its))
     }
 
-    /// As the form offers a recording: with what it was spoken under. What the server leaves out is no
-    /// stricter than what a new text starts with, so it is what is known of the recording here, else
+    /// As the form offers a recording: with what it was spoken under. What an older server leaves out is
+    /// no stricter than what a new text starts with, so it is what is known of the recording here, else
     /// what the form starts with now. That can become more open while the recording waits.
     private func offeredHere(_ recording: InterruptedDraft?) -> InterruptedDraft? {
         guard var offered = recording else { return nil }
         let before = recordingOnOffer.flatMap { $0.sessionId == offered.sessionId ? $0.chosen : nil }
-        offered.chosen = newest(for: offered).after(drafts.settings(of: offered.sessionId) ?? before ?? drafts.start)
+        offered.chosen = newest(offered.sessionId, over: offered.chosen).after(drafts.settings(of: offered.sessionId) ?? before ?? drafts.start)
         return offered
     }
 
@@ -1249,13 +1250,18 @@ final class NodeFormModel {
 
     /// The recording is this form's now. It may have got other settings since it was offered here.
     private func taken(_ recording: InterruptedDraft) async {
-        let found = try? await drafts.find()
-        var now = found?.recording?.sessionId == recording.sessionId ? found?.recording?.chosen : nil
-        // Its text can be there already.
-        if now == nil, found?.draft?.sessionId == recording.sessionId { now = found?.draft?.chosen }
-        drafts.recoveryGoesOn(has: now.map {
-            allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: $0))
-        })
+        if let found = try? await drafts.find() {
+            if let now = found.recording, now.sessionId == recording.sessionId {
+                recordingHas(now.chosen, recording)
+            } else if let text = found.draft, text.sessionId == recording.sessionId {
+                recordingHas(text.recorded ?? text.chosen, recording)
+            }
+        }
+        drafts.recoveryGoesOn()
+    }
+
+    private func recordingHas(_ its: ChosenSettings, _ recording: InterruptedDraft) {
+        drafts.recordingHas(newest(recording.sessionId, over: its))
     }
 
     private func recordingAnswered(_ recording: InterruptedDraft, _ outcome: LeftRecording.Outcome) async {

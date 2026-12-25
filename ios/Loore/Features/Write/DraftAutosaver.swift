@@ -195,18 +195,18 @@ final class DraftAutosaver {
     }
 
     /// A draft's text comes into the form, and with it what was chosen for it, as if it had been
-    /// chosen here. A choice the person has already made here stays, and is saved with the draft.
+    /// chosen here. What the person has chosen here before was for something else: it counts where it is
+    /// stricter, or where nothing was chosen for the draft, and is saved with it.
     /// - Parameters:
-    ///   - isRecorded: the text of a recording. A choice from before it came was made for
-    ///     something else.
+    ///   - recorded: for the text of a recording, what that has.
     ///   - isUnsaved: its draft doesn't have all of `its` yet.
-    func take(_ its: ChosenSettings, with text: String, isRecorded: Bool = false, isUnsaved: Bool = false) {
-        let here = chosen
+    func take(_ its: ChosenSettings, with text: String, recorded words: ChosenSettings? = nil, isUnsaved: Bool = false) {
+        let both = chosen.stricter(than: its).after(its)
         self.text = text
-        chosen = here.after(its)
+        chosen = both
         (recorded, isEmptied) = (nil, false)
-        if isRecorded { join(its.after(start)) }
-        if isUnsaved || here.after(its) != its { saveChosen() }
+        if let words { join(words.after(start)) }
+        if isUnsaved || both != its { saveChosen() }
     }
 
     /// Words of a recording are in the text, or its sound goes with it: from now on the stricter holds
@@ -252,15 +252,16 @@ final class DraftAutosaver {
         recording = Recording(sessionId: sessionId, has: had ?? has)
     }
 
+    /// What the server says the recording has now: maybe chosen elsewhere since it was offered here.
+    /// What it leaves out (an older one) is no stricter than what a new text starts with there now, which
+    /// can have become as strict as the recording: that stays as it was offered.
+    func recordingHas(_ its: ChosenSettings) {
+        if let before = recording { recording?.has = before.chosen.after(its).after(before.has) }
+    }
+
     /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is
     /// stricter: also if the form closes before the text is in.
-    /// - Parameter has: what the server says of it now: maybe chosen elsewhere since it was offered
-    ///   here. What it leaves out is no stricter than what a new text starts with there now, which can
-    ///   have become as strict as the recording: that stays as it was offered.
-    func recoveryGoesOn(has: ChosenSettings? = nil) {
-        if let has, let before = recording { recording?.has = before.chosen.after(has).after(before.has) }
-        chooseForRecording(chosen, beside: true)
-    }
+    func recoveryGoesOn() { chooseForRecording(chosen, beside: true) }
 
     /// Words of the recording are in the form's text, or its sound goes with that.
     func recordingArrives() {
