@@ -244,7 +244,7 @@ class ScreensTest {
         compose.onNodeWithTag("privacy.sharedThread")
             .assertTextContains("@anna and @ben will see it, with your name. No other user can.")
         compose.onNodeWithTag("privacy.select").assertDoesNotExist()
-        compose.onNodeWithTag("nodeForm.text.new").performTextInput("And salt.")
+        compose.onNodeWithTag("nodeForm.text.new").performTextInput("Thank you.")
         compose.onNodeWithTag("nodeForm.send.new").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Send this reply?").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("@anna and @ben will see it, with your name.").assertExists()

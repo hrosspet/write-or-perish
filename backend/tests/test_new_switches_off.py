@@ -59,7 +59,7 @@ def test_the_accounts_data_has_a_key_of_a_feature_only_while_it_is_on(off):
 def _published(app):  # noqa: F811
     share = ShareDraft(user_id=_user("anna").id, share_type="insight",
                        status="draft")
-    share.set_content("Bread needs time.")
+    share.set_content("The bus was late.")
     _db.session.add(share)
     _db.session.commit()
     anna = _client(app, "anna")

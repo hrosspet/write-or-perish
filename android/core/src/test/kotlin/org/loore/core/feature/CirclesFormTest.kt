@@ -23,7 +23,7 @@ class CirclesFormTest : StubbedAppTest() {
     private fun stub(audience: String? = null) = backend.stub { r ->
         val readers = audience?.let { ""","audience":$it""" }.orEmpty()
         when (r.call) {
-            "GET /api/nodes/7" -> json(200, """{"id":7,"content":"Bread needs time.","node_type":"user",""" +
+            "GET /api/nodes/7" -> json(200, """{"id":7,"content":"The bus was late.","node_type":"user",""" +
                 """"user":{"id":6,"username":"anna"},"privacy_level":"circles","ai_usage":"chat"$readers}""")
             "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
             "POST /api/nodes/" -> json(201, """{"id":8}""")
@@ -35,7 +35,7 @@ class CirclesFormTest : StubbedAppTest() {
         NodeFormModel(NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.CIRCLES), app, scope).also { it.start() }
 
     private fun edit() = NodeFormModel(
-        NodeFormConfig(edit = NodeFormConfig.Edit(7, "Bread needs time.", PrivacyLevel.CIRCLES, AIUsage.CHAT)), app, scope,
+        NodeFormConfig(edit = NodeFormConfig.Edit(7, "The bus was late.", PrivacyLevel.CIRCLES, AIUsage.CHAT)), app, scope,
     )
 
     private val sentLevel get() = body("POST /api/nodes/")?.get("privacy_level")?.jsonPrimitive?.content
@@ -48,7 +48,7 @@ class CirclesFormTest : StubbedAppTest() {
         val reply = reply()
         assertNull(reply.circlesNote)
         assertFalse(reply.repliesInSharedThread)
-        reply.content = "And salt."
+        reply.content = "Thank you."
         reply.submit()
         assertNull(reply.dialog)
         assertEquals("circles", sentLevel)
@@ -72,7 +72,7 @@ class CirclesFormTest : StubbedAppTest() {
         // A reply under it is read by nobody else either: the level is free, and nothing is asked.
         val reply = reply()
         assertFalse(reply.repliesInSharedThread)
-        reply.content = "And salt."
+        reply.content = "Thank you."
         reply.submit()
         assertNull(reply.dialog)
         assertEquals(1, calls.count { it == "POST /api/nodes/" })
@@ -95,7 +95,7 @@ class CirclesFormTest : StubbedAppTest() {
         assertEquals("@anna and @ben will see it, with your name. No other user can.", model.circlesNote)
         // A level taken over from elsewhere changes nothing: the thread's people read the reply.
         model.choosePrivacy(PrivacyLevel.PRIVATE)
-        model.content = "And salt."
+        model.content = "Thank you."
         model.submit()
         assertEquals(NodeFormModel.Dialog.SharedReply, model.dialog)
         assertEquals(listOf("anna", "ben"), model.sharedReplyReaders)
@@ -105,16 +105,16 @@ class CirclesFormTest : StubbedAppTest() {
         assertEquals("circles", sentLevel)
 
         // Not asked again in this thread; asked in another one, and of another account.
-        val again = reply().apply { content = "And water." }
+        val again = reply().apply { content = "Another reply." }
         again.submit()
         assertNull(again.dialog)
         stub(annasThread.replace("7", "9"))
-        val elsewhere = reply().apply { content = "And flour." }
+        val elsewhere = reply().apply { content = "A third one." }
         elsewhere.submit()
         assertEquals(NodeFormModel.Dialog.SharedReply, elsewhere.dialog)
         stub(annasThread)
         app.useForTesting(USER.copy(id = 12, username = "ben", circlesEnabled = true))
-        val another = reply().apply { content = "And yeast." }
+        val another = reply().apply { content = "A fourth one." }
         another.submit()
         assertEquals(NodeFormModel.Dialog.SharedReply, another.dialog)
         assertEquals(listOf("anna", "seowriter"), another.sharedReplyReaders)
@@ -127,7 +127,7 @@ class CirclesFormTest : StubbedAppTest() {
         backend.stub { json(500, "{}") }
         val model = reply()
         assertEquals("The people this thread is shared with.", model.circlesNote)
-        model.content = "And salt."
+        model.content = "Thank you."
         model.submit()
         assertEquals(NodeFormModel.Dialog.SharedReply, model.dialog)
     }
@@ -138,7 +138,7 @@ class CirclesFormTest : StubbedAppTest() {
         stub(annasThread)
         val model = reply()
         assertTrue(model.repliesInSharedThread)
-        model.content = "And salt."
+        model.content = "Thank you."
         model.submit()
         assertEquals(NodeFormModel.Dialog.SharedReply, model.dialog)
     }
