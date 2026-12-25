@@ -2772,9 +2772,9 @@ def test_183_batch_main_era_hand_written_profile_is_merged(app, monkeypatch):
 def test_183_batch_edit_while_the_first_chunk_is_in_the_batch_is_merged(
         app, monkeypatch):
     """Review finding 1, batch path: the user saves a newer edit while a
-    from-scratch chunk 1 is in the batch; the route drops the pending merge
-    of the older edit. Collecting chunk 1 plans the merge again, so the
-    newer edit is merged at its date."""
+    from-scratch chunk 1 is in the batch. The chunk's version notes what
+    waits as it is saved: the newer edit, which holds the older one, is
+    merged at its date."""
     _wide_window(app)
     u = _user()
     tip = _prev_profile(u, MAY183, source_tokens=100_000, gen_type="iterative")
@@ -2796,10 +2796,8 @@ def test_183_batch_edit_while_the_first_chunk_is_in_the_batch_is_merged(
                         lambda user, profile: True)
     req = pb._build_next_profile_request(u)
     db.session.commit()
-    assert User.query.get(u.id).profile_pending_merge_id == first.id
 
     second = _user_edit(u, first, "SECOND EDIT")
-    u.profile_pending_merge_id = None             # what the route does
     db.session.commit()
     steps = _run_steps(u, monkeypatch, req, {
         "chunk": "REBUILT", "merge": "MERGED", "integration": "FINAL"})
@@ -2844,7 +2842,7 @@ def test_183_batch_merge_collected_after_none_keeps_the_pending_merge(
     assert User.query.get(u.id).profile_pending_merge_id == own.id
     u.default_ai_usage = "chat"
     db.session.commit()
-    assert pb._exports.pending_merge_version(u).id == own.id
+    assert [v.id for v in pb._exports.waiting_user_versions(u)] == [own.id]
 
 
 def test_183_batch_merge_after_an_edit_saves_nothing(app, monkeypatch):

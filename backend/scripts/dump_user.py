@@ -30,7 +30,9 @@ What it carries (all of it, not "latest N"):
   - user_profile: the FULL iterative chain with every column, incl.
     parent_profile_id, generation_type, source_data_cutoff, origin stats,
     and a window set's columns (window_set, covers_start,
-    source_rendered_at, merged_profile_id)
+    source_rendered_at, merged_profile_id), and which versions the user
+    wrote were merged or still wait (merged_profile_ids,
+    waiting_profile_ids)
   - user_recent_context (linked to its profile), user_todo, user_artifact
   - the prompt pinned on each system node (by value), so agentic threads
     load as prompt references, not as copies of the prompt text
@@ -255,6 +257,8 @@ def _profiles(user, UserProfile):
         # in (#183): the target's profile pipeline reads a set by them (a
         # later update adds windows to the current set, #698).
         "merged_profile_id": p.merged_profile_id,
+        "merged_profile_ids": p.merged_profile_ids,
+        "waiting_profile_ids": p.waiting_profile_ids,
         "window_set": p.window_set,
         "covers_start": _iso(p.covers_start),
         "source_rendered_at": _iso(p.source_rendered_at),

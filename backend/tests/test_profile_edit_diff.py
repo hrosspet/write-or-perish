@@ -227,3 +227,45 @@ def test_a_moved_sentence_with_a_small_rewording_is_found():
                     "### SHADOW MAP", "Avoids crowds.")
     second = update.replace("Plays cello most weekends.\n", "")
     assert older_edit(BASE, first, [(update, second)]).text is None
+
+
+# ── two edits that never saw each other (#619) ───────────────────────────
+# A rebuild's unfinished step does not have the first round's changes. The
+# user edits it while the first round waits to be merged.
+STEP = _lines("### SURFACE MAP", "Walks a lot.", "WRONG GUESS", "",
+              "### SHADOW MAP", "Avoids crowds.")
+
+
+def _first_after(second, step=STEP):
+    return older_edit(BASE, FIRST, [(step, second, BASE)])
+
+
+def test_an_edit_of_a_text_without_the_older_round_leaves_it_whole():
+    """The later edit adds a line and changes nothing the first round
+    wrote, whatever stands at the same place."""
+    second = STEP.replace("WRONG GUESS", "WRONG GUESS\nA NEW LINE")
+    assert _first_after(second).text == FIRST
+
+
+def test_the_same_line_corrected_in_both_edits_is_the_later_one():
+    second = STEP.replace("WRONG GUESS", "SOMETHING ELSE ENTIRELY")
+    result = _first_after(second)
+    assert "RIGHT GUESS" not in result.text
+    assert CELLO in result.text
+
+
+def test_a_line_deleted_from_the_step_does_not_come_back():
+    second = STEP.replace("\nAvoids crowds.", "")
+    result = _first_after(second)
+    assert "Avoids crowds." not in result.text
+    assert "RIGHT GUESS" in result.text and CELLO in result.text
+
+
+def test_two_edits_of_one_version():
+    """The second form was open since before the first was saved."""
+    second = BASE.replace("Likes long walks.", "Never walks anywhere.")
+    result = _first_after(second, step=BASE)
+    assert result.text == FIRST.replace("Likes long walks.\n", "")
+    same = BASE.replace("WRONG GUESS", "SOMETHING ELSE ENTIRELY")
+    only = BASE.replace("WRONG GUESS", "RIGHT GUESS")
+    assert older_edit(BASE, only, [(BASE, same, BASE)]).text is None

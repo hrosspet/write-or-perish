@@ -347,6 +347,36 @@ def test_a_hand_written_first_version_with_no_coverage(app):
     assert "over the course of ~5 months." in texts[-1]
 
 
+def test_the_merge_call_says_when_the_users_version_is_the_older_one(app):
+    """#619: the user edited a rebuild's unfinished step while an earlier
+    edit of theirs still waited. When that one is merged, its label says
+    that their changes in the rebuilt version are newer: the rebuilt
+    version's own label does not show that it holds any. In the usual order
+    the labels stay as they are (the next test)."""
+    import backend.tasks.exports as exports
+    user = _user()
+    _writing(user, datetime(2024, 1, 10))
+    step = _version(user, datetime(2025, 3, 1), generation_type="iterative")
+    later = _version(user, datetime(2025, 3, 1), generated_by="user",
+                     parent=step, text="MY LATER WORDS",
+                     created_at=datetime(2026, 10, 2))
+    base = _version(user, datetime(2025, 7, 1), parent=later, text="REBUILT",
+                    created_at=datetime(2026, 10, 3))
+    own = _version(user, datetime(2025, 5, 1), generated_by="user",
+                   text="IN MY WORDS", created_at=datetime(2026, 10, 1))
+
+    texts = _texts(exports.build_merge_messages(user.id, base, own))
+    assert _label(texts[0]) == ("Profile No. 1\n"
+                                "- Covers all the writing from 2024-01-10 "
+                                "to 2025-07-01")
+    assert _label(texts[1]) == ("Profile No. 2\n"
+                                "- Covers all the writing from 2024-01-10 "
+                                "to 2025-05-01\n"
+                                "- Written by the user on 2026-10-01\n"
+                                "- Older than the user's own changes in "
+                                "Profile No. 1")
+
+
 def test_the_merge_call_labels_two_full_profiles(app):
     """build_merge_messages (cumulative): the rebuilt version and the
     user's version both cover the writing from its start; neither label

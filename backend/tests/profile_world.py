@@ -1,0 +1,1128 @@
+"""A small world for the profile jobs and the person's edits (#619).
+
+What runs for real, on SQLite: the routes that save an edit or go back to
+a version, the hand-off after an import, the hourly passes, the
+synchronous task, the batch seeder and poller, the window build, and the
+export they read. What stands in: the clock, the model and the provider's
+batch queue. A web request and a running job have a session each.
+
+The stand-in model keeps what it is given, so that a lost edit shows:
+every line the person writes carries a mark ("{u7}"), an update keeps the
+marks of the profile it updates, and a merge keeps the marks of all the
+versions it reads (of two lines about one subject, the later version's).
+
+The world keeps its own account of what the person said (``Said``), and
+``check`` compares it with the database after every step. What must hold:
+every version the person saved is contained in the profile in use (it
+descends from it, or a merge read it and recorded that) or still waits to
+be merged, unless they went back to a version from before it; and every
+line they wrote, and did not change again themselves, is in the text of
+the one or the other.
+"""
+import ast
+import contextlib
+import datetime as datetime_module
+import random
+import re
+import sys
+from datetime import timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+REAL_DATETIME = datetime_module.datetime
+START = REAL_DATETIME(2026, 3, 1, 12)
+MARK = re.compile(r"\{u\d+\}")
+UNITS = re.compile(r"\((\d+) units\)")
+OLDER = re.compile(r"Older than the user's own changes in Profile No\. (\d+)")
+
+# How the builds run. The keys are the settings of the server
+# (backend/config.py); what is not named is off.
+WAYS = {
+    # One chunk after the other, by the synchronous task.
+    "chain": {},
+    # The same on the Batch API.
+    "chain, batch": {"PROFILE_USE_BATCH": True},
+    # As on the server: every build from the start of the writing is a
+    # set of windows and one final merge.
+    "windows": {"PROFILE_USE_BATCH": True,
+                "PROFILE_INDEPENDENT_VERSIONS": True,
+                "PROFILE_ONE_CHUNK_WINDOW_OPENAI": True,
+                "PROFILE_ONE_CHUNK_WINDOW_ANTHROPIC": True},
+    # An account not on the Batch path: its task hands over to windows.
+    "windows, task": {"PROFILE_INDEPENDENT_VERSIONS": True,
+                      "PROFILE_ONE_CHUNK_WINDOW_OPENAI": True,
+                      "PROFILE_ONE_CHUNK_WINDOW_ANTHROPIC": True},
+    # Small builds one chunk after the other, large ones as windows.
+    "both": {"PROFILE_USE_BATCH": True,
+             "PROFILE_INDEPENDENT_VERSIONS": True},
+}
+WAY_SETTINGS = sorted({key for way in WAYS.values() for key in way})
+
+# The subjects a profile has a line about: the word that names the
+# subject, its section, and how the model may put it.
+SUBJECTS = {
+    "river": ("SURFACE MAP", (
+        "Walks along the river before breakfast, whatever the weather.",
+        "Most thinking happens at the river, alone and early.")),
+    "cello": ("SURFACE MAP", (
+        "Practises the cello on weekend afternoons, badly and gladly.",
+        "Weekends belong to the cello and to nobody else.")),
+    "clinic": ("SHADOW MAP", (
+        "Long shifts as a nurse at the clinic leave little patience.",
+        "Is hard on colleagues at the clinic, and harder on themselves.")),
+    "sister": ("SHADOW MAP", (
+        "Puts off calling their sister and then feels guilty for days.",
+        "An old quarrel with a sister is never named.")),
+    "novel": ("LIGHT MAP", (
+        "Has the patience to finish the novel begun four years ago.",
+        "The unfinished novel is nearer its end than they admit.")),
+    "garden": ("LIGHT MAP", (
+        "Could teach others how to keep a garden through a dry year.",
+        "Reads the garden better than most people read a book.")),
+}
+SECTIONS = ("SURFACE MAP", "SHADOW MAP", "LIGHT MAP")
+WORDS = (
+    "amber anchor basket beacon bishop blanket bracket bridge candle canyon "
+    "carpet cavern chapel cherry cinder circus clover cobalt copper cotton "
+    "cradle custard dagger dancer desert dollar donkey dragon ember engine "
+    "falcon feather fiddle forest fossil fountain galley ginger glacier "
+    "granite hammer harbor hazel helmet hollow hunter indigo island ivory "
+    "jacket jungle kettle ladder lantern lemon lizard magnet marble meadow "
+    "mirror monkey mustard needle nickel oyster paddle parrot pebble pepper "
+    "pigeon pillow pirate pocket prairie pumpkin puzzle quartz rabbit raisin "
+    "ribbon rocket saddle salmon shadow shovel silver spider sponge summit "
+    "tailor temple thistle thunder timber turnip valley velvet violin walnut "
+    "willow window winter zipper").split()
+
+
+class Failure(AssertionError):
+    """The person's words are not where they must be."""
+
+
+class Killed(BaseException):
+    """The process running a job is gone: nothing after this is saved."""
+
+
+class Clock:
+    """The time every part of the backend reads. It moves a little at each
+    reading, so no two rows have the same date."""
+
+    def __init__(self):
+        self.now = START
+
+    def read(self):
+        self.now += timedelta(milliseconds=1)
+        return self.now
+
+
+def set_clock(monkeypatch, clock):
+    """``datetime.utcnow()`` reads ``clock``, everywhere in the backend."""
+    class Meta(type):
+        def __instancecheck__(cls, value):
+            return isinstance(value, REAL_DATETIME)
+
+    class Clocked(REAL_DATETIME, metaclass=Meta):
+        @classmethod
+        def utcnow(cls):
+            return clock.read()
+
+        @classmethod
+        def now(cls, tz=None):
+            now = clock.read()
+            return now if tz is None else now.replace(
+                tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(datetime_module, "datetime", Clocked)
+    for name, module in list(sys.modules.items()):
+        if (name.startswith("backend.")
+                and not name.startswith("backend.tests")
+                and vars(module).get("datetime") is REAL_DATETIME):
+            monkeypatch.setattr(module, "datetime", Clocked)
+
+
+def task_body(module, name):
+    """The function under a Celery task's decorator (Celery is a stand-in
+    in the tests, so the decorated name is a mock). It runs with the
+    module's own names, as patched."""
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    node = next(n for n in tree.body
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+    node.decorator_list = []
+    found = {}
+    exec(compile(ast.Module([node], []), module.__file__, "exec"),
+         vars(module), found)
+    return found[name]
+
+
+# ── profile texts ─────────────────────────────────────────────────────────
+
+def marks(text):
+    return frozenset(MARK.findall(text or ""))
+
+
+def read_lines(text):
+    """[(section, line)] of a profile text: what stands under its three
+    headings. The dates above them and a window's events are left out."""
+    out, section = [], None
+    for line in (text or "").splitlines():
+        if line.startswith("#"):
+            section = next((s for s in SECTIONS if s in line.upper()), None)
+        elif line.strip() and section:
+            out.append((section, line.strip()))
+    return out
+
+
+def write_text(lines, events=False):
+    parts = []
+    for section in SECTIONS:
+        parts.append(f"### {section}\n" + "\n".join(
+            line for s, line in lines if s == section))
+    if events:
+        parts.append("### EVENTS IN THIS WINDOW\n- 2025-01: a synthetic day")
+    return "\n\n".join(parts) + "\n"
+
+
+def subject_of(line):
+    low = line.lower()
+    return next((s for s in SUBJECTS if s in low), None)
+
+
+def _place(line):
+    """What makes two lines the same line for a reader: their subject,
+    else the mark, else the words."""
+    found = MARK.findall(line)
+    return subject_of(line) or (found[0] if found else line)
+
+
+class Model:
+    """The stand-in for every model. ``answer`` returns the text it writes
+    for a prompt; the wording changes from call to call, the marks stay."""
+
+    def __init__(self, seed):
+        self.seed = seed
+        self.calls = []      # (kind, marks in the prompt)
+
+    def answer(self, messages):
+        texts = [m["content"][0]["text"] for m in messages]
+        rng = random.Random(f"{self.seed}/{len(self.calls)}")
+        if len(texts) == 1 and "<existing_profile>" in texts[0]:
+            kind, events = "update", False
+            old = texts[0].rsplit("<existing_profile>", 1)[1].split(
+                "</existing_profile>", 1)[0]
+            lines = self._reworded(read_lines(old), rng)
+        elif len(texts) == 1:
+            kind, events = "chunk", "EVENTS IN THIS WINDOW" in texts[0]
+            lines = self._fresh(rng)
+        else:
+            kind, events = "merge", False
+            lines = self._merged(texts[:-1])
+        self.calls.append((kind, frozenset().union(*map(marks, texts))))
+        units = sum(int(n) for t in texts for n in UNITS.findall(t))
+        tokens = int(units * 1.2) + 2000
+        return {"content": write_text(lines, events), "input_tokens": tokens,
+                "output_tokens": 900, "total_tokens": tokens + 900}
+
+    @staticmethod
+    def _fresh(rng):
+        return [(section, rng.choice(wordings))
+                for section, wordings in SUBJECTS.values()]
+
+    @staticmethod
+    def _reworded(lines, rng):
+        """An update keeps every line, some of them in other words; a line
+        of the person's keeps its mark."""
+        out = []
+        for section, line in lines:
+            subject, own = subject_of(line), MARK.findall(line)
+            if subject and not own and rng.random() < 0.3:
+                line = rng.choice(SUBJECTS[subject][1])
+            elif own and rng.random() < 0.2:
+                line = (f"In their own words, on {subject or 'this'}: "
+                        f"{MARK.sub('', line).strip()} {' '.join(own)}")
+            out.append((section, line))
+        return out
+
+    @staticmethod
+    def _merged(texts):
+        """One line per subject: the one the person wrote last, else the
+        last one; and every other line of the person's. What the person
+        wrote last it knows from the labels alone: the versions come oldest
+        first, unless a label says otherwise."""
+        out, ranks = {}, []
+        for text in texts:
+            older = OLDER.search(text.split("###", 1)[0])
+            above = (ranks[int(older.group(1)) - 1] if older
+                     else max(ranks, default=0) + 2)
+            below = max((r for r in ranks if r < above), default=0)
+            ranks.append((above + below) / 2)
+            for section, line in read_lines(text):
+                key, rank = _place(line), (bool(marks(line)), ranks[-1])
+                if key not in out or out[key][0] <= rank:
+                    out[key] = (rank, (section, line))
+        return [line for _rank, line in out.values()]
+
+
+# ── what the person said ──────────────────────────────────────────────────
+
+class Said:
+    """The person's own account: ``kept``, the marks of the lines that
+    must stay; ``gone``, those they replaced, deleted or went back past;
+    ``versions``, their saved versions that must be contained or wait.
+    A mark in neither set may stay or go: the person changed the same line
+    again on a text that did not show it."""
+
+    def __init__(self):
+        self.kept = frozenset()
+        self.gone = frozenset()
+        self.versions = frozenset()
+        self.at = {}         # version id -> the three, when it was saved
+        self.unread = set()  # marks written under AI usage None
+
+    def now(self):
+        return self.kept, self.gone, self.versions
+
+    def edited(self, before, after, version_id, subjects):
+        """The person turned the text ``before`` into ``after``.
+        ``subjects``: {mark: the subject of its line}."""
+        had, has = marks(before), marks(after)
+        added, removed = has - had, had - has
+        changed = {subject_of(line) for _s, line in
+                   set(read_lines(before)) ^ set(read_lines(after))} - {None}
+        # The same line changed again, on a text that did not show the
+        # earlier change.
+        replaced = {m for m in self.kept - had if subjects.get(m) in changed}
+        # Lines of an old text saved again unchanged, which the person had
+        # replaced or deleted since.
+        old = (has - added) & self.gone
+        self.kept = (self.kept - removed - replaced) | added
+        self.gone = (self.gone - old - added) | removed
+        self.versions |= {version_id}
+
+    def went_back_to(self, version_id, text, every, known=None):
+        """The profile is as it was at ``version_id``: what was saved
+        after it is put aside. ``known``, for a version from before the
+        repair, which has no list of what waited then: the marks and the
+        versions it holds or that are known now."""
+        kept, gone, versions = self.at.get(version_id, self.now())
+        if known is not None:
+            kept, versions = kept & known[0], versions & known[1]
+        has = marks(text)
+        self.kept = kept
+        self.versions = versions
+        self.gone = (every - kept - has) | (gone - has)
+
+
+class World:
+    """One account and what happens to it. Every step is a method;
+    ``trace`` lists them as they ran."""
+
+    def __init__(self, app, monkeypatch, clock):
+        self.app, self.clock, self.monkeypatch = app, clock, monkeypatch
+        self.reset(0, "chain")
+        self._patch()
+
+    # ── set up ────────────────────────────────────────────────────────
+
+    def reset(self, seed, way):
+        """A new account; nothing of the last one is left."""
+        from backend.extensions import db
+        from backend.models import (
+            APICostLog, Node, ProfileBatchJob, User, UserProfile)
+        self.seed, self.trace, self.n_marks = seed, [], 0
+        self.queue, self.batches, self.states = [], {}, {}
+        self.said, self.model = Said(), Model(seed)
+        self.before_repair = frozenset()
+        self.subjects, self.texts = {}, {}
+        self.n_batches = self.n_tasks = self.n_users = 0
+        self.points = self.commits = None
+        self.asides, self.dead, self.depth = {}, False, 0
+        self.clock.now = START
+        self.set_way(way)
+        with self.process():
+            for model in (ProfileBatchJob, APICostLog, UserProfile, Node):
+                db.session.query(model).delete()
+            db.session.query(User).delete()
+            user = User(username=f"w{seed}", plan="alpha", twitter_id=None,
+                        approved=True, default_ai_usage="chat")
+            db.session.add(user)
+            db.session.commit()
+            self.user_id = user.id
+
+    def set_way(self, way):
+        self.way = way
+        for key in WAY_SETTINGS:
+            self.app.config[key] = WAYS[way].get(key, False)
+
+    def _patch(self):
+        import backend.celery_app as celery_app
+        import backend.llm_providers as providers
+        import backend.utils.notifications as notifications
+        from backend.extensions import db
+        from backend.tasks import exports, profile_batch, profile_windows
+        from backend.tests.fake_redis import install
+        from backend.utils import conversation_stash
+        put = self.monkeypatch.setattr
+        self.redis = install(self.monkeypatch)
+        put(exports, "flask_app", self.app)
+        put(profile_batch, "flask_app", self.app)
+        put(profile_windows, "flask_app", self.app)
+        self.bodies = {"update": task_body(exports, "update_user_profile")}
+        put(exports, "update_user_profile", self._queued("update"))
+        put(profile_windows, "advance_profile_windows",
+            self._queued("advance"))
+        put(profile_batch, "seed_profile_batch_for_user",
+            self._queued("seed"))
+        put(celery_app.celery, "AsyncResult", lambda task_id: SimpleNamespace(
+            state=self.states.get(task_id, "PENDING")), raising=False)
+        import backend.utils.task_owner as task_owner
+        put(task_owner, "record_task_owner", lambda *a, **k: None)
+        put(notifications, "notify_profile_ready", lambda *a, **k: None)
+        put(conversation_stash, "running_job", lambda *a, **k: None)
+        put(profile_batch, "batch_pipeline_lock",
+            lambda: contextlib.nullcontext(True))
+        put(profile_batch, "batch_submit", self._submit)
+        put(profile_batch, "batch_check_and_collect", self._collect)
+        put(profile_batch, "list_batches", lambda *a, **k: {})
+        put(profile_batch.anthropic_batch_deletion, "register",
+            lambda *a, **k: None)
+        put(providers.LLMProvider, "count_tokens",
+            staticmethod(lambda *a, **k: self._point()))
+        put(providers.LLMProvider, "get_completion",
+            staticmethod(self._complete))
+        self._commit = db.session.commit
+        put(db.session, "commit", self._watched_commit)
+
+    def _queued(self, name):
+        def apply_async(args=(), kwargs=None, task_id=None, countdown=0,
+                        **_kw):
+            self.n_tasks += 1
+            task_id = task_id or f"task-{self.n_tasks}"
+            self.queue.append(SimpleNamespace(
+                name=name, id=task_id, args=args, kwargs=kwargs or {},
+                due=self.clock.now + timedelta(seconds=countdown)))
+            return SimpleNamespace(id=task_id)
+        return SimpleNamespace(
+            apply_async=apply_async,
+            delay=lambda *args, **kwargs: apply_async(args, kwargs))
+
+    @contextlib.contextmanager
+    def process(self):
+        """A process of its own: a new session, closed at the end."""
+        with self.app.app_context():
+            yield
+
+    # ── the stand-ins ─────────────────────────────────────────────────
+
+    def _watched_commit(self):
+        """A commit; the run is killed right after the one ``kill``
+        names, and a dead process commits nothing more."""
+        if self.dead and not self.depth:
+            raise Killed()
+        self._commit()
+        if self.commits is not None and not self.depth:
+            self.commits -= 1
+            if self.commits <= 0:
+                self.dead = True
+                raise Killed()
+
+    def _point(self):
+        """A moment in a run at which it waits for a provider: something
+        else may happen meanwhile (``during``)."""
+        if self.points is None or self.depth:
+            return None
+        self.points += 1
+        step = self.asides.pop(self.points, None)
+        if step is not None:
+            self.depth += 1
+            try:
+                self.do(*step)
+            finally:
+                self.depth -= 1
+        return None
+
+    def _answer(self, messages):
+        out = self.model.answer(messages)
+        read = self.model.calls[-1][1] & self.said.unread
+        if read:
+            raise Failure(f"a model was sent words written under AI usage "
+                          f"None: {sorted(read)}")
+        return out
+
+    def _complete(self, model_id, messages, api_keys, **_kw):
+        out = self._answer(messages)
+        self._point()
+        if self.failing:
+            raise RuntimeError("the provider failed")
+        return out
+
+    def _submit(self, requests_by_provider, keys, phase=None):
+        from backend.utils.llm_batch import SubmittedBatches, openai_batch_key
+        out = SubmittedBatches()
+        for provider, requests in requests_by_provider.items():
+            for request in requests:
+                key = provider if provider == "anthropic" else \
+                    openai_batch_key(request["api_model"],
+                                     request.get("endpoint"))
+                if key not in out:
+                    self.n_batches += 1
+                    out[key] = f"batch-{self.n_batches}"
+                    self.batches[out[key]] = {}
+                self.batches[out[key]][request["custom_id"]] = dict(
+                    self._answer(request["messages"]), batch=True)
+        return out
+
+    def _collect(self, batch_ids, keys, **_kw):
+        (key, batch_id), = batch_ids.items()
+        if batch_id not in self.ended:
+            return {}, dict(batch_ids), {}
+        return ({} if self.failing else self.batches.get(batch_id, {})), {}, {}
+
+    # ── what the test reads ───────────────────────────────────────────
+
+    def user(self):
+        from backend.extensions import db
+        from backend.models import User
+        return db.session.get(User, self.user_id)
+
+    def shown(self):
+        """The versions the page has shown, newest first: the first is on
+        it now."""
+        from backend.utils.profile_versions import current_profile_query
+        return current_profile_query(self.user_id).all()
+
+    def profile(self):
+        """The profile in use: the newest version a model may read."""
+        from backend.utils.privacy import AI_ALLOWED
+        return next((p for p in self.shown() if p.ai_usage in AI_ALLOWED),
+                    None)
+
+    def text(self):
+        with self.process():
+            profile = self.profile()
+            return profile.get_content() if profile is not None else ""
+
+    def pending(self):
+        from backend.models import ProfileBatchJob
+        with self.process():
+            return [j.batch_id for j in ProfileBatchJob.query.filter_by(
+                status="pending").order_by(ProfileBatchJob.id)]
+
+    # ── the steps ─────────────────────────────────────────────────────
+
+    def do(self, name, kwargs=None):
+        """One step, and the check after it."""
+        kwargs = kwargs or {}
+        note = getattr(self, name)(**kwargs)
+        shown = ", ".join(f"{k}={v!r}" for k, v in kwargs.items())
+        self.trace.append("    " * self.depth + f"{name}({shown})"
+                          + (f"   # {note}" if note else ""))
+        self.check()
+        return note
+
+    def later(self, hours=1):
+        self.clock.now += timedelta(hours=hours)
+        self.redis.advance(hours * 3600)
+
+    def _nodes(self, units, first, last):
+        """``units`` of writing, in entries of 15,000 at most, dated from
+        ``first`` to ``last``."""
+        from backend.extensions import db
+        from backend.models import Node
+        count = max(1, -(-units // 15_000))
+        step = (last - first) / count
+        for i in range(count):
+            at = first + step * i + timedelta(milliseconds=self.n_marks)
+            each = units // count
+            node = Node(user_id=self.user_id, node_type="user",
+                        ai_usage="chat", token_count=each, created_at=at,
+                        updated_at=self.clock.read())
+            node.set_content(f"({each} units) a synthetic day")
+            node.token_count = each
+            db.session.add(node)
+        db.session.commit()
+        return first
+
+    def write(self, units=90_000):
+        """New writing in Loore, today."""
+        with self.process():
+            now = self.clock.read()
+            self._nodes(units, now, now + timedelta(minutes=5))
+        self.later(1)
+
+    def import_writing(self, months_ago=24, units=60_000, months=2):
+        """An import of ``months`` months of writing."""
+        from backend.routes.import_data import (
+            _hand_off_profile_update_after_import)
+        with self.process():
+            first = START - timedelta(days=30 * months_ago)
+            last = min(first + timedelta(days=30 * months), self.clock.now)
+            earliest = self._nodes(units, min(first, last), last)
+            _hand_off_profile_update_after_import(
+                self.user(), earliest, units)
+
+    def rebuild(self):
+        """Build profile: from the start of the writing."""
+        from backend.extensions import db
+        from backend.tasks import exports, profile_batch
+        with self.process():
+            user = self.user()
+            user.profile_needs_full_regen = True
+            db.session.commit()
+            if profile_batch.use_batch_for_user(user, self.app.config):
+                profile_batch._seed_profile_batches(
+                    users=[user], ignore_backoff=True)
+            else:
+                exports.maybe_trigger_profile_update(
+                    user.id, force_full_regen=True)
+
+    def hour(self):
+        """An hour later: the hourly passes."""
+        from backend.models import User
+        from backend.tasks import exports, profile_batch
+        self.later(1.1)
+        with self.process():
+            for user in User.profile_eligible_query().all():
+                exports.maybe_trigger_incremental_profile_update(user)
+        with self.process():
+            profile_batch._seed_profile_batches()
+
+    @contextlib.contextmanager
+    def _run(self, during, kill, fails):
+        """A run of a job: ``during`` = (n, step, kwargs), a step at the
+        n-th moment it waits for a provider; ``kill``: the process is gone
+        after that many commits; ``fails``: the provider fails."""
+        self.points, self.commits, self.dead = 0, kill, False
+        self.failing = bool(fails)
+        self.asides = {during[0]: tuple(during[1:])} if during else {}
+        from backend.extensions import db
+        try:
+            with self.process():
+                try:
+                    yield
+                except Killed:
+                    db.session.rollback()
+        finally:
+            self.points = self.commits = None
+            self.dead = self.failing = False
+            self.asides = {}
+
+    failing = False
+    ended = frozenset()
+
+    def run(self, during=None, kill=None, fails=False):
+        """The oldest queued task runs."""
+        from backend.tasks import profile_batch, profile_windows
+        if not self.queue:
+            return "nothing queued"
+        task = self.queue.pop(0)
+        self.clock.now = max(self.clock.now, task.due)
+        self.states[task.id] = "STARTED"
+        done = False
+        with self._run(during, kill, fails):
+            try:
+                if task.name == "update":
+                    self.bodies["update"](SimpleNamespace(
+                        request=SimpleNamespace(id=task.id),
+                        update_state=lambda *a, **k: None),
+                        *task.args, **task.kwargs)
+                elif task.name == "advance":
+                    profile_windows.advance(task.args[0], task.id,
+                                            *task.args[1:])
+                else:
+                    profile_batch._seed_profile_batch_for_user_impl(
+                        *task.args, **task.kwargs)
+                done = True
+            except Failure:
+                raise
+            except Exception as e:  # as a worker: logged, the task failed
+                self.states[task.id] = "FAILURE"
+                return f"{task.name} failed: {type(e).__name__}"
+        if done:
+            self.states[task.id] = "SUCCESS"
+        return task.name if done else f"{task.name}, killed"
+
+    def collect(self, during=None, kill=None, fails=False, only=None):
+        """The poller: the finished batches are collected (``only``: just
+        that one of those in the queue)."""
+        from backend.tasks import profile_batch
+        pending = self.pending()
+        if not pending:
+            return "nothing in the queue"
+        self.ended = frozenset(pending if only is None
+                               else [pending[only % len(pending)]])
+        with self._run(during, kill, fails):
+            profile_batch._poll_profile_batches()
+        self.ended = frozenset()
+
+    def ai(self, on):
+        """The account's AI usage: Chat, or None."""
+        from backend.extensions import db
+        with self.process():
+            self.user().default_ai_usage = "chat" if on else "none"
+            db.session.commit()
+
+    def switch(self, way):
+        """The server's settings change."""
+        self.set_way(way)
+
+    def repair(self):
+        """The repair of #619 reaches the server: every version and every
+        request in the queue is as the code before it left them, without
+        the lists. Nothing happens where that code could not have left them
+        so: it knew one waiting version, with the rounds before it."""
+        from sqlalchemy import null
+        from sqlalchemy.orm.attributes import flag_modified
+        from backend.extensions import db
+        from backend.models import ProfileBatchJob, UserProfile
+        if not hasattr(UserProfile, "waiting_profile_ids"):
+            return "this is the code before it"
+        from backend.utils.profile_edits import Versions, _in_use
+
+        def state():
+            user, row = self.user(), _in_use(self.user_id)
+            versions = Versions(self.user_id)
+            return (versions.contained(row.id), versions.rounds(row.id),
+                    versions.waiting(user, row)) if row else None
+        with self.process():
+            before, versions = state(), Versions(self.user_id)
+            if before and before[1] and not before[2]:
+                # Planned for a rebuild that has not saved a version yet.
+                self.user().profile_pending_merge_id = before[1][-1]
+            rows = UserProfile.query.filter_by(user_id=self.user_id).all()
+            for row in rows:
+                row.merged_profile_ids = null()
+                row.waiting_profile_ids = null()
+            could = True
+            for job in ProfileBatchJob.query.filter_by(status="pending"):
+                for item in job.items:
+                    ids = item.pop("user_version_ids", None)
+                    if ids is not None:
+                        item["user_version_id"] = ids[-1] if ids else None
+                        could &= not ids or set(ids) == {
+                            *versions.rounds(ids[-1]), ids[-1]}
+                flag_modified(job, "items")
+            db.session.flush()
+            if not could or state() != before:
+                db.session.rollback()
+                return "the code before could not have left this"
+            db.session.commit()
+            self.before_repair = frozenset(row.id for row in rows)
+
+    # ── the person's own steps ────────────────────────────────────────
+
+    def _request(self, method, path, body=None):
+        with self.process():
+            client = self.app.test_client()
+            with client.session_transaction() as session:
+                session["_user_id"] = str(self.user_id)
+                session["_fresh"] = True
+            response = client.open(path, method=method, json=body)
+            if response.status_code >= 300:
+                return None
+            return response.get_json()["profile"]["id"]
+
+    def _mark(self, subject):
+        self.n_marks += 1
+        mark = "{u%d}" % self.n_marks
+        self.subjects[mark] = subject
+        return mark
+
+    def _own_words(self, count=6):
+        rng = random.Random(f"{self.seed}/words/{self.n_marks}")
+        return " ".join(rng.sample(WORDS, count))
+
+    def _changed(self, text, change, subject):
+        """``text`` as the person leaves it, or None when there is nothing
+        of that kind to change."""
+        lines = text.splitlines()
+        at = next((i for i, line in enumerate(lines)
+                   if subject_of(line) == subject
+                   and not line.startswith("#")), None)
+        own = [i for i, line in enumerate(lines) if MARK.search(line)]
+        if change == "reword" and at is not None:
+            words = MARK.sub("", lines[at]).strip().rstrip(".").split()
+            words[-1] = "lately"
+            lines[at] = f"{' '.join(words)}. {self._mark(subject)}"
+        elif change == "rewrite" and at is not None:
+            words = self._own_words()
+            lines[at] = f"On the {subject}: {words}. {self._mark(subject)}"
+        elif change == "add":
+            heading = next((i for i, line in enumerate(lines)
+                            if SUBJECTS[subject][0] in line.upper()), None)
+            if heading is None:
+                return None
+            words = self._own_words()
+            lines.insert(heading + 1, f"{words}. {self._mark(None)}")
+        elif change == "drop" and own:
+            del lines[own[len(own) // 2]]
+        elif change == "trim" and at is not None:
+            del lines[at]
+        else:
+            return None
+        return "\n".join(lines) + "\n"
+
+    def edit(self, change="rewrite", subject="river", of=0):
+        """The person changes a line and saves. ``of`` 0: of the version
+        on the page; 1, 2, ...: in a form left open since the page showed
+        that older one."""
+        from backend.extensions import db
+        from backend.models import UserProfile
+        from backend.utils.privacy import AI_ALLOWED
+        with self.process():
+            shown = self.shown()
+            before = version_id = None
+            if shown:
+                version = shown[min(of, len(shown) - 1)]
+                version_id, before = version.id, version.get_content()
+        if version_id is None:
+            after = write_text([(SUBJECTS[subject][0],
+                                 f"On the {subject}: {self._own_words()}. "
+                                 f"{self._mark(subject)}")])
+            new_id = self._request("POST", "/profile/", {"content": after})
+        else:
+            after = self._changed(before, change, subject)
+            if after is None:
+                return "nothing to change"
+            new_id = self._request("PUT", f"/profile/{version_id}",
+                                   {"content": after})
+        if new_id is None or new_id == version_id:
+            raise Failure("the edit was not saved as a version")
+        with self.process():
+            readable = db.session.get(
+                UserProfile, new_id).ai_usage in AI_ALLOWED
+        if readable:
+            self.said.edited(before or "", after, new_id, self.subjects)
+            self.saved(new_id)
+        else:
+            self.said.unread |= marks(after) - marks(before)
+        added = " ".join(sorted(marks(after) - marks(before)))
+        return f"{version_id} -> {new_id} {added}{'' if readable else ' None'}"
+
+    def go_back(self, to=1):
+        """The person goes back to an older version in the list."""
+        from backend.utils.privacy import AI_ALLOWED
+        from backend.utils.profile_versions import visible_profiles_query
+        with self.process():
+            versions = visible_profiles_query(self.user_id).all()
+            if len(versions) < 2:
+                return "no older version"
+            old = versions[min(to, len(versions) - 1)]
+            old_id, text = old.id, old.get_content()
+            readable = old.ai_usage in AI_ALLOWED
+            known = (self._known(old) if old_id in self.before_repair
+                     else None)
+        new_id = self._request("POST", f"/profile/revert/{old_id}")
+        if new_id is None:
+            return "already the current version"
+        if readable:
+            self.said.went_back_to(old_id, text, frozenset(self.subjects),
+                                   known)
+            self.saved(new_id)
+        return f"{old_id} -> {new_id}"
+
+    # ── the check ─────────────────────────────────────────────────────
+
+    def saved(self, row_id):
+        """A version was just written: what the person had said then."""
+        self.said.at[row_id] = self.said.now()
+
+    def _known(self, version):
+        """The marks and the ids that ``version`` holds, or that the
+        profile in use and the versions waiting there hold."""
+        from backend.models import UserProfile
+        from backend.tasks import exports
+        rows = {r.id: r for r in UserProfile.query.filter_by(
+            user_id=self.user_id)}
+        known = [version, *exports.waiting_user_versions(self.user())]
+        if self.profile() is not None:
+            known.append(self.profile())
+        return (frozenset().union(*(marks(v.get_content()) for v in known)),
+                frozenset().union(*(self._held(rows, v.id) for v in known)))
+
+    def _held(self, rows, row_id):
+        """The ids version ``row_id`` contains: its predecessors, the
+        versions a merge among them recorded, and what those contain."""
+        seen, stack = set(), [row_id]
+        while stack:
+            row = rows.get(stack.pop())
+            if row is None or row.id in seen:
+                continue
+            seen.add(row.id)
+            stack += [row.parent_profile_id, *_recorded(row)]
+        return seen
+
+    def check(self, at_rest=False):
+        """The sentence at the top of this file, read from the database."""
+        from backend.models import UserProfile
+        from backend.tasks import exports
+        with self.process():
+            profile = self.profile()
+            if profile is None:
+                if self.said.kept:
+                    raise Failure("there is no profile left")
+                return
+            waiting = exports.waiting_user_versions(self.user())
+            text = profile.get_content()
+            there = marks(text)
+            then = frozenset().union(*(marks(v.get_content())
+                                       for v in waiting))
+            lost = self.said.kept - there - (frozenset() if at_rest else then)
+            if lost:
+                self._fail(f"lost: {sorted(lost)}", profile, waiting)
+            back = self.said.gone & there
+            if back:
+                self._fail(f"came back: {sorted(back)}", profile, waiting)
+            rows = {r.id: r for r in UserProfile.query.filter_by(
+                user_id=self.user_id)}
+            held = self._held(rows, profile.id)
+            nowhere = self.said.versions - held.union(
+                *(self._held(rows, v.id) for v in waiting))
+            if nowhere:
+                self._fail(f"neither contained nor waiting: "
+                           f"{sorted(nowhere)}", profile, waiting)
+            for row in rows.values():
+                twice = set(_recorded(row)) & self._held(
+                    rows, row.parent_profile_id)
+                if twice:
+                    self._fail(f"version {row.id} merged {sorted(twice)} "
+                               f"again", profile, waiting)
+            if at_rest and waiting:
+                self._fail("still waiting with nothing left to do",
+                           profile, waiting)
+
+    def _fail(self, what, profile, waiting):
+        raise Failure(
+            f"{what}\nway: {self.way}, seed: {self.seed}\n"
+            f"profile in use: {profile.id} ({profile.generation_type}, by "
+            f"{profile.generated_by})\n{profile.get_content()}\n"
+            f"waiting: {[v.id for v in waiting]}\nsteps:\n  "
+            + "\n  ".join(self.trace))
+
+    def rest(self, rounds=60):
+        """Time passes and every job runs, until nothing more happens;
+        then the profile holds everything the person said."""
+        self.ai(True)
+        quiet = 0
+        for _ in range(rounds):
+            before = self._state()
+            self.hour()
+            while self.queue:
+                self.run()
+            self.collect()
+            while self.queue:
+                self.run()
+            quiet = quiet + 1 if self._state() == before else 0
+            if quiet >= 3 and not self.queue and not self.pending():
+                self.trace.append("rest()")
+                self.check(at_rest=True)
+                return
+        raise Failure("the jobs never come to rest\n  "
+                      + "\n  ".join(self.trace))
+
+    def _state(self):
+        from backend.models import UserProfile
+        with self.process():
+            return (UserProfile.query.filter_by(user_id=self.user_id).count(),
+                    len(self.model.calls))
+
+
+def _recorded(row):
+    """The versions of the person's a merge recorded, read from its row."""
+    ids = getattr(row, "merged_profile_ids", None)
+    if ids is not None:
+        return list(ids)
+    return [row.merged_profile_id] if row.merged_profile_id else []
+
+
+MODEL_IDS = ("claude-opus-5.5", "claude-haiku-5.5", "gpt-6.2-astra",
+             "gpt-6-luna", "gpt-6.1-sol")
+
+
+@contextlib.contextmanager
+def open_world(monkeypatch, path):
+    """The world, with its database at ``path`` (a file: a request and a
+    job then have a connection each)."""
+    # celery_app first: it resolves the exports <-> profile_batch import
+    # cycle in the safe order.
+    import backend.celery_app  # noqa: F401
+    import backend.routes.export_data  # noqa: F401
+    import backend.routes.import_data  # noqa: F401
+    import backend.tasks.profile_windows  # noqa: F401
+    from flask import Flask
+    from flask_login import LoginManager
+    from sqlalchemy import event
+    from backend.config import Config
+    from backend.extensions import db
+    from backend.models import APICostLog, Node, User, UserProfile
+    from backend.routes.profile import profile_bp
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI=f"sqlite:///{path}",
+        SECRET_KEY="test-secret", TESTING=True,
+        DEFAULT_LLM_MODEL="claude-opus-5.5",
+        SUPPORTED_MODELS={k: Config.SUPPORTED_MODELS[k] for k in MODEL_IDS},
+        PROFILE_VERSION_MODEL_ANTHROPIC="claude-haiku-5.5",
+        PROFILE_VERSION_MODEL_OPENAI="gpt-6-luna",
+        PROFILE_MERGE_MODEL_ANTHROPIC="claude-opus-5.5",
+        PROFILE_MERGE_MODEL_OPENAI="gpt-6.1-sol",
+        PROFILE_VERSION_MODEL_CROSS_PROVIDER="gpt-6-luna",
+        PROFILE_MERGE_MODEL_CROSS_PROVIDER="claude-opus-5.5",
+        # Small groups, so that a build of three windows has one.
+        PROFILE_MERGE_STRUCTURE="grouped", PROFILE_MERGE_GROUP_SIZE=2)
+    db.init_app(app)
+    login = LoginManager(app)
+    login.user_loader(lambda user_id: db.session.get(User, int(user_id)))
+    app.register_blueprint(profile_bp, url_prefix="/profile")
+    clock = Clock()
+
+    def dated(_mapper, _connection, row):
+        if row.created_at is None:
+            row.created_at = clock.read()
+
+    with app.app_context():
+        engine = db.engine
+
+        @event.listens_for(engine, "connect")
+        def fast(connection, _record):
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=OFF")
+        db.create_all()
+        set_clock(monkeypatch, clock)
+        world = World(app, monkeypatch, clock)
+
+        def saved(_mapper, _connection, row):
+            world.saved(row.id)
+        dated_rows = (UserProfile, APICostLog, Node)
+        for model in dated_rows:
+            event.listen(model, "before_insert", dated)
+        event.listen(UserProfile, "after_insert", saved)
+        try:
+            yield world
+        finally:
+            for model in dated_rows:
+                event.remove(model, "before_insert", dated)
+            event.remove(UserProfile, "after_insert", saved)
+            db.session.remove()
+            db.drop_all()
+            engine.dispose()
+
+
+# ── stories ───────────────────────────────────────────────────────────────
+
+CHANGES = ("rewrite", "rewrite", "reword", "add", "add", "drop", "trim")
+
+
+def _a_person_step(rng):
+    roll = rng.random()
+    if roll < 0.62:
+        return "edit", {"change": rng.choice(CHANGES),
+                        "subject": rng.choice(list(SUBJECTS)), "of": 0}
+    if roll < 0.76:
+        return "edit", {"change": rng.choice(CHANGES),
+                        "subject": rng.choice(list(SUBJECTS)),
+                        "of": rng.randint(1, 4)}
+    if roll < 0.86:
+        return "go_back", {"to": rng.randint(1, 4)}
+    if roll < 0.95:
+        return _an_import(rng)
+    return "ai", {"on": rng.random() < 0.6}
+
+
+def _an_import(rng):
+    return "import_writing", {
+        "months_ago": rng.choice((1, 3, 6, 10, 14, 18, 24, 40, 60)),
+        "units": rng.choice((3_000, 20_000, 60_000, 120_000, 260_000)),
+        "months": rng.choice((1, 2, 6))}
+
+
+def next_step(world, rng):
+    """A step at random, among those that can do something now."""
+    options = [(6, "person"), (2, "import"), (1.2, "write"), (0.8, "rebuild"),
+               (3, "hour"), (0.3, "ai"), (0.25, "switch"), (0.25, "repair")]
+    if world.queue:
+        options.append((9, "run"))
+    if world.pending():
+        options.append((8, "collect"))
+    kind = rng.choices([o[1] for o in options],
+                       [o[0] for o in options])[0]
+    if kind == "person":
+        return _a_person_step(rng)
+    if kind == "import":
+        return _an_import(rng)
+    if kind == "write":
+        return "write", {"units": rng.choice((4_000, 30_000, 90_000,
+                                              200_000))}
+    if kind == "ai":
+        return "ai", {"on": rng.random() < 0.7}
+    if kind == "switch":
+        return "switch", {"way": rng.choice(list(WAYS))}
+    if kind in ("run", "collect"):
+        kwargs = {}
+        roll = rng.random()
+        if roll < 0.35:
+            kwargs["during"] = (rng.randint(1, 5),) + _a_person_step(rng)
+        elif roll < 0.47:
+            kwargs["kill"] = rng.randint(1, 8)
+        elif roll < 0.55:
+            kwargs["fails"] = True
+        if kind == "collect" and rng.random() < 0.2:
+            kwargs["only"] = rng.randint(0, 3)
+        return kind, kwargs
+    return kind, {}
+
+
+def a_story(world, seed, way, length):
+    """A random story: an account with some writing, then ``length``
+    steps, then rest. Returns the steps, so that it can be told again."""
+    rng = random.Random(seed)
+    world.reset(seed, way)
+    story = [("import_writing", {
+        "months_ago": 26, "months": 24,
+        "units": rng.choice((6_000, 40_000, 100_000, 200_000, 400_000))})]
+    if rng.random() < 0.8:
+        story.append(("rest", {}))
+    try:
+        for step in list(story):
+            world.do(*step)
+        for _ in range(length):
+            step = next_step(world, rng)
+            story.append(step)
+            world.do(*step)
+        story.append(("rest", {}))
+        world.do("rest")
+    except Failure as failure:
+        failure.story = story
+        raise
+    return story
+
+
+def tell(world, seed, way, story):
+    """The same steps again, or those of them that are left."""
+    world.reset(seed, way)
+    for name, kwargs in story:
+        world.do(name, kwargs)
+
+
+def shorten(world, seed, way, story, same=lambda failure: True):
+    """The fewest steps that still fail: steps are left out as long as
+    ``same`` still holds for what the rest of them raises."""
+    def fails(steps):
+        try:
+            tell(world, seed, way, steps)
+        except Failure as failure:
+            return same(failure)
+        except Exception:
+            return False
+        return False
+
+    size = max(1, len(story) // 2)
+    while size:
+        at = 0
+        while at < len(story):
+            less = story[:at] + story[at + size:]
+            if fails(less):
+                story = less
+            else:
+                at += size
+        size //= 2
+    return story

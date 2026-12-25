@@ -2,7 +2,7 @@
 (#421, option (c); Peter, voice review 2026-11-10: "let's go with c)").
 
 A rebuild merges every round of the user's own edits, oldest first, each
-at its date (tasks/exports.user_versions_to_merge). The newest round is
+at its date (tasks/exports.next_user_merge). The newest round is
 merged whole. An older round contributes only what no newer round changed:
 its version without every line a newer round of the user's changed or
 deleted (or inserted lines inside), and no merge at all when none of its
@@ -35,6 +35,13 @@ The rule, line by line:
   removed or wrote, or as similar to one as difflib's Differ counts two
   lines as versions of one: SIMILAR_LINE_RATIO over the characters of the
   whitespace-collapsed lines.
+- A newer round written on a text that did not hold the older one (#619:
+  an edit of a rebuild's unfinished step, or from a form open since before
+  the older one) cannot have changed a line of it there, so the mapping
+  says nothing. Such a round touches a line only as "moved lines" does, or
+  when both wrote theirs in place of the same line (``_in_place_of``): the
+  user corrected that line twice, and the later correction stands. Both
+  are then compared with the text they had in common.
 - What the merge reads: the older version without its touched lines. An
   own change whose lines are touched is dropped; none left means no merge.
 """
@@ -151,6 +158,29 @@ def _similar(a, b):
             and sm.ratio() >= SIMILAR_LINE_RATIO)
 
 
+def _in_place_of(before_keys, after_keys):
+    """{line of ``after_keys``: the key of the line it was written in place
+    of}: in a rewritten stretch, the removed line it is similar to, else,
+    when the stretch has as many lines on both sides, the one at its
+    place. A line that cannot be told is left out."""
+    out = {}
+    for tag, i1, i2, j1, j2 in _opcodes(before_keys, after_keys):
+        if tag != "replace":
+            continue
+        left = list(range(i1, i2))
+        for j in range(j1, j2):
+            i = next((i for i in left
+                      if _similar(before_keys[i], after_keys[j])), None)
+            if i is not None:
+                left.remove(i)
+                out[j] = before_keys[i]
+        if i2 - i1 == j2 - j1:
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                if i in left and j not in out:
+                    out[j] = before_keys[i]
+    return out
+
+
 def _nonblank_before(keys):
     """For each place 0..len(keys) between lines: how many non-blank lines
     come before it. Turns a range of lines into a range of non-blank ones."""
@@ -198,10 +228,18 @@ class _Newer:
     rewritten paragraphs are the only equal lines, and paragraphs pair by
     position, one off when the rewrite added or dropped a paragraph."""
 
-    def __init__(self, older_keys, base_text, text):
-        base_keys = _keys(base_text)
-        self.changes = line_changes(base_keys, _keys(text))
+    def __init__(self, older_keys, base_text, text, older_base=None):
+        base_keys, keys = _keys(base_text), _keys(text)
+        self.changes = line_changes(base_keys, keys)
         self.keys = [c.key for c in self.changes if _distinctive(c.key)]
+        self.same_lines = None
+        if older_base is not None:
+            replaced = [k for k in _in_place_of(base_keys, keys).values()
+                        if _distinctive(k)]
+            self.same_lines = {
+                line for line, k in _in_place_of(
+                    _keys(older_base), older_keys).items()
+                if any(_similar(k, r) for r in replaced)}
         self._older = _nonblank_before(older_keys)
         base = _nonblank_before(base_keys)
         self._before = [(base[c.before[0]], base[c.before[1]])
@@ -213,6 +251,8 @@ class _Newer:
         """Whether ``region`` (lines of the older version) maps onto lines
         this round changed."""
         lo, hi = region
+        if self.same_lines is not None:
+            return any(line in self.same_lines for line in range(lo, hi))
         mapped = _map((self._older[lo], self._older[hi]), self.ops)
         return any(_overlaps(mapped, q) for q in self._before)
 
@@ -222,14 +262,16 @@ def older_edit(base_text, text, newer):
 
     ``text``: the round's version; ``base_text``: the version the round
     edited ("" when there is none, as for a profile written by hand);
-    ``newer``: (base text, text) of each newer save of the user's. Returns
-    an OlderEdit whose ``text`` is ``text`` itself when no line is touched,
-    ``text`` without its touched lines (blank runs closed up) when some
-    own change is left, and None when none is."""
+    ``newer``: (base text, text) of each newer save of the user's; for one
+    written on a text that did not hold this round, also what this round
+    was at the point where the two parted: (base text, text, that text).
+    Returns an OlderEdit whose ``text`` is ``text`` itself when no line is
+    touched, ``text`` without its touched lines (blank runs closed up) when
+    some own change is left, and None when none is."""
     lines = (text or "").splitlines()
     keys = [line_key(line) for line in lines]
     own = line_changes(_keys(base_text), keys)
-    rounds = [r for r in (_Newer(keys, b, t) for b, t in newer) if r.changes]
+    rounds = [r for r in (_Newer(keys, *n) for n in newer) if r.changes]
     newer_keys = [k for r in rounds for k in r.keys]
     similar = {}
 

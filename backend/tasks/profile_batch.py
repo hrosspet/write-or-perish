@@ -387,9 +387,8 @@ def _should_seed(user, ignore_backoff=False):
         from backend.tasks import profile_windows
         if profile_windows.set_work_due(user, latest):
             return True
-    # A rebuilt chain that has still to merge the user's version (its merge
-    # failed, or the run stopped before it) merges it now (#183).
-    if latest is not None and _exports.pending_merge_version(user) is not None:
+    # A version of the user's that waits is merged now (#183).
+    if latest is not None and _exports.user_merge_waits(user, latest):
         return True
     # A finished chain whose integration was refused (or lost): the seeder
     # builds the integration alone (_seed_profile_batches passes
@@ -467,17 +466,12 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
     # merges it before anything else, one merge per request. An older one
     # is merged without the lines a newer one changed, and not at all when
     # none of its own changes is left (#421, option (c)).
-    if prev is None and _exports.plan_user_version_merge(
-            user, _exports.profile_update_base(user.id)) is not None:
-        db.session.commit()
     merge = _exports.next_user_merge(
         user, prev, lambda: (allow_chunk
                              and _exports.should_continue_chain(user, prev)))
     if merge is not None:
         return _merge_request(user, prev, merge, provider, api_model,
                               model_id, chunk_num)
-    pending = _exports.pending_merge_version(user) if prev is not None \
-        else None
 
     # The remainder after the cutoff, summed in the export window's own
     # scope, is planned into equal chunks (docs/design/chunk-planner.md):
@@ -598,11 +592,10 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
     # The run ends before the chain reached the date of the user's versions
     # it must merge (they are newer than all of the writing): the merges
     # are the run's last steps, oldest first, one per request (#183, #421).
-    if pending is not None:
-        merge = _exports.next_user_merge(user, prev, lambda: False)
-        if merge is not None:
-            return _merge_request(user, prev, merge, provider, api_model,
-                                  model_id, chunk_num)
+    merge = _exports.next_user_merge(user, prev, lambda: False)
+    if merge is not None:
+        return _merge_request(user, prev, merge, provider, api_model,
+                              model_id, chunk_num)
 
     # No (full-size) new data → integrate the chain if there are ≥2 versions
     # and we haven't already integrated this tip.
@@ -748,13 +741,6 @@ def _apply_result(user, item, result, submitted_at):
             user.profile_batch_attempts = 0
             return None
         else:
-            if item["prev_profile_id"] is None:
-                # A from-scratch first chunk: a version the user saved while
-                # it was in the batch cleared the pending merge and is now
-                # the update base; plan the merge of the newest version of
-                # the user's again (#183).
-                _exports.plan_user_version_merge(
-                    user, _exports.profile_update_base(user.id))
             # Cumulative coverage in stored units. An item submitted before
             # the planner carries no unit count and accumulates the billed
             # input tokens it was built with (the legacy figure).

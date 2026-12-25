@@ -426,6 +426,56 @@ interpolated from `.env.staging`.
    - `User.profile_batch_pending` returns to `false` when the user's pipeline
      finishes; `profile_batch_attempts` stays 0 on success.
 
+## What the user wrote into the profile (#183, #421, #619)
+
+Code: `backend/utils/profile_edits.py` (the rule),
+`exports.next_user_merge` and `user_merge_input`,
+`profile_windows.final_user_versions`, `utils/profile_edit_diff.py`.
+
+**The rule.** Every version the user saved is contained in the profile in
+use, or it waits to be merged into it. Only the user ends that: by changing
+the same lines again, or by going back to a version from before it.
+
+**Contained.** The profile descends from the version (`parent_profile_id`),
+or a merge among its predecessors read it (`UserProfile.merged_profile_ids`,
+all the versions a merge stands for; `merged_profile_id`, the newest).
+
+**Waiting.** `UserProfile.waiting_profile_ids`, written once on every version
+that becomes the profile in use (`note_waiting`): what the profile before it
+contained and what waited there, without what the new version contains. So a
+rebuild's first step, an import's re-tip, and an edit of a text that lacked
+an earlier edit (a rebuild's unfinished step, or a form open since an older
+version) all keep the earlier edits waiting. The list is on the version, not
+on the account: a request and a job never overwrite each other's, and a
+version the user goes back to brings its own list back.
+
+**Merging.** A chain merges what waits oldest first, each version at its
+date, one request each; a window set's final reads all of it. The newest is
+read whole, an older one without the lines a newer one changed (#421, option
+(c)); one with none of its changes left is recorded without a request. When
+the user edited a text that lacked an earlier edit, the earlier one is merged
+after the later: its label in that merge says "Older than the user's own
+changes in Profile No. N". An edit made on a merge also holds the still
+earlier edit that merge read; when a newer one lacks both, each of the two
+waits by itself, because nothing may be left to read of the one in between.
+
+**Versions from before the two columns** (NULL): a merge with only
+`merged_profile_id` stands for that version and the older rounds of edits it
+carries; on a profile in use without a list, what waits is
+`User.profile_pending_merge_id` with its older rounds. That column is still
+written (the newest version that waits), so the code from before #619 can be
+deployed again.
+
+**On the page.** While an edit waits, the Profile page says: "Some of your
+edits are not in this version yet. The next update adds them."
+(`edits_waiting` in `/dashboard`'s `latest_profile`).
+
+**Tests.** `tests/test_profile_edits_kept.py` tells random stories in a small
+world (`tests/profile_world.py`: the real routes and jobs, a stand-in model
+that keeps marks) and checks the rule after every step. Many more than CI
+runs: `PROFILE_STORIES=1000 python -m pytest
+backend/tests/test_profile_edits_kept.py`.
+
 ## Independent versions for large builds (#545, 2026-10-22)
 
 Code: `backend/tasks/profile_windows.py`, with small hooks in
@@ -579,7 +629,7 @@ that did not fit is chained on the new version in the next pass.
 cumulative, so the ladder and the gates work as before. `window_skip`: a
 window given up, with `WINDOW_SKIPPED_TEXT`. `group`: a merge of consecutive
 windows. The set's final is an `integration` row with the set's id, its
-parent the tip window and `merged_profile_id` the user's version it merged.
+parent the tip window and `merged_profile_ids` the user's versions it merged.
 Windows and groups are hidden from every reader of the profile
 (`current_profile_query`), from the history and from version numbers: until
 the final is saved, the previous profile stays in use (nothing is shown on
@@ -719,9 +769,9 @@ one gets the present moment as its render time, so the continue rule
 reads everything after it as the set's unfinished range, and the new
 set's final merges the kept windows with the new ones. The profile in use
 stays as it is until that final is saved; the old set stays as history.
-The versions of the user's the profile in use carries are recorded for
-the new final (`plan_user_version_merge`), and a version the user saved on
-the set's final is re-tipped the same way (`_window_set_under`). No window
+The new final merges the versions of the user's that the profile in use
+contains or that wait there (`final_user_versions`), and a version the user
+saved on the set's final is re-tipped the same way (`_window_set_under`). No window
 ends before the date: the set's base is re-tipped as a chain, when the set
 has a final (that copy is written through `retip_profile_chain`, which
 decrypts and encrypts the version it copies, as main's chain re-tip
