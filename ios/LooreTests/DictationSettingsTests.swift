@@ -119,17 +119,18 @@ final class DictationSettingsTests: XCTestCase {
     }
 
     /// The form is closed before the text is in, and the choice has not reached the server yet.
-    func testAChoiceStillWaitingGoesOutBeforeTheRecordingLeftBehindIsOffered() async {
+    func testAChoiceStillWaitingArrivesBeforeTheRecordingLeftBehindIsOffered() async {
         settingsStatus = 503
+        app.recordingSettings.again = 0.2
         await recordAndChooseNone()
-        await wait("refused") { calls.contains("POST /api/drafts/streaming/d1/settings") && model.drafts.hasPendingChanges }
         await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+        let left = dictation.leave()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertFalse(calls.contains("POST /api/drafts/streaming/d1/release"))
         settingsStatus = 200
-        _ = await dictation.leave()?.value
+        _ = await left?.value
         await wait("released") { calls.contains("POST /api/drafts/streaming/d1/release") }
-        XCTAssertEqual(calls.filter { $0.hasSuffix("/settings") || $0.hasSuffix("/release") },
-                       ["POST /api/drafts/streaming/d1/settings", "POST /api/drafts/streaming/d1/settings",
-                        "POST /api/drafts/streaming/d1/release"])
-        XCTAssertFalse(model.drafts.hasPendingChanges)
+        XCTAssertTrue(app.recordingSettings.isEmpty)
+        XCTAssertFalse(calls.last?.hasSuffix("/settings") ?? true)
     }
 }

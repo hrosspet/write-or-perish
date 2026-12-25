@@ -2016,13 +2016,15 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
 - While a dictation runs, or a recording's text is still to come (also one being recovered), a choice goes to the
   recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen so far;
   `DraftAutosaver.recordingStarts`, `recordingStarted`, `recordingEnds`), so it is there when the form is left before the
-  text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. Without an answer, or
-  after a server error, the request is made again with the text's saves; a choice the server refuses (any 4xx; 404 is an
-  entry already, a discarded one or an older server) is not sent again, it goes with the text.
-- A recording that ends for the form without a text (it failed, goes on on another device, was left behind, could not be
-  recovered) takes no later choice, which is for the form's next text; one still waiting goes out all the same
-  (`DraftAutosaver.recordingLeaves`), and before a recording left behind is offered (`DictationController.Callbacks.left`).
-  A recording that another device turns out to be making takes none from here; the form lets go of it, as on the web.
+  text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. The request is made
+  again every 3 s until the server has the choice or refuses it (any 4xx; 404 is an entry already, a discarded one or an
+  older server), also when the form has let go of the recording by then or was closed: it is the app's
+  (`RecordingSettings`, as the web's `recordingSettings.js`), and ends with a sign-out. A recording left behind is offered
+  once it is there (`DictationController.Callbacks.left`).
+- A recording that ends for the form (its text is in, it failed, goes on on another device, was left behind or could not
+  be recovered) takes no later choice, which is for the form's text. Only while an earlier one is still on its way there
+  and the recording's text is in the box does a later one follow it, so that the newest arrives last. The form lets go of
+  a recording that another device turns out to be making, as on the web, and of a discarded text's.
 - Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
   chosen while it runs (`StreamingMicButton`). What is said is still turned into text; the entry is None from then on.
 - "Discard draft" and Send forget the choice with the draft (`DraftAutosaver.forget`); after "Discard draft" the form

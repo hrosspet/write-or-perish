@@ -123,8 +123,8 @@ final class DraftSettingsTests: StubbedAppTestCase {
     }
 
     /// Long pauses: what a test sees saved was saved because of what it did, not because time passed.
-    private func form(_ config: NodeFormConfig, saveInterval: TimeInterval = 60) -> NodeFormModel {
-        NodeFormModel(config: config, app: app, defaults: defaults, saveDelay: 60, saveInterval: saveInterval)
+    private func form(_ config: NodeFormConfig) -> NodeFormModel {
+        NodeFormModel(config: config, app: app, defaults: defaults, saveDelay: 60, saveInterval: 60)
     }
 
     private func open(_ config: NodeFormConfig) async -> NodeFormModel {
@@ -609,19 +609,21 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertTrue(sent)
     }
 
-    func testAChoiceTheRecordingDidNotTakeIsSentAgainWhileItsTextIsToCome() async {
+    func testAChoiceTheRecordingDidNotTakeIsSentAgainUntilItDoes() async {
         server.answer("POST /api/drafts/streaming/s1/settings", 503)
-        let model = form(newEntry, saveInterval: 0.05)
-        await model.start()
+        app.recordingSettings.again = 0.05
+        let model = await open(newEntry)
         model.dictationStarted()
         model.dictationSession("s1")
         model.chooseAIUsage(.off)
         let again = await eventually { recordingSaves.count >= 2 }
         XCTAssertTrue(again)
         server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
-        let taken = await eventually { !model.drafts.hasPendingChanges }
-        XCTAssertTrue(taken)
-        XCTAssertEqual(recordingSaves.last, "- none")
+        await app.recordingSettings.arrived()
+        let sent = recordingSaves
+        XCTAssertEqual(Set(sent), ["- none"])
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(recordingSaves.count, sent.count, "it is there")
     }
 
     /// 404: an entry already, discarded, or a server that doesn't know the request.
@@ -630,20 +632,19 @@ final class DraftSettingsTests: StubbedAppTestCase {
             server[""] = nil
             server.answer("POST /api/drafts/streaming/s1/settings", status)
             let before = recordingSaves.count
-            let model = form(newEntry, saveInterval: 0.05)
-            await model.start()
+            app.recordingSettings.again = 0.05
+            let model = await open(newEntry)
             model.dictationStarted()
             model.dictationSession("s1")
             model.choosePrivacy(.private)
-            let asked = await eventually { recordingSaves.count > before && !model.drafts.hasPendingChanges }
-            XCTAssertTrue(asked, "\(status)")
+            await app.recordingSettings.arrived()
             try? await Task.sleep(nanoseconds: 200_000_000)
             XCTAssertEqual(recordingSaves.count, before + 1, "\(status)")
             XCTAssertEqual(shown(model), "private chat", "\(status)")
             // Another choice is asked for once more: it may be one the server takes.
             model.chooseAIUsage(.off)
-            let next = await eventually { recordingSaves.last == "private none" && !model.drafts.hasPendingChanges }
-            XCTAssertTrue(next, "\(status)")
+            await app.recordingSettings.arrived()
+            XCTAssertEqual(recordingSaves.last, "private none", "\(status)")
             model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
             await leave(model)
             XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private", aiUsage: "none"), "\(status)")
@@ -651,38 +652,120 @@ final class DraftSettingsTests: StubbedAppTestCase {
         }
     }
 
-    /// Failed, continued on another device, or left behind: the text will not come into this form.
-    /// What was chosen while it ran still goes to the recording, what is chosen later does not.
-    func testARecordingThatEndsWithoutATextTakesNoLaterChoice() async {
-        let endings: [(String, (NodeFormModel) -> Void)] = [
+    /// What was chosen before the form let go of a recording still arrives there. What is chosen
+    /// later is for the form's text, which is another one unless the recording's came in.
+    func testAChoiceStillOnItsWayArrivesHoweverTheRecordingEndsForTheForm() async {
+        let text = #"{"session_id":"s1","streaming_status":"completed","content":"Spoken.","completed_chunks":1,"failed_chunks":0,"chunks":[]}"#
+        let live = #"{"session_id":"s1","streaming_status":"recording","live":true,"content":"","chunks":[]}"#
+        let endings: [(String, (NodeFormModel) async -> Void)] = [
             ("failed", { $0.dictationFailed("Streaming transcription failed", spendCapped: false) }),
             ("continued elsewhere", { $0.dictationFailed(RecordingDevice.takenOverMessage, spendCapped: false) }),
             ("left behind", { $0.dictationLeft() }),
+            ("its text discarded", {
+                $0.dictationFinished(sessionId: "s1", transcript: "Spoken.")
+                $0.discardDraft()
+                await $0.drafts.delete()
+            }),
+            ("another device records it", { [server] in
+                server?[""] = Row(content: "")
+                server?.add(["session_id": "s1", "has_stored_chunks": true], to: "")
+                server?.answer("GET /api/drafts/streaming/s1/status", 200, live)
+                await $0.start()
+            }),
+            ("its text in the box", { [server] in
+                server?[""] = Row(content: "")
+                server?.add(["session_id": "s1", "has_stored_chunks": true], to: "")
+                server?.answer("GET /api/drafts/streaming/s1/status", 200, text)
+                await $0.start()
+            }),
         ]
+        server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 200, "{}")
+        app.recordingSettings.again = 0.05
         for (name, end) in endings {
+            let recovers = ["another device records it", "its text in the box"].contains(name)
             server[""] = nil
             server.answer("POST /api/drafts/streaming/s1/settings", 503)
             let before = recordingSaves.count
-            let model = form(newEntry, saveInterval: 0.05)
-            await model.start()
-            model.dictationStarted()
-            model.dictationSession("s1")
+            let model = form(newEntry)
+            if !recovers {
+                await model.start()
+                model.dictationStarted()
+                model.dictationSession("s1")
+            }
             model.choosePrivacy(.private)
-            let asked = await eventually { recordingSaves.count > before }
+            await end(model)
+            let asked = await eventually { recordingSaves.count > before + 1 }
             XCTAssertTrue(asked, name)
-            end(model)
+            let textIsIn = model.content == "Spoken."
+            XCTAssertEqual(textIsIn, name == "its text in the box", name)
             model.chooseAIUsage(.off)
             server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
-            let saved = await eventually { !model.drafts.hasPendingChanges }
-            XCTAssertTrue(saved, name)
-            XCTAssertEqual(Set(recordingSaves.dropFirst(before)), ["private -"], name)
+            await app.recordingSettings.arrived()
+            // With its text in the box the choice that arrives last is the newest one.
+            XCTAssertEqual(recordingSaves.last, textIsIn ? "private none" : "private -", name)
             let sent = recordingSaves.count
             model.chooseAIUsage(.train)
             type("The next text.", in: model)
             await leave(model)
-            XCTAssertEqual(server[""], Row(content: "The next text.", privacy: "private", aiUsage: "train"), name)
+            XCTAssertEqual(server[""], Row(content: "The next text.", privacy: name == "its text discarded" ? nil : "private",
+                                           aiUsage: "train"), name)
             XCTAssertEqual(recordingSaves.count, sent, name)
         }
+    }
+
+    func testAChoiceStillOnItsWayArrivesWhenTheFormIsClosed() async {
+        server.answer("POST /api/drafts/streaming/s1/settings", 503)
+        app.recordingSettings.again = 0.05
+        var model: NodeFormModel? = await open(newEntry)
+        weak var closed = model
+        model?.dictationStarted()
+        model?.dictationSession("s1")
+        model?.chooseAIUsage(.off)
+        model?.dictationLeft()
+        if let model { await leave(model) }
+        model = nil
+        let gone = await eventually { closed == nil }
+        XCTAssertTrue(gone)
+
+        // The recording is opened in the next form: a choice made there arrives with it.
+        server[""] = Row(content: "")
+        server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
+        server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 500)
+        let next = await open(newEntry)
+        next.choosePrivacy(.private)
+        server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
+        await app.recordingSettings.arrived()
+        XCTAssertEqual(recordingSaves.last, "private none")
+        XCTAssertEqual(shown(next), "private chat", "the server answers None once it has it")
+    }
+
+    func testNothingIsOnItsWayAfterSigningOut() async {
+        server.answer("POST /api/drafts/streaming/s1/settings", 503)
+        app.recordingSettings.again = 0.05
+        let model = await open(newEntry)
+        model.dictationStarted()
+        model.dictationSession("s1")
+        model.chooseAIUsage(.off)
+        await app.signOutLocally()
+        await app.recordingSettings.arrived()
+        let sent = recordingSaves.count
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(recordingSaves.count, sent)
+    }
+
+    /// The next text is an entry of its own, not the discarded recording's.
+    func testAfterDiscardingADictatedTextTheNextOneIsSentAsTyped() async {
+        let model = form(reply)
+        await model.start()
+        model.dictationStarted()
+        model.dictationSession("s1")
+        model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
+        model.discardDraft()
+        type("Typed.", in: model)
+        await model.submit()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(body(of: "POST /api/nodes/")?["content"] as? String, "Typed.")
+        XCTAssertFalse(calls.contains { $0.hasSuffix("/save-as-node") })
     }
 
     /// Nor does one whose text was discarded or sent, or could not be recovered.
@@ -726,8 +809,8 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.chooseAIUsage(.chat)
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(recordingSaves.count, 1, "the first is not answered yet")
-        let both = await eventually { recordingSaves == ["- none", "- chat"] && !model.drafts.hasPendingChanges }
-        XCTAssertTrue(both, "\(recordingSaves)")
+        await app.recordingSettings.arrived()
+        XCTAssertEqual(recordingSaves, ["- none", "- chat"])
     }
 
     /// Continued on another device, or found there when it was to be recovered here.
