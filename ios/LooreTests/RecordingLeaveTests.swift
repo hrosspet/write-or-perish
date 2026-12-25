@@ -610,9 +610,11 @@ final class DictationLeaveTests: XCTestCase {
         await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
 
         await app.signOutLocally()
+        // On a slow Mac that takes longer than a piece, and the first one is cut and sent meanwhile.
+        let sent = stored.map(\.index)
 
         await wait("the last piece queued") { uploader.holdsUnsentAudio(account: nil) }
-        XCTAssertTrue(stored.isEmpty, "held until the account signs in again")
+        XCTAssertEqual(stored.map(\.index), sent, "held until the account signs in again")
     }
 
     // #755: the server refuses the first piece. The dictation stops at once with
