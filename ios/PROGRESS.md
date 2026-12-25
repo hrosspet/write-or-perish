@@ -2095,6 +2095,21 @@ words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before th
 Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
 uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
 
+## An older answer on an entry's page (2026-12-25, A.252)
+
+The entry's page no longer goes back to the state before an edit when an older answer arrives late.
+
+- The page asks for its entry whenever it is shown again. `ThreadModel.changes` counts what the page changes or saves:
+  an edit (of a reply too), a tick or "+", a pin, a deleted reply, an accepted proposal, a decision on a waiting change,
+  new speech, a finished reply.
+- An answer asked for before the last of them, or one that arrives while a tick is being saved
+  (`ContentEditQueue.isSaving`), can hold the entry as it was before. It isn't shown: the page waits for its saves and
+  asks once more (`latestEntry`). When that fails the page stays as it is.
+- The proposal card on the page saves its ticks through the page's `ContentEditQueue`, as on Android, so the page knows
+  of them, and they go in one order with the ticks in the entry's text. On the Voice page the card keeps its own.
+- Not covered: the marks on quoted items, which a request of their own brings (`resolve-quotes`).
+- Tests: `LateAnswerTests` (8), with the answer held back.
+
 ## A form opened again keeps the settings chosen with its draft (2026-12-25, A.245)
 
 The privacy level and the AI usage a person chose by hand for a new entry, a reply or an edit belong to the draft, as on

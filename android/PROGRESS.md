@@ -1863,6 +1863,23 @@ change.
   Android's UI (the phone has no Create token, #899); its place is unit
   tested only through the model.
 
+## An older answer on an entry's page (A.252, 2026-12-25)
+
+The entry's page no longer goes back to the state before an edit when an older
+answer arrives late.
+
+- The page asks for its entry whenever it is shown again. `ThreadModel.changes`
+  counts what the page changes or saves: an edit (of a reply too), a tick or
+  "+", a pin, a deleted reply, an accepted proposal, a decision on a waiting
+  change, new speech, a finished reply.
+- An answer asked for before the last of them, or one that arrives while a tick
+  is being saved (`ContentEditQueue.isSaving`), can hold the entry as it was
+  before. It isn't shown: the page waits for its saves and asks once more
+  (`latestEntry`). When that fails the page stays as it is.
+- Not covered: the marks on quoted items, which a request of their own brings
+  (`resolve-quotes`).
+- Tests: `LateAnswerTest` (8), with the answer held back.
+
 ## The Terms screen's ways out (A.250, 2026-12-25)
 
 Below "I Agree" stands what a person can do without accepting the Terms
