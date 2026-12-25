@@ -79,7 +79,7 @@ Client side is `useVoiceSession` + `useStreamingTranscription` + `useStreamingMe
    - the sender (`utils/recordingSender`, A.249) has every chunk confirmed;
    - `POST /api/drafts/streaming/<sid>/finalize {total_chunks, label:'Voice', parent_id?, model?}` (timeout 120 s) → 202;
    - `.finally`: mark `finalize_acked`; `stopSilentAudio()`. **From here on nothing keeps an iOS page alive.**
-   - [Server `finalize_draft_streaming`: optional Anthropic cache prewarm; transcribes the remaining stored chunks as one batch (`gpt-4o-transcribe`); polls chunk rows every 0.25 s (max 600 s); builds the transcript; `_start_server_side_llm_chain` creates system node (fresh thread) → user node (transcript, `created_at = recording start`, audio moved to `data/audio/nodes/<uid>/<user_node_id>/`) → LLM placeholder with `tts_task_status='pending'`; sets `draft.llm_node_id` and `streaming_status='completed'` in one commit; enqueues `generate_llm_response(..., source_mode='voice')`.]
+   - [Server `finalize_draft_streaming`: optional Anthropic cache prewarm; transcribes the remaining stored chunks as one batch (`gpt-4o-transcribe`); polls chunk rows every 0.25 s for up to 5 s, then ends and is queued again every 1 to 5 s until every chunk is done (`utils/recording_finish`); builds the transcript; `_start_server_side_llm_chain` creates system node (fresh thread) → user node (transcript, `created_at = recording start`, audio moved to `data/audio/nodes/<uid>/<user_node_id>/`) → LLM placeholder with `tts_task_status='pending'`; sets `draft.llm_node_id` and `streaming_status='completed'` in one commit; enqueues `generate_llm_response(..., source_mode='voice')`.]
 5. **Reply node known**: draft SSE `all_complete {content, draft_id, llm_node_id, warning?}` or, as a fallback, `GET /api/drafts/streaming/<sid>/status` polled every 5 s (first poll 5 s after entering `finalizing`, and immediately on `visibilitychange→visible`). `onComplete` → `phase=processing`, `audio.stop()` (clears stale audio from other pages), then:
    - empty transcript → `ready`; `warning` (spend cap, bad `{user_export}` placeholder) → toast, `ready`;
    - `llm_node_id` present (normal) → `setLlmNodeId(id)`; mark `llm_node_known`;
@@ -116,7 +116,7 @@ Client side is `useVoiceSession` + `useStreamingTranscription` + `useStreamingMe
 | Replay-from-end threshold | within 0.5 s of end → seek 0, play after 50 ms | `VoicePage` |
 | Interruption toast | 24 h (cleared on resume/stop) | `useStreamingTranscription` |
 | Long-recording chime (A.249) | at 59 min and when the text ends at 2 h, in text mode and voice | `useLongRecordingWarning` |
-| Server: finalize chunk poll | 0.25 s, max 600 s | `FINALIZE_POLL_SECS` |
+| Server: finalize chunk poll | 0.25 s for 5 s, then a run every 1 to 5 s | `FINALIZE_POLL_SECS`, `WAIT_IN_PLACE_SECS`, `next_look_in` |
 | Server: SSE DB poll | 1 s (tts, draft), 0.5 s (llm-stream); heartbeat 15 s | `routes/sse.py` |
 | Server: SSE max lifetime | tts-stream 1800 s, llm-stream 1800 s, draft stream 7200 s, node transcription stream 600 s → `event: close` | `routes/sse.py` |
 | Server: partial reply text write | every 0.5 s | `PARTIAL_WRITE_INTERVAL_SECS` |

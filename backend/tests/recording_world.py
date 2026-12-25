@@ -253,8 +253,8 @@ class World:
         import time
         monkeypatch.setattr(tasks, "time", SimpleNamespace(
             time=time.time, monotonic=lambda: self.clock, sleep=sleep))
-        # A look or two in each run of the finalize.
-        monkeypatch.setattr(tasks, "FINALIZE_LOOK_SECS", 0.5)
+        # A look or two in the first run of the finalize.
+        monkeypatch.setattr(tasks, "WAIT_IN_PLACE_SECS", 0.5)
 
     def _measure(self, path, **_more):
         with open(path, "rb") as f:

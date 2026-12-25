@@ -30,7 +30,10 @@ that it ended (run_began, run_ended), and a look every minute
 (tasks/streaming_transcription.finish_lost_recordings) sends another run
 where there is none (next_run). A run that raises is followed by the next one
 soon. Two at once do no harm: the second finds the first one's key, or the
-recording finished, and ends.
+recording finished, and ends. Nor do two messages, when the look sent one
+while the other stood in a long queue: each says how many runs there had been
+when it was sent, and one that comes after a later run ends without sending
+its next.
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -69,6 +72,10 @@ SENT_AGAIN_AFTER = timedelta(minutes=2)
 RUNS_LOST = 3
 # Recordings one look sends again.
 SENT_PER_LOOK = 100
+# While a recording waits, the next run comes after a twentieth of the time
+# it has waited so far, within these seconds: the looks are frequent while
+# the text is about to come, and few when the service is away for hours.
+LOOK_EVERY = (1, 5)
 
 
 def bounds(draft, total_chunks=0):
@@ -201,7 +208,7 @@ def asked(draft, **job):
     now = datetime.utcnow()
     draft.streaming_finish = {
         **job, "stopped_at": now.replace(tzinfo=timezone.utc).timestamp(),
-        "began": 0}
+        "runs": 0, "began": 0}
     draft.streaming_finish_at = now
 
 
@@ -235,13 +242,30 @@ def _run_key(session_id):
     return f"loore:finish_recording:{session_id}"
 
 
-def run_began(draft):
-    note(draft, began=draft.streaming_finish["began"] + 1)
+def run_began(draft, after):
+    """A run that was sent after *after* others begins. False, and it ends:
+    another one has come since, and goes on with the recording. Both are 0
+    for a message, or a draft, from before this was counted. The caller
+    commits."""
+    finish = draft.streaming_finish
+    if finish.get("runs", 0) != after:
+        return False
+    note(draft, runs=after + 1, began=finish["began"] + 1)
+    return True
 
 
 def run_ended(draft):
-    """It looked, and sends the next run itself."""
+    """It looked, and sends the next run itself. Returns how many there have
+    been."""
     note(draft, began=0)
+    return draft.streaming_finish["runs"]
+
+
+def next_look_in(waited):
+    """After how many seconds the next run looks at a recording that has
+    waited for *waited* seconds."""
+    least, most = LOOK_EVERY
+    return min(most, max(least, waited / 20))
 
 
 def without_a_run():
@@ -280,6 +304,7 @@ def next_run(draft_id):
         **{name: job.get(name) for name in (
             "label", "parent_id", "model", "client", "entry")},
         "carried": {
+            "run": job.get("runs", 0),
             "wait": {"since": job["stopped_at"]},
             "timing": {"finalize_start": job["stopped_at"]},
             "cache_split_offset": job.get("cache_split_offset"),

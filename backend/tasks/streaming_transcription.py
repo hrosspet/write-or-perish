@@ -76,12 +76,12 @@ PREWARM_ONGOING_MIN_SECONDS = 300
 # INTRODUCED CONSTANT (#371): it was 2 s, which cost ~1 s per voice turn
 # on average (measured 0.5-1.7 s); one status query per poll is cheap.
 FINALIZE_POLL_SECS = 0.25
-# INTRODUCED HEURISTIC: how long one run of finalize_draft_streaming looks
-# before it hands over to its next run (after FINALIZE_AGAIN_SECS). Most
-# voice turns are transcribed within it; a longer wait (a piece that comes
-# hours later) is not lost when the worker restarts.
-FINALIZE_LOOK_SECS = 20
-FINALIZE_AGAIN_SECS = 2
+# INTRODUCED HEURISTIC (A.249): what is a moment away is waited for in
+# place, up to this long, by the first run only: the text of a minute of
+# speech is there by then (four minutes took 16 s, #371). After that each run
+# of the finalize looks once, ends, and is queued again
+# (recording_finish.next_look_in).
+WAIT_IN_PLACE_SECS = 5
 # INTRODUCED HEURISTIC: how long after a run that raised the next one starts
 # (a database that restarts is back by then).
 FINALIZE_RETRY_SECS = 10
@@ -1737,9 +1737,9 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
     Waits until every chunk is done (utils/recording_finish says for what
     and how long), closes the recording, so that what still comes gets a
     recording of its own (utils/recording_pieces), puts the text together
-    from the chunks in their order, and marks the draft as completed. The
-    wait is cut into runs of FINALIZE_LOOK_SECS: a run that has not seen the
-    end queues the next one.
+    from the chunks in their order, and marks the draft as completed. It
+    waits by ending and being queued again: a run that has not seen the end
+    queues the next one, and has no process until then.
 
     If user_id, parent_id, and model are provided and the label is a
     workflow type (Voice), server-side LLM + TTS generation is
@@ -1789,7 +1789,10 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
         # Stopped before this was kept.
         recording_finish.asked(draft, label=label, parent_id=parent_id,
                                model=model, client=client, entry=entry)
-    recording_finish.run_began(draft)
+    if not recording_finish.run_began(draft, (carried or {}).get("run", 0)):
+        db.session.commit()
+        logger.info(f"Session {session_id}: another run came before it")
+        return {'session_id': session_id, 'status': 'another_run'}
     db.session.commit()
     # Read now: the draft may be discarded while the chunks transcribe.
     recording_started = draft.created_at
@@ -1882,12 +1885,14 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
 
     # Wait for the chunks: the ones still stored are queued when it is time
     # (< 20, so they didn't hit the batch threshold during recording, and
-    # late ones), the ones being transcribed are waited for.
+    # late ones), the ones being transcribed are waited for: the first run a
+    # moment in place, then with one look in each run.
     wait = Wait((carried or {}).get("wait"), time.time())
     end, own_from = bounds(draft, total_chunks)
     draft_id = draft.id
-    looking_since = time.monotonic()
-    last_counts = None
+    in_place_until = time.monotonic() + (
+        WAIT_IN_PLACE_SECS if carried is None else 0)
+    last_counts = wait.counts
     while True:
         if db.session.query(Draft.id).filter_by(
                 id=draft_id, streaming_status="finalizing",
@@ -1911,8 +1916,8 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
             _transcribe_stored(session_id, look.ready)
         elif look.stuck:
             _queue_lost_again(session_id, wait)
-        if time.monotonic() - looking_since >= FINALIZE_LOOK_SECS:
-            recording_finish.run_ended(draft)
+        if time.monotonic() >= in_place_until:
+            run = recording_finish.run_ended(draft)
             db.session.commit()
             task.apply_async(kwargs={
                 "session_id": session_id, "total_chunks": total_chunks,
@@ -1920,11 +1925,12 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
                 "parent_id": parent_id, "model": model,
                 "client": client, "entry": entry,
                 "carried": {
-                    "wait": wait.carry(), "timing": timing,
+                    "run": run, "wait": wait.carry(), "timing": timing,
                     "cache_split_offset": cache_split_offset,
                     "prewarm_token": prewarm_token,
                 },
-            }, countdown=FINALIZE_AGAIN_SECS)
+            }, countdown=recording_finish.next_look_in(
+                time.time() - wait.since))
             return {'session_id': session_id, 'status': 'waiting'}
         time.sleep(FINALIZE_POLL_SECS)
 

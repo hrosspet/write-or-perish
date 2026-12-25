@@ -162,6 +162,96 @@ def test_two_messages_of_one_recording_become_one(world, redis, stopped):
     assert world.queue == []
 
 
+# ── While it waits ────────────────────────────────────────────────────────
+
+@pytest.fixture
+def waiting(world, redis, stopped):
+    """The same dictation, its audio at the transcription service: the task
+    that has it is taken out of the queue."""
+    assert world.work()["status"] == "waiting"
+    assert _names(world) == ["transcribe_chunk_batch",
+                             "finalize_draft_streaming"]
+    world.batch = world.queue.pop(0)
+    with world.app.app_context():
+        NodeTranscriptChunk.query.update({
+            NodeTranscriptChunk.status: "processing"})
+        db.session.commit()
+    return stopped
+
+
+def test_a_run_that_waits_ends_after_one_look(world, waiting):
+    assert world.clock <= 5         # what the first run waited in place
+    for _ in range(20):
+        before = world.clock
+        _task, _kwargs, task_id = world.queue[0]
+        assert 1 <= world.pauses[task_id] <= 5
+        assert world.work()["status"] == "waiting"
+        assert world.clock == before
+        assert _names(world) == ["finalize_draft_streaming"]
+    world.queue.append(world.batch)
+    _finished(world, waiting)
+    assert world.heard == ["one", "two", "three"]
+
+
+def test_the_looks_become_fewer(world, waiting):
+    after = recording_finish.next_look_in
+    assert [after(s) for s in (0, 20, 60, 100, 3600)] == [1, 1, 3, 5, 5]
+    _task, _kwargs, task_id = world.queue[0]
+    assert world.pauses[task_id] == 1
+    world.pass_time(minutes=10)
+    kwargs = world.queue[0][1]
+    kwargs["carried"]["wait"]["since"] -= 600
+    world.work()
+    _task, _kwargs, task_id = world.queue[0]
+    assert world.pauses[task_id] == 5
+
+
+def test_nobody_sends_a_second_run_while_the_recording_waits(
+        world, redis, waiting):
+    for _ in range(10):
+        _minutes(world, redis, 1)
+        assert _names(world) == ["finalize_draft_streaming"]
+        world.work()
+    assert world.sent_tasks.count("finalize_draft_streaming") == 12
+    world.queue.append(world.batch)
+    _finished(world, waiting)
+
+
+def test_a_long_queue_leaves_one_run(world, redis, waiting):
+    # The message stands in the queue for ten minutes, and the look sends
+    # others behind it. The first to come goes on, the others end.
+    _minutes(world, redis, 10)
+    waited = len(world.queue)
+    assert waited > 2
+    states = [world.work()["status"] for _ in range(waited)]
+    assert states == ["waiting"] + ["another_run"] * (waited - 1)
+    assert _names(world) == ["finalize_draft_streaming"]
+    world.queue.append(world.batch)
+    _finished(world, waiting)
+    assert world.heard == ["one", "two", "three"]
+
+
+@pytest.mark.parametrize("kept", ["nothing", "no count"])
+def test_a_message_from_before_the_runs_were_counted(world, waiting, kept):
+    # It stood in the queue when this version started.
+    _task, kwargs, _id = world.queue[0]
+    if kept == "nothing":
+        del kwargs["carried"]
+    else:
+        del kwargs["carried"]["run"]
+    with world.app.app_context():
+        draft = Draft.query.filter_by(session_id=waiting).one()
+        finish = dict(draft.streaming_finish)
+        del finish["runs"]
+        draft.streaming_finish = None if kept == "nothing" else finish
+        db.session.commit()
+    assert world.work()["status"] == "waiting"
+    assert _names(world) == ["finalize_draft_streaming"]
+    world.queue.append(world.batch)
+    _finished(world, waiting)
+    assert world.heard == ["one", "two", "three"]
+
+
 def test_a_message_that_comes_after_the_text_was_sent(world, redis, stopped):
     # The first message stood in the queue so long that another one was sent.
     task, kwargs, task_id = world.queue[0]
