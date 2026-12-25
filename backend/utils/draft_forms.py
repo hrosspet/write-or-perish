@@ -44,7 +44,7 @@ from types import SimpleNamespace
 from flask import abort, current_app, jsonify, make_response
 
 from backend.extensions import db
-from backend.models import Draft
+from backend.models import Draft, NodeTranscriptChunk
 from backend.utils import recording_pieces
 from backend.utils.draft_settings import settings_as_typed, store_settings
 from backend.utils.encryption import encrypt_content
@@ -173,12 +173,30 @@ def for_opening(rows, form):
     """*rows* without the ones *form* wrote itself: a form that asks once
     more, because its first question got no answer, is told about the draft
     that was there before it. And without those that hold nothing, except a
-    recording still to be turned into text."""
+    recording still to be turned into text, or one of which only the sound
+    is there."""
     return rows.filter(
         Draft.form_key.is_distinct_from(form.key),
-        db.or_(Draft.content != "", db.and_(
+        db.or_(Draft.content != "", sound_alone_clause(), db.and_(
             Draft.session_id.isnot(None),
             Draft.streaming_status != "completed")))
+
+
+def sound_alone_clause():
+    """A dictation that ended and has no text: no word was heard in it, or
+    the person took them all out and closed the form. Its sound is still
+    there, so a form offers it like one whose text is to come, and the person
+    decides about it."""
+    return db.and_(
+        Draft.session_id.isnot(None), Draft.label.is_(None),
+        Draft.streaming_status.in_(("completed", "failed")),
+        Draft.content == "",
+        db.exists().where(NodeTranscriptChunk.session_id == Draft.session_id))
+
+
+def is_sound_alone(draft):
+    return not draft.content and db.session.query(Draft.id).filter(
+        Draft.id == draft.id, sound_alone_clause()).first() is not None
 
 
 def older_draft(rows, draft, entry_text=None, offered=False):

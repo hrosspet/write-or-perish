@@ -74,6 +74,10 @@ and `recovered` with `note` when it was made for audio that came late.
 `live_elsewhere` has the same fields and names one that another tab or device
 holds without sending audio, also in the body of a 404.
 
+A dictation that ended without a text is offered in the same way: no word was
+heard in it, or the person took them all out before the form was closed. Its
+sound is still there. `/status` answers it with its own words, if it has any.
+
 ## What a form does
 
 1. **It opens.** It makes a key and asks for the draft. If another form of the
@@ -127,7 +131,7 @@ holds without sending audio, also in the body of a 404.
      once, else by the next form. What is chosen from then on reaches the
      recording only where it is stricter than what it has.
    - **No words are in it:** the form says so. The recording's sound goes with
-     what is written there.
+     what is written there, or with "Discard draft".
    - **It goes on elsewhere:** the same, but it isn't offered here.
    - **The form is closed meanwhile:** the recording stays at its place, with its
      text.
@@ -253,6 +257,7 @@ gets.
 | Typed, then dictated, and closed before Stop | The next form has the typed text and offers the recording. Taken, its text goes after the typed one, in one draft. Discarded, the typed text stays. |
 | Dictated, closed before Stop, then typed | The same |
 | Dictated, Stop, and the page reloaded before all of it is text | The recording is offered until then. Loaded as it is, half of the text would look like all of it. |
+| Dictated a reply, Stop, and no word was heard; the form is closed | The next form offers the recording. Taken, the form says that there are no words, and the sound goes with what is written there. |
 | Dictated under Private, and the entry above is made public meanwhile | The reply stays Private, until the person chooses Public |
 | Dictated, and a word corrected while the rest becomes text | The correction stays. The rest comes to its place, or to the end where the person changed that place. |
 | Dictated and not sent, then dictated again and closed before Stop | The next form has the text of the first one, for an entry with its audio. The second one is offered once the first is sent or discarded. |
