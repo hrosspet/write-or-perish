@@ -1944,6 +1944,50 @@ reply is awaited, a glean runs or the phone is offline. With one source:
 through `ThreadModel.chooseGleanSource`. Tests: core `VoiceScreenModelTest`,
 app `VoiceScreenTest`, `ThreadGleanSourceTest`.
 
+## A weak or lost connection (2026-12-24, #1000, #1004)
+
+- **A connection that breaks in the middle of an answer no longer ends the
+  app.** `ApiClient` turned an `IOException` into an `ApiError` only until the
+  headers were in; the body was read outside the `try`, no `catch (e:
+  ApiError)` stopped the exception, and the app closed. `Call.answer` now
+  sends the call and reads its body, and every reader goes through it:
+  `execute`, `download` (the file and a refusal's words), the chunk upload
+  (still an `IOException`, which the uploader answers with another try) and
+  Voice's two sound files. The event stream (`SseClient`) already did. There
+  is no handler for all exceptions: the error reaches the place where the
+  person pressed something.
+- A connection closed before the answer's end counts as "offline" in the
+  messages, as on the iPhone (`NSURLErrorNetworkConnectionLost`).
+- Cancelling in the middle of a body ends the request at once with a
+  cancellation. It used to wait for the rest of the body, up to a minute on a
+  silent connection, so the time limits of Voice's sound files did not hold.
+- **The app knows when it is offline.** Nothing set `AppState.online`, so
+  "You're offline" never showed and Record, Continue, Glean and Send stayed
+  on. `NetworkStatus` follows the system's default network from
+  `AppContainer.start`.
+- **Decided: a network without validation counts as online** (a sign-in page,
+  a network that blocks Google's check, a router without a line). Android
+  repeats a failed check after 1 s, 2 s, 4 s … up to ten minutes, and a found
+  sign-in page only every ten minutes, so "validated" would keep Record and
+  Send off for minutes after Loore can be reached, and for ever where only
+  the check is blocked. The iPhone's `NWPathMonitor` does not ask for it
+  either. What this costs: behind a sign-in page the app does not say
+  "You're offline"; the request fails with its message.
+- Send of an edit follows the connection too (without a microphone in the row
+  nothing redrew it, so it stayed off after the connection came back).
+- As on the iPhone: Voice opened without a connection does not look again for
+  an unfinished recording when the connection is back (the next visit does),
+  and the start screen "Couldn't reach Loore" waits for "Try again".
+- Tests: `LostConnectionTest`, `NetworkStatusTest`, `DictationButtonTest`.
+- On the emulator, against a played server (nothing paid), airplane mode
+  switched by `adb`: the start without a connection; Voice between two turns,
+  while recording, at Stop and beside a reply; Record in the notification;
+  Text mode; a dictation. Then a server that closes the connection in the
+  middle of an answer: opening the Log ended the app as it was before this
+  change, and says "Error loading log." with it. Then a network the system
+  marked as having a sign-in page while the server could be reached: Record
+  stays on and records.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
