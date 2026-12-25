@@ -14,6 +14,7 @@ import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
 import org.loore.core.json.bool
 import org.loore.core.json.int
+import org.loore.core.json.list
 import org.loore.core.json.obj
 import org.loore.core.json.string
 import org.loore.core.nav.AppRoute
@@ -51,7 +52,7 @@ sealed interface Phase {
 
 /** The top-level screen for a phase and user (`RootView.content`). */
 enum class RootScreen {
-    LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, FIRST_QUESTION, TABS,
+    LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, STEP_BEFORE_HOME, TABS,
     ACCOUNT_NOT_ACTIVE, WAITLIST,
 }
 
@@ -66,9 +67,8 @@ object Gates {
      * the subscription state "none" too, but its letter and first reflection
      * stay open); (2) approved, not let in and no recording under way → No
      * subscription; (3) approved, a person without an invitation whose period
-     * runs and whose question is still to be shown (the server's
-     * `question.pending`: not answered, not skipped, AI allowed) → the first
-     * question (PR 883, and before it the question about the tweets, PR 918);
+     * runs and about whose public tweets there is something to ask or to wait
+     * for → that step (PR 918), then Home, which asks their first question;
      * (4) approved → the tabs; (5) blocked → Account not active; (6)
      * otherwise → Waitlist.
      */
@@ -81,7 +81,7 @@ object Gates {
         Phase.SignedIn -> when {
             user != null && user.approved && user.freePeriodNotStarted -> RootScreen.FREE_PERIOD_START
             user != null && user.approved && user.notLetIn && !recordingInProgress -> RootScreen.NO_SUBSCRIPTION
-            user != null && user.approved && user.freePeriod?.questionPending == true -> RootScreen.FIRST_QUESTION
+            user != null && user.approved && user.stepBeforeHome -> RootScreen.STEP_BEFORE_HOME
             user != null && user.approved -> RootScreen.TABS
             user != null && user.accountBlocked -> RootScreen.ACCOUNT_NOT_ACTIVE
             else -> RootScreen.WAITLIST
@@ -308,7 +308,7 @@ class AppState(
     }
 
     /**
-     * First letters (#849): the dialog's "Start the N days",
+     * First letters (#849): "Start the N days", in the dialog or on the screen,
      * `POST /api/free-period/start` with a JSON body, then the user read
      * again, so the root screen opens the app. A 409 (no period to start:
      * closed, ended, or access of the account's own) reads the user again
@@ -320,33 +320,56 @@ class AppState(
         } catch (e: ApiError) {
             if (e.status != 409) throw e
         }
+        // Before the user is read again: Home shows with it.
+        if (_user.value?.freePeriod?.uninvited == true) landsOnHomeAfterStart()
         loadUser()
     }
 
     /**
-     * A person without an invitation answers the question Loore prepares for
-     * them, once their period runs (PR 883, the web's `/first-reflection`, the
-     * iPhone's `answerFirstQuestion`): `POST /api/free-period/reflection` with
-     * `{mode}` makes the thread, with the question as Loore's first message
-     * and no model call, and the app opens it on its own screens: Voice at the
-     * record button under the question, or the thread with its reply form.
-     * Throws a refusal (No AI, the period not running) for the screen to say.
+     * Home is the one a person without an invitation lands on right after the
+     * start (the web's `AFTER_START`): the empty-account notice does not open
+     * over it.
      */
-    suspend fun answerFirstQuestion(byVoice: Boolean) {
-        val answer = api.post(
-            ApiPath.FREE_PERIOD_REFLECTION,
-            buildJsonObject { put("mode", if (byVoice) "voice" else "text") },
-            org.loore.core.model.FirstQuestionAnswer::from,
-        )
-        applyFreePeriod(answer.freePeriod)
-        val node = answer.questionNodeId ?: return
-        open(if (byVoice) AppRoute.Voice(parentId = node) else AppRoute.Thread(node))
+    private var homeAfterStart = false
+
+    fun landsOnHomeAfterStart() {
+        homeAfterStart = true
     }
 
-    /** The question's "Not now": `POST /api/free-period/question/dismiss`; it is not shown again, and the app opens. */
-    suspend fun skipFirstQuestion() {
-        val answer = api.post(ApiPath.FREE_PERIOD_QUESTION_DISMISS, buildJsonObject { }, org.loore.core.model.FirstQuestionAnswer::from)
-        applyFreePeriod(answer.freePeriod)
+    /** Whether this Home is that one, asked once; the next visit is an ordinary one. */
+    fun takeHomeAfterStart(): Boolean = homeAfterStart.also { homeAfterStart = false }
+
+    /**
+     * Home's Voice and Text for a person without an invitation who has written
+     * nothing (web `hooks/useFirstQuestion.js`, the iPhone's
+     * `openFirstQuestion`): `POST /api/free-period/reflection` with `{mode}`
+     * makes the thread whose first message is the question Loore prepares for
+     * them, with no model call, or finds the one made before, and the app
+     * opens it where the server says: Voice plays the question as any reply
+     * and then waits at the record button (without its audio, at the record
+     * button at once), Text is the thread with its reply form. Throws a
+     * refusal (No AI, the period not running) for Home to say.
+     */
+    suspend fun openFirstQuestion(byVoice: Boolean) {
+        val thread = api.post(
+            ApiPath.FREE_PERIOD_REFLECTION,
+            buildJsonObject { put("mode", if (byVoice) "voice" else "text") },
+            org.loore.core.model.FirstQuestionThread::from,
+        )
+        applyFreePeriod(thread.freePeriod)
+        val path = if (byVoice) thread.voicePath else thread.textPath
+        val route = path?.let { AppRoute.parse(it, environment) } ?: thread.questionNodeId?.let { AppRoute.Thread(it) }
+        if (route != null) open(route)
+    }
+
+    /**
+     * The person just wrote an entry (Voice or Text): Home no longer asks a
+     * person without an invitation their first question (web
+     * `markHasOwnEntries`). Set here rather than read from the server again.
+     */
+    fun markHasOwnEntries() {
+        val user = _user.value ?: return
+        if (user.hasOwnEntries == false) _user.value = user.copy(hasOwnEntries = true)
     }
 
     /** The free period an answer carries replaces the user's; without one the user is read again. */
@@ -671,6 +694,7 @@ class AppState(
         SpendCap.liftsOn = null
         SpendCap.freePeriodMessage = null
         pendingLandingPath = null
+        homeAfterStart = false
         // A shared link waiting behind a gate or not yet taken by References is the old account's.
         pendingSharedLink = null
         sharedLink.value = null
@@ -681,6 +705,9 @@ class AppState(
         changelogBeforeTermsFetched = false
         changelogShownBeforeTerms = emptySet()
         timezoneJob?.cancel()
+        gleanWaitingJob?.cancel()
+        gleanWaitingJob = null
+        _gleanWaiting.value = null
         profileWatcher.stop()
         router.reset()
         toasts.clear()
@@ -754,6 +781,34 @@ class AppState(
                 return@launch
             }
             if (_user.value?.gleanSource == key) replaceUser(answer)
+        }
+    }
+
+    /**
+     * What is waiting in each of Glean's sources ("635 articles, last day"), by
+     * key, from `GET /api/read/sources` (the iPhone's `gleanWaiting`): the last
+     * answer, so a list opens with its lines at once. Null until the first
+     * answer; a list never waits for it.
+     */
+    val gleanWaiting: StateFlow<Map<String, String>?> get() = _gleanWaiting.asStateFlow()
+    private val _gleanWaiting = MutableStateFlow<Map<String, String>?>(null)
+    private var gleanWaitingJob: Job? = null
+
+    /**
+     * Asks for the lines again: when a Glean control with a choice appears, and
+     * when its list opens. One request at a time; a failed one keeps the last answer.
+     */
+    fun refreshGleanWaiting() {
+        if (gleanWaitingJob?.isActive == true) return
+        gleanWaitingJob = scope.launch {
+            try {
+                val rows = api.get(ApiPath.READ_SOURCES) { answer ->
+                    answer.list("sources") { it.string("key", "") to it.string("waiting", "") }
+                }
+                _gleanWaiting.value = rows.filter { (key, line) -> key.isNotEmpty() && line.isNotEmpty() }.toMap()
+            } catch (_: ApiError) {
+                // The lines are extra: the list shows the names without them.
+            }
         }
     }
 

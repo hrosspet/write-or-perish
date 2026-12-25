@@ -43,7 +43,7 @@ object PrefillText {
     const val LOOKING = "Looking for your public tweets…"
 
     /**
-     * After the wait, above the first question: the tweets are in and the
+     * After the wait, on Home until the first entry: the tweets are in and the
      * existing Batch seed drafts the profile, or the wait ended before the
      * load did, or it failed.
      */
@@ -112,8 +112,12 @@ object PrefillText {
         else -> null
     }
 
-    /** What the wait left to say above the first question (web `afterWaitLine`); with no starting point, why a Yes brought nothing in. */
-    fun afterWait(point: StartingPoint?, user: CurrentUser? = null): String? {
+    /**
+     * What the wait left to say on Home, until the person has written something
+     * (web `afterWaitLine`); with no starting point, why a Yes brought nothing in.
+     */
+    fun afterWait(user: CurrentUser?): String? {
+        val point = user?.startingPoint
         if (point == null) return if (user?.prefillConsent == PrefillConsent.YES) refused(user.prefillRefused) else null
         return when {
             point.isUnderWay && point.waitedOut -> STILL_PREPARING
@@ -178,7 +182,7 @@ class PrefillConsentModel(private val app: AppState) {
  * profile drafted from them) or their tweets alone from the Community Archive.
  * The card follows it every 3 s; when a bundle is ready and the person is let
  * in, the app reloads who they are and opens their profile. With [endsWait]
- * (the flow before the first question) it reloads the user and ends at
+ * (the step before Home) it reloads the user and ends at
  * anything but a wait still to be waited for, and never opens the profile.
  */
 class StartingPointModel(
@@ -284,7 +288,7 @@ class StartingPointModel(
  * "Looking for your public tweets…" (port of the iPhone's `LookingForTweets`,
  * web `LookingForTweets`, A.202): while the server's check runs, a few seconds
  * at most (it stops saying "checking" after them), the screen reads who the
- * person is again until the question or the first question can follow.
+ * person is again until the question about them, or Home, can follow.
  */
 object LookingForTweets {
     /** How often it reads the user again (web `LOOKING_POLL_MS`). */
@@ -325,9 +329,13 @@ object EmptyAccountNotice {
      * account is empty, the user is read again first: it may be older than an
      * entry written since (an answer to the first question, a reply, a Voice
      * turn), and the server's "no entries" is the one that holds now (review
-     * of PR 920). A read that fails keeps what the app had.
+     * of PR 920). A read that fails keeps what the app had. Null: not decided
+     * on this visit, over the Home a person without an invitation lands on
+     * right after starting their free days, which asks them their first
+     * question (as on the web); the next visit to Home decides.
      */
-    suspend fun decide(app: AppState): Boolean {
+    suspend fun decide(app: AppState): Boolean? {
+        if (app.takeHomeAfterStart()) return null
         val before = app.user.value ?: return false
         if (!before.emptyAccountNotice || seenHere(before.id, app.prefs)) return false
         app.loadUser()
@@ -408,13 +416,12 @@ object WelcomeText {
 
     /**
      * The first-entry card's question (PR 883): for a person who signed up
-     * without an invitation, the question Loore asks them first once their
-     * free period runs, the server's words; else the welcome question.
+     * without an invitation, the first sentence of the question Loore asks
+     * them first once their free period runs, the server's words; else the
+     * welcome question.
      */
-    fun firstEntryPrompt(freePeriod: org.loore.core.model.FreePeriodState?): String {
-        if (freePeriod == null || !freePeriod.uninvited) return WELCOME_QUESTION
-        return freePeriod.question?.text?.trim()?.takeIf { it.isNotEmpty() } ?: WELCOME_QUESTION
-    }
+    fun firstEntryPrompt(freePeriod: org.loore.core.model.FreePeriodState?): String =
+        freePeriod?.questionHeading ?: WELCOME_QUESTION
 
     /**
      * The greeting's sentence (web `welcomeIntro`): with the Beta's wording

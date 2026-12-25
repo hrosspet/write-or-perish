@@ -375,7 +375,7 @@ class AccountModel(private val app: AppState) {
 
     /**
      * The Glean row's helper: with the sources listed it names them, not the
-     * tweets (an account without X data may glean News only; the web's words).
+     * tweets (an account may glean News only; the web's words).
      */
     val gleanHelper: String
         get() = if (gleanSourceChoices != null) GLEAN_SOURCES_HELPER else Switch.GLEAN.helper.orEmpty()

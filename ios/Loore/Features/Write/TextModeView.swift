@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Text mode (`/textmode`, web `WritePage`): "What's on your mind?" and the
-/// writing form. A typed entry starts an agentic thread (`/textmode/start`);
+/// Text mode (`/textmode`, web `WritePage`): "What's on your mind?" (from the
+/// Glean card, Glean's own question and its line) and the writing form. A typed entry starts an agentic thread (`/textmode/start`);
 /// with AI usage off it is saved as a plain entry, with the web's toast.
 /// Opened from the Glean card (`glean`, #435), the new thread is marked as a
 /// Glean thread, so every turn of it offers the Glean button.
@@ -17,12 +17,16 @@ struct TextModeView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    Text("What's on your mind?")
+                    let fromGleanCard = glean && app.capabilities.gleanEnabled
+                    Text(fromGleanCard ? GleanSources.question : CurrentUser.everydayQuestion)
                         .font(LooreFont.serif(25.6, .light, relativeTo: .largeTitle))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
-                        .padding(.bottom, 32)
+                        .padding(.bottom, fromGleanCard ? 12 : 32)
                         .accessibilityAddTraits(.isHeader)
+                    if fromGleanCard {
+                        GleanLine(source: app.capabilities.gleanSource).padding(.bottom, 32)
+                    }
                     NodeFormView(config: config) { result in
                         formToken += 1
                         Self.open(result, app: app)
@@ -136,6 +140,22 @@ struct TextModeView: View {
         } else if let id = result.id {
             prefetch.openThread(id, app: app)
         }
+    }
+}
+
+/// The small, quiet line under Glean's question, on Text and Voice: what a glean
+/// looks through and when to press Glean.
+struct GleanLine: View {
+    let source: String?
+
+    var body: some View {
+        Text(GleanSources.line(source))
+            .font(LooreFont.sans(13.6, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .multilineTextAlignment(.center)
+            .lineSpacing(4)
+            .frame(maxWidth: 340)
+            .accessibilityIdentifier("glean.line")
     }
 }
 
