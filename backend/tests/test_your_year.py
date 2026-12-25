@@ -702,8 +702,8 @@ def test_the_daily_cleanup_takes_them_out(app, ines, monkeypatch):
     node_with(DAY).deleted_at = datetime(2026, 1, 2)
     _db.session.commit()
     monkeypatch.setattr(node_cleanup, "_sweep_orphaned_audio",
-                        lambda now: {"folders": 0, "files": 0,
-                                     "failed": 0, "crashed": False})
+                        lambda *_: {"folders": 0, "files": 0,
+                                   "failed": 0, "crashed": False})
     assert node_cleanup.finalize_deleted_nodes()["purged"] == 1
     assert DAY not in fresh(row).get_content()
 
