@@ -2066,3 +2066,24 @@ Voice's Glean button chooses its source (the same day; web `GleanSourceCell` on 
 source an arrow at the button's right end opens the thread screen's list (`GleanSourceList`, with what is waiting in
 each). A choice is saved with `AppState.setGleanSource` and starts nothing; the name gleans. The two parts are off
 together while Loore's reply is awaited, a glean runs or the phone is offline. With one source: "Glean", no arrow.
+
+## Send pressed again after a lost answer (2026-12-24, #1008, A.244)
+
+`docs/SEND-ONCE.md` says what a client sends and gets. In the iPhone app:
+
+- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`; a form that opens
+  with the draft takes the draft's key, because another form may be sending both at that moment), and
+  `UserDefaults` has a copy per place (`loore_send_key:new`, `loore_send_key:<parent id>`), so it is there again when the
+  app was ended and the draft comes back.
+- It goes along with every request of the form that makes an entry: Write New Entry, Text mode, a reply, a reply under a
+  gleaning (`ThreadModel.submitReadReply`), a dictated entry of each (with `parent_id`, the entry it was recorded under)
+  and a file up to 10 MB. The form compares nothing. An edit has no key, nor has a file above 10 MB.
+- Forgotten when the entry is saved (after its draft is deleted, not before), when the box is emptied or the draft
+  discarded, and when a form opens and the server says that there is no draft (`DraftAutosaver.hasNone`: only a 404).
+  An uploaded file's key goes as soon as the server has the file.
+- Where the app itself asks for the automatic reply after the save (Write New Entry with Agentic Reply off, a reply in a
+  thread), it asks once for each press (`ReplyOnce`): two forms can get the entry of the same press.
+- 409 `recording_closed`: the form lets go of the recording, so the next Send saves the text as a typed entry. 503
+  `still_saving`: the server's words, and the key stays.
+- Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
+- Tests: `SendOnceTests`.
