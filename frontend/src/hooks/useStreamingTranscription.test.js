@@ -11,17 +11,13 @@ jest.mock('./useStreamingMediaRecorder', () => ({
     return {
       status: 'recording',
       mediaBlob: null,
-      mediaUrl: null,
       duration: 0,
-      chunkCount: 0,
-      error: null,
       interrupted: false,
       startRecording: () => Promise.resolve(),
       stopRecording: (...a) => mockStopRecording(...a),
       pauseRecording: () => {},
       resumeRecording: () => {},
       resetRecording: (...a) => mockResetRecording(...a),
-      getTotalChunks: () => 2,
       getPartialBlob: () => null,
     };
   },
@@ -65,30 +61,35 @@ jest.mock('../contexts/ToastContext', () => ({
   useToast: () => mockToast,
 }));
 
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: { id: 7 } }) }));
+
 const mockPost = jest.fn();
 const mockGet = jest.fn();
+const mockDelete = jest.fn(() => Promise.resolve({ data: {} }));
 jest.mock('../api', () => ({
   __esModule: true,
   default: {
     post: (...args) => mockPost(...args),
     get: (...args) => mockGet(...args),
+    delete: (...args) => mockDelete(...args),
   },
 }));
 
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
+import { audio } from '../testing/fakeRecordingServer';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
-
-const endedError = (code) => {
-  const err = new Error('rejected');
-  err.response = { status: code === 'session_not_found' ? 404 : 400, data: { code } };
-  return err;
-};
+const callsTo = (what) => mockPost.mock.calls.filter(([url]) => url.includes(what));
+// A screen that is left without a Stop gives the recorder a second for its
+// last audio (utils/recordingSender).
+const released = () => waitFor(() => expect(callsTo('/release')).toHaveLength(1), { timeout: 4000 });
+const wait = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
 beforeEach(() => {
   mockResetRecording.mockReset();
-  mockStopRecording.mockClear();
+  mockStopRecording.mockReset();
+  mockStopRecording.mockImplementation(() => Promise.resolve());
   mockSse.resets = 0;
   mockPost.mockReset();
   // A status check that never answers, unless a test says otherwise.
@@ -163,31 +164,27 @@ describe('all_complete before this tab finalized (#320)', () => {
   });
 });
 
-describe('uploads into a dead session (#320)', () => {
-  test.each(['session_not_active', 'session_not_found'])(
-    '%s stops the recorder once, without retrying', async (code) => {
-      const onError = jest.fn();
-      const { result } = await startRecording({ onError });
-      mockPost.mockImplementation((url) => (
-        url.endsWith('/audio-chunk')
-          ? Promise.reject(endedError(code))
-          : Promise.resolve({ data: {} })
-      ));
+describe('the recording was ended elsewhere (#320, A.247)', () => {
+  test('stops the recorder once, in the server’s words; what was said here still goes', async () => {
+    const onError = jest.fn();
+    const { result } = await startRecording({ onError });
+    const words = 'Part of this recording reached Loore after it had ended.';
+    mockPost.mockImplementation((url) => Promise.resolve(url.endsWith('/audio-chunk')
+      ? { status: 202, data: { recording: 'ended', session_id: 's9', message: words } } : { data: {} }));
 
-      await act(async () => {
-        mockRecorderOpts.onChunkReady(new Blob(['a']), 3);
-        mockRecorderOpts.onChunkReady(new Blob(['b']), 4);
-        await flush();
-      });
-
-      const chunkPosts = mockPost.mock.calls.filter(([u]) => u.endsWith('/audio-chunk'));
-      expect(chunkPosts).toHaveLength(2); // one attempt each, no retries
-      expect(mockStopRecording).toHaveBeenCalledTimes(1);
-      expect(mockResetRecording).not.toHaveBeenCalled();
-      expect(onError).toHaveBeenCalledTimes(1);
-      expect(onError.mock.calls[0][0].sessionEnded).toBe(true);
-      expect(result.current.sessionState).toBe('error');
+    await act(async () => {
+      mockRecorderOpts.onChunkReady(audio('a'), 3);
+      mockRecorderOpts.onChunkReady(audio('b'), 4);
+      await flush();
     });
+
+    expect(callsTo('/audio-chunk')).toHaveLength(2);
+    expect(mockStopRecording).toHaveBeenCalledTimes(1);
+    expect(mockResetRecording).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toMatchObject({ sessionEnded: true, message: words });
+    expect(result.current.sessionState).toBe('error');
+  });
 });
 
 describe('releasing the session when the tab leaves (#320)', () => {
@@ -211,45 +208,82 @@ describe('releasing the session when the tab leaves (#320)', () => {
     expect(navigator.sendBeacon).not.toHaveBeenCalled();
   });
 
-  test('cancelStreaming mid-recording releases; after completion it does not', async () => {
+  test('cancelStreaming mid-recording stops, sends the last audio and releases', async () => {
     const { result } = await startRecording();
+    mockStopRecording.mockImplementationOnce(async () => {
+      mockRecorderOpts.onChunkReady(audio('the last words'), 0);
+    });
     act(() => { result.current.cancelStreaming(); });
-    expect(navigator.sendBeacon).toHaveBeenCalledTimes(1);
+    // Not reset before its last audio is out.
+    expect(mockResetRecording).not.toHaveBeenCalled();
+    await released();
+    expect(mockResetRecording).toHaveBeenCalledTimes(1);
+    const order = mockPost.mock.calls.map(([url]) => url.split('/').pop().split('?')[0]);
+    expect(order).toEqual(['init', 'audio-chunk', 'release']);
+    expect(result.current.sessionState).toBe('idle');
+  });
 
-    navigator.sendBeacon.mockClear();
-    const second = await startRecording();
-    await act(async () => { await second.result.current.stopStreaming(); });
+  test('cancelStreaming after completion does not release', async () => {
+    const { result } = await startRecording();
+    await act(async () => { await result.current.stopStreaming(); });
     act(() => { mockSse.fireAllComplete({ content: 'done' }); });
-    act(() => { second.result.current.cancelStreaming(); });
-    expect(navigator.sendBeacon).not.toHaveBeenCalled();
+    act(() => { result.current.cancelStreaming(); });
+    await wait(1500);
+    expect(callsTo('/release')).toEqual([]);
   });
 
   test('unmounting mid-recording releases (text mode SPA navigation)', async () => {
     const hook = await startRecording();
     hook.unmount();
-    expect(navigator.sendBeacon).toHaveBeenCalledTimes(1);
-    expect(navigator.sendBeacon.mock.calls[0][0]).toMatch(releaseUrl);
+    expect(mockStopRecording).toHaveBeenCalledTimes(1);
+    await released();
   });
 
   test('cancel then unmount (voice page) releases once', async () => {
     const hook = await startRecording();
     act(() => { hook.result.current.cancelStreaming(); });
     hook.unmount();
-    expect(navigator.sendBeacon).toHaveBeenCalledTimes(1);
+    await released();
+    await wait(1500);
+    expect(callsTo('/release')).toHaveLength(1);
+  });
+
+  test('unmount then cancel (the voice page’s own order) keeps the last audio too', async () => {
+    const hook = await startRecording();
+    const { cancelStreaming } = hook.result.current;
+    mockStopRecording.mockImplementationOnce(async () => {
+      mockRecorderOpts.onChunkReady(audio('the last words'), 0);
+    });
+    hook.unmount();
+    act(() => { cancelStreaming(); });
+    expect(mockResetRecording).not.toHaveBeenCalled();
+    await released();
+    expect(callsTo('/audio-chunk')).toHaveLength(1);
   });
 
   test('unmounting after finalize does not release', async () => {
     const hook = await startRecording();
     await act(async () => { await hook.result.current.stopStreaming(); });
     hook.unmount();
+    await wait(1500);
+    expect(callsTo('/release')).toEqual([]);
     expect(navigator.sendBeacon).not.toHaveBeenCalled();
   });
 
-  test('pagehide then unmount releases once', async () => {
-    const hook = await startRecording();
-    act(() => { window.dispatchEvent(new Event('pagehide')); });
+  test('left while the browser asks for the microphone: the empty recording goes, nothing is said', async () => {
+    const onError = jest.fn();
+    let initialized;
+    mockPost.mockImplementation((url) => (url === '/drafts/streaming/init'
+      ? new Promise((resolve) => { initialized = () => resolve({ data: { draft_id: 7, session_id: 's1' } }); })
+      : Promise.resolve({ data: {} })));
+    const hook = renderHook(() => useStreamingTranscription({ onError }));
+    let started;
+    act(() => { started = hook.result.current.startStreaming(); });
     hook.unmount();
-    expect(navigator.sendBeacon).toHaveBeenCalledTimes(1);
+    initialized();
+    await started;
+    expect(mockDelete).toHaveBeenCalledWith('/drafts/streaming/s1/discard');
+    expect(onError).not.toHaveBeenCalled();
   });
 
   test('falls back to a POST without sendBeacon', async () => {
@@ -455,6 +489,58 @@ describe('finalizing poll on a return to the page (#374)', () => {
     await settle();
     expect(statusCalls()).toHaveLength(3);
     expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  // A.249: no wait after Stop goes on for ever.
+  test('the server gives the recording back: said once, and the wait is over', async () => {
+    jest.useFakeTimers();
+    const onError = jest.fn();
+    const onComplete = jest.fn();
+    mockGet.mockImplementation(() => Promise.resolve({ data: { streaming_status: 'recording', content: 'half' } }));
+    const { result } = await startFinalizing({ onComplete, onError });
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await settle();
+    expect(result.current.sessionState).toBe('error');
+    expect(onError.mock.calls.map(([err]) => [err.message, err.fatal])).toEqual([
+      ["Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it.", true],
+    ]);
+    await act(async () => { jest.advanceTimersByTime(60000); });
+    expect(statusCalls()).toHaveLength(1);
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  test('its last event was lost and the recording is gone: said after the third look', async () => {
+    jest.useFakeTimers();
+    const onError = jest.fn();
+    mockGet.mockImplementation(() => Promise.reject(Object.assign(new Error('404'), { response: { status: 404 } })));
+    const { result } = await startFinalizing({ onError });
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      await settle();
+    }
+    expect(onError).not.toHaveBeenCalled();
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await settle();
+    expect(onError.mock.calls.map(([err]) => err.message)).toEqual([
+      'This recording is finished. What you said is in your Log.']);
+    expect(result.current.sessionState).toBe('error');
+  });
+
+  test('before the server has the Stop, a recording is only waited for', async () => {
+    jest.useFakeTimers();
+    const onError = jest.fn();
+    mockGet.mockImplementation(() => Promise.resolve({ data: { streaming_status: 'recording', content: '' } }));
+    const hook = await startRecording({ onError });
+    // The connection is gone: the finalize is asked again and again.
+    mockPost.mockImplementation(() => Promise.reject(new Error('Network Error')));
+    act(() => { hook.result.current.stopStreaming(); });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      await settle();
+    }
+    expect(statusCalls().length).toBeGreaterThan(3);
+    expect(onError).not.toHaveBeenCalled();
+    expect(hook.result.current.sessionState).toBe('finalizing');
   });
 
   test('the next recording completes again: the guards start cleared', async () => {

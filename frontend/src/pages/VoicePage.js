@@ -30,6 +30,7 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
+import RecordingNotice from '../components/RecordingNotice';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -1160,8 +1161,23 @@ function VoiceSession({
             maxWidth: '320px',
             lineHeight: 1.5,
           }}>
-            Recording paused — another app took the microphone.
-            Everything up to the interruption is saved.
+            {streaming.interruptionLine || 'Recording paused — another app took the microphone. '
+              + 'Everything up to the interruption is saved.'}
+          </p>
+        )}
+
+        {phase === 'recording' && streaming.notice && (
+          <p role="status" style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--accent)',
+            margin: '0 0 24px 0',
+            maxWidth: '320px',
+            lineHeight: 1.5,
+            textAlign: 'center',
+          }}>
+            <RecordingNotice notice={streaming.notice} />
           </p>
         )}
 

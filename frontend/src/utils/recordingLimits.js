@@ -4,39 +4,24 @@
 // Audio kept without its text: past the length one recording may have
 // transcribed (two hours, MAX_TRANSCRIBED_SECONDS; Peter, 2026-11-21), the
 // server stores the rest of a recording as audio and does not turn it into
-// text. Its transcription stream says so with a `chunk_error` that carries
-// this code; the recording goes on, and its text ends with a note. Not a
-// failure: no error sound, one message per recording.
+// text. The recording goes on, and its text ends with a note. Said once, at
+// two hours of the page's own clock or when the transcription stream says it
+// (a `chunk_error` that carries this code), whichever comes first, with the
+// chime of the 59-minute warning (hooks/useLongRecordingWarning).
 export const UNTRANSCRIBED_MESSAGES = {
   recording_too_long:
     'This recording is longer than two hours. The rest of it is saved as '
-    + 'audio, but not turned into text.',
+    + 'audio, but not turned into text. For more text, continue in a new '
+    + 'recording.',
 };
 
 export function untranscribedMessage(code) {
   return (code && UNTRANSCRIBED_MESSAGES[code]) || null;
 }
 
-// A chunk the server refuses for good: the recording is past what one
-// recording may hold, or it held no audio for too long and its first chunk
-// is refused as a new start would be (the usage limit, the account's open
-// recordings). Retrying cannot help; the chunks before it are kept.
-// `usage_catching_up` (503): Loore is still transcribing the account's
-// earlier audio; not the usage limit, so the banner and the capped state are
-// not set. The recording stops in the server's words, its audio kept in the
-// page; a new start goes through once the transcription caught up.
-const FINAL_CHUNK_CODES = new Set([
-  'chunk_too_large', 'chunk_index_out_of_range', 'recording_too_large',
-  'too_many_recordings', 'usage_catching_up',
-]);
-
 export const RECORDING_LIMIT_MESSAGE =
   'This recording is larger than Loore accepts. Everything before this part '
   + 'is saved.';
-
-export function isRecordingLimitCode(code) {
-  return FINAL_CHUNK_CODES.has(code);
-}
 
 // Past what one recording may hold: about four hours
 // (`chunk_index_out_of_range`, backend MAX_STREAMING_CHUNKS), its bytes
@@ -65,25 +50,19 @@ export function boundRefusalMessage(err) {
     ? LONGEST_RECORDING_MESSAGE : RECORDING_LIMIT_MESSAGE;
 }
 
-// A chunk past the count a finalizing recording announced
-// (`chunk_not_announced`): the recording was finished without it. Not the
-// bound: nothing is said or stopped, and it is not sent again.
-export function isNotAnnouncedChunk(err) {
-  return err?.response?.data?.code === 'chunk_not_announced';
-}
-
 const SPEND_CAP_ERROR = 'monthly_spend_limit_reached';
 
-// The server's words for a refused chunk, start or continue that no retry
-// can help, or null for any other failure.
-export function finalRefusalMessage(err) {
+// Why "Continue recording" was refused, in the server's words: it is checked
+// as a new start is (the usage limit, the account's open recordings,
+// `usage_catching_up`: Loore is still transcribing earlier audio). Null for
+// any other failure.
+const CONTINUE_REFUSAL_CODES = new Set(['too_many_recordings', 'usage_catching_up']);
+
+export function continueRefusalMessage(err) {
   const data = err?.response?.data;
   if (!data) return null;
   if (data.error === SPEND_CAP_ERROR) return data.message || null;
-  if (FINAL_CHUNK_CODES.has(data.code)) {
-    return data.error || RECORDING_LIMIT_MESSAGE;
-  }
-  return null;
+  return CONTINUE_REFUSAL_CODES.has(data.code) ? data.error || null : null;
 }
 
 // A new recording refused while the account holds several open

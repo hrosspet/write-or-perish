@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useStreamingMediaRecorder } from './useStreamingMediaRecorder';
 import { useDraftTranscriptionSSE } from './useSSE';
 import { useToast } from '../contexts/ToastContext';
+import { useUser } from '../contexts/UserContext';
 import api from '../api';
 import { isSpendCapError, spendCapToastMessage } from '../utils/spendCap';
 import { isSubscriptionRequiredError } from '../utils/subscription';
@@ -9,48 +10,41 @@ import { isAiUsageRefusedError, aiUsageRefusalScope } from '../utils/aiUsage';
 import { isThreadTooLong } from '../utils/threadLength';
 import { isApprovalPendingError } from '../utils/toolApprovals';
 import {
-  boundRefusalMessage, finalRefusalMessage, isNotAnnouncedChunk,
-  isStartRefusal, TOO_MANY_RECORDINGS_MESSAGE, untranscribedMessage,
+  continueRefusalMessage, isStartRefusal, LONGEST_RECORDING_MESSAGE,
+  TOO_MANY_RECORDINGS_MESSAGE, untranscribedMessage,
 } from '../utils/recordingLimits';
 import { onPageReturn } from '../utils/pageReturn';
-import { playErrorSound } from '../utils/errorSound';
-import { RECORDING_DEVICE_KEY, TAKEN_OVER_CODE } from '../utils/recordingDevice';
+import { playErrorSound, playInterruptionAlert } from '../utils/errorSound';
+import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
+import { NO_ANSWER, REFUSED, SIGNED_OUT } from '../utils/recordingPiece';
+import { createSender, unsentMessage } from '../utils/recordingSender';
 import { setRecordingActive } from '../utils/recordingActivity';
 
-/**
- * Play an urgent mic-interruption alert: the descending error motif once,
- * louder — the recording just auto-paused because the OS took the mic
- * (phone call, lock screen), so the user needs to notice within seconds,
- * not 20 minutes later (#245). Best-effort: during an actual call the OS
- * may not route app audio at all, which is why the caller re-fires this
- * when the page returns to the foreground.
- */
-function playInterruptionAlert() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    // The context can be suspended when the tab is backgrounded — resume it.
-    if (ctx.state === 'suspended') ctx.resume();
-    const playTone = (freq, startTime, duration) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.value = freq;
-      osc.type = 'square';
-      gain.gain.setValueAtTime(0.25, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, startTime + duration);
-      osc.start(startTime);
-      osc.stop(startTime + duration);
-    };
-    const now = ctx.currentTime;
-    playTone(660, now, 0.15);
-    playTone(440, now + 0.18, 0.15);
-    playTone(330, now + 0.36, 0.25);
-    setTimeout(() => ctx.close(), 1000);
-  } catch (e) {
-    console.warn('[StreamingTranscription] Could not play interruption alert:', e);
-  }
-}
+// #245: why a recording is held paused although nobody pressed Pause. The
+// toast stays until the recording goes on, so somebody who looks at the
+// phone 20 minutes later still sees why.
+const INTERRUPTION_MESSAGES = {
+  microphone: 'Recording paused — another app took the microphone (phone call?). '
+    + 'Everything up to the interruption is saved. Press Resume to continue.',
+  recorder: 'Recording paused — the browser stopped recording. '
+    + 'Everything up to that moment is saved. Press Resume to continue.',
+};
+// On the screen, for as long as it is held.
+const INTERRUPTION_LINES = {
+  recorder: 'Recording paused — the browser stopped recording. '
+    + 'Everything up to that moment is saved.',
+};
+const RESUME_REFUSED_MESSAGE =
+  'The microphone could not be opened. The recording is still paused.';
+const LASTING_MS = 24 * 60 * 60 * 1000;
+
+// What a failed recorder cost before a fresh one went on.
+const gapMessage = (seconds) => 'The recording stopped for about '
+  + `${seconds < 90 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`}`
+  + ' and goes on now. What you said in that time was not recorded.';
+
+const NO_TEXT_MESSAGE =
+  'Part of this recording could not be turned into text. Its audio is saved.';
 
 // #320: shown when the session this tab records was ended somewhere else
 // (another tab recovered or discarded it). Nothing more can go into it.
@@ -58,11 +52,18 @@ const SESSION_ENDED_MESSAGE =
   'This recording was ended from another tab or window, so recording stopped here.';
 
 // #388: shown when another tab or device continued the session this tab
-// records ("Continue recording"). The server refuses what this tab still
-// sends; the audio it did not send stays in this tab's recorder.
+// records ("Continue recording"). What this tab still sends stays part of it
+// (A.247).
 const TAKEN_OVER_MESSAGE =
   'This recording was continued in another tab or on another device, so '
-  + 'recording stopped here. Any audio this device had not sent yet is not part of it.';
+  + 'recording stopped here. What you said here is part of it.';
+
+// After Stop: the server could not finish the recording and offers it as an
+// interrupted one (backend/utils/recording_finish.py), or it is finished and
+// this page did not hear how (its stream was cut at that moment).
+const GIVEN_BACK_MESSAGE =
+  "Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it.";
+const FINISHED_MESSAGE = 'This recording is finished. What you said is in your Log.';
 
 // #388: why "Continue recording" could not claim the session.
 const CLAIM_ENDED_MESSAGE = "This recording has already ended, so it can't be continued.";
@@ -72,38 +73,23 @@ const CLAIM_REFUSED_MESSAGES = {
   session_not_found: CLAIM_ENDED_MESSAGE,
 };
 const CLAIM_FAILED_MESSAGE = 'The recording could not be continued. Please try again.';
-
-/**
- * Tell the server this tab no longer records the session, so another view
- * may recover it at once instead of after the server's liveness window
- * (#320). sendBeacon survives page unload; the POST is the fallback. The
- * device key lets the server ignore it once another device continued the
- * session (#388).
- */
-function releaseSession(sessionId) {
-  const path = `/drafts/streaming/${sessionId}/release`
-    + `?device_key=${encodeURIComponent(RECORDING_DEVICE_KEY)}`;
-  try {
-    if (navigator.sendBeacon && navigator.sendBeacon(
-      `${process.env.REACT_APP_BACKEND_URL || ''}/api${path}`
-    )) {
-      return;
-    }
-  } catch (_) { /* fall through to the POST */ }
-  api.post(path).catch(() => {});
-}
+// The recorder already runs while the claim is out, and what it hears is lost
+// when the claim fails: that is told after this time at the latest.
+const CLAIM_TIMEOUT_MS = 15000;
 
 /**
  * Make this page the writer of an interrupted session before it continues
- * recording it (#388), so the device that recorded it before is refused
- * from now on. Resolves to the chunk index to continue from; rejects with a
- * fatal, user-facing error when the session cannot be continued.
+ * recording it (#388), so the device that recorded it before stops.
+ * *takeOver*: also when that device still holds it. Resolves to the chunk
+ * index to continue from; rejects with a fatal, user-facing error when the
+ * session cannot be continued.
  */
-async function claimSession(sessionId, listedChunkCount) {
+async function claimSession(sessionId, listedChunkCount, takeOver) {
   try {
     const res = await api.post(`/drafts/streaming/${sessionId}/claim`, {
       device_key: RECORDING_DEVICE_KEY,
-    });
+      ...(takeOver ? { take_over: true } : {}),
+    }, { timeout: CLAIM_TIMEOUT_MS });
     const next = res.data?.next_chunk_index;
     return Number.isInteger(next) ? next : (listedChunkCount || 0);
   } catch (err) {
@@ -112,7 +98,7 @@ async function claimSession(sessionId, listedChunkCount) {
     // Continuing a recording that had stopped is checked as a start is
     // (utils/recordingLimits): the server's words say why.
     const refused = new Error(CLAIM_REFUSED_MESSAGES[code]
-      || finalRefusalMessage(err) || CLAIM_FAILED_MESSAGE);
+      || continueRefusalMessage(err) || CLAIM_FAILED_MESSAGE);
     refused.fatal = true;
     throw refused;
   }
@@ -124,7 +110,8 @@ async function claimSession(sessionId, listedChunkCount) {
  * This hook orchestrates the entire streaming transcription process using drafts:
  * 1. Initialize a streaming session (creates a Draft, NOT a node)
  * 2. Start recording with chunked output
- * 3. Upload chunks as they're captured
+ * 3. Send chunks as they're captured (utils/recordingSender: each until the
+ *    server has confirmed it, kept in the browser until then)
  * 4. Receive transcription results via SSE (text appears in draft in real-time)
  * 5. Finalize when recording stops (transcript stays in draft)
  * 6. User can then edit the draft and save it as a node when ready
@@ -138,7 +125,8 @@ async function claimSession(sessionId, listedChunkCount) {
  * @param {number} options.chunkIntervalMs - Chunk interval (default: 5 minutes)
  * @param {Function} options.onTranscriptUpdate - Called with updated transcript text
  * @param {Function} options.onComplete - Called when transcription is complete
- * @param {Function} options.onError - Called on errors
+ * @param {Function} options.onError - Called when a recording could not start
+ *   (`startup`) or has ended here without its transcript (`fatal`)
  * @param {Function} options.onLimitReached - Called once when the server
  *   takes no more of the recording (past what one recording may hold,
  *   utils/recordingLimits): the caller stops as on Stop, and the recording
@@ -179,9 +167,16 @@ export function useStreamingTranscription(options = {}) {
   const [draftId, setDraftId] = useState(null);
   const [sessionId, setSessionId] = useState(null);
   const [transcript, setTranscript] = useState('');
-  const [uploadedChunks, setUploadedChunks] = useState(0);
-  const [transcribedChunks, setTranscribedChunks] = useState(0);
   const [errorMessage, setErrorMessage] = useState(null);
+  // Audio that has not reached Loore, as recordingSender describes it (null:
+  // nothing to say). The screen shows it for as long as it lasts.
+  const [unsent, setUnsent] = useState(null);
+  // The server said that this recording is past the length turned into text.
+  const [textEnded, setTextEnded] = useState(false);
+  // The server has everything, and finishes the recording.
+  const [finalized, setFinalized] = useState(false);
+  // Why the recording is held paused: a key of INTERRUPTION_MESSAGES.
+  const [interruption, setInterruption] = useState(null);
   // #388: a continued session's claim is out. Its transcription stream
   // stays off until then: opened with this page's key before the claim
   // made it the writer, the server would answer session_taken_over (also
@@ -191,368 +186,183 @@ export function useStreamingTranscription(options = {}) {
   // Refs for tracking state across callbacks
   const sessionIdRef = useRef(null);
   const draftIdRef = useRef(null);
-  const totalChunksRef = useRef(0);
-  const pendingUploadsRef = useRef([]); // Track in-flight upload promises
-  const failedChunksRef = useRef([]); // Track chunks that failed all retries
-  // The first chunk the server refused as past what one recording may hold
-  // ({ sessionId, index }): the finalize announces no chunk from it on.
-  const limitRef = useRef(null);
+  const userIdRef = useRef(null);
+  userIdRef.current = useUser()?.user?.id;
+  // The sender of the recording this screen shows, and the one that gets the
+  // recorder's audio: the same, except that a screen that is left still has
+  // the last audio of its recorder coming.
+  const senderRef = useRef(null);
+  const recorderSenderRef = useRef(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
-  // #320: true once this tab asked the server to finalize the session.
-  // all_complete before that means the session was ended elsewhere.
-  const finalizeRequestedRef = useRef(false);
-  // The session already stopped as ended elsewhere (dedups the several
-  // in-flight chunk uploads that all come back rejected).
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  // #320: set once this tab asked the server to finalize the session (the
+  // promise of stopStreaming). all_complete before that means the session
+  // was ended elsewhere.
+  const finalizeRequestedRef = useRef(null);
+  // The session that already stopped here as ended or refused: said once.
   const endedSessionRef = useRef(null);
-  // The session this tab already released (pagehide, unmount and cancel
-  // can all fire for the same departure).
-  const releasedSessionRef = useRef(null);
-  // Filled in once the recorder and SSE hooks below have returned, like
-  // resetMediaRecorderRef.
+  // Filled in once the recorder and SSE hooks below have returned.
   const stopMediaRecorderRef = useRef(null);
   const resetSSERef = useRef(null);
-  // For the online-retry listener, registered once (#388).
-  const stopEndedSessionRef = useRef(null);
-  // #388: the claim of a continued session ({ sessionId, shift, settled }).
-  // Its chunks wait until it answers and are numbered from the index it
-  // names (`shift` from the listed chunk count); `settled` resolves false
-  // when it was refused. Null for a session this tab started.
-  const claimRef = useRef(null);
-  // "<session>:<code>" of the notices already shown that a recording's
-  // audio is kept without its text (utils/recordingLimits): once each.
-  const untranscribedNoticesRef = useRef(new Set());
-
-  // #320: this tab stops recording a session it never finalized (reload,
-  // close, navigating away, cancel): tell the server, so the session can
-  // be recovered at once rather than after the server's liveness window.
-  const releaseIfAbandoned = useCallback(() => {
-    const current = sessionIdRef.current;
-    if (!current || finalizeRequestedRef.current
-        || endedSessionRef.current === current
-        || releasedSessionRef.current === current) {
-      return;
-    }
-    releasedSessionRef.current = current;
-    releaseSession(current);
-  }, []);
-
-  // Indirection ref: uploadChunk (defined below) needs to stop the recorder
-  // on a fatal upload error, but the recorder's reset fn isn't in scope yet
-  // because useStreamingMediaRecorder is called *after* uploadChunk. Wire it
-  // up via a ref that gets populated once the recorder hook has returned.
-  const resetMediaRecorderRef = useRef(null);
+  // The recorder's stop under way: its last audio is still to come, so
+  // nothing may reset it before that.
+  const stoppingRef = useRef(null);
+  const goneRef = useRef(false);
+  // The session whose failed transcription was already told.
+  const noTextToldRef = useRef(null);
 
   // Network status
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
 
-  // #245: mic-interruption alert plumbing. The toast is long-lived (cleared
-  // when the interruption ends), so the user who looks at the phone 20
-  // minutes later still sees WHY the recording paused.
   const { addToast, removeToast } = useToast();
   const interruptionToastRef = useRef(null);
 
-  const handleInterruption = useCallback(() => {
-    console.warn('[StreamingTranscription] Mic interruption detected — alerting user');
+  const handleInterruption = useCallback((reason) => {
+    console.warn(`[StreamingTranscription] Recording interrupted (${reason}) — alerting user`);
     playInterruptionAlert();
+    if (reason === 'resume') {
+      addToast(RESUME_REFUSED_MESSAGE, 10000);
+      return;
+    }
+    setInterruption(reason);
     if (interruptionToastRef.current) removeToast(interruptionToastRef.current);
-    interruptionToastRef.current = addToast(
-      'Recording paused — another app took the microphone (phone call?). '
-      + 'Everything up to the interruption is saved. Press Resume to continue.',
-      24 * 60 * 60 * 1000
-    );
+    interruptionToastRef.current = addToast(INTERRUPTION_MESSAGES[reason], LASTING_MS);
   }, [addToast, removeToast]);
 
+  const handleGap = useCallback((seconds) => {
+    playErrorSound();
+    addToast(gapMessage(seconds), 10000);
+  }, [addToast]);
+
+  const stopRecorder = useCallback(() => {
+    if (!stoppingRef.current) {
+      const stopping = stopMediaRecorderRef.current().finally(() => {
+        stoppingRef.current = null;
+      });
+      stoppingRef.current = stopping;
+    }
+    return stoppingRef.current;
+  }, []);
+
+  // This screen lets go of its recording without a Stop. What the recorder
+  // still holds goes to Loore as well; what could not be sent yet is sent
+  // later, also when the screen is gone.
+  const letGo = useCallback(() => {
+    const sender = senderRef.current;
+    if (!sender) return;
+    senderRef.current = null;
+    setUnsent(null);
+    stopRecorder().then(() => sender.leave());
+  }, [stopRecorder]);
+
   // #320: the session was ended elsewhere — another tab recovered it
-  // (all_complete arrived before this tab finalized) or discarded it
-  // (uploads come back session_not_found / session_not_active). Stop the
-  // recorder so the mic turns off and no chunk is sent into a dead
-  // session, and report it as a fatal error rather than a completed
-  // recording: the transcript is unfinished, and in voice mode onComplete
-  // would send it to the LLM.
+  // (all_complete arrived before this tab finalized) or discarded it — or
+  // another tab or device continued it (#388), or the server takes nothing
+  // more for now (the usage limit). Stop the recorder so the mic turns off,
+  // and report it as a fatal error rather than a completed recording: the
+  // transcript is unfinished, and in voice mode onComplete would send it to
+  // the LLM. What was recorded here is still sent (utils/recordingSender).
   //
   // Stop, not reset: stopping keeps the recorded audio in memory, so text
-  // mode's "Save audio" can still download it — after a discard elsewhere
-  // it is the only complete copy. The final chunk's upload is rejected
-  // and deduplicated here. The SSE state is reset because it marked
-  // itself complete, which would switch off its reconnect and stale
-  // checks for this tab's next recording.
-  //
-  // #388: the same when another tab or device continued the session
-  // (TAKEN_OVER_MESSAGE): the server refuses what this tab still sends.
+  // mode's "Save audio" can still download it. The SSE state is reset
+  // because it marked itself complete, which would switch off its reconnect
+  // and stale checks for this tab's next recording.
   const stopEndedSession = useCallback((endedSessionId, message = SESSION_ENDED_MESSAGE) => {
     if (!endedSessionId || endedSessionRef.current === endedSessionId) return;
     endedSessionRef.current = endedSessionId;
-    console.warn(`[StreamingTranscription] Session ${endedSessionId} was ended or continued elsewhere — stopping the recorder`);
-    if (stopMediaRecorderRef.current) {
-      stopMediaRecorderRef.current();
-    }
-    if (resetSSERef.current) {
-      resetSSERef.current();
-    }
-    failedChunksRef.current = failedChunksRef.current.filter(
-      (c) => c.sessionId !== endedSessionId);
+    console.warn(`[StreamingTranscription] Session ${endedSessionId} ended here — stopping the recorder`);
+    letGo();
+    resetSSERef.current();
     setSessionState('error');
     setErrorMessage(message);
     playErrorSound();
-    if (onError) {
-      const endedErr = new Error(message);
-      try {
-        endedErr.fatal = true;
-        endedErr.sessionEnded = true;
-      } catch (_) { /* sealed */ }
-      onError(endedErr);
-    }
-  }, [onError]);
-  stopEndedSessionRef.current = stopEndedSession;
+    const endedErr = new Error(message);
+    endedErr.fatal = true;
+    endedErr.sessionEnded = true;
+    onErrorRef.current?.(endedErr);
+  }, [letGo]);
 
-  /**
-   * Upload a single chunk with exponential backoff retry.
-   * Returns { success: true } on success, or { success: false, fatalError?: string }
-   * on failure. `fatalError` is set when the server returned a deterministic
-   * error (e.g. chunk 0's init segment didn't parse) where retrying wouldn't
-   * help — retries are skipped and the caller surfaces a distinct message.
-   */
-  const uploadChunkWithRetry = useCallback(async (blob, chunkIndex, sessionId) => {
-    const maxRetries = 4;
-    const baseDelay = 2000; // 2 seconds
-
-    // The blob's `type` is set from the MediaRecorder's mimeType (which
-    // may include codec params like ';codecs=opus'). Derive the on-disk
-    // extension from the family so the backend can store + look up
-    // chunks correctly. Default to webm for safety.
-    const blobType = blob.type || 'audio/webm';
-    const family = blobType.split(';')[0].trim().toLowerCase();
-    const ext = family === 'audio/mp4' ? '.mp4' : '.webm';
-
-    // #88: if the page is hidden (phone call / lock screen / closing),
-    // a normal XHR may be killed mid-flight. sendBeacon survives page
-    // death; fire it first and still run the normal upload — the server
-    // dedupes by chunk_index, so a double-delivery is harmless.
-    if (typeof document !== 'undefined'
-        && document.visibilityState === 'hidden'
-        && navigator.sendBeacon) {
-      try {
-        const beaconForm = new FormData();
-        beaconForm.append('chunk', blob, `chunk_${chunkIndex}${ext}`);
-        beaconForm.append('chunk_index', chunkIndex.toString());
-        beaconForm.append('mime_type', blobType);
-        beaconForm.append('device_key', RECORDING_DEVICE_KEY);
-        const sent = navigator.sendBeacon(
-          `${process.env.REACT_APP_BACKEND_URL || ''}/api/drafts/streaming/${sessionId}/audio-chunk`,
-          beaconForm
-        );
-        console.log(`[StreamingTranscription] sendBeacon fallback for chunk ${chunkIndex}: ${sent ? 'queued' : 'rejected'}`);
-      } catch (e) {
-        console.warn('[StreamingTranscription] sendBeacon failed', e);
-      }
-    }
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        const formData = new FormData();
-        formData.append('chunk', blob, `chunk_${chunkIndex}${ext}`);
-        formData.append('chunk_index', chunkIndex.toString());
-        formData.append('mime_type', blobType);
-        formData.append('device_key', RECORDING_DEVICE_KEY);
-
-        await api.post(`/drafts/streaming/${sessionId}/audio-chunk`, formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 600000,
-        });
-
-        console.log(`[StreamingTranscription] Upload complete: chunk=${chunkIndex} mime=${blobType}` + (attempt > 0 ? ` (after ${attempt} retries)` : ''));
-        return { success: true };
-      } catch (err) {
-        // #320: the session no longer takes chunks — it was completed or
-        // discarded from another tab. Retrying cannot help.
-        const code = err.response?.data?.code;
-        if (code === 'session_not_active' || code === 'session_not_found') {
-          console.warn(`[StreamingTranscription] Session rejected chunk ${chunkIndex} (${code}); not retrying`);
-          return { success: false, fatalError: SESSION_ENDED_MESSAGE, sessionEnded: true };
-        }
-        // #388: another tab or device continued the session.
-        if (code === TAKEN_OVER_CODE) {
-          console.warn(`[StreamingTranscription] Session continued elsewhere: chunk ${chunkIndex} refused, not retrying`);
-          return { success: false, fatalError: TAKEN_OVER_MESSAGE, sessionEnded: true };
-        }
-        // Past what one recording may hold (utils/recordingLimits): the
-        // server holds every chunk before this one. The recording stops and
-        // is finalized with those.
-        const bound = boundRefusalMessage(err);
-        if (bound) {
-          console.warn(`[StreamingTranscription] Chunk ${chunkIndex} is past the recording's limit (${code}); not retrying`);
-          return { success: false, limit: bound };
-        }
-        // Past the count this recording's finalize announced: it was
-        // finished without this chunk. Not the bound; nothing to say, and
-        // not sent again.
-        if (isNotAnnouncedChunk(err)) {
-          console.warn(`[StreamingTranscription] Chunk ${chunkIndex} came after the finalize; dropped`);
-          return { success: false, dropped: true };
-        }
-        // A recording that had stopped and may not be continued (the
-        // account's bounds, the usage limit; utils/recordingLimits):
-        // retrying cannot help. The server keeps every chunk before this
-        // one; the recording stops here and can be recovered.
-        const refusal = finalRefusalMessage(err);
-        if (refusal) {
-          console.warn(`[StreamingTranscription] Chunk ${chunkIndex} refused (${code || err.response?.status}); not retrying`);
-          return { success: false, fatalError: refusal, sessionEnded: true };
-        }
-
-        // Server rejected chunk 0 because it couldn't parse the format's
-        // init segment. Retrying will yield the exact same bytes, so
-        // short-circuit with a fatal-error message the caller can surface
-        // distinctly from ordinary network flakiness. After the MP4
-        // fallback fix, this path means corruption in transit (or a
-        // browser producing genuinely malformed output across both
-        // formats), not a browser-incompatibility issue.
-        if (err.response?.data?.code === 'init_parse_failed') {
-          const detail = err.response?.data?.detail || 'unknown parse error';
-          console.error(`[StreamingTranscription] Fatal: server could not parse chunk ${chunkIndex}'s init segment (${detail}); not retrying`);
-          return {
-            success: false,
-            fatalError: `Your audio recording could not be processed. Please try recording again. (${detail})`,
-          };
-        }
-
-        if (attempt < maxRetries) {
-          const delay = baseDelay * Math.pow(2, attempt); // 2s, 4s, 8s, 16s
-          console.warn(`[StreamingTranscription] Upload failed (attempt ${attempt + 1}/${maxRetries + 1}): chunk=${chunkIndex}, retrying in ${delay}ms...`, err.message);
-          await new Promise(resolve => setTimeout(resolve, delay));
-        } else {
-          console.error(`[StreamingTranscription] Upload FAILED after ${maxRetries + 1} attempts: chunk=${chunkIndex}`, err);
-          return { success: false };
-        }
-      }
-    }
-    return { success: false };
-  }, []);
-
-  // The server refused chunk `chunkIndex` as past what one recording may
-  // hold: no chunk from it on is sent or announced at the finalize. Said
-  // once in the server's words; the caller stops as on Stop (unless Stop is
-  // under way), so the recording is finalized with the chunks the server took.
-  const reachedLimit = useCallback((sessionId, chunkIndex, message) => {
-    if (sessionIdRef.current !== sessionId) return;
-    const current = limitRef.current;
-    const first = !current || current.sessionId !== sessionId;
-    if (first || chunkIndex < current.index) {
-      limitRef.current = { sessionId, index: chunkIndex };
-    }
-    if (!first) return;
+  // The server has all it takes of this recording. Said once in its words;
+  // the caller stops as on Stop (unless Stop is under way), so the recording
+  // is finalized with the chunks the server took.
+  const reachedLimit = useCallback((message) => {
     playErrorSound();
     addToast(message, 10000);
-    if (!finalizeRequestedRef.current && onLimitReachedRef.current) {
-      onLimitReachedRef.current(message);
-    }
+    if (!finalizeRequestedRef.current) onLimitReachedRef.current?.(message);
   }, [addToast]);
-  const reachedLimitRef = useRef(reachedLimit);
-  reachedLimitRef.current = reachedLimit;
 
-  // Handle chunk upload
-  const uploadChunk = useCallback(async (blob, recorderIndex) => {
-    if (!sessionIdRef.current) {
-      console.error('[StreamingTranscription] Cannot upload chunk: session not initialized');
-      return;
-    }
-
-    const sessionId = sessionIdRef.current;
-    console.log(`[StreamingTranscription] Starting upload: chunk=${recorderIndex}, blobSize=${blob.size}, session=${sessionId}`);
-
-    const uploadPromise = (async () => {
-      // #388: a continued session sends nothing before its claim answered,
-      // and numbers its chunks from the index the claim named.
-      let chunkIndex = recorderIndex;
-      const claim = claimRef.current;
-      if (claim && claim.sessionId === sessionId) {
-        if (!(await claim.settled)) return;
-        chunkIndex += claim.shift;
-      }
-      // Past the recording's limit: the server takes no more (the page
-      // keeps the audio for "Save audio").
-      const limit = limitRef.current;
-      if (limit && limit.sessionId === sessionId && chunkIndex >= limit.index) return;
-      const result = await uploadChunkWithRetry(blob, chunkIndex, sessionId);
-
-      if (result.success) {
-        setUploadedChunks(prev => prev + 1);
-        totalChunksRef.current = Math.max(totalChunksRef.current, chunkIndex + 1);
-      } else if (result.limit) {
-        reachedLimitRef.current(sessionId, chunkIndex, result.limit);
-      } else if (result.dropped) {
-        // The recording was finished without it (chunk_not_announced).
-      } else if (result.fatalError && sessionIdRef.current !== sessionId) {
-        // A late fatal answer for a session this tab no longer records
-        // (a retry that outlived cancelStreaming) must not stop the
-        // recording that replaced it.
-        console.warn(`[StreamingTranscription] Ignoring fatal upload result for old session ${sessionId}`);
-      } else if (result.sessionEnded) {
-        stopEndedSession(sessionId, result.fatalError);
-      } else {
-        // Queue for reconnect retry only if the failure wasn't fatal —
-        // retrying a parse-failed chunk will produce the same bytes and
-        // the same 500, so it would just loop on every online event.
-        if (!result.fatalError) {
-          failedChunksRef.current.push({ blob, chunkIndex, sessionId });
-        } else {
-          // Stop the MediaRecorder so the mic turns off and no further
-          // chunks are recorded into a doomed session. The user has already
-          // been shown a device-compatibility error; letting them keep
-          // talking into the void would be worse than silent.
-          if (resetMediaRecorderRef.current) {
-            resetMediaRecorderRef.current();
-          }
-          setSessionState('error');
-          setErrorMessage(result.fatalError);
+  // The sender of a recording that this screen now shows.
+  const openSender = useCallback((id) => {
+    let told = null;
+    const sender = createSender({
+      sessionId: id,
+      userId: userIdRef.current,
+      onUnsent: (next) => {
+        const here = senderRef.current === sender;
+        if (here && next?.reason === REFUSED) {
+          stopEndedSession(id, unsentMessage(next));
+          told = REFUSED;
+          return;
         }
+        if (here) setUnsent(next);
+        if (!next) told = null;
+        // A recording that goes on without a connection is only shown. All
+        // else also sounds, once; a screen that is gone says it in a toast.
+        if (!next || (next.reason === NO_ANSWER && next.stage === 'recording')) return;
+        if (next.reason === told) return;
+        told = next.reason;
         playErrorSound();
-        if (onError) {
-          const uploadErr = new Error(
-            result.fatalError
-            || `Failed to upload chunk ${chunkIndex} after retries`
-          );
-          // Tag fatal errors so the parent can distinguish them from
-          // recoverable transient failures and surface a toast +
-          // reset phase. Non-fatal uploads (transient network) keep the
-          // existing behavior of just queueing for retry without UI.
-          if (result.fatalError) {
-            try { uploadErr.fatal = true; } catch (_) { /* sealed */ }
-          }
-          onError(uploadErr);
+        if (!here) addToast(unsentMessage(next), 10000);
+      },
+      onRecording: (state, message) => {
+        if (senderRef.current !== sender) {
+          if (message) addToast(message, 10000);
+        } else if (state === 'full') {
+          reachedLimit(message || LONGEST_RECORDING_MESSAGE);
+        } else {
+          stopEndedSession(id, message
+            || (state === 'continued_elsewhere' ? TAKEN_OVER_MESSAGE : SESSION_ENDED_MESSAGE));
         }
-      }
-    })();
+      },
+      onMessage: (message) => addToast(message, 10000),
+    });
+    senderRef.current = sender;
+    recorderSenderRef.current = sender;
+    setUnsent(null);
+    setTextEnded(false);
+    return sender;
+  }, [addToast, reachedLimit, stopEndedSession]);
 
-    pendingUploadsRef.current.push(uploadPromise);
-  }, [onError, uploadChunkWithRetry, stopEndedSession]);
+  const sendChunk = useCallback((blob) => {
+    recorderSenderRef.current?.add(blob);
+  }, []);
 
   // Streaming media recorder
   const {
     status: recorderStatus,
     mediaBlob,
-    mediaUrl,
     duration,
-    chunkCount,
-    error: recorderError,
     interrupted,
     startRecording: startMediaRecorder,
     stopRecording: stopMediaRecorder,
     pauseRecording,
     resumeRecording,
     resetRecording: resetMediaRecorder,
-    getTotalChunks,
     getPartialBlob,
   } = useStreamingMediaRecorder({
     chunkIntervalMs,
-    onChunkReady: uploadChunk,
+    onChunkReady: sendChunk,
     onInterruption: handleInterruption,
+    onGap: handleGap,
   });
 
   // Clear the interruption toast once the episode ends (resume/stop/reset).
   useEffect(() => {
-    if (!interrupted && interruptionToastRef.current) {
+    if (interrupted) return;
+    setInterruption(null);
+    if (interruptionToastRef.current) {
       removeToast(interruptionToastRef.current);
       interruptionToastRef.current = null;
     }
@@ -580,15 +390,17 @@ export function useStreamingTranscription(options = {}) {
     }
   }, [removeToast]);
 
-  // Populate the indirection ref so uploadChunk can stop the recorder
-  // on a fatal upload error (declared above, resetMediaRecorder not yet
-  // in scope there).
-  resetMediaRecorderRef.current = resetMediaRecorder;
   stopMediaRecorderRef.current = stopMediaRecorder;
+
+  // A paused recording sends nothing by itself: the sender tells Loore that
+  // it is still this page's, and at Resume asks whether it still is.
+  useEffect(() => {
+    if (recorderStatus === 'paused') senderRef.current?.setPaused(true);
+    if (recorderStatus === 'recording') senderRef.current?.setPaused(false);
+  }, [recorderStatus]);
 
   // SSE subscription for transcription updates (draft-based)
   const {
-    isConnected: sseConnected,
     isComplete: transcriptionComplete,
     finalContent,
     draftContent,
@@ -601,9 +413,6 @@ export function useStreamingTranscription(options = {}) {
     // stream too, so a paused tab learns it without uploading a chunk.
     onTakenOver: () => {
       stopEndedSession(sessionIdRef.current, TAKEN_OVER_MESSAGE);
-    },
-    onChunkComplete: (data) => {
-      setTranscribedChunks(prev => prev + 1);
     },
     onContentUpdate: (data) => {
       // Update transcript with content from server
@@ -639,24 +448,20 @@ export function useStreamingTranscription(options = {}) {
       }
     },
     onError: (data) => {
-      // Audio kept without its text (a recording past the length one
-      // recording may have transcribed): the recording goes on and its
-      // text ends with a note. Said once per recording, with no error
-      // sound (utils/recordingLimits).
-      const keptMessage = untranscribedMessage(data?.code);
-      if (keptMessage) {
-        const key = `${sessionIdRef.current}:${data.code}`;
-        if (!untranscribedNoticesRef.current.has(key)) {
-          untranscribedNoticesRef.current.add(key);
-          addToast(keptMessage, 10000);
-        }
+      // Audio kept without its text, past the length one recording may have
+      // transcribed: the recording goes on, and its text ends with a note.
+      // The caller says it (useLongRecordingWarning).
+      if (untranscribedMessage(data?.code)) {
+        setTextEnded(true);
         return;
       }
       console.error('Transcription error:', data);
+      // Not the end either: the recording goes on, and the entry's note says
+      // it too. Said once, not for each of a batch's twenty chunks.
+      if (data?.chunk_index === undefined || noTextToldRef.current === sessionIdRef.current) return;
+      noTextToldRef.current = sessionIdRef.current;
       playErrorSound();
-      if (onError) {
-        onError(new Error(data.error || 'Transcription failed'));
-      }
+      addToast(NO_TEXT_MESSAGE, 10000);
     },
   });
 
@@ -704,12 +509,14 @@ export function useStreamingTranscription(options = {}) {
     // next recording's finalize starts with both cleared.
     let inFlight = false;
     let done = false;
+    let notFound = 0;
 
     const checkStatus = async () => {
       if (cancelled || done || inFlight || !sessionIdRef.current) return;
       inFlight = true;
       try {
-        const res = await api.get(`/drafts/streaming/${sessionIdRef.current}/status`);
+        const res = await api.get(`/drafts/streaming/${sessionIdRef.current}/status`,
+          { params: { recording: 1, device_key: RECORDING_DEVICE_KEY } });
         if (cancelled) return;
         if (res.data.streaming_status === 'completed' && res.data.content) {
           console.log('[StreamingTranscription] Polling recovery: transcription already complete');
@@ -730,8 +537,19 @@ export function useStreamingTranscription(options = {}) {
           }
           return; // Done — don't schedule another poll
         }
+        if (finalized && res.data.streaming_status === 'recording') {
+          stopEndedSession(sessionIdRef.current, GIVEN_BACK_MESSAGE);
+          return;
+        }
       } catch (err) {
+        if (cancelled) return;
         console.error('[StreamingTranscription] Polling status check failed:', err);
+        // The event that says so may be on its way: look again first.
+        if (finalized && err.response?.status === 404) notFound += 1;
+        if (notFound === 3) {
+          stopEndedSession(sessionIdRef.current, FINISHED_MESSAGE);
+          return;
+        }
       } finally {
         inFlight = false;
       }
@@ -758,85 +576,42 @@ export function useStreamingTranscription(options = {}) {
       if (pollTimer) clearTimeout(pollTimer);
       stopListening();
     };
-  }, [sessionState, disconnectSSE]);
+  }, [sessionState, finalized, disconnectSSE, stopEndedSession]);
 
-  // Online/offline detection and retry failed chunks
   useEffect(() => {
-    const handleOnline = async () => {
-      setIsOffline(false);
-      console.log('[StreamingTranscription] Network back online');
-
-      // Retry failed chunks
-      if (failedChunksRef.current.length > 0) {
-        console.log(`[StreamingTranscription] Retrying ${failedChunksRef.current.length} failed chunks...`);
-        const chunksToRetry = [...failedChunksRef.current];
-        failedChunksRef.current = [];
-
-        for (const { blob, chunkIndex, sessionId } of chunksToRetry) {
-          const result = await uploadChunkWithRetry(blob, chunkIndex, sessionId);
-          if (result.success) {
-            setUploadedChunks(prev => prev + 1);
-            totalChunksRef.current = Math.max(totalChunksRef.current, chunkIndex + 1);
-          } else if (result.limit) {
-            // Past the recording's limit: not retried again.
-            reachedLimitRef.current(sessionId, chunkIndex, result.limit);
-          } else if (result.dropped) {
-            // The recording was finished without it: not retried again.
-          } else if (result.sessionEnded) {
-            // Ended or continued elsewhere while this tab was offline
-            // (#320, #388): stop recording into it, as a first upload's
-            // refusal does. The audio stays in the recorder.
-            if (sessionIdRef.current === sessionId && stopEndedSessionRef.current) {
-              stopEndedSessionRef.current(sessionId, result.fatalError);
-            }
-          } else if (!result.fatalError) {
-            // Still failing for a retryable reason — put it back for the
-            // next online event. Fatal errors (e.g. webm_header_parse_failed)
-            // are deterministic, so we drop them rather than loop.
-            failedChunksRef.current.push({ blob, chunkIndex, sessionId });
-          }
-        }
-
-        if (failedChunksRef.current.length > 0) {
-          console.warn(`[StreamingTranscription] ${failedChunksRef.current.length} chunks still failing after online retry`);
-        }
-      }
-    };
-
-    const handleOffline = () => {
-      setIsOffline(true);
-      console.log('[StreamingTranscription] Network went offline');
-    };
-
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [uploadChunkWithRetry]);
+  }, []);
 
-  // #320: a tab that goes away mid-recording (reload, close, navigating
-  // off the site) releases its session, so the reloaded page offers
-  // recovery at once. Without this the server keeps treating the session
-  // as live — and hides it from recovery — for its liveness window.
-  // The same when the component recording goes away in-app (text mode's
-  // StreamingMicButton on SPA navigation has no cleanup of its own).
+  // A recording is under way, or its Stop has not reached the server: ask
+  // before the page is closed. What was recorded is kept either way; the last
+  // seconds may not be. (Unsent audio only this page has asks by itself.)
+  const inProgress = sessionState === 'recording' || (sessionState === 'finalizing' && !finalized);
   useEffect(() => {
-    window.addEventListener('pagehide', releaseIfAbandoned);
-    return () => {
-      window.removeEventListener('pagehide', releaseIfAbandoned);
-      releaseIfAbandoned();
+    if (!inProgress) return undefined;
+    const ask = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
     };
-  }, [releaseIfAbandoned]);
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [inProgress]);
 
-  // NOTE: Emergency chunk upload on page unload was attempted using both
-  // sendBeacon and fetch+keepalive, but Chrome fires ondataavailable from
-  // requestData() asynchronously, so there's no synchronous way to extract
-  // buffered audio from MediaRecorder during page teardown. The beforeunload
-  // dialog gives users a chance to stay, and the recovery banner on Reflect/
-  // Orient pages lets them continue the session. At most 15s of audio
-  // (one chunk interval) is lost on unexpected page unload.
+  // The screen goes away mid-recording (another page of the app).
+  useEffect(() => {
+    goneRef.current = false;
+    return () => {
+      goneRef.current = true;
+      if (finalizeRequestedRef.current) senderRef.current = null;
+      else letGo();
+    };
+  }, [letGo]);
 
   // Initialize streaming session (creates draft, NOT node)
   // overrideParentId allows callers to pass the current parent at call time
@@ -945,6 +720,7 @@ export function useStreamingTranscription(options = {}) {
       }
       setSessionState('error');
       setErrorMessage(err.message);
+      try { err.startup = true; } catch (_) { /* sealed error object */ }
       if (onError) {
         onError(err);
       }
@@ -955,17 +731,20 @@ export function useStreamingTranscription(options = {}) {
   // Start streaming transcription
   // overrideParentId: optional parent ID to use instead of the hook's parentId
   const startStreaming = useCallback(async (overrideParentId) => {
-    let initSucceeded = false;
-    finalizeRequestedRef.current = false;
-    releasedSessionRef.current = null;
-    claimRef.current = null;
+    let sender = null;
+    let initialized = false;
+    finalizeRequestedRef.current = null;
+    setFinalized(false);
     setClaimPending(false);
     // A new session starts from fresh SSE state even when the previous
     // one ended without cancelStreaming (e.g. voice mode back to ready).
     resetSSE();
     try {
-      await initSession(overrideParentId);
-      initSucceeded = true;
+      const { sessionId: id } = await initSession(overrideParentId);
+      initialized = true;
+      if (goneRef.current) throw new Error('The screen was left');
+      sender = openSender(id);
+      sender.begin(0);
       await startMediaRecorder();
       setSessionState('recording');
 
@@ -990,7 +769,9 @@ export function useStreamingTranscription(options = {}) {
       // The discard endpoint is keyed by session_id (not draft_id) and
       // removes the draft, its chunk records, and audio dir. Failures here
       // are non-fatal (network/permissions).
-      if (initSucceeded && sessionIdRef.current) {
+      if (initialized) {
+        sender?.drop();
+        senderRef.current = null;
         try {
           await api.delete(`/drafts/streaming/${sessionIdRef.current}/discard`);
           console.log('[StreamingTranscription] Discarded orphaned draft after a failed start (session):', sessionIdRef.current);
@@ -1008,39 +789,36 @@ export function useStreamingTranscription(options = {}) {
       // the UI stuck in the "recording" phase. Tag with `startup: true` so
       // the parent can distinguish from runtime chunk-upload errors and
       // safely reset its UI without disrupting an in-progress recording.
-      if (initSucceeded && onError) {
+      if (initialized && onError && !goneRef.current) {
         try { err.startup = true; } catch (_) { /* DOMException may be sealed */ }
         onError(err);
       }
     }
-  }, [initSession, startMediaRecorder, onError, resetSSE]);
+  }, [initSession, startMediaRecorder, onError, resetSSE, openSender]);
 
   // Resume an existing interrupted session (continue recording).
-  // New chunks start after existingChunkCount, duration continues from estimated offset.
+  // Duration continues from recordedSeconds, else from the listed count.
   // existingMimeType: family-only mime ('audio/webm' or 'audio/mp4') from the
   //   /drafts/interrupted payload. The recorder must record in the same family
-  //   chunk 0 was uploaded with, otherwise the server rejects subsequent chunks
-  //   with mime_mismatch. If this browser can't record that family, the
-  //   recorder hook throws NotSupportedError and we surface that via onError.
+  //   chunk 0 was uploaded with, otherwise the server can't join them. If this
+  //   browser can't record that family, the recorder hook throws
+  //   NotSupportedError and we surface that via onError.
+  // takeOver: also when another device still holds the recording.
   // #388: once the recorder runs, this page claims the session, so the
-  //   device that recorded it before is refused from now on. A continue
-  //   that cannot record (mic denied, a format this browser can't record)
-  //   fails before the claim and leaves the session to that device. Chunks
-  //   wait for the claim's answer and are numbered from the index it names.
-  const resumeStreaming = useCallback(async (existingSessionId, existingDraftId, existingChunkCount, existingMimeType) => {
-    let initSucceeded = false;
-    finalizeRequestedRef.current = false;
-    releasedSessionRef.current = null;
+  //   device that recorded it before stops. A continue that cannot record
+  //   (mic denied, a format this browser can't record) fails before the claim
+  //   and leaves the session to that device. Chunks wait for the claim's
+  //   answer and are numbered from the index it names.
+  const resumeStreaming = useCallback(async (
+    existingSessionId, existingDraftId, existingChunkCount, existingMimeType,
+    { recordedSeconds, takeOver } = {},
+  ) => {
+    let sender = null;
+    finalizeRequestedRef.current = null;
+    setFinalized(false);
     // This page may have been the device that lost the session before.
     endedSessionRef.current = null;
-    const listedIndex = existingChunkCount || 0;
-    let settleClaim = () => {};
-    const claim = {
-      sessionId: existingSessionId,
-      shift: 0,
-      settled: new Promise((resolve) => { settleClaim = resolve; }),
-    };
-    claimRef.current = claim;
+    const listedCount = existingChunkCount || 0;
     setClaimPending(true);
     try {
       setSessionState('initializing');
@@ -1050,33 +828,22 @@ export function useStreamingTranscription(options = {}) {
       setSessionId(existingSessionId);
       draftIdRef.current = existingDraftId;
       sessionIdRef.current = existingSessionId;
-      totalChunksRef.current = listedIndex;
-      initSucceeded = true;
 
-      const durationOffset = listedIndex * (chunkIntervalMs / 1000);
+      sender = openSender(existingSessionId);
       await startMediaRecorder({
-        startingChunkIndex: listedIndex,
-        durationOffset,
+        durationOffset: recordedSeconds ?? listedCount * (chunkIntervalMs / 1000),
         forceMimeFamily: existingMimeType || null,
       });
-
-      try {
-        const next = await claimSession(existingSessionId, listedIndex);
-        claim.shift = next - listedIndex;
-        totalChunksRef.current = next;
-        settleClaim(true);
-        setClaimPending(false);
-      } catch (claimErr) {
-        // Nothing was sent: what the recorder caught while the claim was
-        // out goes with it.
-        settleClaim(false);
-        resetMediaRecorder();
-        throw claimErr;
-      }
+      sender.begin(await claimSession(existingSessionId, listedCount, takeOver));
+      setClaimPending(false);
       // Not when Stop was pressed while the claim was out.
       if (!finalizeRequestedRef.current) setSessionState('recording');
     } catch (err) {
-      settleClaim(false);
+      // Nothing was sent: what the recorder caught while the claim was out
+      // goes with it.
+      sender?.drop();
+      senderRef.current = null;
+      resetMediaRecorder();
       setClaimPending(false);
       console.error('Failed to resume streaming:', err);
       setSessionState('error');
@@ -1084,142 +851,75 @@ export function useStreamingTranscription(options = {}) {
       // Mirror startStreaming's onError plumbing so the parent sees the
       // resume-incompatible-browser case and can reset the UI. A refused
       // claim (fatal, its message written for the user) is told too.
-      if ((initSucceeded || err?.fatal) && onError) {
+      if (onError && !goneRef.current) {
         try { err.startup = true; } catch (_) { /* DOMException may be sealed */ }
         onError(err);
       }
     }
-  }, [startMediaRecorder, resetMediaRecorder, chunkIntervalMs, onError]);
+  }, [startMediaRecorder, resetMediaRecorder, chunkIntervalMs, onError, openSender]);
 
-  // Stop streaming and finalize
+  // Stop streaming and finalize. Resolves once the server has everything and
+  // finishes the recording, however long the connection was gone; or when
+  // there is nothing to finalize here any more.
   // extraParams: optional { parent_id, model } for server-side LLM chain
-  const stopStreaming = useCallback(async (extraParams) => {
-    console.log(`[StreamingTranscription] stopStreaming called: session=${sessionIdRef.current}, pendingUploads=${pendingUploadsRef.current.length}`);
-
-    finalizeRequestedRef.current = true;
-    setSessionState('finalizing');
-
-    // Stop recording and wait for the final ondataavailable handler to complete.
-    // This guarantees the final chunk has been emitted and its upload enqueued
-    // in pendingUploadsRef before we proceed.
-    await stopMediaRecorder();
-
-    // Now wait for ALL pending uploads to complete (including the final chunk's upload)
-    const uploadsToWait = [...pendingUploadsRef.current];
-    console.log(`[StreamingTranscription] Waiting for ${uploadsToWait.length} pending uploads to complete...`);
-    await Promise.allSettled(uploadsToWait);
-
-    // #388: a continued session whose claim was refused has nothing to
-    // finalize (resumeStreaming said why); a claimed one counts from the
-    // index the claim named.
-    const claim = claimRef.current;
-    let claimShift = 0;
-    if (claim && claim.sessionId === sessionIdRef.current) {
-      if (!(await claim.settled)) return;
-      claimShift = claim.shift;
+  const stopStreaming = useCallback((extraParams) => {
+    const sender = senderRef.current;
+    if (!sender) return Promise.resolve();
+    if (!finalizeRequestedRef.current) {
+      finalizeRequestedRef.current = (async () => {
+        setSessionState('finalizing');
+        // Resolves when the recorder has handed over its last chunk.
+        await stopRecorder();
+        const payload = {};
+        if (label) payload.label = label;
+        // Include workflow params for server-side LLM + TTS chain
+        if (extraParams?.parent_id) payload.parent_id = extraParams.parent_id;
+        if (extraParams?.model) payload.model = extraParams.model;
+        // A fresh Voice thread started from the Glean card (#435).
+        if (extraParams?.entry) payload.entry = extraParams.entry;
+        await sender.finish(payload);
+        // SSE will notify when the transcript is complete; the state stays
+        // 'finalizing' until then.
+        setFinalized(true);
+      })();
     }
-
-    // Get total chunks — should now include the final chunk. Past the
-    // recording's limit, only the chunks the server took (it refuses a
-    // larger count).
-    let totalChunks = getTotalChunks() + claimShift;
-    const limit = limitRef.current;
-    if (limit && limit.sessionId === sessionIdRef.current) {
-      totalChunks = Math.min(totalChunks, limit.index);
-    }
-    console.log(`[StreamingTranscription] All uploads settled. totalChunks=${totalChunks}, uploadedChunks=${totalChunksRef.current}`);
-
-    // An upload came back saying the session was ended or continued
-    // elsewhere (#320, #388): stopEndedSession has told the user, and
-    // there is nothing here to finalize.
-    if (sessionIdRef.current && endedSessionRef.current === sessionIdRef.current) {
-      console.warn('[StreamingTranscription] Session ended or continued elsewhere; not finalizing');
-      return;
-    }
-
-    try {
-      // Call finalize endpoint
-      const finalizePayload = { total_chunks: totalChunks, device_key: RECORDING_DEVICE_KEY };
-      if (label) finalizePayload.label = label;
-      // Include workflow params for server-side LLM + TTS chain
-      if (extraParams?.parent_id) finalizePayload.parent_id = extraParams.parent_id;
-      if (extraParams?.model) finalizePayload.model = extraParams.model;
-      // A fresh Voice thread started from the Glean card (#435).
-      if (extraParams?.entry) finalizePayload.entry = extraParams.entry;
-      await api.post(`/drafts/streaming/${sessionIdRef.current}/finalize`,
-        finalizePayload, {
-        timeout: 120000, // 2 minutes for finalize (just queues the task)
-      });
-
-      console.log(`[StreamingTranscription] Finalize request sent: total_chunks=${totalChunks}`);
-      // SSE will notify when complete
-      // Keep finalizing state until SSE signals completion
-
-    } catch (err) {
-      // #388: another tab or device continued the session while this one
-      // was stopped (paused, then Stop with no chunk left to send).
-      if (err.response?.data?.code === TAKEN_OVER_CODE) {
-        stopEndedSession(sessionIdRef.current, TAKEN_OVER_MESSAGE);
-        return;
-      }
-      console.error(`[StreamingTranscription] Finalize FAILED:`, err);
-      playErrorSound();
-      setErrorMessage(err.message);
-      if (onError) {
-        onError(err);
-      }
-    }
-  }, [stopMediaRecorder, getTotalChunks, onError, label, stopEndedSession]);
-
-  // Save the streaming draft as a node
-  const saveAsNode = useCallback(async (editedContent = null) => {
-    if (!sessionIdRef.current) {
-      throw new Error('No streaming session to save');
-    }
-
-    try {
-      const response = await api.post(`/drafts/streaming/${sessionIdRef.current}/save-as-node`, {
-        content: editedContent || transcript,
-      });
-
-      return response.data;
-    } catch (err) {
-      console.error('Failed to save streaming draft as node:', err);
-      if (onError) {
-        onError(err);
-      }
-      throw err;
-    }
-  }, [transcript, onError]);
+    return finalizeRequestedRef.current;
+  }, [stopRecorder, label]);
 
   // Cancel/reset everything
   const cancelStreaming = useCallback(() => {
-    // Abandoning a recording this tab never finalized (e.g. the voice page
-    // unmounts mid-recording): release it so it is recoverable right away
-    // (#320). The server ignores this for a session no longer recording.
-    releaseIfAbandoned();
-    finalizeRequestedRef.current = false;
+    // Abandoning a recording that was never stopped (the voice page goes
+    // away mid-recording): it can be continued from the recovery banner.
+    if (!finalizeRequestedRef.current) letGo();
+    senderRef.current = null;
+    // A new recording resets the recorder itself.
+    const reset = () => { if (!senderRef.current) resetMediaRecorder(); };
+    if (stoppingRef.current) stoppingRef.current.then(reset);
+    else reset();
+    finalizeRequestedRef.current = null;
     disconnectSSE();
-    resetMediaRecorder();
     resetSSE();
 
     setSessionState('idle');
     setDraftId(null);
     setSessionId(null);
     setTranscript('');
-    setUploadedChunks(0);
-    setTranscribedChunks(0);
     setErrorMessage(null);
+    setUnsent(null);
+    setTextEnded(false);
 
     draftIdRef.current = null;
     sessionIdRef.current = null;
-    totalChunksRef.current = 0;
-    pendingUploadsRef.current = [];
-    failedChunksRef.current = [];
-    limitRef.current = null;
-    claimRef.current = null;
     setClaimPending(false);
-  }, [disconnectSSE, resetMediaRecorder, resetSSE, releaseIfAbandoned]);
+  }, [disconnectSSE, resetMediaRecorder, resetSSE, letGo]);
+
+  // What the recording screen says in a line for as long as it is so.
+  let notice = null;
+  if (unsent) {
+    notice = { text: unsentMessage(unsent), signIn: unsent.reason === SIGNED_OUT };
+  } else if (isOffline && sessionState === 'recording') {
+    notice = { text: unsentMessage({ reason: NO_ANSWER, stage: 'recording' }), signIn: false };
+  }
 
   return {
     // State
@@ -1228,22 +928,22 @@ export function useStreamingTranscription(options = {}) {
     sessionId,
     transcript,
     duration,
-    chunkCount,
-    uploadedChunks,
-    transcribedChunks,
     errorMessage,
-    recorderError,
+    // Past the length one recording is turned into text.
+    textEnded,
 
-    // Connection status
-    isRecording: recorderStatus === 'recording',
+    // The recorder
     isPaused: recorderStatus === 'paused',
     isInterrupted: interrupted,
-    isSSEConnected: sseConnected,
-    isOffline,
+    // Its line, when it was not the microphone that another app took.
+    interruptionLine: (interrupted && INTERRUPTION_LINES[interruption]) || null,
+
+    // { text, signIn } or null: audio that waits here for Loore
+    // (utils/recordingSender), and whether to offer signing in.
+    notice,
 
     // Media
     mediaBlob,
-    mediaUrl,
 
     // Actions
     startStreaming,
@@ -1251,7 +951,6 @@ export function useStreamingTranscription(options = {}) {
     stopStreaming,
     pauseRecording,
     resumeRecording,
-    saveAsNode,
     cancelStreaming,
     getPartialBlob,
   };

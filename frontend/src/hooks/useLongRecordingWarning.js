@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useToast } from '../contexts/ToastContext';
+import { keepReadyForAlerts } from '../utils/errorSound';
+import { untranscribedMessage } from '../utils/recordingLimits';
 
 // #127 reported a recording cut at about 60 minutes; the warning came at 59.
 // Nothing ends a recording at an hour now: one recording is turned into text
 // up to two hours (backend MAX_TRANSCRIBED_SECONDS, Peter 2026-11-21), and
-// the warning says so.
+// the warning says so. Where the text ends, that is said at that moment.
 export const LONG_RECORDING_WARNING_SEC = 59 * 60;
+export const TEXT_ENDS_SEC = 2 * 60 * 60;
 export const LONG_RECORDING_WARNING_TEXT =
   'You’ve been recording for 59 minutes. One recording is turned into text '
   + 'up to two hours; for longer, continue in a new recording.';
@@ -59,38 +62,60 @@ export function playWarningSound(sessionCtx) {
 }
 
 /**
- * The 59-minute warning, shared by text mode (StreamingMicButton) and
- * voice mode (useVoiceSession) — voice mode had none (#320, #243).
- * Fires once per recording, with a sound as well as a toast.
+ * What a recording says about its length, shared by text mode
+ * (StreamingMicButton) and voice mode (useVoiceSession): at 59 minutes that
+ * its text ends at two hours (#320, #243), and at two hours that from there
+ * on it is audio only. Each once per recording, with a sound as well as a
+ * toast.
  *
  * @param {number} duration - seconds recorded so far (a resumed session
  *   continues from its offset, so this is the session's total)
  * @param {boolean} active - a recording session is under way; when it
  *   turns false the alert context armed for it is closed
+ * @param {boolean} textEnded - the server said that this recording is past
+ *   the length turned into text, whatever this page counted
  * @returns {{ armAlertContext: Function }} call armAlertContext() INSIDE
- *   the record-press user gesture: that activation is what lets the chime
- *   start while the page is backgrounded. Pass an AudioContext the caller
+ *   the record-press user gesture: that activation is what lets the chime,
+ *   and the recorder's error sounds (utils/errorSound), start while the page
+ *   is backgrounded. Pass an AudioContext the caller
  *   already keeps running for the recording to reuse it (not closed here).
  */
-export function useLongRecordingWarning(duration, active) {
+export function useLongRecordingWarning(duration, active, textEnded = false) {
   const { addToast } = useToast();
   const warnedRef = useRef(false);
+  const textEndedRef = useRef(false);
   const alertRef = useRef(null); // { ctx, owned }
 
   useEffect(() => {
-    if (duration < 1) warnedRef.current = false;
-    if (duration >= LONG_RECORDING_WARNING_SEC && !warnedRef.current) {
-      warnedRef.current = true;
-      playWarningSound(alertRef.current?.ctx);
-      addToast(LONG_RECORDING_WARNING_TEXT, 10000);
+    if (duration < 1 && !textEnded) {
+      warnedRef.current = false;
+      textEndedRef.current = false;
     }
-  }, [duration, addToast]);
+    let text = null;
+    if (duration >= TEXT_ENDS_SEC || textEnded) {
+      if (!textEndedRef.current) text = untranscribedMessage('recording_too_long');
+      textEndedRef.current = true;
+      warnedRef.current = true;
+    } else if (duration >= LONG_RECORDING_WARNING_SEC) {
+      if (!warnedRef.current) text = LONG_RECORDING_WARNING_TEXT;
+      warnedRef.current = true;
+    }
+    if (text) {
+      playWarningSound(alertRef.current?.ctx);
+      addToast(text, 10000);
+    }
+  }, [duration, textEnded, addToast]);
 
   const releaseAlertContext = useCallback(() => {
     const alert = alertRef.current;
     alertRef.current = null;
+    keepReadyForAlerts(null);
+    // Closed a moment later: the sound that says why the recording ended
+    // may still play in it.
     if (alert?.owned) {
-      try { alert.ctx.close(); } catch (_) { /* already closed */ }
+      setTimeout(() => {
+        try { alert.ctx.close(); } catch (_) { /* already closed */ }
+      }, 1500);
     }
   }, []);
 
@@ -98,6 +123,7 @@ export function useLongRecordingWarning(duration, active) {
     releaseAlertContext();
     if (sharedCtx) {
       alertRef.current = { ctx: sharedCtx, owned: false };
+      keepReadyForAlerts(sharedCtx);
       return;
     }
     try {
@@ -105,6 +131,7 @@ export function useLongRecordingWarning(duration, active) {
         ctx: new (window.AudioContext || window.webkitAudioContext)(),
         owned: true,
       };
+      keepReadyForAlerts(alertRef.current.ctx);
     } catch (_) { alertRef.current = null; }
   }, [releaseAlertContext]);
 

@@ -8,7 +8,7 @@ jest.mock('../contexts/ToastContext', () => ({
 
 import { renderHook, act } from '@testing-library/react';
 import {
-  useLongRecordingWarning, LONG_RECORDING_WARNING_SEC,
+  useLongRecordingWarning, LONG_RECORDING_WARNING_SEC, TEXT_ENDS_SEC,
 } from './useLongRecordingWarning';
 
 const fakeContext = () => ({
@@ -38,7 +38,7 @@ beforeEach(() => {
 });
 
 const render = () => renderHook(
-  ({ duration, active }) => useLongRecordingWarning(duration, active),
+  ({ duration, active, textEnded }) => useLongRecordingWarning(duration, active, textEnded),
   { initialProps: { duration: 0, active: false } },
 );
 
@@ -72,14 +72,19 @@ test('a new recording (duration back to 0) can warn again', () => {
   expect(mockAddToast).toHaveBeenCalledTimes(2);
 });
 
-test('closes the context it created when the recording ends', () => {
+test('closes the context it created when the recording ends, once a last sound is over', () => {
+  jest.useFakeTimers();
   const { result, rerender } = render();
   act(() => { result.current.armAlertContext(); });
   rerender({ duration: 5, active: true });
   expect(created[0].close).not.toHaveBeenCalled();
 
   rerender({ duration: 5, active: false });
+  act(() => { jest.advanceTimersByTime(1000); });
+  expect(created[0].close).not.toHaveBeenCalled();
+  act(() => { jest.advanceTimersByTime(1000); });
   expect(created[0].close).toHaveBeenCalledTimes(1);
+  jest.useRealTimers();
 });
 
 test('uses and never closes a context the caller shares', () => {
@@ -94,4 +99,38 @@ test('uses and never closes a context the caller shares', () => {
   rerender({ duration: 0, active: false });
   unmount();
   expect(shared.close).not.toHaveBeenCalled();
+});
+
+test('at two hours it says that the text ends here, with the chime, once', () => {
+  const { result, rerender } = render();
+  act(() => { result.current.armAlertContext(); });
+  rerender({ duration: LONG_RECORDING_WARNING_SEC, active: true });
+  const chimes = created[0].createOscillator.mock.calls.length;
+
+  rerender({ duration: TEXT_ENDS_SEC - 1, active: true });
+  expect(mockAddToast).toHaveBeenCalledTimes(1);
+  rerender({ duration: TEXT_ENDS_SEC, active: true });
+  expect(mockAddToast).toHaveBeenCalledTimes(2);
+  expect(mockAddToast.mock.calls[1][0]).toBe(
+    'This recording is longer than two hours. The rest of it is saved as '
+    + 'audio, but not turned into text. For more text, continue in a new recording.');
+  expect(created[0].createOscillator.mock.calls.length).toBe(2 * chimes);
+
+  // The server says it too, later: nothing more.
+  rerender({ duration: TEXT_ENDS_SEC + 300, active: true, textEnded: true });
+  expect(mockAddToast).toHaveBeenCalledTimes(2);
+});
+
+test('the server can say it first; the 59-minute warning does not follow', () => {
+  const { rerender } = render();
+  rerender({ duration: 300, active: true, textEnded: true });
+  expect(mockAddToast).toHaveBeenCalledTimes(1);
+  expect(mockAddToast.mock.calls[0][0]).toMatch(/longer than two hours/);
+  rerender({ duration: LONG_RECORDING_WARNING_SEC, active: true, textEnded: true });
+  rerender({ duration: TEXT_ENDS_SEC, active: true, textEnded: true });
+  expect(mockAddToast).toHaveBeenCalledTimes(1);
+
+  rerender({ duration: 0, active: true, textEnded: false });
+  rerender({ duration: TEXT_ENDS_SEC, active: true, textEnded: false });
+  expect(mockAddToast).toHaveBeenCalledTimes(2);
 });
