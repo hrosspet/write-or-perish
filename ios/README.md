@@ -549,6 +549,8 @@ xcrun devicectl device copy from --device <device id> \
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.
+- [ ] VoiceOver: send an entry in Text mode; while the reply is being written, open an entry above it, wait until the
+      reply is there, go Back: the thread can still be used (2026-12-24; an iPhone SE's screen shows it best).
 - [ ] Larger Text (Settings → Accessibility → Display & Text Size) at the largest
       size: Home, Voice, a thread, Log, Profile, Account have no clipped controls.
 - [ ] A Release build reaches production and has no "touch and hold" switcher on

@@ -31,7 +31,12 @@ final class ThreadModel {
     var accountAIOff: Bool { AccountAI.off(app?.user?.defaultAIUsage) }
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
-    private(set) var node: NodeDetail?
+    private(set) var node: NodeDetail? {
+        didSet { if oldValue == nil, let node { isLong = node.ancestors.count > ThreadRows.mostAbove } }
+    }
+    /// Many entries above the open one when the page was opened: how the page is laid out
+    /// (`ThreadRows`). It stays so while the page is open.
+    @ObservationIgnored private(set) var isLong = false
     private(set) var loading = true
     /// Replaces the page, as on the web.
     private(set) var pageError: String?
