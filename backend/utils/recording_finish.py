@@ -3,10 +3,12 @@
 After Stop the finalize task (tasks/streaming_transcription) asks here, at
 each look, what the recording still waits for:
 
-- chunks that are stored and not handed to a transcription task yet, a late
-  one included: the task queues them. Not while the first chunk of their
-  stretch is still on its way: it has the header without which the others
-  can't be read;
+- chunks that are stored and not handed to a transcription task yet: the
+  task queues them. At the first look what is here, so that its words are
+  there soon; what comes late once all of it has come, because five minutes
+  of audio make a better text than twenty pieces of it, each cut in the
+  middle of a word. Chunks whose stretch's first one is late wait for it: it
+  has the header without which they can't be read;
 - chunks being turned into text: waited for however long it takes, as long
   as something moves (a chunk's status, or the run of the task that has it:
   one the provider did not answer hands over to the next). When nothing has
@@ -139,6 +141,7 @@ class Wait:
 
     def look(self, session_id, end, own_from, now):
         """Look at the recording's chunks. Returns a Look."""
+        first = not self.counts
         found = Look(session_id, end, own_from)
         if (found.counts, found.runs) != (self.counts, self.runs):
             self.counts, self.runs = found.counts, found.runs
@@ -147,10 +150,13 @@ class Wait:
                            and now - self.moved_at >= STUCK_AFTER)
         came = max(found.last_came or 0, self.since)
         awaited = found.missing and now - came < MISSING_WAIT
-        if awaited and found.missing[0] % STRETCH_STEP == 0:
+        found.ready = found.stored
+        if awaited and not first:
+            found.ready = []
+        elif awaited and found.missing[0] % STRETCH_STEP == 0:
             stretch = stretch_of(found.missing[0])
-            found.stored = [n for n in found.stored
-                            if stretch_of(n) != stretch]
+            found.ready = [n for n in found.stored
+                           if stretch_of(n) != stretch]
         found.complete = not (found.stored or found.working or awaited)
         return found
 
@@ -180,6 +186,9 @@ class Look:
         numbers = {number for number, _s, _c, _r in rows}
         self.missing, self.gaps = _not_there(session_id, numbers, end,
                                              own_from)
+        # Filled in by Wait.look: the stored ones to transcribe now, whether
+        # the ones being transcribed are lost, and whether this is all.
+        self.ready = []
         self.stuck = self.complete = False
 
 

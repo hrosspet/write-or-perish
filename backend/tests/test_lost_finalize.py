@@ -241,6 +241,24 @@ def test_the_others_of_a_stretch_wait_for_its_first_piece(world, redis):
     assert world.heard == ["one", "two", "three", "four"]
 
 
+def test_late_pieces_are_transcribed_together(world, redis):
+    # What is here gives its words at once; what comes late, piece by piece,
+    # becomes one text and not a line for each quarter of a minute.
+    page = Device(world, "page", knows=False)
+    page.start()
+    page.say(*(f"w{n}" for n in range(8)))
+    session = page.rec.session
+    page.send_one(), page.send_one()
+    late = list(page.queue)
+    assert page.finalize().status_code == 202
+    world.work_off()
+    assert world.draft(session).text == "w0 w1"
+    for piece in late:
+        page.post(piece)
+        world.work_off()
+    _finished(world, session, "w0 w1\n\nw2 w3 w4 w5 w6 w7")
+
+
 def test_a_first_piece_that_never_comes(world, redis):
     page = Device(world, "page", knows=False)
     page.start()

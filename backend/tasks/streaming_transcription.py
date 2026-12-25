@@ -1810,9 +1810,9 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
             cache_split_offset = None
             prewarm_token = None
 
-    # Wait for the chunks: the ones still stored are queued (< 20, so
-    # they didn't hit the batch threshold during recording, and late
-    # ones), the ones being transcribed are waited for.
+    # Wait for the chunks: the ones still stored are queued when it is time
+    # (< 20, so they didn't hit the batch threshold during recording, and
+    # late ones), the ones being transcribed are waited for.
     wait = Wait((carried or {}).get("wait"), time.time())
     end, own_from = bounds(draft, total_chunks)
     draft_id = draft.id
@@ -1837,8 +1837,8 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
                 break
             if outcome == _GONE:
                 return _finalize_without_draft(session_id)
-        elif look.stored:
-            _transcribe_stored(session_id, look.stored)
+        elif look.ready:
+            _transcribe_stored(session_id, look.ready)
         elif look.stuck:
             _queue_lost_again(session_id, wait)
         if time.monotonic() - looking_since >= FINALIZE_LOOK_SECS:
