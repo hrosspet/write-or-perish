@@ -105,7 +105,12 @@ export async function recordingText(recording, { onStart, onText, isOver }) {
   while (!isOver() && Date.now() - newAt < NOTHING_NEW_MS) {
     let status = null;
     try {
-      status = (await api.get(`${pathOf(sessionId)}/status`)).data;
+      // One that never gets an answer isn't waited for any longer than that.
+      const answer = await Promise.race([
+        api.get(`${pathOf(sessionId)}/status`),
+        wait(newAt + NOTHING_NEW_MS - Date.now()),
+      ]);
+      status = answer?.data;
     } catch (err) {
       if (err.response?.status === 404) return notHere(ENDED);
       // No answer: look again.

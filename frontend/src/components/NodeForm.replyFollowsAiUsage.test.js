@@ -133,3 +133,22 @@ test('a choice made in the selector wins, whatever the entry above becomes', asy
   await act(async () => {});
   expect(usage()).toHaveValue('train');
 });
+
+test('under another entry it has the settings of that one', async () => {
+  mockGet.mockImplementation((url) => (url.startsWith('/nodes/')
+    ? entry(url === '/nodes/10' ? 'chat' : 'train')() : none()));
+  const form = (parentId, usage) => (
+    <MemoryRouter>
+      <NodeForm parentId={parentId} parentPrivacyLevel="private" onSuccess={jest.fn()}
+        parentReplyAiUsage={usage} />
+    </MemoryRouter>
+  );
+  const view = render(form(10, 'chat'));
+  await act(async () => {});
+  view.rerender(form(10, 'none'));
+  await act(async () => {});
+  expect(mockMic.aiUsage).toBe('none');
+  view.rerender(form(11, 'none'));
+  await act(async () => {});
+  expect(mockMic.aiUsage).toBe('train');
+});

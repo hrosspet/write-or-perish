@@ -4,6 +4,7 @@
 //   jest.mock('./api', () => ({
 //     __esModule: true, default: require('./draftServerHarness').api,
 //   }));
+import { forgetUnderWayForTests } from './utils/openForms';
 
 export const server = {};
 
@@ -11,6 +12,7 @@ export const server = {};
 export const startServer = (more) => {
   // Not imported above: that module imports the api, which is this one here.
   require('./utils/unsavedDrafts').forgetUnsavedForTests();
+  forgetUnderWayForTests();
   Object.assign(server, { ...nothing(), ...more });
 };
 const nothing = () => ({

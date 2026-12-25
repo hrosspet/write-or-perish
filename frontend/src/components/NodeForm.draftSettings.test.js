@@ -38,12 +38,12 @@ jest.mock('../api', () => ({
           ? { data: { updated_at: '2026-12-25T01:00:00', ...row } } : null);
         return mockServer.draftAnswer(answer());
       }
-      if (url.endsWith('/status')) return mockAnswer(mockServer.status);
+      if (url.endsWith('/status')) return mockServer.statusAnswer(mockServer.status);
       return mockServer.parent
         ? mockAnswer(mockServer.parent) : Promise.reject(new Error('no parent'));
     },
     post: (url, body) => {
-      if (url.endsWith('/transcribe-remaining')) return mockAnswer({});
+      if (url.endsWith('/transcribe-remaining')) return mockServer.recoverAnswer();
       if (url.endsWith('/settings')) {
         mockServer.forRecording.push([url, body]);
         return mockServer.recordingAnswer();
@@ -84,6 +84,8 @@ beforeEach(() => {
   mockServer = {
     drafts: {}, parent: null, sent: [], saves: [], forRecording: [],
     recordingAnswer: () => Promise.resolve({ data: {} }),
+    recoverAnswer: () => Promise.resolve({ data: {} }),
+    statusAnswer: (status) => Promise.resolve({ data: status }),
     draftAnswer: (found) => (found ? Promise.resolve(found)
       : Promise.reject({ response: { status: 404 } })),
     saveAnswer: (answer) => Promise.resolve(answer),
@@ -527,10 +529,8 @@ describe('a dictation', () => {
     ['of the typed text', { ai_usage: 'none' }, {}, ['public', 'none'],
       [{ ai_usage: 'none' }]],
     ['of the recording', { privacy_level: 'private', ai_usage: 'train' },
-      { ai_usage: 'none' }, ['private', 'none'],
-      [{ privacy_level: 'private', ai_usage: 'none' }]],
-    ['of the form, for a more open one', { ai_usage: 'train' }, {}, ['public', 'chat'],
-      [{ ai_usage: 'chat' }]],
+      { ai_usage: 'none' }, ['private', 'none'], [{ privacy_level: 'private' }]],
+    ['of the form, for a more open one', { ai_usage: 'train' }, {}, ['public', 'chat'], []],
     ['the recording has already', {}, { ai_usage: 'none' }, ['public', 'none'], []],
   ])('beside a typed text the stricter setting holds: %s', async (
     _whose, typed, recorded, together, forRecording,
@@ -543,9 +543,13 @@ describe('a dictation', () => {
     mockServer.status = { streaming_status: 'recording' };
     await openForm({ hidePowerFeatures: true });
     expect(box()).toHaveValue('Typed before.');
+    const shown = () => screen.queryAllByRole('combobox').map(({ value }) => value);
+    const before = shown();
     await act(async () => { fireEvent.click(screen.getByText('Recover')); });
-    // The person sees it, and the recording has it at once.
-    expect(pickers()).toEqual(together);
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    // The typed text has its own until the recording's is in, and what is
+    // stricter there holds for the recording too.
+    expect(shown()).toEqual(before);
     expect(mockServer.forRecording).toEqual(
       forRecording.map((body) => [settingsOf('s'), body]));
     mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
@@ -594,10 +598,14 @@ describe('a dictation', () => {
     expect(mockServer.forRecording).toEqual([]);
   });
 
-  test.each([['ended', true, 0], ['may still go on', false, 1]])('nor after an error, when the recording %s', async (_how, sessionEnded, sent) => {
+  test.each([
+    ['goes on elsewhere', { fatal: true, sessionEnded: true }, 0],
+    ['waits here without its text', { fatal: true }, 1],
+    ['may still go on', {}, 1],
+  ])('after an error a choice goes to it unless it is gone: it %s', async (_how, flags, sent) => {
     await openForm();
     await record();
-    await act(async () => { mockMic.onError(Object.assign(new Error('No.'), { sessionEnded })); });
+    await act(async () => { mockMic.onError(Object.assign(new Error('No.'), flags)); });
     await choose(aiUsage, 'none');
     expect(mockServer.forRecording).toHaveLength(sent);
   });
@@ -632,7 +640,7 @@ describe('a dictation', () => {
     // What the form sees when it looks again.
     const sees = (status) => () => { mockServer.status = status; return later(); };
     const error = () => act(async () => {
-      mockMic.onError(Object.assign(new Error('No.'), { sessionEnded: true }));
+      mockMic.onError(Object.assign(new Error('No.'), { fatal: true, sessionEnded: true }));
     });
     const textIsIn = () => act(async () => {
       mockMic.onComplete({ content: 'Said aloud.', sessionId: 's' });
@@ -692,6 +700,141 @@ describe('a dictation', () => {
       await choose(aiUsage, 'train');
       expect(await arrives()).toEqual([{ ai_usage: 'none' }]);
       expect(pickers()).toEqual(['public', 'train']);
+    });
+  });
+
+  describe('"Discard draft" beside a recording', () => {
+    const discard = async () => {
+      fireEvent.click(screen.getByText('Discard draft'));
+      await settle();
+    };
+    const later = (ms = 3000) => act(async () => { jest.advanceTimersByTime(ms); });
+    const typed = async () => { write('Typed before.'); await autosave(); };
+    const chosen = async () => { await choose(privacy, 'private'); await choose(aiUsage, 'none'); };
+    const error = (flags) => act(async () => {
+      mockMic.onError(Object.assign(new Error('No.'), flags));
+    });
+    const textIsIn = () => act(async () => {
+      mockMic.onComplete({ content: 'Said aloud.', sessionId: 's' });
+    });
+    const recover = async (form, ai_usage = 'none') => {
+      mockServer.drafts['under null'] = { ...leftBehind, ai_usage };
+      mockServer.status = { streaming_status: 'recording', content: '' };
+      await openForm(form);
+      await typed();
+      await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+    };
+
+    test.each([
+      ['records', () => {}],
+      ['goes on after an upload that failed', () => error()],
+    ])('what was chosen for one that %s stays', async (_how, meanwhile) => {
+      await openForm();
+      await typed();
+      await record();
+      await chosen();
+      await meanwhile();
+      await discard();
+      expect(pickers()).toEqual(['private', 'none']);
+      await textIsIn();
+      expect(box().value).toContain('Said aloud.');
+      expect(pickers()).toEqual(['private', 'none']);
+      // Its text is in: now they go together.
+      await discard();
+      expect(pickers()).toEqual(['public', 'chat']);
+    });
+
+    test.each([
+      ['with craft mode', {}],
+      ['without craft mode', { hidePowerFeatures: true }],
+    ])('one that is turned into text brings its settings with the text, %s', async (_mode, form) => {
+      await openForm(form);
+      const before = screen.queryAllByRole('combobox').map(({ value }) => value);
+      leave();
+      await recover(form);
+      await later();
+      // The text typed before has its own until then.
+      expect(screen.queryAllByRole('combobox').map(({ value }) => value)).toEqual(before);
+      expect(draft()).toMatchObject({ content: 'Typed before.' });
+      expect(mockServer.saves.some((save) => save.privacy_level || save.ai_usage)).toBe(false);
+      mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
+      await later();
+      expect(box().value).toContain('Said aloud.');
+      expect(pickers()).toEqual(['private', 'none']);
+    });
+
+    const noAnswer = () => Promise.reject(new Error('Network Error'));
+    // Each holds a recording with Private, chosen for it, and Chat.
+    const dictated = (flags) => async () => {
+      await openForm();
+      await typed();
+      await record();
+      await choose(privacy, 'private');
+      await error(flags);
+    };
+    const recovered = (how, wait) => async () => {
+      Object.assign(mockServer, how);
+      await recover({}, null);
+      await later(wait);
+    };
+    test.each([
+      ['a start that got no answer', async () => {
+        await openForm();
+        await typed();
+        await act(async () => { mockMic.onRecordingStart(); });
+        await choose(privacy, 'private');
+        await error();
+      }, false],
+      ['a start without a microphone', dictated({ startup: true }), false],
+      ['a dictation that goes on elsewhere', dictated({ fatal: true, sessionEnded: true }), false],
+      ['a dictation that failed', dictated({ fatal: true }), true],
+      ['a "Recover" that failed', recovered({ recoverAnswer: noAnswer }), true],
+      ['a "Recover" whose end is not known',
+        recovered({ statusAnswer: noAnswer }, 5 * 60 * 1000), true],
+      // The form holds that one: its sound would go with what is written.
+      ['a "Recover" without a text', recovered({
+        statusAnswer: () => Promise.resolve({ data: { streaming_status: 'failed', content: '' } }),
+      }), false],
+      ['a "Recover" that takes too long', recovered({}, 5 * 60 * 1000), true],
+    ])('after %s it forgets the choice', async (_what, begin, waits) => {
+      await begin();
+      await discard();
+      expect(pickers()).toEqual(['public', 'chat']);
+      // What is chosen now is for another text. The recording that waits here
+      // takes it only where it is stricter than what it has.
+      mockServer.forRecording = [];
+      await choose(aiUsage, 'train');
+      expect(mockServer.forRecording).toEqual([]);
+      await choose(aiUsage, 'none');
+      await choose(aiUsage, 'chat');
+      expect(mockServer.forRecording).toEqual(
+        waits ? [[settingsOf('s'), { ai_usage: 'none' }]] : []);
+    });
+
+    test('a "Recover" that failed: of what was chosen beside it the stricter goes there', async () => {
+      mockServer.drafts['under null'] = leftBehind; // Private
+      mockServer.recoverAnswer = noAnswer;
+      await openForm();
+      await choose(privacy, 'private');
+      await choose(privacy, 'public');
+      await choose(aiUsage, 'none');
+      expect(mockServer.forRecording).toEqual([]);
+      await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+      expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
+    });
+
+    test('a "Recover" that is over does not end the dictation after it', async () => {
+      await recover();
+      mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
+      await later();
+      await discard();
+      expect(pickers()).toEqual(['public', 'chat']);
+      await typed();
+      await record();
+      await chosen();
+      await later(5 * 60 * 1000);
+      await discard();
+      expect(pickers()).toEqual(['private', 'none']);
     });
   });
 

@@ -14,7 +14,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.model.AIUsage
 import org.loore.core.model.Draft
+import org.loore.core.model.PrivacyLevel
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -29,6 +31,7 @@ import java.time.Instant
  * interval also flushes; one save at a time; a failed save is retried on
  * the next tick. When the form leaves the screen or the app goes to the
  * background, the pending text is saved at once ([suspend], [flushInBackground]).
+ * The privacy and AI usage chosen by hand are saved with the text (A.245).
  *
  * Like the iPhone's (a main-actor class), it expects its calls on one thread:
  * the app's main dispatcher, a single-thread dispatcher in tests.
@@ -71,12 +74,15 @@ class DraftAutosaver(
     var hasNone = false
         private set
 
-    private var pending: String? = null
+    /** What waits to be saved: the text and the settings chosen by hand for it (null: not chosen). */
+    private data class Unsaved(val content: String, val privacy: PrivacyLevel?, val aiUsage: AIUsage?)
+
+    private var pending: Unsaved? = null
     private var debounceJob: Job? = null
     private var intervalJob: Job? = null
     private var inFlight: Deferred<Unit>? = null
 
-    /** Whether text is waiting to be saved. */
+    /** Whether text, or a setting chosen for it, is waiting to be saved. */
     val hasPendingChanges: Boolean get() = pending != null
 
     private val query: List<Pair<String, String>>
@@ -97,9 +103,12 @@ class DraftAutosaver(
         }
     }
 
-    /** Queues [content] (the form only calls this with non-blank text). */
-    fun save(content: String) {
-        pending = content
+    /**
+     * Queues [content] (the form only calls this with non-blank text) with the settings chosen by hand for it:
+     * they go along with every save. One not chosen is left out, and the server keeps what the draft has.
+     */
+    fun save(content: String, privacy: PrivacyLevel? = null, aiUsage: AIUsage? = null) {
+        pending = Unsaved(content, privacy, aiUsage)
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(debounceMs)
@@ -110,9 +119,9 @@ class DraftAutosaver(
     /** Saves the pending content now. A save in flight is awaited first, then whatever is still pending is saved. */
     suspend fun flush() {
         awaitInFlight()
-        val content = pending ?: return
+        val unsaved = pending ?: return
         // In the form's scope, not the caller's: a cancelled debounce does not cancel a save on its way.
-        val save = scope.async { post(content) }
+        val save = scope.async { post(unsaved) }
         inFlight = save
         save.invokeOnCompletion { if (inFlight === save) inFlight = null }
         save.await()
@@ -126,18 +135,20 @@ class DraftAutosaver(
         }
     }
 
-    private suspend fun post(content: String) {
+    private suspend fun post(unsaved: Unsaved) {
         _state.update { it.copy(isSaving = true) }
         try {
             val body = buildJsonObject {
-                put("content", content)
+                put("content", unsaved.content)
                 nodeId?.let { put("node_id", it) }
                 parentId?.let { put("parent_id", it) }
                 base?.let { put("base_content", it) }
+                unsaved.privacy?.let { put("privacy_level", it.raw) }
+                unsaved.aiUsage?.let { put("ai_usage", it.raw) }
             }
             val saved = api.post(ApiPath.DRAFTS, body, Draft::from)
             savedId = saved.id
-            if (pending == content) pending = null
+            if (pending == unsaved) pending = null
             _state.update { it.copy(lastSaved = saved.updatedAt ?: Instant.now()) }
         } catch (e: CancellationException) {
             throw e

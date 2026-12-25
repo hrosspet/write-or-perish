@@ -93,7 +93,7 @@ def of_query(args):
         revision = _integer(revision)
         if revision is None:
             _refuse("revision")
-    return Form(key, revision, args.getlist("shown"), None)
+    return Form(key, revision, args.getlist("shown"), args.get("session_id"))
 
 
 def _key(value):
@@ -286,15 +286,20 @@ def _is_later(draft, form):
 
 
 def _row_for(rows, form):
-    """The row a save of *form* goes into, None: a new one. The recording
-    whose text the form holds, unless another form has written there; else
-    the form's own; else the one it continues, unless that was changed."""
-    recorded = form.session_id and rows.filter(
-        Draft.session_id == form.session_id,
-        db.or_(Draft.form_key == form.key,
-               Draft.form_revision.is_(None))).first()
-    return recorded or _own(rows, form).first() \
+    """The row a save of *form* goes into, None: a new one. The recording's
+    whose text the form holds; else the form's own; else the one it
+    continues, unless that was changed."""
+    return _recorded(rows, form) or _own(rows, form).first() \
         or _of_version(rows, form.versions[0])
+
+
+def _recorded(rows, form):
+    """The draft of the recording whose text *form* holds, or None; also
+    when another form has written there."""
+    return rows.filter(
+        Draft.session_id == form.session_id,
+        db.or_(Draft.form_key == form.key, Draft.form_revision.is_(None))
+    ).first() if form.session_id else None
 
 
 # ── A deletion ───────────────────────────────────────────────────────────
@@ -304,7 +309,8 @@ def delete(rows, form, edit=False):
     commit. Returns whether there was anything."""
     named = [_of_version(rows, one) for one in form.versions]
     if form.revision is not None:
-        named += _own(rows, form)
+        # A dictated text can be discarded before its first save.
+        named += [*_own(rows, form), _recorded(rows, form)]
     named = {draft.id: draft for draft in named
              if draft is not None and not _is_later(draft, form)}
     gone = [draft for draft in named.values() if remove(seen(draft))]

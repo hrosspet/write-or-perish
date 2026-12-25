@@ -309,5 +309,8 @@ class TermsTextTest {
         assertTrue(TermsAcceptance.isOutdated(outdated))
         assertFalse(TermsAcceptance.isOutdated(ApiError.Server(500, ServerErrorBody(error = "boom"))))
         assertFalse(TermsAcceptance.isOutdated(ApiError.Server(409, ServerErrorBody(error = "conflict"))))
+        assertTrue(TermsAcceptance.OUTDATED_MESSAGE.contains("Update Loore"))
+        // What this build can still do then stands below the message (A.250).
+        assertTrue(TermsAcceptance.OUTDATED_MESSAGE.endsWith("Until then you can still export your data, delete your account or sign out below."))
     }
 }

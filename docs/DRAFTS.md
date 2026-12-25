@@ -16,7 +16,7 @@ Code: `backend/utils/draft_forms.py` (which draft a request means),
 `test_draft_forms_postgres.py` (needs a throwaway PostgreSQL),
 `changedAfterSend.test.js`, `NodeForm.changedAfterSend.test.js`,
 `NodeForm.draftNotLoaded.test.js`, `NodeForm.leaving.test.js`,
-`NodeForm.lateWords.test.js`.
+`NodeForm.recoveryFails.test.js`, `NodeForm.lateWords.test.js`.
 
 A *place* is a new entry, the reply to one entry, or the edit of one entry. A
 *form* is one opening of a writing form. A place can have several forms at
@@ -33,12 +33,13 @@ two tabs, two devices. Each of them has its own draft.
 | `continues` | The `version` of the draft this form goes on with: the one it took as its text, and after each save the one in the answer. Left out while there is none. |
 | `shown` | The `version` of a draft the person has seen and now sends or discards. May repeat. |
 | `session_id` | The recording whose text the form holds, until the text is sent or discarded. |
+| `user_id` | The account the text belongs to. When somebody else is signed in by then: 403, and nothing is saved. |
 
 | Request | What the form adds | What the answer adds |
 |---|---|---|
 | `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`, for the text of a recording its `session_id`). What this form wrote itself is in neither. For a recording see below. |
-| `POST /api/drafts/` | `form_key`, `revision`, `continues`, `session_id` | `version` |
-| `DELETE /api/drafts/` | `form_key`, `revision`, `shown`. Without `revision`: only the drafts in `shown`. | 404: there was nothing to delete. |
+| `POST /api/drafts/` | `form_key`, `revision`, `continues`, `session_id`, `user_id` | `version` |
+| `DELETE /api/drafts/` | `form_key`, `revision`, `shown`, `session_id`. Without `revision`: only the drafts in `shown`. | 404: there was nothing to delete. |
 | `POST /api/drafts/streaming/<session>/save-as-node` | `form_key`, `revision` | |
 | `DELETE /api/drafts/streaming/<session>/discard` | `form_key`, `revision`, when the form discards the text with its recording | |
 
@@ -53,9 +54,10 @@ that arrive together leave one draft. When the text goes into a recording's
 draft, the typed draft it was in before goes away.
 
 **A deletion takes** the form's own draft unless it holds a later `revision`,
-and each draft in `shown` that is unchanged. For a new entry and a reply also a
-typed draft whose text is the beginning of the deleted one: an earlier state of
-it.
+that of the recording whose text the form holds, unless another form has written
+there, and each draft in `shown` that is unchanged. For a new entry and a reply
+also a typed draft whose text is the beginning of the deleted one: an earlier
+state of it.
 
 **A recording** that is saved as an entry or discarded takes its draft along. If
 a form has changed that text since, the text stays, as a typed draft.
@@ -109,7 +111,26 @@ holds without sending audio, also in the body of a 404.
 6. **Send gets no answer, or is refused.** Nothing is deleted. Text and key stay.
 7. **"Discard draft"** deletes what this form shows, by the present `revision`
    and `version`. An older draft on offer stays. **"Discard"** at that one sends
-   its `version` as `shown` and no `revision`.
+   its `version` as `shown` and no `revision`. While a dictation runs, only what
+   was typed before it goes: its text comes alone, with what was chosen for it.
+8. **A recording is turned into text**, one that was just made or one that was
+   left at the place ("Recover"). Send waits for the text, which comes after
+   what was typed. After "Recover" the box, Record, Upload and "Discard draft"
+   wait too. Only from then on is it a text of this recording: the settings
+   chosen for the recording come with it, `session_id` goes with each save, and
+   Send saves the recording as the entry.
+   - **The text doesn't come** (the request for it is refused or gets no answer,
+     or nothing more of it comes for five minutes): the form lets go of the
+     recording. What is in the box is a typed text, and Send saves it as an entry
+     of its own. After "Recover" that is what was typed before, with its own
+     settings and not the recording's, and the recording is offered again at
+     once, else by the next form. What is chosen from then on reaches the
+     recording only where it is stricter than what it has.
+   - **No words are in it:** the form says so. The recording's sound goes with
+     what is written there.
+   - **It goes on elsewhere:** the same, but it isn't offered here.
+   - **The form is closed meanwhile:** the recording stays at its place, with its
+     text.
 
 **An edit** does the same. What was sent is the entry's text now, so the form
 that stays open sends that as `base_content` from then on, and no automatic
@@ -121,14 +142,18 @@ on: the form leaves out `session_id`, because the sound belongs to the entry.
 
 **The person takes the recording on offer.** Its text goes after the one in the
 box, and the form saves the whole at once, with the `version` of its text as
-`continues` and with the `session_id` of the recording. Until then it saves its
-text without that `session_id`. For the whole the stricter of the two settings
-holds; where nothing was chosen, that is what the form starts with. The form
-shows it and sends it to the recording's draft too (`/streaming/<session>/settings`),
-so that it holds also when the form closes before the text is in. When the box
-is empty, the recording's settings come with it, and what was chosen in this
-form wins. Then the form asks for the draft once more, also after a recording
-was discarded there: another one can be at the place.
+`continues` and with the `session_id` of the recording. Until then the text in
+the box is saved without that `session_id` and with its own settings. For the
+whole the stricter of the two settings holds; where nothing was chosen, that is
+what the form starts with. When the box is empty, the recording's settings come
+with it, and what was chosen in this form wins.
+
+What was chosen in the form before goes to the recording's own draft when
+"Recover" begins (`/streaming/<session>/settings`), so that it holds also when
+the form closes before the text is in; beside a text only what is stricter than
+what the recording has. Once the whole is saved, the form asks for the draft
+again, also after a recording was discarded there: another one can be at the
+place.
 
 **A dictation becomes text while the person writes.** Its words come into the box
 while they speak and after Stop, until all of the sound is text. That can take
@@ -156,15 +181,17 @@ as it is, with the `session_id` of the recording (`utils/lateWords.js`).
 Typed a moment ago, or without a connection: the text stays with the app until a
 save of its last `revision` was answered, also after its form has closed. With it
 stay the place, the chosen settings, an edit's `base_content`, `form_key`,
-`revision`, `version` and `session_id`.
+`revision`, `version`, `session_id` and the account it belongs to (`user_id`).
+Nobody else who signs in gets it.
 
 - **It is saved** when its form closes, then every three seconds and at once when
   the connection is back. One that was refused (4xx) isn't tried again by itself
   after its form has closed.
 - **A form opened at the place goes on with it.** It has the text and the settings
   at once, and for the server it is the same form: the same `form_key`, `revision`
-  and `version`. It asks for the draft like every form. The one this text goes on
-  with isn't offered, another one is.
+  and `version`. It asks for the draft like every form. An answer with this
+  `version` is the draft that the text goes on with: it isn't offered, only an
+  `older_draft` under it is. Any other draft is offered below the form.
 - **An edit** goes on with it only while the entry still has the text it was
   written on. Otherwise it is saved first and then offered below the entry's text.
 - **When several forms were closed** at the place, the text of the last one is
@@ -205,6 +232,8 @@ gets.
 | Two forms with different texts, one is sent or discarded | The other one keeps its text and its draft |
 | The draft could not be loaded, and the person writes | A draft of its own. Once the question is answered, the older one is offered below. |
 | Typed, then dictated in the same form | One draft, the recording's, with both |
+| Typed, and a recording left there doesn't become text | Two drafts. The form has the typed text, which can be written on and sent, and the recording is offered again. |
+| "Discard draft" while a dictation runs | The typed text goes. The dictation's text comes, with what was chosen for it. |
 | Typed, then dictated, and closed before Stop | The next form has the typed text and offers the recording. Taken, its text goes after the typed one, in one draft. Discarded, the typed text stays. |
 | Dictated, closed before Stop, then typed | The same |
 | Dictated, Stop, and the page reloaded before all of it is text | The recording is offered until then. Loaded as it is, half of the text would look like all of it. |

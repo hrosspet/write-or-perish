@@ -1222,7 +1222,7 @@ class TestReplyAiUsage:
         data = client.get(f"/api/nodes/{t['root'].id}").get_json()
         assert data["reply_ai_usage"] == "train"
 
-    def test_an_edit_answers_the_reply_default_when_the_ai_usage_changes(
+    def test_an_edit_that_names_the_ai_usage_answers_the_reply_default(
             self, app355):
         # The thread page's open reply form follows it.
         client = app355.test_client()
@@ -1243,9 +1243,11 @@ class TestReplyAiUsage:
         assert (answer["ai_usage"], answer["reply_ai_usage"]) == ("none", "train")
         shown = client.get(f"/api/nodes/{t['read'].id}").get_json()
         assert shown["reply_ai_usage"] == "train"
-        # Any other edit pays no walk up the thread.
+        # Also when it was set elsewhere and is the same now: the page that
+        # sends it may still hold another.
+        assert saved(plain, ai_usage="chat")["reply_ai_usage"] == "chat"
+        # An edit without it pays no walk up the thread.
         assert "reply_ai_usage" not in saved(plain, content="changed")
-        assert "reply_ai_usage" not in saved(plain, ai_usage="chat")
 
     def test_a_skipped_read_node_set_to_none_does_not_decide(self, app355):
         # Voice review 2026-09-29: the rule "a skipped node set to 'none'

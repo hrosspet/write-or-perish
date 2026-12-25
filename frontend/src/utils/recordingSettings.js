@@ -29,6 +29,11 @@ export const chosenForBoth = (start, text, recording) => Object.fromEntries(
     return [name, order.find((value) => both.includes(value))];
   }).filter(([name, value]) => text[name] || value !== start[name]));
 
+// Of `chosen` only what is stricter than what a recording has.
+export const stricterThan = (has, chosen) => Object.fromEntries(
+  Object.entries(chosen).filter(([name, value]) =>
+    STRICTEST_FIRST[name].indexOf(value) < STRICTEST_FIRST[name].indexOf(has[name])));
+
 export async function saveForRecording(sessionId, settings) {
   const going = onTheWay.has(sessionId);
   onTheWay.set(sessionId, { ...onTheWay.get(sessionId), ...settings });

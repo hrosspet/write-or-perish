@@ -728,6 +728,8 @@ def save_draft():
       - form_key, revision, continues, session_id: The form that saves, and
         what it knows (optional, utils/draft_forms). The answer then has the
         draft's ``version``.
+      - user_id: Whose text it is (optional). An app keeps a text it could
+        not save, and somebody else can be signed in by then: 403.
 
     If a draft already exists for this context, it will be updated; from a
     form that names itself only its own draft, or the one it continues.
@@ -735,6 +737,8 @@ def save_draft():
     """
     data = request.get_json() or {}
     form = draft_forms.of_body(data)
+    if data.get("user_id") not in (None, current_user.id):
+        return jsonify({"error": "This text belongs to another account."}), 403
     content = data.get("content", "")
     settings, invalid = chosen_settings(data)
     if invalid:
@@ -835,9 +839,10 @@ def delete_draft():
       - draft_id: Only these drafts of the context (optional, may repeat;
         an older edit the person discards, #766; the rows an edit form
         showed, after its Save, #799 review)
-      - form_key, revision, shown: The form that sent or discarded its text
-        (optional, utils/draft_forms): its own draft goes, and what it has
-        shown, not a text that was changed since. draft_id is not read then.
+      - form_key, revision, shown, session_id: The form that sent or
+        discarded its text (optional, utils/draft_forms): its own draft goes,
+        and what it has shown, not a text that was changed since. draft_id is
+        not read then.
 
     Called when user saves their work or explicitly discards the draft.
     Drafts are private - only the owner can delete them.

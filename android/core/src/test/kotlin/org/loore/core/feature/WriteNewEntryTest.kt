@@ -25,7 +25,7 @@ import org.loore.core.state.PrefKey
 class WriteNewEntryTest : StubbedAppTest() {
     private fun form(craftMode: Boolean): NodeFormModel = NodeFormModel(WriteNewEntry.config(craftMode), app, scope)
 
-    /** The entry's requests (drafts left out: they carry only the typed text), without the random `send_key` (`SendOnceTest`). */
+    /** The entry's requests (the draft's left out), without the random `send_key` (`SendOnceTest`). */
     private fun sent(): List<Pair<String, JsonObject?>> =
         backend.seen.filterNot { it.path.startsWith("/api/drafts") }.map { it.call to it.json?.let { o -> JsonObject(o - "send_key") } }
 

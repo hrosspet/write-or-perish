@@ -14,6 +14,8 @@ struct NodeTarget: Identifiable, Equatable {
     var hasPromptArtifact: Bool
     /// Fetched through the X API: the editor offers no Train (#689).
     var trainRefused = false
+    /// The AI usage a reply starts with there, where the page knows it.
+    var replyAIUsage: AIUsage?
 }
 
 /// State and behaviour of one thread screen (web `NodeDetail`, map D §1, §4.7–4.8, §5).
@@ -1125,7 +1127,7 @@ final class ThreadModel {
         NodeTarget(id: node.id, content: node.content, privacy: node.privacyLevel, aiUsage: node.aiUsage,
                    childCount: node.childCount, hasChildren: node.childCount > 0 || !node.children.isEmpty,
                    hasTTS: node.hasTTS, hasPromptArtifact: node.systemPrompt.contextArtifacts?.prompt != nil,
-                   trainRefused: node.trainRefused)
+                   trainRefused: node.trainRefused, replyAIUsage: node.replyAIUsage)
     }
 
     func target(_ n: AncestorNode) -> NodeTarget {
@@ -1186,6 +1188,9 @@ final class ThreadModel {
         } else if let edited = result.editedNode {
             self.node?.content = edited.content
             self.node?.privacyLevel = edited.privacyLevel
+            // What a reply starts with changes with it. Where the answer doesn't name that, the
+            // reply form takes the new AI usage and asks.
+            if edited.replyAIUsage != nil || edited.aiUsage != node.aiUsage { self.node?.replyAIUsage = edited.replyAIUsage }
             self.node?.aiUsage = edited.aiUsage
             self.node?.updatedAt = edited.updatedAt
             self.node?.pinnedAt = edited.pinnedAt
