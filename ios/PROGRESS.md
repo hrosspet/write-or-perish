@@ -2073,6 +2073,9 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
 - Voice offers the unfinished recordings one after the other, also one that another device holds ("Continue here", "Leave
   it there"; not a browser's WebM), and with it the server's note (`RecordingOffer`). A Discard waits for the answer; one
   that is refused or fails is said in the banner, and the offer stays.
+- A Voice recording that doesn't start, or can't be continued, because Loore gives no answer or can't answer now is said
+  aloud too, by the device's own speech (`SpokenRefusal.notReached`, #1032). A refusal in the server's words and a missing
+  microphone are shown as before.
 - A writing form asks before a recording's text comes into its box, as the web's does (#389): `NodeFormModel.offer`,
   `takeRecording`, `dismissRecording`; `LeftRecording` makes the requests. It sends first what this phone still has of the
   recording. "Continue here" stops it on the other device. If the text does not come, the box is as before and the
@@ -2091,4 +2094,5 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
 - Heuristics: a form gives up on a text when the server has answered for 5 min without anything new (the web's); at a
   launch Voice waits at most 5 s for what is left to be sent and released (`AudioCenter.releaseTimeout`).
 - Tests: `RecordingsKeptTests`, `SignsOfLifeTests`, `RecordingsQueueInTheAppTests`, `RecordingOfferTests`,
-  `LeftRecordingTests`, `SpokenTextTests`; changed: `ChunkUploaderTests`, `VoiceTurnTests`, `DraftSettingsTests`.
+  `LeftRecordingTests`, `SpokenTextTests`; changed: `ChunkUploaderTests`, `VoiceTurnTests`, `DraftSettingsTests`,
+  `DictationSettingsTests`, `VoiceRefusalSpeechTests`.

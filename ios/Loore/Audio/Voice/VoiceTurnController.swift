@@ -524,8 +524,8 @@ final class VoiceTurnController {
                         self.audio.refreshNowPlaying()
                         self.speakThenDeactivate(.approvalWaiting)
                     } else {
-                        self.failStart((error as? APIError)?.userMessage(fallback: "Could not start recording. Please try again.")
-                                       ?? "Could not start recording. Please try again.")
+                        let error = APIError.from(transport: error)
+                        self.failStart(Self.startFailure(error), error)
                     }
                     return
                 }
@@ -567,8 +567,8 @@ final class VoiceTurnController {
                 } catch {
                     guard gen == self.generation else { return }
                     self.recorder.cancel()
-                    self.failStart((error as? APIError)?.userMessage(fallback: Self.claimFailedMessage)
-                                   ?? Self.claimFailedMessage)
+                    let error = APIError.from(transport: error)
+                    self.failStart(error.userMessage(fallback: Self.claimFailedMessage), error)
                     return
                 }
             }
@@ -578,12 +578,28 @@ final class VoiceTurnController {
         }
     }
 
-    private func failStart(_ message: String) {
+    /// Why a recording didn't start: a refusal in the server's words, or that Loore wasn't reached,
+    /// in the web's (`recordingLimits.js`, #1032).
+    static func startFailure(_ error: APIError) -> String {
+        guard error.isNotReached else {
+            return error.userMessage(fallback: "Could not start recording. Please try again.")
+        }
+        return error.status == nil
+            ? "Recording didn't start: Loore can't be reached. Check your connection and try again."
+            : "Recording didn't start: Loore can't be reached right now. Try again in a moment."
+    }
+
+    /// - Parameter error: of the request that was to start or continue the recording. When Loore
+    ///   wasn't reached, that is said aloud too (#1032), as a refusal is (#651): the person may be
+    ///   talking already, and not looking.
+    private func failStart(_ message: String, _ error: APIError? = nil) {
         notices.toast(message, duration: 8)
-        audio.deactivate()
+        let isSaid = error?.isNotReached == true
+        if !isSaid { audio.deactivate() }
         state = .idle
         flagError()
         audio.refreshNowPlaying()
+        if isSaid { speakThenDeactivate(.notReached) }
     }
 
     /// Pause (lock screen or on-screen): the segment so far is flushed and uploaded.
