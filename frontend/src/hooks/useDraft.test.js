@@ -104,3 +104,25 @@ test('nothing written and nothing taken over: there is nothing to delete', async
   await act(async () => { await result.current.deleteDraft(); });
   expect(calls).toEqual([]);
 });
+
+test('a closed form whose text the next one goes on with changes it no more', async () => {
+  // Its recording can still become text after it was closed.
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  api.post.mockRejectedValue(new Error('Network Error'));
+  const closed = renderHook(() => useDraft({ parentId: 1 }));
+  await flush();
+  act(() => { closed.result.current.saveDraft('typed'); });
+  closed.unmount();
+  const next = renderHook(() => useDraft({ parentId: 1 }));
+  await flush();
+  expect(next.result.current.draft).toMatchObject({ content: 'typed', unsaved: true });
+  act(() => {
+    closed.result.current.saveDraft('late');
+    closed.result.current.deleteDraft();
+  });
+  api.post.mockResolvedValue({ data: { updated_at: '2026-01-01T00:00:00' } });
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  expect(api.post).toHaveBeenLastCalledWith('/drafts/', expect.objectContaining({ content: 'typed' }));
+  expect(api.delete).not.toHaveBeenCalled();
+  console.error.mockRestore();
+});

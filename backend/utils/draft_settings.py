@@ -36,6 +36,12 @@ A recording's draft holds the settings the recording started with
 is in (/streaming/<id>/settings). It answers one only when it is stricter
 than the form's own start, else null. When the recording is finished on the
 Voice screen instead, its AI usage counts there too (voice_turn_ai_usage).
+
+Words of a recording never stand in a draft with more open settings than the
+recording's, unless the person chose them since (A.247): null clears none of a
+recording's draft, and a text that a form made of a recording keeps both as a
+typed draft too (settings_as_typed). A form that puts a recording's words to
+another text saves the stricter of the two for the whole.
 """
 from backend.utils.privacy import (
     account_allows_ai, can_user_access_node, chat_at_most, shown_ai_usage,
@@ -56,8 +62,8 @@ _VALID = {"privacy_level": validate_privacy_level,
 def chosen_settings(data):
     """``(settings, error)`` of a POST /drafts/ body: the settings it
     carries, to store with the draft. One left out is not in *settings*:
-    the draft keeps what it has. Null clears it. *error*: the message for a
-    value that is not valid."""
+    the draft keeps what it has. Null clears it, but not a recording's.
+    *error*: the message for a value that is not valid."""
     settings = {}
     for field, valid in _VALID.items():
         if field not in data:
@@ -73,14 +79,12 @@ def store_settings(draft, settings, user, node=None, parent=None):
     """Store *settings* (chosen_settings) with the text just saved to
     *draft*. *node*, *parent*: as for settings_for_form."""
     for field in _STRICTEST_FIRST:
-        stored = getattr(draft, field)
-        if field in settings:
-            value = settings[field]
-        elif (draft.session_id is None and stored is not None
-              and _openness(field, stored)
-              > _openness(field, _own_start(field, user, node, parent))):
-            value = None
-        else:
+        stored, value = getattr(draft, field), settings.get(field)
+        if value is None and draft.session_id is not None:
+            continue
+        if field not in settings and (
+                stored is None or _openness(field, stored)
+                <= _openness(field, _own_start(field, user, node, parent))):
             continue
         # Also when the same one was chosen: it counts as chosen from now on
         # (voice_turn_ai_usage).
@@ -126,6 +130,18 @@ def settings_for_form(draft, user, node=None, parent=None):
                 value = None if recorded else start
         settings[field] = value
     return settings
+
+
+def settings_as_typed(draft, user, node=None, parent=None):
+    """Both settings for a text that a form made of *draft*'s recording, once
+    it is a typed draft of its own: as its form has them now. Null would follow
+    the form's own start, which can become more open than what the words were
+    spoken under. *node*, *parent*: as for settings_for_form."""
+    if parent is not None and not can_user_access_node(parent, user.id):
+        parent = None
+    shown = settings_for_form(draft, user, node=node, parent=parent)
+    return {field: value or _own_start(field, user, node, parent)
+            for field, value in shown.items()}
 
 
 def settings_without_place(draft, node=None, parent=None):

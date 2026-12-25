@@ -3,7 +3,7 @@ import api from '../api';
 import { draftAndRecording } from '../utils/leftRecording';
 import { placeOf, putUnderWay, underWayAt } from '../utils/openForms';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
-import { isOnTheWay, saveForRecording } from '../utils/recordingSettings';
+import { isOnTheWay, saveForRecording, stricterThan } from '../utils/recordingSettings';
 import {
   change, enter, isUnsaved, leave, newWriting, save, saveNow, settle,
 } from '../utils/unsavedDrafts';
@@ -33,13 +33,15 @@ const utcDate = (timestamp) =>
  * @param {Object} options - Draft options
  * @param {number} options.nodeId - Node ID if editing an existing node
  * @param {number} options.parentId - Parent node ID if creating a new child node
+ * @param {number} options.userId - The account the form is opened in
  * @param {number} options.debounceDelay - Debounce delay for typing (default: 1000)
  * @param {string} options.baseContent - Editing: the entry's text the form was
  *   opened on, sent with each autosave (#799). The server marks a draft whose
  *   base is no longer the entry's text as older than the entry.
  * @param {Object} options.chosenRef - Ref to the settings the person chose by
- *   hand for this draft, each only once chosen ({ privacy_level, ai_usage }):
- *   every save carries them, also those a draft brought back (A.245).
+ *   hand for this draft, each only once chosen ({ privacy_level, ai_usage }),
+ *   also those a draft brought back (A.245).
+ * @param {Function} options.settings - What each save says of the two.
  * @param {Object} options.sessionRef - Ref to the session of the recording
  *   whose text the form holds, else null: its text is saved in its own draft.
  * @returns {Object} - { draft, recording, noDraft, saveDraft, deleteDraft, lastSaved, isSaving, loadError }
@@ -52,9 +54,11 @@ export function useDraft(options = {}) {
   const {
     nodeId = null,
     parentId = null,
+    userId = null,
     debounceDelay = 1000,
     baseContent = null,
     chosenRef = null,
+    settings = null,
     sessionRef = null
   } = options;
 
@@ -73,7 +77,7 @@ export function useDraft(options = {}) {
     node_id: nodeId,
     parent_id: parentId,
     ...(nodeId && typeof baseContent === 'string' && { base_content: baseContent }),
-    ...chosenRef?.current,
+    ...settings?.(),
     ...(sessionRef?.current && { session_id: sessionRef.current }),
   });
   const [form] = useState(() => ({
@@ -83,12 +87,14 @@ export function useDraft(options = {}) {
   }));
   // This form's text and what it knows of its draft. When it opens it can take
   // over what a closed form left, and when it is closed the next one can do so.
-  const [own] = useState(() => newWriting(place, form));
+  const [own] = useState(() => newWriting(place, userId, form));
   const writingRef = useRef(own);
   const debounceTimerRef = useRef(null);
   // The recording whose text is still to come into the form ({ sessionId,
-  // chosen }), else null. `sessionId` is null until the server has given it;
-  // `chosen`: a setting was chosen for it.
+  // has, chosen, failed }), else null. `sessionId` is null until the server
+  // has given it; `has`: its settings; `chosen`: those of them that the person
+  // chose here since it began; `failed`: its text doesn't come any more, and
+  // it waits at this place until the person takes it up again.
   const recordingRef = useRef(null);
 
   // Build query params for API calls
@@ -208,36 +214,71 @@ export function useDraft(options = {}) {
     if (loaded.updated_at) setLastSaved(utcDate(loaded.updated_at));
   }, []);
 
-  // Saves a setting the person just chose (chosenRef) at once, with the
-  // draft's text. While the form dictates, or before the text is in, there is
-  // no text to save yet: then it goes to the recording's own draft (A.245),
-  // which is what is taken up when the page was left. Without either there is
-  // nothing to keep yet: the first text typed takes it along.
-  const saveChosen = useCallback(() => {
+  // What was chosen goes to the recording's own draft. *beside*: it was chosen
+  // for another text, as it may be once the recording's doesn't come any more:
+  // then only what is stricter than what the recording has.
+  const saveForIt = useCallback((chosen, { beside } = {}) => {
+    const recording = recordingRef.current;
+    const more = beside || recording.failed
+      ? stricterThan(recording.has, chosen) : chosen;
+    if (!Object.keys(more).length) return;
+    recording.has = { ...recording.has, ...more };
+    if (recording.sessionId) saveForRecording(recording.sessionId, more);
+  }, []);
+
+  // Saves `chosen`, a setting the person just chose, at once with the draft's
+  // text. While the form dictates, or before the text is in, there is no text
+  // to save yet: then it goes to the recording's own draft (A.245), which is
+  // what is taken up when the page was left. Without either there is nothing
+  // to keep yet: the first text typed takes it along.
+  const saveChosen = useCallback((chosen) => {
     if (writingRef.current.text) saveDraftNow(writingRef.current.text);
     const recording = recordingRef.current;
-    if (recording) recording.chosen = true;
+    const held = sessionRef?.current;
+    if (recording) {
+      recording.chosen = { ...recording.chosen, ...chosen };
+      saveForIt(recording.chosen);
     // Once the text is in, only an earlier choice that is still on its way
     // there is followed by this one: it must not be the last to arrive.
-    const held = sessionRef?.current;
-    const sessionId = recording ? recording.sessionId : isOnTheWay(held) && held;
-    if (sessionId) saveForRecording(sessionId, { ...chosenRef?.current });
-  }, [saveDraftNow, chosenRef, sessionRef]);
+    } else if (isOnTheWay(held)) saveForRecording(held, chosen);
+  }, [saveDraftNow, saveForIt, sessionRef]);
 
-  // A recording begins, or one left behind is turned into text. Its session
-  // may come later (nameRecording). endRecording: its text is in the form,
-  // which saves it with what was chosen, or the form lets go of it. What was
-  // chosen before that still arrives (utils/recordingSettings).
-  const beginRecording = useCallback((sessionId = null) => {
-    recordingRef.current = { sessionId, chosen: false };
+  // A recording begins with the settings `has`, or one left behind is turned
+  // into text. Its session may come later (nameRecording). endRecording: its
+  // text is in the form, which saves it with what was chosen, or another tab
+  // has it: the form lets go of it. What was chosen before that still arrives
+  // (utils/recordingSettings).
+  const beginRecording = useCallback((sessionId, has) => {
+    const last = recordingRef.current;
+    // Taken up again after its text didn't come: it got more since.
+    const again = last?.failed && last.sessionId === sessionId;
+    recordingRef.current = {
+      sessionId, has: again ? last.has : has, chosen: {}, failed: false,
+    };
   }, []);
   const nameRecording = useCallback((sessionId) => {
     const recording = recordingRef.current;
     if (!recording) return;
     recording.sessionId = sessionId;
-    if (recording.chosen) saveForRecording(sessionId, { ...chosenRef?.current });
-  }, [chosenRef]);
+    saveForIt(recording.chosen);
+  }, [saveForIt]);
   const endRecording = useCallback(() => { recordingRef.current = null; }, []);
+  // An error, as the recorder flags it. Without a flag the text may still
+  // come: a chunk that failed is sent again.
+  const recordingFailed = useCallback((err) => {
+    const recording = recordingRef.current;
+    if (!recording) return;
+    if (!recording.sessionId || err?.startup || err?.sessionEnded) {
+      // It never began, was ended or goes on elsewhere.
+      endRecording();
+    } else if (err?.fatal) {
+      recording.failed = true;
+      saveForIt({ ...chosenRef?.current });
+    }
+  }, [saveForIt, endRecording, chosenRef]);
+  // Is a recording's text still to come into the form?
+  const isRecording = useCallback(
+    () => !!recordingRef.current && !recordingRef.current.failed, []);
 
   // What the form knows of its draft at this moment: Send and "Discard
   // draft" delete that, not what is written after.
@@ -254,6 +295,9 @@ export function useDraft(options = {}) {
   const deleteDraft = useCallback((sent) => {
     if (!sent && isTaken()) return Promise.resolve();
     const { revision, shown } = sent || present();
+    // The recording it is the text of goes too. One that was sent is part of
+    // the entry already.
+    const session_id = (!sent && sessionRef?.current) || null;
     const writing = writingRef.current;
     // Nothing was written here since the last deletion, or at all, and no
     // draft was taken over.
@@ -272,7 +316,7 @@ export function useDraft(options = {}) {
         // DELETE, it would bring the draft back. A failed save does not skip
         // the DELETE.
         if (writing.request) await writing.request;
-        await api.delete(`/drafts/?${buildParams({ revision, shown })}`);
+        await api.delete(`/drafts/?${buildParams({ revision, shown, ...(session_id && { session_id }) })}`);
       } catch (err) {
         if (err.response?.status !== 404) {
           console.error('Error deleting draft:', err);
@@ -285,7 +329,7 @@ export function useDraft(options = {}) {
     })();
     putUnderWay(place, request);
     return request;
-  }, [buildParams, place, present, isTaken]);
+  }, [buildParams, place, present, isTaken, sessionRef]);
 
   // An older draft on offer beside the form's text: only that one goes.
   const discardOlder = useCallback(async (older) => {
@@ -308,8 +352,12 @@ export function useDraft(options = {}) {
     saveDraftNow,
     saveChosen,
     beginRecording,
+    saveForIt,
     nameRecording,
     endRecording,
+    recordingRef,
+    recordingFailed,
+    isRecording,
     holdDraft,
     present,
     deleteDraft,

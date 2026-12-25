@@ -1,4 +1,5 @@
 import React, { useState, useRef, forwardRef, useImperativeHandle, useEffect, useCallback } from "react";
+import { flushSync } from "react-dom";
 import { useAsyncTaskPolling } from "../hooks/useAsyncTaskPolling";
 import { useDraft } from "../hooks/useDraft";
 import usePersistedToggle from "../hooks/usePersistedToggle";
@@ -30,7 +31,9 @@ import {
   DraftNotCheckedNotice, NewerVersionNotice, OlderDraftBox, SavedMeanwhileNotice,
 } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { WORDS_AT_THE_END, withLateWords } from "../utils/lateWords";
 import { discardRecording, recordingText } from "../utils/leftRecording";
+import { strictestOf } from "../utils/recordingSettings";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
 import { addForm, formsAt, moment, placeOf } from "../utils/openForms";
@@ -63,6 +66,12 @@ const privacyLineStyle = {
 };
 const recordingNoteStyle = { ...privacyLineStyle, margin: "0 0 8px" };
 
+// The settings a loaded draft brings: only those chosen for it.
+const ownSettings = ({ privacy_level, ai_usage }) => ({
+  ...(privacy_level && { privacy_level }),
+  ...(ai_usage && { ai_usage }),
+});
+
 // `onSuccess(data, sendKey)`: the entry is saved, and the page closes the form
 // and goes on to it. `onSavedMeanwhile(data, sendKey)`, optional, is called
 // instead when a form at this place stays open because its text was changed
@@ -70,7 +79,7 @@ const recordingNoteStyle = { ...privacyLineStyle, margin: "0 0 8px" };
 // reply) and stays where it is.
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, onSavedMeanwhile, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentReplyAiUsage, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, onSavedMeanwhile, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentReplyAiUsage, parentEdits = 0, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -176,28 +185,48 @@ const NodeForm = forwardRef(
     // comes back when the form is opened again, and goes with it on Send and
     // "Discard draft".
     const chosenRef = useRef({});
+    // What the words of recordings in the box were spoken under, null while
+    // there are none. The form holds nothing more open than that (A.247), also
+    // when what it starts with becomes more open meanwhile, unless the person
+    // chooses it.
+    const recordedRef = useRef(null);
     // Track streaming session ID when transcription completes (for "review before save" flow)
     // With draft-based streaming, no node exists until user explicitly saves
     const [streamingSessionId, setStreamingSessionId] = useState(null);
+    // "Recover" was pressed: the recording's text is coming into the box.
+    const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
     const sessionRef = useRef(null);
-    sessionRef.current = streamingSessionId;
-    // What the server says about that recording (a part that reached Loore
-    // late); stands above the text.
+    // Until it is in, the form's text is the one typed before, which is not
+    // saved as the recording's.
+    sessionRef.current = isRecoveringAudio ? null : streamingSessionId;
+    // What is said about that recording (by the server: a part that reached
+    // Loore late); stands above the text.
     const [recordingNote, setRecordingNote] = useState(null);
     // The form's text is this recording's; null: no recording's any more.
     const holdRecording = useCallback((held) => {
       setStreamingSessionId(held?.session_id || null);
       setRecordingNote(held?.note || null);
     }, []);
+    // The simplified form has no selectors, except for a draft that brought
+    // a setting and for words spoken under a stricter one than the form
+    // starts with: the person sees what will be used and can change it.
+    const [draftHasSettings, setDraftHasSettings] = useState(false);
+    const [recordedStricter, setRecordedStricter] = useState(false);
+    const showSelectors = !hidePowerFeatures || draftHasSettings || recordedStricter;
     const showSettings = useCallback(() => {
-      const settings = { ...startRef.current, ...chosenRef.current };
+      const start = startRef.current;
+      const atMost = strictestOf(start, recordedRef.current);
+      const settings = { ...atMost, ...chosenRef.current };
       setPrivacyLevel(settings.privacy_level);
       setAiUsage(settings.ai_usage);
+      setRecordedStricter(Object.keys(atMost).some((name) => atMost[name] !== start[name]));
     }, []);
-    // The simplified form has no selectors, except for a draft that brought
-    // a setting: the person sees what will be used and can change it.
-    const [draftHasSettings, setDraftHasSettings] = useState(false);
-    const showSelectors = !hidePowerFeatures || draftHasSettings;
+    // What each save says of them: what was chosen, and both while there are
+    // words of a recording in the text.
+    const settingsToSave = useCallback(() => ({
+      ...(recordedRef.current && strictestOf(startRef.current, recordedRef.current)),
+      ...chosenRef.current,
+    }), []);
 
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
@@ -252,8 +281,12 @@ const NodeForm = forwardRef(
       saveDraftNow,
       saveChosen,
       beginRecording,
+      saveForIt,
       nameRecording,
       endRecording,
+      recordingRef,
+      recordingFailed,
+      isRecording,
       holdDraft,
       present: presentDraft,
       deleteDraft,
@@ -263,10 +296,12 @@ const NodeForm = forwardRef(
     } = useDraft({
       nodeId: editMode ? nodeId : null,
       parentId: editMode ? null : parentId,
+      userId: user?.id,
       // The entry's text the form was opened on: the draft records it, so
       // a draft written on an older version is offered, not loaded (#799).
       baseContent: editMode && typeof entryText === "string" ? entryText : null,
       chosenRef,
+      settings: settingsToSave,
       sessionRef,
     });
 
@@ -306,26 +341,44 @@ const NodeForm = forwardRef(
       chosenRef.current = { ...chosenRef.current, ...setting };
       changedRef.current = moment();
       showSettings();
-      saveChosen();
+      saveChosen(setting);
     };
+
+    // Words of a recording are in the box, or its sound goes with what is
+    // there ({ has, chosen }, useDraft). From now on the stricter one holds of
+    // its settings and the form's, except where the person chose one since the
+    // recording began. A choice from before was made for something else.
+    const takeRecorded = useCallback((recording) => {
+      const { has, chosen } = recording || {};
+      const both = strictestOf(chosenRef.current, has);
+      chosenRef.current = {
+        ...Object.fromEntries(Object.keys(chosenRef.current).map((name) => [name, both[name]])),
+        ...chosen,
+      };
+      recordedRef.current = strictestOf(recordedRef.current, has);
+      showSettings();
+    }, [showSettings]);
 
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
-    // in this form meanwhile wins, and is saved with the draft.
-    const takeSettings = useCallback(({ privacy_level, ai_usage }) => {
+    // in this form meanwhile wins, and is saved with the draft; for the text of
+    // a recording only where it is stricter.
+    const takeSettings = useCallback((loaded) => {
       const here = chosenRef.current;
-      const draftsOwn = {
-        ...(privacy_level && { privacy_level }),
-        ...(ai_usage && { ai_usage }),
-      };
+      const draftsOwn = ownSettings(loaded);
       chosenRef.current = { ...draftsOwn, ...here };
-      showSettings();
+      recordedRef.current = null;
+      if (loaded.session_id) takeRecorded({ has: { ...startRef.current, ...draftsOwn } });
+      else showSettings();
       setDraftHasSettings(Object.keys(draftsOwn).length > 0);
-      if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) {
-        saveChosen();
-      }
-    }, [showSettings, saveChosen]);
+      if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) saveChosen(here);
+    }, [showSettings, takeRecorded, saveChosen]);
+
+    // The dictation that runs or is being finished: the text that was in the
+    // box before it, its own text as it came last, and whether some of it is
+    // at the end that belongs elsewhere.
+    const dictationRef = useRef({ typed: "", had: "", moved: false });
 
     // The form takes this draft as its text: its row, its key and the
     // settings chosen for it come along. The text of an ended recording keeps
@@ -333,17 +386,23 @@ const NodeForm = forwardRef(
     const showDraft = useCallback((loaded) => {
       takeKey();
       setContent(loaded.content);
+      dictationRef.current.typed = loaded.content;
       holdRecording(loaded);
       setHasDraft(true);
       holdDraft(loaded);
       takeSettings(loaded);
     }, [takeKey, holdRecording, holdDraft, takeSettings]);
 
-    const forgetChosen = useCallback(() => {
-      chosenRef.current = {};
+    // The box is emptied. While a recording runs or is turned into text, what
+    // was chosen stays: its text comes into the form with that.
+    const forgetSettings = useCallback(() => {
+      recordedRef.current = null;
+      if (!isRecording()) {
+        chosenRef.current = {};
+        setDraftHasSettings(false);
+      }
       showSettings();
-      setDraftHasSettings(false);
-    }, [showSettings]);
+    }, [showSettings, isRecording]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
@@ -351,10 +410,6 @@ const NodeForm = forwardRef(
     // The text that was in the box when a file was chosen instead.
     const textBesideFileRef = useRef("");
 
-    // Recovery: transcribing stored chunks from a recovered draft
-    const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
-    // Track content that existed before streaming started (to append new transcript to it)
-    const preStreamingContentRef = React.useRef("");
     const textareaRef = React.useRef(null);
 
     // Track if streaming is in progress (set by StreamingMicButton callbacks)
@@ -372,15 +427,20 @@ const NodeForm = forwardRef(
       { enabled: false }
     );
 
+    // What the page has said of the parent since the form asked for it
+    // itself: newer than the answer to that request.
+    const pageSaidRef = useRef({});
+
     // Fetch parent node privacy settings when creating a child node
     useEffect(() => {
       // Only fetch parent if we have a parentId and we're not in edit mode
       // and we haven't explicitly provided initial privacy settings
       if (parentId && !editMode) {
+        pageSaidRef.current = {};
         api.get(`/nodes/${parentId}`)
           .then((response) => {
             const parent = response.data;
-            setParentPrivacy(parent.privacy_level || "private");
+            setParentPrivacy(pageSaidRef.current.privacy_level || parent.privacy_level || "private");
             // An AI reply belongs to the user who asked for it.
             setParentOwnerId((parent.node_type === "llm"
               ? parent.parent_user_id : parent.user?.id) ?? null);
@@ -395,6 +455,7 @@ const NodeForm = forwardRef(
               startRef.current = {
                 privacy_level: parent.privacy_level || "private",
                 ai_usage: parent.reply_ai_usage || parent.ai_usage || "none",
+                ...pageSaidRef.current,
               };
               showSettings();
             }
@@ -406,29 +467,34 @@ const NodeForm = forwardRef(
       }
     }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings]);
 
-    // The parent's privacy as the page holds it now: an edit of the parent
-    // while this form is open (made public, or private again) moves the
-    // reply's privacy with it, and the public-reply dialog follows, unless
-    // the user has chosen the reply's level themselves. The first value
-    // comes from the fetch above; the text typed stays.
-    const seenParentPrivacyProp = useRef(parentPrivacyLevel);
+    // The parent as the page holds it now: an edit of the parent while this
+    // form is open (made public or private, set to None or back to Chat)
+    // moves the reply's settings with it, and the public-reply dialog
+    // follows, unless the user has chosen the reply's own. The AI usage is
+    // that of replies under the parent: in a Glean thread the thread's, not
+    // the read's own mark (reply_ai_usage). After an edit saved on the page
+    // (parentEdits counts them) its values count also when they are the ones
+    // it had before: the form's own request may have found others. The first
+    // values come from that request, above; the text typed stays.
+    const pageRef = useRef({});
     useEffect(() => {
-      if (editMode || !parentId || !parentPrivacyLevel) return;
-      if (seenParentPrivacyProp.current === parentPrivacyLevel) return;
-      seenParentPrivacyProp.current = parentPrivacyLevel;
-      setParentPrivacy(parentPrivacyLevel);
-      startRef.current = { ...startRef.current, privacy_level: parentPrivacyLevel };
+      const before = pageRef.current;
+      const now = {
+        privacy_level: parentPrivacyLevel, ai_usage: parentReplyAiUsage, edits: parentEdits,
+      };
+      pageRef.current = now;
+      if (editMode || !parentId || !('edits' in before)) return;
+      const said = {};
+      for (const name of ['privacy_level', 'ai_usage']) {
+        if (now[name] && (now[name] !== before[name] || now.edits !== before.edits)) {
+          said[name] = now[name];
+        }
+      }
+      pageSaidRef.current = { ...pageSaidRef.current, ...said };
+      if (said.privacy_level) setParentPrivacy(said.privacy_level);
+      startRef.current = { ...startRef.current, ...said };
       showSettings();
-    }, [parentPrivacyLevel, parentId, editMode, showSettings]);
-
-    // The same for the AI usage of replies under the parent: set to None, or
-    // back to Chat, while this form is open, the reply follows. In a Glean
-    // thread it is the thread's, not the read's own mark (reply_ai_usage).
-    useEffect(() => {
-      if (editMode || !parentId || !parentReplyAiUsage) return;
-      startRef.current = { ...startRef.current, ai_usage: parentReplyAiUsage };
-      showSettings();
-    }, [parentReplyAiUsage, parentId, editMode, showSettings]);
+    }, [parentPrivacyLevel, parentReplyAiUsage, parentEdits, parentId, editMode, showSettings]);
 
     // Replies under someone else's public node are public (#228): pin the
     // STATE, not just the display — a 'private' from the account's
@@ -463,26 +529,28 @@ const NodeForm = forwardRef(
     // What became of the last press there, when it did not work.
     const [offerProblem, setOfferProblem] = useState(null);
     useEffect(() => {
-      if (isDraftLoaded) setOffer(recording);
+      if (!isDraftLoaded) return;
+      // Null in the answer: no stricter than what the form starts with now.
+      setOffer(recording && {
+        ...recording, has: { ...startRef.current, ...ownSettings(recording) },
+      });
     }, [isDraftLoaded, recording]);
+    // Closed meanwhile: the recording stays at its place, with its text.
     const goneRef = React.useRef(false);
     useEffect(() => {
       goneRef.current = false;
       return () => { goneRef.current = true; };
     }, []);
 
-    // The place's draft is in: it becomes the form's text, or it is offered.
+    // The place's draft is in: it becomes the form's text, or it is offered
+    // below. A recording that was left behind is neither: it is on offer above.
     const contentRef = React.useRef(content);
     contentRef.current = content;
     useEffect(() => {
       if (!isDraftLoaded || !draft) return;
       const typed = contentRef.current;
       const typedHere = !!typed.trim() && typed !== (entryText || "");
-      if (draft.session_id && draft.has_stored_chunks) {
-        // It is the recording on offer; its text comes into the box only if
-        // the user chooses Recover.
-        setOlderDraft(draft.older_draft || null);
-      } else if (editMode && draft.older_than_entry) {
+      if (editMode && draft.older_than_entry) {
         // Written on an older version of the entry (#761, #799): loaded,
         // its Save would put the older text over the newer one. The form
         // keeps the entry's text and offers the draft below it.
@@ -497,6 +565,29 @@ const NodeForm = forwardRef(
       }
     }, [isDraftLoaded, draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // The dictation's text goes into the box as the person has it by now, and
+    // they can go on typing there (utils/lateWords). Returns the box's text.
+    const addWords = (has) => {
+      const dictation = dictationRef.current;
+      const { text, moved, shift } = withLateWords(contentRef.current, { ...dictation, has });
+      dictationRef.current = { ...dictation, had: has, moved: dictation.moved || moved };
+      const box = textareaRef.current;
+      const caret = document.activeElement === box
+        && [box.selectionStart, box.selectionEnd, box.scrollTop];
+      // Now, and not with the next frame: a key pressed in between would put
+      // the box's older text back.
+      flushSync(() => {
+        setContent(text);
+        if (has && !dictation.had) takeRecorded(recordingRef.current);
+      });
+      if (caret) {
+        box.setSelectionRange(shift(caret[0]), shift(caret[1]));
+        box.scrollTop = caret[2];
+      }
+      if (moved) setRecordingNote(WORDS_AT_THE_END);
+      return text;
+    };
+
     const handleRecoverRecording = useCallback(async () => {
       const left = offer;
       setOffer(null);
@@ -504,41 +595,53 @@ const NodeForm = forwardRef(
       setIsRecoveringAudio(true);
       holdRecording(left);
       takeKey();
-      beginRecording(left.session_id);
-      // Text typed while the banner was up stays: the transcript goes after it.
+      beginRecording(left.session_id, left.has);
+      // The text in the box stays: the transcript goes after it.
       const typedBefore = contentRef.current;
       const withTyped = (transcript) =>
         typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
       const { text, problem, stays } = await recordingText(left, {
-        // The recovered text comes with the settings it was recorded with.
-        onStart: () => takeSettings(left),
+        // What was chosen here before counts for the recording too.
+        onStart: () => saveForIt(chosenRef.current, { beside: true }),
         onText: (soFar) => setContent(withTyped(soFar)),
         isOver: () => goneRef.current,
       });
       if (goneRef.current) return;
       setIsRecoveringAudio(false);
       setOfferProblem(problem);
-      endRecording();
       if (text === null) {
-        // The form doesn't get it: the box is as it was.
+        // The form doesn't get it: the box is as it was, and what is written
+        // there is a text of its own.
         holdRecording(null);
         setContent(typedBefore);
-        if (stays) setOffer(left);
-        else askAgain();
+        if (stays) {
+          recordingFailed({ fatal: true });
+          setOffer(left);
+        } else {
+          endRecording();
+          askAgain();
+        }
         return;
       }
+      // Its settings come with it. Not before: nobody can change the box
+      // until then, and what was typed there has its own.
+      takeRecorded(recordingRef.current);
+      endRecording();
       // From now on in the recording's own draft, also what was typed beside
       // one without words.
       const whole = text ? withTyped(text) : typedBefore;
       setContent(whole);
       changedRef.current = moment();
+      sessionRef.current = left.session_id;
       if (whole.trim()) {
-        saveDraft(whole);
         setHasDraft(true);
+        await saveDraftNow(whole);
       }
-    }, [offer, holdRecording, takeKey, beginRecording, endRecording, takeSettings,
-      askAgain, saveDraft]);
+      // Another recording can be there too.
+      if (!goneRef.current) askAgain();
+    }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
+      endRecording, recordingRef, takeRecorded, askAgain, saveDraftNow]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
@@ -549,10 +652,7 @@ const NodeForm = forwardRef(
       setOfferProblem(refused);
       if (refused) return;
       setOffer(null);
-      // The recording lay over the plain typed draft of this place (GET
-      // returns the newest one): it comes into the box now, unless something
-      // was typed there. Another recording can be there too.
-      setOlderDraft(null);
+      // Another recording can be there too.
       askAgain();
     }, [offer, askAgain]);
 
@@ -566,8 +666,10 @@ const NodeForm = forwardRef(
       forgetKey();
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(entryText || "");
-      forgetChosen();
-    }, [deleteDraft, entryText, forgetKey, forgetChosen, holdRecording]);
+      // A recording's text that is still to come goes after that, all of it.
+      dictationRef.current = { typed: entryText || "", had: "", moved: false };
+      forgetSettings();
+    }, [deleteDraft, entryText, forgetKey, forgetSettings, holdRecording]);
 
     // "Discard" on the older draft: only that one goes; the form's text stays.
     const handleDiscardOlderDraft = useCallback(() => {
@@ -585,7 +687,7 @@ const NodeForm = forwardRef(
       setUploadedFile(null);
       holdRecording(null);
       setOfferProblem(null);
-      forgetChosen();
+      forgetSettings();
     };
     // What a form at this place is asked when what was sent at `sent`
     // (handleSubmit) is saved as an entry, in this form or in another one.
@@ -1201,7 +1303,7 @@ const NodeForm = forwardRef(
     return (
       <>
       <form onSubmit={handleSubmit}>
-        {recordingNote && <p style={recordingNoteStyle}>{recordingNote}</p>}
+        {recordingNote && <p role="status" style={recordingNoteStyle}>{recordingNote}</p>}
         {/* Text entry */}
         <textarea
           ref={textareaRef}
@@ -1602,40 +1704,34 @@ const NodeForm = forwardRef(
                   aiUsage={aiUsage}
                   disabledReason={audioDisabledReason}
                   onRecordingStart={() => {
-                    // Capture content before streaming starts so we can append to it
-                    preStreamingContentRef.current = content;
+                    dictationRef.current = { typed: content, had: "", moved: false };
+                    setRecordingNote((note) => (note === WORDS_AT_THE_END ? null : note));
                     setIsStreamingRecording(true);
                     setOfferProblem(null);
-                    beginRecording();
+                    beginRecording(null, { privacy_level: privacyLevel, ai_usage: aiUsage });
                   }}
                   onSession={nameRecording}
-                  onTranscriptUpdate={(transcript) => {
-                    // Append new transcript to pre-existing content
-                    const prefix = preStreamingContentRef.current;
-                    const separator = prefix && transcript ? '\n\n' : '';
-                    setContent(prefix + separator + transcript);
-                  }}
+                  onTranscriptUpdate={addWords}
                   onComplete={(data) => {
                     // Don't navigate immediately - let user review/edit the transcript first
                     // With draft-based streaming, no node exists yet - just a draft
                     setLoading(false);
                     setIsStreamingRecording(false);
-                    // Append final transcript to pre-existing content
-                    const prefix = preStreamingContentRef.current;
-                    const separator = prefix && data.content ? '\n\n' : '';
-                    const combinedContent = prefix + separator + data.content;
+                    const whole = addWords(data.content || "");
+                    // Also without words: its sound goes with the entry.
+                    takeRecorded(recordingRef.current);
                     changedRef.current = moment();
-                    setContent(combinedContent);
-                    holdRecording({ session_id: data.sessionId });
-                    // Save combined content to the regular draft so it persists on reopen
+                    holdRecording({
+                      session_id: data.sessionId,
+                      note: dictationRef.current.moved ? WORDS_AT_THE_END : null,
+                    });
+                    // All of it in the recording's draft, so it persists on reopen
                     endRecording();
-                    saveDraft(combinedContent);
+                    saveDraft(whole);
                     setHasDraft(true);
                   }}
                   onError={(err) => {
-                    // Continued elsewhere, or ended: what is chosen from now
-                    // on is for the form's next text.
-                    if (err?.sessionEnded) endRecording();
+                    recordingFailed(err);
                     // A start refused by the monthly spend cap is not a
                     // failure; the recorder already showed a toast (#341).
                     // Nor is one refused without a subscription (#438):

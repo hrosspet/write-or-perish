@@ -136,13 +136,19 @@ test('a Discard: gone, gone already, refused, failed', async () => {
     "The recording couldn't be discarded. Please try again.");
 });
 
-test('which recording a form offers', () => {
+test('which text a form gets, and which recording it offers', () => {
   const left = { content: '', session_id: 's1', has_stored_chunks: true };
   const held = { session_id: 's2', chunk_count: 3 };
   expect(draftAndRecording({ ...left, live_elsewhere: held }))
-    .toEqual({ draft: left, recording: left });
-  expect(draftAndRecording({ content: 'typed', live_elsewhere: held }))
-    .toEqual({ draft: { content: 'typed' }, recording: { ...held, live_elsewhere: true } });
+    .toEqual({ draft: null, recording: left });
+  // A text typed before the one left behind, and one typed after it (#1027).
+  const typed = { content: 'typed' };
+  const over = { ...left, older_draft: typed };
+  expect(draftAndRecording(over)).toEqual({ draft: typed, recording: over });
+  expect(draftAndRecording({ ...typed, interrupted: left, live_elsewhere: held }))
+    .toEqual({ draft: typed, recording: left });
+  expect(draftAndRecording({ ...typed, live_elsewhere: held }))
+    .toEqual({ draft: typed, recording: { ...held, live_elsewhere: true } });
   const ended = { ...left, content: 'said', has_stored_chunks: false };
   expect(draftAndRecording(ended)).toEqual({ draft: ended, recording: null });
   // The body of a 404.

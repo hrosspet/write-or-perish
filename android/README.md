@@ -182,8 +182,9 @@ the emulator"). The list for the first device run (the iPhone's list in
   the scroll to the focal node, links in the text, selecting and copying text.
 - Light and dark: Light mode in More, and the system setting before any
   choice; the status bar icons readable in both.
-- Each gate: Terms (`state terms_old`), the waiting page (`state unapproved`),
-  the Updates sheet (`state add_notification`).
+- Each gate: Terms (`state terms_old`; below "I Agree" the export, Sign out
+  and the account's deletion), the waiting page (`state unapproved`), the
+  Updates sheet (`state add_notification`).
 - The largest font size and TalkBack on Sign in, the Log, a thread and More.
 - Writing (user 5 on the local backend): a reply from the inline form opens
   its page with the reply pending and the text streaming in; type, leave the
@@ -198,11 +199,16 @@ the emulator"). The list for the first device run (the iPhone's list in
   with a dictated entry and a reply.
 - Craft mode: the privacy and AI usage selectors on a new entry and a reply,
   their choices sent as shown (check the entry's settings on the web
-  afterwards); Write New Entry from the Log's plus with Agentic Reply and
+  afterwards); type, then choose Private and None, close the form and open it
+  again (the text and both choices are there; Discard draft brings the
+  defaults back); choose None while dictating, then Stop (the text comes, None
+  stays); Write New Entry from the Log's plus with Agentic Reply and
   Auto-generate; LLM Response with a model picked in the picker.
 - Without craft mode: the Log's plus opens Write New Entry with no privacy,
-  AI usage, Agentic Reply or Auto-generate controls; the entry's settings
-  on the web afterwards are the ones the craft-mode form would have shown.
+  AI usage, Agentic Reply or Auto-generate controls (the first two show for a
+  draft that a setting was chosen for with craft mode on, until Discard
+  draft); the entry's settings on the web afterwards are the ones the
+  craft-mode form would have shown.
   With Public remembered (picked in the craft-mode form), "This entry will
   be public." above Send, there and in Text mode, read by TalkBack. The
   plus with TalkBack ("Write new entry") and at the largest font.

@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1045, 1160, 1411, 1480]
+FOUND = [1045, 1160, 1411, 1480, 2027, 2191]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -386,12 +386,17 @@ class Run:
         memory = self.world.memory(session)
         return self.entry_of.get(session) or (memory and memory.node_id)
 
+    def forgotten(self, session):
+        """Whether Loore doesn't remember the recording any more. A piece
+        that comes even later leaves a mark of that, for the ones after it."""
+        memory = self.world.memory(session)
+        return memory is None or memory.ended_how == "forgotten"
+
     def is_over(self, session):
         """Whether the person wants no more of the recording, or may not:
         they threw it away or deleted its entry, or nobody remembers it."""
-        memory, entry = self.world.memory(session), self._entry(session)
-        if session in self.unwanted or memory is None \
-                or memory.ended_how == "forgotten":
+        entry = self._entry(session)
+        if session in self.unwanted or self.forgotten(session):
             return True
         entry = self.world.entry(entry) if entry else None
         return entry is not None and entry.deleted_at is not None
@@ -403,9 +408,10 @@ class Run:
         memory = self.world.memory(session)
         if session in self.fixed:
             sound, text = self.fixed[session]
-        elif memory is not None and memory.recovered_from is not None:
+        elif memory is not None and memory.recovered_from is not None \
+                and not self.forgotten(memory.recovered_from):
             # Not taken up yet: what holds for the recording it came from
-            # holds for it.
+            # holds for it, as long as Loore remembers that one.
             first = memory.recovered_from
             sound, text = self.settings_of(first)
             entry = self.world.entry(self._entry(first))
@@ -453,7 +459,7 @@ class Run:
         for session in settings:
             memory = self.world.memory(session)
             if memory is not None and memory.recovered_from is not None \
-                    and self.world.memory(memory.recovered_from) is None:
+                    and self.forgotten(memory.recovered_from):
                 # What it followed is forgotten: from here on what held then.
                 self.fixed.setdefault(session, settings[session])
 
@@ -591,6 +597,7 @@ class Run:
         assert not (self.taken - set(where) - self.thrown_away)
         self.check_entries(folders)
         self.check_texts()
+        self.check_unread()
         self.check_files()
         assert [f for f in self.world.failed_tasks
                 if not isinstance(f[1], ProviderDown)] == []
@@ -630,6 +637,22 @@ class Run:
                         if rows[self.said[w][1]] == "completed"]
             assert _WORD.findall(draft.text or "") == expected, session
             assert set(rows.values()) <= {"completed", "failed"}, rows
+
+    def check_unread(self):
+        """What could not be read lacks the first piece of its stream."""
+        from backend.utils.recording_limits import NOT_READ_TEXT
+        from backend.utils.recording_pieces import stretch_of
+        with self.world.app.app_context():
+            opened = {(p.stored_in, p.chunk_index)
+                      for p in StreamingPiece.query.filter(
+                          StreamingPiece.header.isnot(None))}
+            for row in NodeTranscriptChunk.query.filter_by(
+                    error=NOT_READ_TEXT):
+                assert not [n for session, n in opened
+                            if session == row.session_id
+                            and n <= row.chunk_index and stretch_of(n)
+                            == stretch_of(row.chunk_index)], (
+                    row.session_id, row.chunk_index)
 
     def check_files(self):
         left = [p.name for p in self.world.root.rglob("upload-*")]

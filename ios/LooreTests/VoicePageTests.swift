@@ -119,6 +119,9 @@ final class VoicePageTests: StubbedAppTestCase {
 
     override func tearDown() async throws {
         app.audio.signedOut(unsentAudio: .delete(account: nil))
+        // As a sign-out does: a page still in its stack would begin again, and ask for its
+        // reply during the next tests.
+        app.router.reset()
         if let transport { ChunkUploader.shared.transport = transport }
         window?.isHidden = true
         window?.rootViewController = nil

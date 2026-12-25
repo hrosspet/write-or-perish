@@ -108,6 +108,10 @@ final class VoiceOpeningTests: StubbedAppTestCase {
             XCTAssertEqual(app.audio.voice.state, .awaitingAudio)
         }
         app.audio.voice.tearDown()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let before = calls.filter { $0 == asked }.count
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(calls.filter { $0 == asked }.count, before, "a page that was closed asks no more")
     }
 
     // MARK: The question in writing
@@ -199,6 +203,9 @@ final class VoiceOpeningTests: StubbedAppTestCase {
         window.rootViewController = UIHostingController(rootView: view.environment(app))
         window.isHidden = false
         defer {
+            // Closed as Back does: a page still in its stack would begin again, and ask for
+            // its reply during the next tests.
+            app.router.reset()
             window.isHidden = true
             window.rootViewController = nil
         }

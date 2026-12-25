@@ -55,6 +55,7 @@ struct TermsView: View {
     @State private var exportError: String?
     @State private var exportFile: ExportFile?
     @State private var exportOnDisk: URL?
+    @State private var signOutQuestion = false
 
     var body: some View {
         ZStack {
@@ -96,6 +97,7 @@ struct TermsView: View {
             .tint(LooreColor.accent)
         }
         .accessibilityAddTraits(.isModal)
+        .signOutQuestion($signOutQuestion)
         .onAppear {
             if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
         }
@@ -123,7 +125,7 @@ struct TermsView: View {
                         .disabled(exporting)
                         .accessibilityIdentifier("terms.export")
                 }
-                Button("Sign out") { Task { await app.signOut() } }
+                Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
                     .buttonStyle(.looreOutline)
                     .accessibilityIdentifier("terms.signOut")
             }

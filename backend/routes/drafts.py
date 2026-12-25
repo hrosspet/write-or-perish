@@ -26,6 +26,9 @@ from backend.utils.draft_settings import (
     chosen_settings, settings_for_form, store_settings,
 )
 from backend.utils.recording_files import piece_name
+from backend.utils.recording_finish import (
+    announced_and_missing, text_left_behind,
+)
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, MAX_STREAMING_CHUNK_BYTES,
 )
@@ -242,12 +245,24 @@ def _offered(draft, form, node=None, parent=None):
         "content": draft.get_content(),
         "updated_at": draft.updated_at.isoformat() + "Z",
         **settings_for_form(draft, current_user, node=node, parent=parent),
+        **_as_recording(draft),
     }
     if form is not None:
         older["version"] = draft_forms.version(draft)
         if node is not None:
             older["older_than_entry"] = _older_than_entry(draft, node)
     return older
+
+
+def _as_recording(draft):
+    """Which recording the text of *draft* is of, and the sentence shown
+    with one made for pieces that came late; {} for a typed text."""
+    if draft.session_id is None:
+        return {}
+    note = recording_pieces.notes_for(
+        current_user.id, [draft.session_id]).get(draft.session_id)
+    return {"session_id": draft.session_id,
+            **({"recovered": True, "note": note} if note else {})}
 
 
 def _dead_session_clause():
@@ -337,7 +352,11 @@ def get_draft():
         gets the drafts' ``version`` and, in every place, the ``older_draft``
         that lies under the one it gets.
 
-    Returns the draft if found, or 404 if no draft exists.
+    Returns the draft if found, or 404 if no draft exists. A place can have a
+    text and a recording that nobody ended (#1027): the draft is the newer
+    one, and the answer names the other one, a text as ``older_draft``, a
+    recording as ``interrupted``. ``live_elsewhere``: a recording that
+    another tab or device holds, also in the 404's body.
     ``privacy_level`` and ``ai_usage``: what the form takes over, null where
     nothing was chosen by hand (utils/draft_settings).
     Drafts are private - only the owner can access them.
@@ -382,7 +401,7 @@ def get_draft():
 
     # A recording that is paused or still being sent on another device: the
     # form names it, and the person decides (_open_elsewhere).
-    elsewhere = _open_elsewhere(query)
+    elsewhere = _on_offer(_open_elsewhere(query), node, parent)
 
     # A session another tab is recording right now is not a draft to
     # load here: this view would auto-recover it, which completes it
@@ -412,7 +431,7 @@ def get_draft():
 
     response_data = {
         "id": draft.id,
-        "content": draft.get_content(),
+        "content": _text_of(draft),
         "node_id": draft.node_id,
         "parent_id": None if parent_deleted else draft.parent_id,
         "created_at": draft.created_at.isoformat() + "Z",
@@ -428,6 +447,9 @@ def get_draft():
     if form is not None:
         response_data["version"] = draft_forms.version(draft)
 
+    # A recording is only offered while its text is still to come.
+    offered = _text_to_come(draft)
+
     # An edit draft last saved before the entry changed (#761: a checkbox
     # ticked on the thread page, an edit on another device). Loaded in place
     # of the entry's text, its Save would put the older text over the newer
@@ -441,7 +463,7 @@ def get_draft():
         older = draft_forms.older_draft(
             draft_forms.for_opening(_input_drafts(node_id, parent_id).filter(
                 _no_session_in_progress_clause()), form),
-            draft, node and (node.get_content() or ""))
+            draft, node and (node.get_content() or ""), offered=offered)
     elif node_id:
         # The person typed in the entry's text after such a draft was
         # offered: that typing is the newest draft (above, as every client
@@ -455,24 +477,12 @@ def get_draft():
 
     # Include streaming session info so frontend can trigger recovery
     if draft.session_id:
-        response_data["session_id"] = draft.session_id
-        stored_count = NodeTranscriptChunk.query.filter_by(
-            session_id=draft.session_id,
-            status='stored'
-        ).count()
-        # A recording nobody ended is asked for its text also when all of it
-        # is text already, or another form has just asked: its /status ends
-        # it. Loaded as it is, half of a text would look like all of it, and
-        # a Send would leave the recording behind, to be offered again.
-        response_data["has_stored_chunks"] = (
-            stored_count > 0 or draft.streaming_status == "recording")
-        note = recording_pieces.notes_for(
-            current_user.id, [draft.session_id]).get(draft.session_id)
-        if note:
-            response_data["recovered"] = True
-            response_data["note"] = note
+        response_data.update(_as_recording(draft), has_stored_chunks=offered)
     if elsewhere is not None:
         response_data["live_elsewhere"] = elsewhere
+    beside = _on_offer(_interrupted_beside(query, draft), node, parent)
+    if beside is not None:
+        response_data["interrupted"] = beside
 
     if form is None:
         draft_forms.hand_over(draft, older)
@@ -486,28 +496,79 @@ def _first_not_held(query):
                  if not recording_pieces.allowed_now(draft).held), None)
 
 
+def _is_being_finished(draft):
+    """A dictation whose Stop is still being worked on (the page was left
+    or reloaded meanwhile, or another device pressed it): its text is about
+    to be in the draft. A Voice turn becomes an entry by itself."""
+    return draft.streaming_status == "finalizing" and draft.label is None
+
+
+def _text_of(draft):
+    """What GET answers as the draft's text. While a dictation is being
+    finished the draft's own copy can lack what became text last."""
+    chunks = _is_being_finished(draft) and NodeTranscriptChunk.query.filter_by(
+        session_id=draft.session_id,
+    ).order_by(NodeTranscriptChunk.chunk_index).all()
+    return text_left_behind(draft, chunks) if chunks else draft.get_content()
+
+
+def _text_to_come(draft):
+    """Whether *draft* is a recording whose text isn't whole yet: a form
+    offers it, and asks for the text when the person takes it. Loaded as it
+    is, half of a text would look like all of it, and what is saved of it
+    would go over the rest. A recording that nobody ended counts also when
+    all of it is text already, or another form has just asked: its /status
+    ends it, and a Send would leave it behind, to be offered again."""
+    if draft.session_id is None or draft.streaming_status == "recording":
+        return draft.session_id is not None
+    waiting = {"stored"}
+    if _is_being_finished(draft):
+        if announced_and_missing(draft):
+            return True
+        waiting |= {"pending", "processing"}
+    return not waiting.isdisjoint(status for (status,) in db.session.query(
+        NodeTranscriptChunk.status).filter_by(
+        session_id=draft.session_id).distinct())
+
+
+def _interrupted_beside(query, draft):
+    """The newest recording among *query* that nobody ended and that lies
+    beside *draft*, the text the form gets (#1027): typed after it. None when
+    the draft is such a recording itself: a form offers one at a time, and
+    asks again once the person has decided about it."""
+    if draft.streaming_status == "recording":
+        return None
+    return _first_not_held(query.filter(
+        Draft.streaming_status == "recording", _has_chunks_clause()))
+
+
+def _on_offer(draft, node, parent):
+    """A recording as GET names it beside the draft (``interrupted``,
+    ``live_elsewhere``), or None. *node*, *parent*: as for
+    settings_for_form."""
+    return draft and {
+        "id": draft.id,
+        "label": draft.label,
+        "chunk_count": _chunk_count(draft.session_id),
+        "streaming_mime_type": draft.streaming_mime_type,
+        "updated_at": draft.updated_at.isoformat() + "Z",
+        **settings_for_form(draft, current_user, node=node, parent=parent),
+        **_as_recording(draft),
+    }
+
+
 def _open_elsewhere(query):
     """The newest recording among *query* that another tab or device holds
     without sending audio (streaming_session.quiet_clause: paused, or its
-    connection is gone), as the form offers it: "Continue here" (a claim
-    with take_over) or leave it there. None when there is none, and for
-    the asking device's own."""
+    connection is gone): the form offers "Continue here" (a claim with
+    take_over) or to leave it there. None when there is none, and for the
+    asking device's own."""
     query = query.filter(quiet_clause(), _has_chunks_clause())
     key = request_device_key()
     if key is not None:
         query = query.filter(db.or_(Draft.streaming_device_key.is_(None),
                                     Draft.streaming_device_key != key))
-    draft = _first_not_held(query)
-    if draft is None:
-        return None
-    return {
-        "id": draft.id,
-        "session_id": draft.session_id,
-        "label": draft.label,
-        "chunk_count": _chunk_count(draft.session_id),
-        "streaming_mime_type": draft.streaming_mime_type,
-        "updated_at": draft.updated_at.isoformat() + "Z",
-    }
+    return _first_not_held(query)
 
 
 def _has_chunks_clause():
@@ -667,6 +728,8 @@ def save_draft():
       - form_key, revision, continues, session_id: The form that saves, and
         what it knows (optional, utils/draft_forms). The answer then has the
         draft's ``version``.
+      - user_id: Whose text it is (optional). An app keeps a text it could
+        not save, and somebody else can be signed in by then: 403.
 
     If a draft already exists for this context, it will be updated; from a
     form that names itself only its own draft, or the one it continues.
@@ -674,6 +737,8 @@ def save_draft():
     """
     data = request.get_json() or {}
     form = draft_forms.of_body(data)
+    if data.get("user_id") not in (None, current_user.id):
+        return jsonify({"error": "This text belongs to another account."}), 403
     content = data.get("content", "")
     settings, invalid = chosen_settings(data)
     if invalid:
@@ -774,9 +839,10 @@ def delete_draft():
       - draft_id: Only these drafts of the context (optional, may repeat;
         an older edit the person discards, #766; the rows an edit form
         showed, after its Save, #799 review)
-      - form_key, revision, shown: The form that sent or discarded its text
-        (optional, utils/draft_forms): its own draft goes, and what it has
-        shown, not a text that was changed since. draft_id is not read then.
+      - form_key, revision, shown, session_id: The form that sent or
+        discarded its text (optional, utils/draft_forms): its own draft goes,
+        and what it has shown, not a text that was changed since. draft_id is
+        not read then.
 
     Called when user saves their work or explicitly discards the draft.
     Drafts are private - only the owner can delete them.
@@ -841,7 +907,7 @@ def discard_streaming_draft(session_id):
     up (utils/recording_pieces); not so what the device sends on which they
     pressed Discard, when it names itself (device_key).
     """
-    import shutil
+    from backend.utils.recording_files import remove_folder
 
     form = draft_forms.of_query(request.args)
     device_key = request_device_key()
@@ -877,8 +943,7 @@ def discard_streaming_draft(session_id):
 
     # The files once nothing names them any more: a piece that comes in this
     # moment finds the recording gone and gets a folder of its own.
-    if audio_dir.exists():
-        shutil.rmtree(audio_dir)
+    remove_folder(audio_dir, current_app.logger)
 
     current_app.logger.info(
         f"Discarded interrupted draft {draft_id} (session {session_id})"
@@ -1714,6 +1779,12 @@ def _take_in(piece):
             if refused is not None:
                 return refused
             answer = _store(piece, draft_id, stored_in, staged, header)
+    except FileNotFoundError:
+        # The folder went under it: the recording was discarded or sent in
+        # this moment. Look again.
+        db.session.rollback()
+        if _own_session(stored_in) is not None:
+            raise
     finally:
         # What was not moved into place, whichever way this ended.
         upload_path.unlink(missing_ok=True)
@@ -1782,6 +1853,8 @@ def _store(piece, draft_id, stored_in, staged, header):
         # (its copy found this one closed): that one stays.
         db.session.rollback()
         return None
+    if header is not None and known is None:
+        recording_pieces.header_has_come(stored_in, piece.number)
     if not is_taken_over(draft, piece.device_key):
         # A chunk is its writer's sign of life (#320) — unless the tab
         # already released the session: an upload still in flight when the
@@ -2297,9 +2370,7 @@ def save_recording_settings(session_id):
     ).first()
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
-    store_settings(
-        draft, {field: value for field, value in settings.items()
-                if value is not None}, current_user)
+    store_settings(draft, settings, current_user)
     db.session.commit()
     return jsonify({"privacy_level": draft.privacy_level,
                     "ai_usage": draft.ai_usage}), 200
@@ -2317,7 +2388,6 @@ def _complete_left_behind(draft, chunks):
     be a moment older (a batch writes it after its chunks), and doesn't say
     which audio has no text."""
     from backend.utils.encryption import encrypt_content
-    from backend.utils.recording_finish import text_left_behind
     draft_id = draft.id
     text = text_left_behind(draft, chunks)
     content = encrypt_content(text) if text else None

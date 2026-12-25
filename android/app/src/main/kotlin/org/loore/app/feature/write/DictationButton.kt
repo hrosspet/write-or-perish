@@ -97,10 +97,9 @@ fun DictationButtons(
     val state = d.state
     val interrupted = d.isInterrupted && state == DictationController.State.RECORDING
     val idleOffline = !online && state == DictationController.State.IDLE
-    // Greyed out before a recording only: once the microphone is on, Stop and Resume always work
-    // (on the iPhone, AI usage set to None mid-recording greyed out Stop too).
-    // AI usage None, the entry's or the account's (Peter, 2026-12-14), keeps it greyed out.
-    val disabled = state != DictationController.State.RECORDING &&
+    // Only starting can be locked: AI usage None, the entry's or the account's (Peter, 2026-12-14), greys out
+    // Record. Stop, Resume and Retry always work, also after None was chosen while it records.
+    val disabled = state == DictationController.State.IDLE &&
         (form.loading || form.aiUsage == org.loore.core.model.AIUsage.OFF || model.accountAIOff)
     val blocked = disabled || idleOffline || state == DictationController.State.INITIALIZING ||
         state == DictationController.State.FINALIZING
@@ -112,7 +111,11 @@ fun DictationButtons(
         DictationController.State.FINALIZING -> "Finalizing"
         DictationController.State.ERROR -> "Error. Retry recording"
     }
-    val reason = model.audioDisabledReason ?: if (idleOffline) "You're offline — reconnect to record audio." else null
+    val reason = when {
+        state != DictationController.State.IDLE -> null
+        idleOffline -> model.audioDisabledReason ?: "You're offline — reconnect to record audio."
+        else -> model.audioDisabledReason
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlineControl(
             onClick = { model.dictationPressed(permissions) },

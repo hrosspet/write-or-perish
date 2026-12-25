@@ -386,6 +386,19 @@ def test_somebody_elses_draft_is_out_of_reach(app, client):
     assert _texts() == ["Mara's."]
 
 
+def test_a_text_kept_for_one_account_is_not_saved_in_another(client, ines):
+    # Without a connection when it was written; by now somebody else is
+    # signed in in that browser.
+    it = Form(client, "it")
+    got = client.post("/drafts/", json={
+        "content": "Mine.", "form_key": "it", "revision": 1,
+        "user_id": ines.id + 1})
+    assert got.status_code == 403
+    assert _texts() == []
+    it.save("Mine.", user_id=ines.id)
+    assert _texts() == ["Mine."]
+
+
 def test_a_draft_of_another_place_is_out_of_reach(client, ines):
     there = Form(client, "k", parent_id=_entry(ines).id)
     there.save("A reply.")
@@ -590,9 +603,11 @@ def _recording(user, text="Said aloud.", status="completed", **fields):
     return draft
 
 
-def test_a_dictated_text_goes_into_its_recordings_draft(client, ines):
+@pytest.mark.parametrize("answered", [True, False])  # the save before it
+def test_a_dictated_text_goes_into_its_recordings_draft(
+        client, ines, answered):
     it = Form(client, "it")
-    typed = it.save("Typed before.")
+    typed = it.save("Typed before.", answered)
     recording = _recording(ines)
     assert it.save("Typed before.\n\nSaid aloud.", session_id="s1") \
         == recording.id != typed
@@ -632,6 +647,17 @@ def test_unless_it_was_changed_meanwhile_or_is_a_recording_too(client, ines):
                         "Typed before. Said aloud. Said later."]
 
 
+def test_a_late_save_with_a_recording_leaves_what_was_written_after_it(
+        client, ines):
+    _recording(ines)
+    it = Form(client, "it")
+    it.revision = 1
+    it.save("Something else.")
+    it.revision, it.version = 0, None
+    it.save("Said aloud. And typed.", session_id="s1")
+    assert _texts() == ["Said aloud. And typed.", "Something else."]
+
+
 def test_a_text_typed_beside_a_recording_stays_apart(client, ines):
     recording = _recording(ines, status="recording")
     it = Form(client, "it")
@@ -655,6 +681,30 @@ def test_a_recording_never_goes_with_another_text(client, ines, text, status):
     it.save("Said aloud. And typed on.")
     assert it.delete()
     assert _texts() == [text]
+
+
+def test_a_dictated_text_discarded_before_its_first_save(client, ines):
+    it = Form(client, "it")
+    it.save("Typed before.")
+    _recording(ines)
+    it.revision += 1
+    assert it.delete(session_id="s1")
+    assert _texts() == []
+
+
+@pytest.mark.parametrize("status,kept", [
+    ("completed", "Said aloud. Changed."),      # by another form
+    ("recording", "Said aloud.")])              # still to be turned into text
+def test_a_discarded_text_leaves_a_recording_it_is_not_the_text_of(
+        client, ines, status, kept):
+    recording = _recording(ines, status=status)
+    if status == "completed":
+        Form(client, "other").save(kept, session_id="s1")
+    it = Form(client, "it")
+    it.save("Typed.")
+    assert it.delete(session_id="s1")
+    assert _texts() == [kept]
+    assert recording.session_id == "s1"
 
 
 def test_a_recordings_draft_another_form_goes_on_in(client, ines):
@@ -696,6 +746,15 @@ def test_a_recordings_text_rewritten_right_before_send_leaves_no_draft(
     assert _texts() == []
 
 
+def test_a_recordings_text_that_was_not_saved_before_send_leaves_no_draft(
+        client, ines):
+    _recording(ines)
+    it = Form(client, "it")
+    it.revision += 1
+    _save_as_entry(client, it, "Typed before.\n\nSaid aloud.")
+    assert _texts() == []
+
+
 def test_a_recording_sent_as_another_form_left_its_text_leaves_no_draft(
         client, ines):
     _recording(ines)
@@ -725,13 +784,40 @@ def test_what_was_typed_while_the_recording_was_saved_stays(client, ines):
     # A typed draft from now on: the sound belongs to the entry.
     assert (kept.session_id, kept.streaming_status, kept.label,
             kept.started_ai_usage) == (None, None, None, None)
-    # Of its settings what is stricter than a new entry's start.
-    assert (kept.privacy_level, kept.ai_usage) == (None, "none")
+    # Both of its settings, as its form has them: null would follow the start
+    # of a new entry, which can become more open than that.
+    assert (kept.privacy_level, kept.ai_usage) == ("public", "none")
     # Its form goes on in it, and sends it as an entry of its own.
     assert it.save("Said aloud. And more still.") == kept.id
     assert it.delete()
     assert _texts() == []
     assert entry.get_content() == "Said aloud."
+
+
+@pytest.mark.parametrize("above, spoken, kept", [
+    # What the entry above has now, what the recording began with.
+    (("public", "chat"), ("private", "none"), ("private", "none")),
+    (("private", "none"), ("public", "chat"), ("private", "none")),
+])
+def test_a_text_made_of_a_recording_keeps_its_settings_as_a_typed_draft(
+        client, ines, above, spoken, kept):
+    entry = _entry(ines)
+    entry.privacy_level, entry.ai_usage = above
+    recording = _recording(ines, privacy_level=spoken[0], ai_usage=spoken[1])
+    recording.parent_id = entry.id
+    _db.session.commit()
+    form = Form(client, "form", parent_id=entry.id)
+    form.save("Said aloud. Changed.", session_id="s1")
+    assert client.delete("/drafts/streaming/s1/discard").status_code == 200
+    draft = Draft.query.one()
+    assert (draft.session_id, draft.get_content()) == (
+        None, "Said aloud. Changed.")
+    assert (draft.privacy_level, draft.ai_usage) == kept
+    # Public and Chat from now on: what was said stays as it was spoken.
+    entry.privacy_level, entry.ai_usage = "public", "chat"
+    _db.session.commit()
+    got = Form(client, "again", parent_id=entry.id).open()
+    assert (got["privacy_level"], got["ai_usage"]) == kept
 
 
 def test_a_recording_changed_in_a_form_opened_again_stays(client, ines):
