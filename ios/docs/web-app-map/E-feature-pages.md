@@ -79,7 +79,7 @@ Three routes that present as one workspace: `/profile`, `/todo`, `/artifacts` an
 **Purpose:** the AI-written living profile of the user, versioned, editable, playable as TTS.
 
 **Load:**
-- `GET /api/dashboard/` → `latest_profile` = `{id, content, generated_by, tokens_used, created_at, source_tokens_used, source_origin_stats, source_data_cutoff, generation_type, has_tts}` or `null`. The dashboard call is heavy: it also serializes pinned nodes and 20 nodes. A lighter iOS alternative is `GET /api/profile/versions` followed by `GET /api/profile/versions/<first id>`, but that response lacks `has_tts` and `source_origin_stats`, so the web page's source of truth is the dashboard.
+- `GET /api/dashboard/` → `latest_profile` = `{id, content, generated_by, tokens_used, created_at, source_tokens_used, source_origin_stats, source_data_cutoff, generation_type, has_tts, edits_waiting}` or `null`. The dashboard call is heavy: it also serializes pinned nodes and 20 nodes. A lighter iOS alternative is `GET /api/profile/versions` followed by `GET /api/profile/versions/<first id>`, but that response lacks `has_tts` and `source_origin_stats`, so the web page's source of truth is the dashboard.
 - Then, whenever `profile` changes: `GET /api/profile/versions` → `versions[]` (newest first) `{id, generated_by, tokens_used, created_at, version_number, source_tokens_used, source_origin_stats, source_data_cutoff, generation_type}`. Pipeline intermediates are hidden server-side. `versionNumber = versions.length`.
 - Loading: only ArtifactsNav shows. Errors are only logged; the page then shows the empty state.
 
@@ -89,6 +89,7 @@ Three routes that present as one workspace: `/profile`, `/todo`, `/artifacts` an
 - `source_tokens_used` truthy → `Built from ~{source_tokens_used.toLocaleString()} tokens of writing`, else `Generated from {tokens_used} tokens`.
 - Then the source mix: `formatSourceMix(source_origin_stats)`. `stats` is `{origin: {tokens}}`. Take each origin other than `loore` as a share of total tokens, rounded; keep those > 0; sort descending; label `twitter`→"public tweets", `chatgpt`→"ChatGPT imports", `claude`→"Claude imports", `markdown`→"markdown imports". Result: ` (96% public tweets, 3% ChatGPT imports)`, or nothing.
 - Then ` · {generated_by}`, then, if `source_data_cutoff`, ` · Data through {formatDate(cutoff, {relative:false})}`.
+- Under it, in the accent colour, while `edits_waiting` (#619): "Some of your edits are not in this version yet. The next update adds them."
 
 **Empty state (no profile, not editing):** three paragraphs, verbatim:
 1. "Your profile is a living document the AI writes about you as you use Loore — what you're working on, what you care about, how you've changed."
