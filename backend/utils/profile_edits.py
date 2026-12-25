@@ -7,7 +7,10 @@ before it.
 
 *Contained*: the profile descends from the version (parent_profile_id), or
 a merge among its predecessors read it (UserProfile.merged_profile_ids), or
-one of those contains it in turn (``Versions.contained``). A window set's
+one of those contains it in turn (``Versions.contained``). While a later
+edit waits, a merge leaves out the lines the user changed again there
+(#421): that edit is to bring them. Once the user has gone back past it,
+the merge no longer contains the versions it was made on. A window set's
 final names every version of the user's it stands for, also those its base
 contains: one the user went back past while the set was built is not among
 them.
@@ -68,6 +71,7 @@ class Versions:
         self.rows = {row.id: row for row in db.session.query(
             *_COLUMNS).filter(UserProfile.user_id == user_id)}
         self._rounds = {}
+        self._counts, self._parts = None, {}
 
     def in_order(self, ids):
         """``ids`` by when the versions were saved, each once."""
@@ -96,6 +100,36 @@ class Versions:
             return []
         return self.in_order(self.rounds(newest.id) + [newest.id])
 
+    def count(self, *version_ids):
+        """The edits these versions contain are the ones that count now:
+        the profile in use is among them, and what waits there.
+        ``contained`` leaves out from now on what a merge read in part."""
+        self._counts, self._parts = None, {}
+        self._counts = self.contained(*version_ids)
+
+    def _in_part(self, row):
+        """The ids of what the merge ``row`` contains in part only. A later
+        edit waited there, so the lines the user changed again in it were
+        left out (#421), and it no longer counts: the user went back past
+        it. That is each version with a save the later edit was made on."""
+        if self._counts is None or not row.waiting_profile_ids:
+            return set()
+        if row.id not in self._parts:
+            past = [i for i in row.waiting_profile_ids
+                    if i in self.rows and i not in self._counts
+                    and self.rows[i].ai_usage in AI_ALLOWED]
+            found = set()
+            if past and self.merged(row):
+                counts, self._counts = self._counts, None
+                found.update(self.saves(past))
+                self._counts = counts
+                for i, version in sorted(self.rows.items()):
+                    if not found.isdisjoint([version.parent_profile_id,
+                                             *self.merged(version)]):
+                        found.add(i)
+            self._parts[row.id] = found
+        return self._parts[row.id]
+
     def contained(self, *version_ids, merged_before=None):
         """The ids of everything these versions contain, their own ids
         included. ``merged_before``: without what was merged only after
@@ -105,11 +139,16 @@ class Versions:
             row = self.rows.get(to_read.pop())
             if row is not None and row.id not in found:
                 found.add(row.id)
+                made_of = [] if _names_all(row) else [row.parent_profile_id]
                 if merged_before is None or (
                         self.saved(row.id) < self.saved(merged_before)):
-                    to_read += self.merged(row)
-                if not _names_all(row):
-                    to_read.append(row.parent_profile_id)
+                    made_of += self.merged(row)
+                in_part = self._in_part(row)
+                if in_part:
+                    found |= self.contained(
+                        *made_of, merged_before=merged_before) - in_part
+                else:
+                    to_read += made_of
         return found
 
     def rounds(self, version_id):
@@ -161,6 +200,7 @@ class Versions:
         """What of the rounds ``ids`` waits while the version
         ``version_id`` is in use, oldest first: those it does not
         contain."""
+        self.count(version_id, *ids)
         contained = self.contained(version_id)
         return [i for i in self.in_order(ids) if i not in contained]
 
@@ -182,6 +222,7 @@ class Versions:
             if newest is None:
                 return []
             ids = self.rounds(newest.id) + [newest.id]
+        self.count(profile.id, *ids)
         contained = self.contained(profile.id)
         return [i for i in self.in_order(ids) if i not in contained
                 and self.rows[i].ai_usage in AI_ALLOWED]
@@ -251,6 +292,16 @@ def note_settled(user, version_id):
               else versions.rounds(row.id))
     profile.merged_profile_ids = versions.in_order(merged + [version_id])
     _write(user, profile, ids)
+
+
+def in_a_later_one(user, version_id):
+    """Whether one of the user's versions that wait contains the version
+    ``version_id``, which waits too: the merge of that one is a merge of
+    both."""
+    now = _Now(user)
+    return any(version_id in now.versions.contained(i)
+               for i in now.versions.waiting(user, now.row)
+               if i != version_id)
 
 
 def waiting_ids(user):
@@ -387,7 +438,7 @@ def apart(user, base_id, ids):
 
 def contains(user, version, ids):
     """Whether ``version`` contains every one of ``ids``."""
-    return set(ids) <= Versions(user.id).contained(version.id)
+    return set(ids) <= _Now(user).versions.contained(version.id)
 
 
 def ids_for_final(user, base, since):

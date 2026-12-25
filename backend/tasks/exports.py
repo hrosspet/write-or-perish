@@ -942,11 +942,13 @@ def next_user_merge(user, base, more_to_read):
     version ``base`` merges (#183, #421), or None. Those that wait are taken
     oldest first; the first one not due (``merge_due``) ends the search. One
     of which nothing is left to read (``edits_to_read``) is settled without
-    a call (Peter, 2026-11-10: option (c)). ``more_to_read``: a callable,
-    asked only when a version waits, saying whether the run has older
-    writing left to read. Nothing is merged into a set's window: every
-    update goes on from the window, not from the merge, until the set's
-    final is made, and that merges what waits."""
+    a call (Peter, 2026-11-10: option (c)); by the merge of a later one that
+    was made on it, when one waits, for ``base`` may still have what the
+    user replaced there. ``more_to_read``: a callable, asked only when a
+    version waits, saying whether the run has older writing left to read.
+    Nothing is merged into a set's window: every update goes on from the
+    window, not from the merge, until the set's final is made, and that
+    merges what waits."""
     from backend.utils.profile_versions import WINDOW_TYPES
     if base is None or base.generation_type in WINDOW_TYPES:
         return None
@@ -959,6 +961,8 @@ def next_user_merge(user, base, more_to_read):
             return None
         if edits_to_read(user, base, [version])[1]:
             return version
+        if profile_edits.in_a_later_one(user, version.id):
+            continue
         profile_edits.note_settled(user, version.id)
         db.session.commit()
         logger.info("User %s: every change of the user's version %s was "

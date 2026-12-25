@@ -68,6 +68,11 @@ FIRST_FORM = 99
 REWORDED_AND_DELETED = [("own_words", {}), edit("river"), ("rebuild", {}),
                         REST, edit(change="drop")]
 
+# An edit, and an update after it: what they change next is not one round of
+# edits with it.
+CORRECTED_BEFORE = [edit("river", "rewrite"), ("write", {"units": 90_000}),
+                    REST]
+
 STORIES = {
     # The issue: the second edit ended the wait of the first.
     "an edit of a rebuild's unfinished step": BOTH,
@@ -181,6 +186,22 @@ STORIES = {
         [edit("river", "rewrite"), edit(change="drop"),
          ("go_back", {"to": 1}), edit("cello", "rewrite", of=1), REST,
          writing_from(60), REST],
+    # They delete their sentence, and a rebuild leaves it out while the
+    # deletion waits still. They go back past the deletion, then save a page
+    # that is open since that step of the rebuild.
+    "back past a deletion, then an edit of a rebuild's step without the line":
+        [*CORRECTED_BEFORE, edit("river", "trim"), ("rebuild", {}), REST,
+         ("go_back", {"to": 3}), edit("cello", "rewrite", of=3), REST],
+    # The same, and the merge left the sentence out of its base: four edits
+    # in forms open since the first.
+    "back past a deletion that a merge took out of its base":
+        [edit("river", "rewrite"), edit("clinic", "rewrite"),
+         edit("river", "trim", of=1), edit("sister", "rewrite", of=2), REST,
+         ("go_back", {"to": 4}), edit("cello", "rewrite", of=2), REST],
+    # They replaced a sentence of the model's, and deleted theirs later. An
+    # import goes back to a text that has the model's still.
+    "a replaced sentence, its replacement deleted, then an import":
+        [*CORRECTED_BEFORE, edit("river", "trim"), writing_from(14), REST],
     # The second edit was made on the merge of the first; the third, in an
     # old form, changes the second's line again: nothing is left of the
     # second, whose text was the only one that held the first.
@@ -402,6 +423,26 @@ def test_an_edit_is_not_merged_into_a_window(world):
             ("import_writing", {
                 "months_ago": 6, "months": 1, "units": 120_000}), REST]:
         world.do(*step)
+
+
+# The seed decides which words they write.
+@pytest.mark.parametrize("way", ["chain", "windows"])
+@pytest.mark.parametrize("seed, inside", [
+    (9, "Dr. Pirate"), (21, "Mjr. Fossil"), (5, "4 hod. copper"),
+    (34, "e.g. granite"), (1, "15. March pepper"),
+    (8, "15. b\u0159ezna tailor")])
+def test_a_sentence_with_a_point_inside_is_never_cut(
+        world, way, seed, inside):
+    """Their sentence has a point inside, and they change its end in a form
+    that has not seen their last edit; so the next merge reads it by what
+    changed there. Read as two sentences, only its second half would reach
+    the merge. The random stories rarely get here."""
+    pw.tell(world, seed, way, FINISHED + [
+        edit("river", "rewrite"), writing_from(14), REST, edit("clinic"),
+        edit("river", "reword", of=1), writing_from(60), REST])
+    sentence, = world.said.wrote["{u3}"]
+    assert inside in sentence
+    assert sentence in world.text()
 
 
 @pytest.mark.parametrize("way", WAYS)

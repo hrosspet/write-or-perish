@@ -441,7 +441,11 @@ or a merge among its predecessors read it (`UserProfile.merged_profile_ids`,
 all the versions a merge stands for; `merged_profile_id`, the newest it
 read). A window set's final names every version it stands for, those its base
 contains included: when the user went back past an edit while the set was
-built, the base still has that edit, and the final does not name it.
+built, the base still has that edit, and the final does not name it. A merge
+made while a later edit waits leaves out the lines the user changed again
+there: that edit is to bring them. Once the user has gone back past it, the
+merge contains none of the versions it was made on (`Versions._in_part`); they
+wait again when the user saves a text that goes on from that merge.
 
 **Waiting.** `UserProfile.waiting_profile_ids`, written once on every version
 that becomes the profile in use (`note_waiting`): what the profile before it
@@ -455,7 +459,9 @@ version the user goes back to brings its own list back.
 **Merging.** A chain merges what waits oldest first, each version at its
 date, one request each; a window set's final reads all of it. The newest is
 read whole, an older one without the lines a newer one changed (#421, option
-(c)); one with none of its changes left is recorded without a request. The
+(c)); one with none of its changes left is recorded without a request, but
+not while a later edit waits that was made on it: the merge of that one stands
+for both, and until then the profile still has what they replaced first. The
 profile a merge starts from is read without the sentences the user removed or
 replaced in edits it does not contain, and without those of an edit they went
 back past (`exports._as_left`). Their last word on a sentence counts: one they

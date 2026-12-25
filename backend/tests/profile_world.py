@@ -366,6 +366,7 @@ class Said:
         self.versions = frozenset()
         self.written = frozenset()   # every mark of theirs so far
         self.aside = frozenset()     # the versions they went back past
+        self.ever_aside = set()      # also those that count again since
         self.at = {}         # version id -> now(), when it was saved
         self.changes = {}    # version id -> the marks and subjects it removed
         self.deleted = {}    # mark -> the version that left it out, the words
@@ -450,6 +451,7 @@ class Said:
         self.past.update({mark: (new_id, self.wrote[mark][-1])
                           for mark in self.written - written})
         self.aside = aside | {i for i in self.changes if i > version_id}
+        self.ever_aside |= self.aside
         self.gone = (gone | (self.written - written) | (kept - self.kept)
                      ) - there
 
@@ -1088,6 +1090,20 @@ class World:
             stack += [row.parent_profile_id, *_recorded(row)]
         return seen
 
+    def _read_in_part(self, rows, row_id):
+        """What version ``row_id`` contains without some lines: a merge
+        left them to a later edit, made on it, that waited then, and the
+        person went back past that one. Only this is merged again."""
+        found = set()
+        for i in filter(lambda i: _recorded(rows[i]),
+                        self._held(rows, row_id)):
+            waited = getattr(rows[i], "waiting_profile_ids", None) or ()
+            for later in self.said.ever_aside.intersection(waited):
+                saves = self._saves(rows, later)
+                found |= {v for v in self._held(rows, i)
+                          if saves & self._saves(rows, v)}
+        return found
+
     def _may_be_there(self, rows, profile, waiting, mark):
         """Whether a sentence the person took out, by an edit or by going
         back, may be there for now, or for good: two of these three are so.
@@ -1122,10 +1138,14 @@ class World:
     def _one_on_the_other(self, rows, version):
         """Whether one of the person's edits that ``version`` contains was
         made on a text with all the others."""
-        saves = {i for i in self._held(rows, version.id)
-                 if rows[i].generated_by == "user"
-                 and rows[i].generation_type != "revert"}
+        saves = self._saves(rows, version.id)
         return any(saves <= self._held(rows, i) for i in saves)
+
+    def _saves(self, rows, row_id):
+        """The person's edits that version ``row_id`` contains."""
+        return {i for i in self._held(rows, row_id)
+                if rows[i].generated_by == "user"
+                and rows[i].generation_type != "revert"}
 
     def check(self, at_rest=False):
         """The sentence at the top of this file, read from the database."""
@@ -1169,7 +1189,8 @@ class World:
                 if getattr(row, "window_set", None):
                     continue    # a final names those of its base too
                 twice = set(_recorded(row)) & self._held(
-                    rows, row.parent_profile_id)
+                    rows, row.parent_profile_id) - self._read_in_part(
+                        rows, row.parent_profile_id)
                 if twice:
                     self._fail(f"version {row.id} merged {sorted(twice)} "
                                f"again", profile, waiting)
