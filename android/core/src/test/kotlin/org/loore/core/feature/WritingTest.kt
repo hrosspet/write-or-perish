@@ -1,5 +1,6 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.boolean
@@ -327,37 +328,69 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals("none", model.sentAIUsage())
     }
 
-    /** The entry was changed elsewhere: the page still has the older value, and gives it again when it is drawn again. */
+    /** The entry was changed elsewhere: the page still has the older values, and gives them again when it is drawn again. */
     @Test
     fun whatTheFormReadsItselfStandsOverThePagesOlderValue() = test {
         stubParent(parentFor("none"))
-        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        val model = form(NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.PUBLIC, replyAIUsage = AIUsage.CHAT))
         model.start()
         assertEquals(AIUsage.OFF, model.aiUsage)
         model.replyAIUsageChanged(AIUsage.CHAT)
+        model.parentPrivacyChanged(PrivacyLevel.PUBLIC)
         assertEquals("none", model.sentAIUsage())
+        assertEquals("private", body("POST /api/nodes/")?.str("privacy_level"))
     }
 
-    @Test
-    fun anAnswerFromBeforeTheEditDoesNotUndoIt() = test {
+    /** A form that asks for its entry, and gets [answer] only once [meanwhile] has happened. */
+    private suspend fun CoroutineScope.answeredLate(
+        answer: String, config: NodeFormConfig, meanwhile: (NodeFormModel) -> Unit,
+    ): NodeFormModel {
         val gate = CountDownLatch(1)
         backend.stub { r ->
             when (r.call) {
                 "GET /api/nodes/7" -> {
                     gate.await(5, TimeUnit.SECONDS)
-                    json(200, parentFor("chat"))
+                    json(200, answer)
                 }
                 "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
                 else -> json(201, """{"id":8}""")
             }
         }
-        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        val model = form(config)
         val starting = launch { model.start() }
         assertTrue(eventually { calls.contains("GET /api/nodes/7") })
-        model.replyAIUsageChanged(AIUsage.OFF)
+        meanwhile(model)
         gate.countDown()
         starting.join()
+        return model
+    }
+
+    @Test
+    fun anAnswerFromBeforeTheEditDoesNotUndoIt() = test {
+        val model = answeredLate(parentFor("chat"), NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT)) {
+            it.replyAIUsageChanged(AIUsage.OFF)
+        }
         assertEquals("none", model.sentAIUsage())
+    }
+
+    /** The same for the level: an entry of one's own made private on its page, and somebody else's that became public there. */
+    @Test
+    fun anAnswerFromBeforeTheEditDoesNotUndoTheLevel() = test {
+        fun entry(owner: Int, level: String) =
+            """{"id":7,"content":"p","node_type":"user","user":{"id":$owner,"username":"ines"},"privacy_level":"$level","ai_usage":"chat"}"""
+
+        val own = NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.PUBLIC, parentOwned = true)
+        val reply = answeredLate(entry(owner = 5, "public"), own) { it.parentPrivacyChanged(PrivacyLevel.PRIVATE) }
+        assertEquals(PrivacyLevel.PRIVATE, reply.privacy)
+        assertEquals(PrivacyLevel.PRIVATE, reply.parentPrivacy)
+        assertFalse(reply.asksPublicReply)
+
+        backend.seen.clear()
+        val theirs = NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.CIRCLES, parentOwned = false)
+        val answer = answeredLate(entry(owner = 6, "circles"), theirs) { it.parentPrivacyChanged(PrivacyLevel.PUBLIC) }
+        assertTrue(answer.lockPrivacy)
+        assertEquals(PrivacyLevel.PUBLIC, answer.effectivePrivacy)
+        assertTrue(answer.asksPublicReply)
     }
 
     @Test

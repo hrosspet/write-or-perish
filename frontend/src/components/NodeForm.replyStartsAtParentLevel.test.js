@@ -79,7 +79,10 @@ describe.each([
   });
 });
 
-test('made public here: an answer from before that does not take the question away', async () => {
+test.each([
+  ['the public-reply question opens', true],
+  ['an answer from before that does not take the question away', false],
+])('made public here while the form is open: %s', async (_name, answeredFirst) => {
   let answer;
   mockGet.mockImplementation((url) => (String(url).startsWith('/nodes/10')
     ? new Promise((resolve) => { answer = resolve; })
@@ -93,14 +96,16 @@ test('made public here: an answer from before that does not take the question aw
         onSubmitOverride={override} onSuccess={jest.fn()} />
     </MemoryRouter>
   );
-  const { rerender } = render(form('private'));
-  await act(async () => {});
-  rerender(form('public'));
-  await act(async () => {
+  const answers = () => act(async () => {
     answer({ data: {
       id: 10, node_type: 'user', user: { id: 1 }, privacy_level: 'private', ai_usage: 'chat',
     } });
   });
+  const { rerender } = render(form('private'));
+  await act(async () => {});
+  if (answeredFirst) await answers();
+  rerender(form('public'));
+  if (!answeredFirst) await answers();
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } });
   await act(async () => { await ref.current.submit(); });
   expect(override).not.toHaveBeenCalled();
