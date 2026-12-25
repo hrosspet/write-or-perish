@@ -88,7 +88,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertEqual(body(of: "POST /api/nodes/")?["parent_id"] as? Int, 7)
         XCTAssertEqual(body(of: "POST /api/nodes/")?["content"] as? String, "hi")
         await app.writings.arrived(at: .reply(7))
-        XCTAssertEqual(deletedDrafts, ["parent_id=7&revision=1"])
+        XCTAssertEqual(deletedDrafts, ["parent_id=7&revision=1&entry_id=42"])
     }
 
     func testEditWithGeneratedAudioAsksFirstThenSavesTheChoice() async {
@@ -413,7 +413,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertEqual(got?.revision, 1)
         XCTAssertEqual(result()?.llmNodeId, 6)
         await app.writings.arrived(at: .newEntry)
-        XCTAssertEqual(deletedDrafts, ["revision=1"])
+        XCTAssertEqual(deletedDrafts, ["revision=1&entry_id=5"])
         XCTAssertEqual(app.toasts.toasts.last?.message, "refused")
     }
 

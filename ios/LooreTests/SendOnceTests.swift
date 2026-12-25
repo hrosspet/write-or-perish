@@ -321,6 +321,8 @@ final class SendOnceTests: StubbedAppTestCase {
                 await again.submit()
                 XCTAssertNil(again.error)
                 XCTAssertEqual(server.saved, deleted ? 2 : 1, "\(String(describing: config.parentId)), deleted \(deleted)")
+                // Its deletion is not the next round's.
+                await settled(again)
             }
         }
     }

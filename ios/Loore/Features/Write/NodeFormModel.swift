@@ -385,7 +385,11 @@ final class NodeFormModel {
         if let known = config.parentAIUsage { follow(known) }
         goOn()
         async let parent: Void = readParent()
-        answered(await question())
+        let answer = await question()
+        // Where the server doesn't say what a recording has (an older one), its text has what the form
+        // starts with: the entry's above, not the account's.
+        if let draft = answer.found?.draft, draft.sessionId != nil, draft.recorded == nil { await parent }
+        answered(answer)
         await parent
         isParentRead = true
         if !isClosed { writing.recordingOnOffer = offeredHere(writing.recordingOnOffer) }
@@ -1037,6 +1041,7 @@ final class NodeFormModel {
     /// something else by now, this one or one opened since, the host goes on from here.
     private func saved(_ sent: SentText, _ result: NodeFormResult) {
         loading = false
+        offerProblem = nil
         if !config.isEdit { app.markHasOwnEntries() }
         let showsSelectors = showsSelectors
         let own = writing

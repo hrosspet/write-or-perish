@@ -376,6 +376,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.chooseAIUsage(.off)
         await model.submit()
         XCTAssertEqual(shown(model), "private none", "what was sent, while the form closes")
+        await arrived(model)
         XCTAssertNil(server[""])
         model.chooseAIUsage(.train)
         await leave(model)

@@ -185,6 +185,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
         XCTAssertEqual(model.privacy, .public)
         XCTAssertEqual(model.openedPrivacy, .private)
         XCTAssertEqual(model.aiUsage, .chat, "untouched: the entry's")
+        model.closed()
 
         let (untouched, _) = editForm(pagePrivacy: .public, entryPrivacy: "private") { _ in
             .json(200, #"{"node":{"id":9,"content":"saved"},"descendants_updated":0}"#)

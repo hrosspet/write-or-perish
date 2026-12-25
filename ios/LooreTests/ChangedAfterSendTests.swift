@@ -58,6 +58,26 @@ class WritingFormTestCase: StubbedAppTestCase {
         return model
     }
 
+    /// Two forms at one place with a text each: in the second something was typed before the server had
+    /// answered it. Opened without that, it would go on with the first one's text.
+    func openTwo(_ place: Place) async -> (NodeFormModel, NodeFormModel) {
+        let first = await open(place)
+        write("The first form's.", in: first)
+        await first.writing.suspend()
+        let question = "GET /api/drafts/"
+        let asked = calls.filter { $0 == question }.count
+        server.delay(question, 0.2)
+        let second = form(place)
+        let opening = Task { await second.start() }
+        await eventually("the second has asked") { calls.filter { $0 == question }.count > asked }
+        write("The second form's.", in: second)
+        await opening.value
+        server.delay(question, 0)
+        XCTAssertFalse(first.writing === second.writing)
+        XCTAssertEqual([first.content, second.content], ["The first form's.", "The second form's."])
+        return (first, second)
+    }
+
     func close(_ model: NodeFormModel) async {
         model.closed()
         await arrived(model)
@@ -273,10 +293,9 @@ final class ChangedAfterSendTests: WritingFormTestCase {
     /// The server doesn't store a change of the spaces around the text. The next Save names the text it
     /// has, else it would be refused as if the entry had been changed somewhere else.
     func testAnEditThatStaysGoesOnFromTheTextThatWasStored() async {
-        let model = await open(Self.edit), other = await open(Self.edit)
+        let (other, model) = await openTwo(Self.edit)
         write("An entry. ", in: other)
         write("An entry. ", in: model)
-        XCTAssertFalse(other.writing === model.writing)
         await send(model, Self.edit) { write("An entry. And more.", in: model) }
         XCTAssertEqual(sentTexts(Self.edit), ["An entry. "])
         XCTAssertEqual([goesOn.count, stays.count], [0, 1])
@@ -529,14 +548,12 @@ final class ChangedAfterSendTests: WritingFormTestCase {
         XCTAssertEqual(server.texts(""), [])
     }
 
-    /// Both were opened before anything was written, so each has a text of its own. When the same one is
-    /// sent from one of them the other lets go of it, and of the key it was once pressed with: the same
-    /// words written there again are a new entry.
+    /// When the same text is sent from one of two forms the other lets go of it, and of the key it was
+    /// once pressed with: the same words written there again are a new entry.
     func testTheSameTextInAnotherFormGoesWithItsKey() async {
-        let other = await open(Self.newEntry), model = await open(Self.newEntry)
+        let (other, model) = await openTwo(Self.newEntry)
         write("The same.", in: other)
         write("The same.", in: model)
-        XCTAssertFalse(other.writing === model.writing)
         other.writing.sendKey = "pressed there before"
         model.writing.sendKey = "pressed here"
         await send(model, Self.newEntry) {
@@ -551,22 +568,24 @@ final class ChangedAfterSendTests: WritingFormTestCase {
     /// last answer that needs it, though the automatic replies are still being asked for.
     func testTwoFormsSendTheSameTextAndNoKeyIsLeft() async {
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
-        for entry in 20...23 {
+        for entry in 20...25 {
             server.answer("POST /api/nodes/\(entry)/llm", 202, #"{"node_id":\#(entry + 100),"status":"pending"}"#)
             server.delay("POST /api/nodes/\(entry)/llm", 2)
         }
-        let cases: [(what: String, first: TimeInterval, second: TimeInterval, own: String?)] = [
-            ("the first answer comes first, one key", 0.3, 0.6, nil),
-            ("the second answer comes first, a key for each", 0.8, 0.1, "pressed there before"),
+        let cases: [(what: String, first: TimeInterval, second: TimeInterval, own: String?, isOne: Bool)] = [
+            ("two forms with one text", 0.3, 0.6, nil, true),
+            ("the first answer comes first, one key", 0.3, 0.6, nil, false),
+            ("the second answer comes first, a key for each", 0.8, 0.1, "pressed there before", false),
         ]
-        for (what, slow, quick, own) in cases {
+        for (what, slow, quick, own, isOne) in cases {
             let before = calls.filter { $0 == Self.newEntry.send }.count
-            let first = await open(Self.newEntry), second = await open(Self.newEntry)
+            let (first, second) = await isOne ? (open(Self.newEntry), open(Self.newEntry)) : openTwo(Self.newEntry)
             for model in [first, second] {
                 write("The same.", in: model)
                 model.choosePrivacy(.private)
             }
-            second.writing.sendKey = own
+            XCTAssertEqual(first.writing === second.writing, isOne, what)
+            if let own { second.writing.sendKey = own }
             server.delay(Self.newEntry.send, slow)
             let one = Task { await first.submit() }
             await eventually("the first is sent") { calls.filter { $0 == Self.newEntry.send }.count == before + 1 }
