@@ -158,7 +158,7 @@ struct StreamingMicButton: View {
             failed: { message, capped in
                 if message == nil && !capped { model.dictationLeft() } else { model.dictationFailed(message, spendCapped: capped) }
             },
-            left: { await model.drafts.flush() })
+            left: { await app.recordingSettings.arrived() })
         return controller
     }
 }

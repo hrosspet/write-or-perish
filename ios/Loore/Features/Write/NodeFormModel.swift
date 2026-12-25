@@ -236,7 +236,8 @@ final class NodeFormModel {
         drafts = DraftAutosaver(api: app.api, nodeId: config.edit?.nodeId,
                                 parentId: config.isEdit ? nil : config.parentId,
                                 base: config.edit?.initialContent,
-                                debounceDelay: saveDelay, autoSaveInterval: saveInterval)
+                                debounceDelay: saveDelay, autoSaveInterval: saveInterval,
+                                recordingSettings: app.recordingSettings)
         content = config.edit?.initialContent ?? ""
         base = config.edit?.initialContent ?? ""
         ready = !config.isEdit
@@ -382,13 +383,13 @@ final class NodeFormModel {
 
     /// The person picked a level in the selector: saved with the draft at once.
     func choosePrivacy(_ level: PrivacyLevel) {
-        drafts.choose(ChosenSettings(privacy: level, aiUsage: drafts.chosen.aiUsage))
+        drafts.choose(ChosenSettings(privacy: level, aiUsage: drafts.chosen.aiUsage), held: streamingSessionId)
         showChoice()
     }
 
     /// The person picked an AI usage in the selector: saved with the draft at once.
     func chooseAIUsage(_ usage: AIUsage) {
-        drafts.choose(ChosenSettings(privacy: drafts.chosen.privacy, aiUsage: usage))
+        drafts.choose(ChosenSettings(privacy: drafts.chosen.privacy, aiUsage: usage), held: streamingSessionId)
         showChoice()
     }
 
@@ -559,8 +560,8 @@ final class NodeFormModel {
     /// what it starts with again.
     func discardDraft() {
         drafts.forget()
-        // A recording that still runs, or whose text is still to come, goes on.
-        if !isRecording && !isRecoveringAudio { drafts.recordingEnds() }
+        // The text of a recording goes with it. One whose text is still to come goes on.
+        if !isRecoveringAudio { streamingSessionId = nil }
         if let older = olderDraft {
             // Only the text typed here; the older edit stays on offer (#766).
             Task { await drafts.deleteOwn(keeping: older.id) }
@@ -1079,17 +1080,14 @@ final class NodeFormModel {
         streamingSessionId = sessionId
         defer {
             isRecoveringAudio = false
-            drafts.recordingLeaves(sessionId)
-        }
-        /// Another device is recording it after all: this form has nothing to do with it (web `letGo`).
-        func letGo() {
-            streamingSessionId = nil
             drafts.recordingEnds(sessionId)
         }
         do {
             _ = try await app.api.post(APIPath.streamingTranscribeRemaining(sessionId), as: EmptyResponse.self)
         } catch APIError.server(status: 409, body: _) {
-            return letGo()
+            // Another device is recording it after all: this form has nothing to do with it (web `letGo`).
+            streamingSessionId = nil
+            return
         } catch {
             return
         }
@@ -1104,9 +1102,10 @@ final class NodeFormModel {
             onUpdate: { [weak self] status in
                 if !status.live && !status.content.isEmpty { self?.content = status.content }
             })
-        if case .finished(let status) = outcome, status.live { return letGo() }
-        if case .finished(let status) = outcome, !status.content.isEmpty {
-            drafts.recordingEnds(sessionId)
+        guard case .finished(let status) = outcome else { return }
+        if status.live {
+            streamingSessionId = nil
+        } else if !status.content.isEmpty {
             drafts.save(status.content)
             hasDraft = true
         }
@@ -1146,11 +1145,11 @@ final class NodeFormModel {
     /// screen while it ran.
     func dictationLeft() {
         isRecording = false
-        drafts.recordingLeaves()
+        drafts.recordingEnds()
     }
 
     func dictationFailed(_ message: String?, spendCapped: Bool) {
-        drafts.recordingLeaves()
+        drafts.recordingEnds()
         isRecording = false
         loading = false
         if !spendCapped { error = message ?? "Streaming transcription failed" }
