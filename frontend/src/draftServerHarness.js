@@ -167,9 +167,10 @@ export const api = {
   put: (url, body) => {
     if (body.base_content !== server.text) return refuse(409, { code: 'content_changed' });
     server.edits.push(body);
-    server.text = body.content;
-    const { content, privacy_level, ai_usage } = body;
-    return later({ node: { content, privacy_level, ai_usage } });
+    // Only a space around it: not stored.
+    if (body.content.trim() !== server.text.trim()) server.text = body.content;
+    const { privacy_level, ai_usage } = body;
+    return later({ node: { content: server.text, privacy_level, ai_usage } });
   },
   delete: (url) => (url.startsWith('/drafts/?')
     ? deleteDrafts(new URLSearchParams(url.split('?')[1])) : answer({})),
