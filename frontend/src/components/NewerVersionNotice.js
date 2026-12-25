@@ -104,9 +104,10 @@ const SETTINGS = {
   private: 'Private', circles: 'Circles', none: 'AI usage None', chat: 'AI usage Chat',
 };
 // What was chosen for the draft, where that is stricter than what the form
-// shows: a copied text gets the form's settings.
-const olderDraftSettings = ({ privacy_level, ai_usage }, formSettings) => {
-  const stricter = Object.values(stricterThan(formSettings, {
+// shows: a copied text gets the form's settings. A recording's text has what
+// the recording has.
+const olderDraftSettings = ({ privacy_level, ai_usage, recorded }, formSettings) => {
+  const stricter = Object.values(stricterThan(formSettings, recorded || {
     ...(privacy_level && { privacy_level }), ...(ai_usage && { ai_usage }),
   })).map((value) => SETTINGS[value]);
   return stricter.length ? ` It was set to ${stricter.join(' and ')}.` : '';
