@@ -115,6 +115,10 @@ final class AppState {
     /// it shows over the Terms screen, which is there when it closes.
     private(set) var updatesBeforeTerms = false
 
+    /// When the account was last asked for (`refreshAccountDefaults`), and the time by the
+    /// clock (tests set their own).
+    @ObservationIgnored private var accountReadAt: Date?
+    @ObservationIgnored var clock: () -> Date = { Date() }
     private var updatesFetched = false
     private var changelogBeforeTermsFetched = false
     /// Sections shown before the terms this launch: the ask after them leaves
@@ -256,6 +260,7 @@ final class AppState {
     /// Only `user` is read here, so the server leaves out the profile and decrypts
     /// nothing (#481); the Profile page asks for the profile itself.
     func loadUser() async {
+        accountReadAt = clock()
         do {
             let dashboard: DashboardResponse = try await api.get(
                 APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")])
@@ -355,11 +360,42 @@ final class AppState {
 
     static let paymentFailedMessage = "Your last payment didn't go through, so Loore doesn't reply for now."
 
+    /// The app is in front again: the account may have changed on another device.
+    /// With payments on the user is read again as a whole, at once where a payment
+    /// or a period made on the web is waited for.
+    func refreshOnReturn() async {
+        guard let user else { return }
+        guard user.paymentsEnabled else { return await refreshAccountDefaults() }
+        let waits = user.notLetIn || user.aiRepliesPaused || user.paymentFailed || user.freePeriodNotStarted
+        if waits || AccountDefaults.isDue(last: accountReadAt, now: clock()) { await refreshPayments() }
+    }
+
+    /// Default privacy and Default AI usage as the account has them now: they may have
+    /// changed on another device (A.254). Asked when the app is in front again and when
+    /// a new entry's form or Voice opens, at most once in `AccountDefaults.readEvery`;
+    /// nothing waits for the answer. Only the two are taken from it, so no screen
+    /// changes under the person for another reason. A failure changes nothing.
+    func refreshAccountDefaults() async {
+        let now = clock()
+        guard phase == .signedIn, let asked = user, AccountDefaults.isDue(last: accountReadAt, now: now) else { return }
+        accountReadAt = now
+        guard let dashboard: DashboardResponse = try? await api.get(
+                APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")]),
+              phase == .signedIn, let here = user, here.id == asked.id, dashboard.user.id == asked.id,
+              // Changed here meanwhile: the answer can be older than that.
+              here.defaultPrivacyLevel == asked.defaultPrivacyLevel, here.defaultAIUsage == asked.defaultAIUsage
+        else { return }
+        let fresh = dashboard.user
+        if fresh.defaultPrivacyLevel != here.defaultPrivacyLevel { user?.defaultPrivacyLevel = fresh.defaultPrivacyLevel }
+        if fresh.defaultAIUsage != here.defaultAIUsage { user?.defaultAIUsage = fresh.defaultAIUsage }
+    }
+
     /// Payments (#438): read the user again when the app comes back to the
     /// foreground or a reply was refused, so a subscription started or ended
     /// on the web shows without a relaunch. Nothing while payments are off.
     func refreshPayments() async {
         guard phase == .signedIn, user?.paymentsEnabled == true else { return }
+        accountReadAt = clock()
         guard let dashboard: DashboardResponse = try? await api.get(
             APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")]) else { return }
         replaceUser(dashboard.user)

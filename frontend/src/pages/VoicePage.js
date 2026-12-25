@@ -472,7 +472,7 @@ function fetchVoiceRefusal(parent) {
 export default function VoicePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user } = useUser();
+  const { user, refreshAccountDefaults } = useUser();
   const threadId = searchParams.get('parent') || searchParams.get('resume');
   // undefined while the server is asked; null: record; else the scope.
   const [refusal, setRefusal] = useState(threadId ? undefined : null);
@@ -523,12 +523,22 @@ export default function VoicePage() {
     navigate('/voice', { replace: true });
   }, [navigate]);
 
+  // A new conversation goes by the account's AI usage, which can have changed
+  // on another device (A.254).
+  useEffect(() => {
+    if (!threadId) refreshAccountDefaults?.();
+  }, [threadId, refreshAccountDefaults]);
+
   const accountRefuses = !threadId && !!user && !isAiAllowed(user.default_ai_usage);
   const shown = accountRefuses ? 'account' : refusal;
+  // The account can turn to None while a conversation is open here. The session
+  // stays then, or its recording would be lost: its ready phase shows the block.
+  const sessionOpenRef = useRef(false);
+  const staysOpen = accountRefuses && !refusal && sessionOpenRef.current;
   if (shown === undefined || (shown && !recovery.checked)) {
     return <div style={containerStyle} />;
   }
-  if (shown && !recovery.interruptedDraft && !finishing) {
+  if (shown && !recovery.interruptedDraft && !finishing && !staysOpen) {
     return (
       <VoiceNeedsAi
         scope={shown} threadId={threadId} onNewThread={startNewThread}
@@ -536,6 +546,7 @@ export default function VoicePage() {
       />
     );
   }
+  sessionOpenRef.current = true;
   return (
     <VoiceSession
       key={`${sessionKey}:${threadId || ''}`}

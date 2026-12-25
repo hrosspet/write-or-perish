@@ -28,6 +28,7 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { followed } from "../utils/accountDefaults";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
@@ -68,7 +69,7 @@ const NodeForm = forwardRef(
     { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentReplyAiUsage, parentEdits = 0, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
-    const { user } = useUser();
+    const { user, refreshAccountDefaults } = useUser();
     const isOnline = useOnlineStatus();
     const { addToast } = useToast();
     const [content, setContent] = useState(initialContent || "");
@@ -182,9 +183,35 @@ const NodeForm = forwardRef(
       setAiUsage(settings.ai_usage);
     }, []);
     // The simplified form has no selectors, except for a draft that brought
-    // a setting: the person sees what will be used and can change it.
+    // a setting, or where the form kept a stricter one than the account's
+    // default is now (followDefaults): the person sees what will be used and
+    // can change it.
     const [draftHasSettings, setDraftHasSettings] = useState(false);
-    const showSelectors = !hidePowerFeatures || draftHasSettings;
+    const [keepsStricter, setKeepsStricter] = useState(false);
+    const showSelectors = !hidePowerFeatures || draftHasSettings || keepsStricter;
+
+    // The account's defaults can change while the form is open, in Account
+    // or on another device (A.254): what was not picked here follows them,
+    // but a form that holds something takes only a stricter one.
+    const defaultPrivacy = NEW_ENTRY_PRIVACY.includes(user?.default_privacy_level)
+      ? user.default_privacy_level : "private";
+    const defaultAiUsage = user?.default_ai_usage || "none";
+    const defaultsRef = useRef(null);
+    defaultsRef.current = newEntry && user
+      ? { privacy_level: defaultPrivacy, ai_usage: defaultAiUsage } : null;
+    const followDefaults = useCallback((isHeld) => {
+      const defaults = defaultsRef.current;
+      if (!defaults) return;
+      const next = followed(defaults, startRef.current, isHeld);
+      startRef.current = next;
+      showSettings();
+      const chosen = chosenRef.current;
+      if (Object.keys(defaults).some((name) => !(name in chosen) && next[name] !== defaults[name])) {
+        setKeepsStricter(true);
+      } else if (!isHeld && !Object.keys(chosen).length) {
+        setKeepsStricter(false);
+      }
+    }, [showSettings]);
 
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
@@ -295,12 +322,13 @@ const NodeForm = forwardRef(
 
     // Not while a recording runs or is turned into text: its text comes into
     // the form with what was chosen for it.
-    const forgetChosen = useCallback(() => {
+    const forgetChosen = useCallback((isHeld = false) => {
       if (isRecording()) return;
       chosenRef.current = {};
       showSettings();
       setDraftHasSettings(false);
-    }, [showSettings, isRecording]);
+      followDefaults(isHeld);
+    }, [showSettings, isRecording, followDefaults]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
@@ -455,6 +483,19 @@ const NodeForm = forwardRef(
     const [recoveryOffered, setRecoveryOffered] = useState(false);
     const contentRef = React.useRef(content);
     contentRef.current = content;
+
+    // Text, a recording (running, being turned into text, or its text), or an
+    // audio file.
+    const isHeldRef = useRef(false);
+    isHeldRef.current = !!content.trim() || !!uploadedFile || !!streamingSessionId
+      || isStreamingRecording || isRecoveringAudio || loading;
+    useEffect(() => {
+      followDefaults(isHeldRef.current || isRecording());
+    }, [defaultPrivacy, defaultAiUsage, followDefaults, isRecording]);
+    const startsAnEntry = !editMode && !parentId;
+    useEffect(() => {
+      if (startsAnEntry) refreshAccountDefaults?.();
+    }, [startsAnEntry, refreshAccountDefaults]);
     useEffect(() => {
       if (!isDraftLoaded || !draft) return;
       if (!draft.session_id || !draft.has_stored_chunks) return;
@@ -585,8 +626,8 @@ const NodeForm = forwardRef(
       forgetKey();
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
-      forgetChosen();
-    }, [deleteDraft, initialContent, olderDraft, forgetKey, forgetChosen]);
+      forgetChosen(!!uploadedFile);
+    }, [deleteDraft, initialContent, olderDraft, forgetKey, forgetChosen, uploadedFile]);
 
     // "Discard" on the older edit: only its row goes; the form's text stays.
     const handleDiscardOlderDraft = useCallback(() => {

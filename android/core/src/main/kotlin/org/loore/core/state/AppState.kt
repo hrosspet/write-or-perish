@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
+import org.loore.core.feature.AccountDefaults
 import org.loore.core.json.bool
 import org.loore.core.json.int
 import org.loore.core.json.list
@@ -121,6 +122,7 @@ class AppState(
     private val clearPlatformSession: () -> Unit = {},
     /** Debug builds: a session cookie to use instead of the stored sign-in. */
     private val debugSessionCookie: String? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     val environment get() = api.environment
     val toasts = ToastCenter(scope)
@@ -248,6 +250,7 @@ class AppState(
 
     /** `GET /api/dashboard/?profile=0`, the app's "who am I" call. */
     suspend fun loadUser() {
+        accountReadAt = clock()
         try {
             val dashboard = api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
             didLoad(dashboard.user)
@@ -382,9 +385,47 @@ class AppState(
         if (freePeriod != null && user != null) _user.value = user.copy(freePeriod = freePeriod) else loadUser()
     }
 
-    /** Payments on: read the user again when the app returns to the foreground. */
+    /** When the account was last asked for ([refreshAccountDefaults]). */
+    private var accountReadAt: Long? = null
+
+    /**
+     * The app is in front again: the account may have changed on another device. With payments on the user is
+     * read again as a whole, at once where a payment or a period made on the web is waited for.
+     */
+    suspend fun refreshOnReturn() {
+        val user = _user.value ?: return
+        if (!user.paymentsEnabled) return refreshAccountDefaults()
+        val waits = user.notLetIn || user.aiRepliesPaused || user.paymentFailed || user.freePeriodNotStarted
+        if (waits || AccountDefaults.isDue(accountReadAt, clock())) refreshPayments()
+    }
+
+    /**
+     * Default privacy and Default AI usage as the account has them now: they may have changed on another device
+     * (A.254). Asked when the app is in front again and when a new entry's form or Voice opens, at most once in
+     * [AccountDefaults.READ_EVERY_MS]; nothing waits for the answer. Only the two are taken from it, so no screen
+     * changes under the person for another reason. A failure changes nothing.
+     */
+    suspend fun refreshAccountDefaults() {
+        val asked = _user.value ?: return
+        val now = clock()
+        if (_phase.value != Phase.SignedIn || !AccountDefaults.isDue(accountReadAt, now)) return
+        accountReadAt = now
+        val fresh = try {
+            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from).user
+        } catch (_: ApiError) {
+            return
+        }
+        val user = _user.value ?: return
+        if (_phase.value != Phase.SignedIn || user.id != asked.id || fresh.id != asked.id) return
+        // Changed here meanwhile: the answer can be older than that.
+        if (user.defaultPrivacyLevel != asked.defaultPrivacyLevel || user.defaultAIUsage != asked.defaultAIUsage) return
+        _user.value = user.copy(defaultPrivacyLevel = fresh.defaultPrivacyLevel, defaultAIUsage = fresh.defaultAIUsage)
+    }
+
+    /** Payments on: read the user again (the app is in front again, or a reply was refused). */
     suspend fun refreshPayments() {
         if (_phase.value != Phase.SignedIn || _user.value?.paymentsEnabled != true) return
+        accountReadAt = clock()
         val dashboard = try {
             api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
         } catch (e: ApiError) {

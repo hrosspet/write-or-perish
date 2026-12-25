@@ -1962,6 +1962,24 @@ For an account that signed up without an invitation (`free_period.source`
   `VoiceTurnTest`, `VoiceScreenModelTest`; app `FirstVisitScreensTest`,
   `BetaWalkScreensTest`.
 
+## The account's defaults are read again (A.254, 2026-12-25)
+
+- Default privacy and Default AI usage can be set on another device.
+  `AppState.refreshAccountDefaults` reads them again when the app is in front
+  again (`refreshOnReturn`), when a new entry's form opens and when Voice opens
+  without a thread; at most once in 30 seconds, in the background. Only the two
+  are taken from the answer. A failure changes nothing. The same on the web and
+  the iPhone.
+- With payments on the return reads the whole user, as before, now under the
+  same 30 seconds; at once where a payment or the free period's start on the
+  web is waited for.
+- An open form follows them where nothing was picked (`followAccountDefaults`).
+  A form that holds text or a recording takes only what is stricter
+  (`AccountDefaults.followedBy`); where it then differs from the account's
+  default, the form without craft mode shows its two selectors until "Discard
+  draft" or Send.
+- Tests: `AccountDefaultsTest`, `AccountDefaultsScreenTest`.
+
 ## Glean asks its own question (2026-12-22)
 
 A fresh Text or Voice screen opened from Home's Glean card asks "What are you

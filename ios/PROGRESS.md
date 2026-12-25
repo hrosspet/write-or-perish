@@ -2054,6 +2054,19 @@ For an account that signed up without an invitation (`free_period.source` "signu
   A page that begins anew (see "Voice begins in the thread it was opened from") asks again first.
 - Tests: `FreePeriodTests`, `StartingPointTests`, `VoiceTurnTests`, `VoiceOpeningTests`.
 
+## The account's defaults are read again (2026-12-25, A.254)
+
+- Default privacy and Default AI usage can be set on another device. `AppState.refreshAccountDefaults` reads them again
+  when the app is in front again (`refreshOnReturn`), when a new entry's form opens and when Voice opens without a
+  thread; at most once in 30 seconds (`AccountDefaults.readEvery`), in the background. Only the two are taken from the
+  answer. A failure changes nothing. The same on the web and Android.
+- With payments on the return reads the whole user, as before, now under the same 30 seconds; at once where a payment or
+  the free period's start on the web is waited for.
+- An open form follows them where nothing was picked (`followAccountDefaults`). A form that holds text, a recording or an
+  audio file takes only what is stricter (`AccountDefaults.followed`); where it then differs from the account's default, the
+  form without craft mode shows its two selectors until "Discard draft" or Send.
+- Tests: `AccountDefaultsTests`.
+
 ## Glean asks its own question (2026-12-22)
 
 A fresh Text or Voice screen opened from Home's Glean card asks "What are you up to today?", also of a person whose first

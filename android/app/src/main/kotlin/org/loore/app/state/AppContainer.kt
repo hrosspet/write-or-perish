@@ -133,11 +133,11 @@ class AppContainer(context: Context, val options: LaunchOptions, private val pro
         // A Logout while a recording runs asks, and sends its last piece first (#768).
         app.recordingRunning = { audioCenter?.isRecording == true }
         app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
-        // Payments (#438): a subscription started or ended on the web shows
-        // when the app comes back, not only at the next launch.
+        // What changed on another device shows when the app comes back, not only at the next launch: a
+        // subscription started or ended on the web (#438), the account's defaults (A.254).
         process.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                scope.launch { app.refreshPayments() }
+                scope.launch { app.refreshOnReturn() }
                 // A deletion of the content may have reached its date or finished (#268).
                 scope.launch { app.refreshDataDeletionIfPending() }
                 // A deleted account's date may have passed since: its recorded audio goes (#777). At the app's start too.

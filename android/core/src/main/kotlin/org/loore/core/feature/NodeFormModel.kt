@@ -180,6 +180,8 @@ class NodeFormModel(
         val aiUsage: AIUsage,
         /** The draft in the form brought a privacy or AI usage chosen by hand. */
         val draftHasSettings: Boolean = false,
+        /** A setting nobody picked is stricter here than the account's default ([followAccountDefaults]). */
+        val keepsStricter: Boolean = false,
         val parentPrivacy: PrivacyLevel? = null,
         val parentOwned: Boolean = false,
         val useAgenticPrompt: Boolean,
@@ -526,7 +528,7 @@ class NodeFormModel(
     private fun forgetSettings() {
         privacyChosen = false
         aiUsageChosen = false
-        _state.update { it.copy(draftHasSettings = false) }
+        _state.update { it.copy(draftHasSettings = false, keepsStricter = false) }
         val user = app.user.value
         privacy = openedPrivacy ?: parentPrivacy ?: accountPrivacy(user)
         val own = openedAIUsage ?: threadAIUsage
@@ -555,17 +557,27 @@ class NodeFormModel(
      * a form kept between visits (Text mode's, until it is sent) that the person did not change gets
      * the privacy and AI usage the account has now, so a default changed in Account in the meantime
      * reaches the entry, and Record opens once Default AI usage allows it. A value picked in the
-     * selector stays, one that came with the draft too. Replies and edits are left alone.
+     * selector stays, one that came with the draft too. A form that holds something takes only a
+     * stricter default ([AccountDefaults.followedBy]). Replies and edits are left alone.
      */
     fun followAccountDefaults(user: org.loore.core.model.CurrentUser? = app.user.value) {
         if (!newEntry || user == null) return
-        val privacyNow = accountPrivacy(user)
-        if (!privacyChosen && privacy != privacyNow) privacy = privacyNow
+        val defaults = AccountDefaults(accountPrivacy(user), user.defaultAIUsage)
+        val now = defaults.followedBy(AccountDefaults(privacy, aiUsage), isHeld)
+        if (!privacyChosen && privacy != now.privacy) privacy = now.privacy
         if (!aiUsageChosen) {
             aiUsageIsAccountDefault = true
-            if (aiUsage != user.defaultAIUsage) aiUsage = user.defaultAIUsage
+            if (aiUsage != now.aiUsage) aiUsage = now.aiUsage
+        }
+        val keepsStricter = !privacyChosen && now.privacy != defaults.privacy || !aiUsageChosen && now.aiUsage != defaults.aiUsage
+        if (keepsStricter || !isHeld && !privacyChosen && !aiUsageChosen) {
+            _state.update { it.copy(keepsStricter = keepsStricter) }
         }
     }
+
+    /** The form holds something to send: text, or a recording that runs or whose text has come. */
+    private val isHeld: Boolean
+        get() = content.isNotBlank() || isRecording || isRecoveringAudio || streamingSessionId != null
 
     /** The form left the screen: save the pending draft now; the account's defaults are read again when it returns. */
     fun formDisappeared() {
@@ -600,9 +612,10 @@ class NodeFormModel(
 
     /**
      * The privacy and AI usage selectors: without craft mode only for a draft that brought one of the two chosen
-     * by hand, until Discard draft or Send, so that the person sees what will be used and can change it.
+     * by hand, until Discard draft or Send, so that the person sees what will be used and can change it. The same
+     * where the form kept a stricter setting than the account's default is now.
      */
-    val showsSelectors: Boolean get() = !config.hidePowerFeatures || _state.value.draftHasSettings
+    val showsSelectors: Boolean get() = !config.hidePowerFeatures || _state.value.draftHasSettings || _state.value.keepsStricter
 
     val showsAgenticToggles: Boolean
         get() = config.allowAgenticPrompt && !config.isEdit && config.parentId == null && !config.hidePowerFeatures && aiOn

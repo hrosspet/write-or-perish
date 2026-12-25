@@ -147,7 +147,10 @@ final class NodeFormModel {
     /// The draft brought a setting (A.245): the simplified form shows its two
     /// selectors then, so the person sees what will be used and can change it.
     private var draftHasSettings = false
-    var showsSelectors: Bool { !config.hidePowerFeatures || draftHasSettings }
+    /// A setting nobody picked is stricter here than the account's default
+    /// (`followAccountDefaults`): the simplified form shows the selectors then too.
+    private var keepsStricter = false
+    var showsSelectors: Bool { !config.hidePowerFeatures || draftHasSettings || keepsStricter }
     /// The account's Default AI usage is None (read when the form opens).
     private(set) var accountAIOff = false
     /// The AI usage is the account's Default AI usage (not the parent's or the
@@ -470,7 +473,8 @@ final class NodeFormModel {
     /// The account's Default privacy or AI usage changed while this new-entry
     /// form was kept (in Account, with Text mode or the sheet left open): an
     /// untouched value follows the new default; one picked in the selector, or
-    /// set otherwise since, stays (the review of the Android port, 2026-12-14).
+    /// set otherwise since, stays (the review of the Android port, 2026-12-14). A form
+    /// that holds something takes only a stricter default (`AccountDefaults.followed`).
     /// Called by the view when the defaults change, and before each send.
     func followAccountDefaults() {
         guard let user = app.user else { return }
@@ -479,14 +483,22 @@ final class NodeFormModel {
         // them again when it allows AI.
         accountAIOff = AccountAI.off(user.defaultAIUsage)
         guard !config.isEdit, config.parentId == nil else { return }
-        let level = Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel)
+        let defaults = ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel), aiUsage: user.defaultAIUsage)
+        let now = AccountDefaults.followed(defaults, shown: ChosenSettings(privacy: startsAt.privacy, aiUsage: startsAt.aiUsage),
+                                           isHeld: isHeld)
+        let level = now.privacy ?? .private, usage = now.aiUsage ?? .off
         if !privacyChosen, privacy == startsAt.privacy { privacy = level }
         startsAt.privacy = level
         if !aiUsageChosen, aiUsage == startsAt.aiUsage {
-            aiUsage = user.defaultAIUsage
+            aiUsage = usage
             aiUsageIsAccountDefault = true
         }
-        startsAt.aiUsage = user.defaultAIUsage
+        startsAt.aiUsage = usage
+        if !privacyChosen && level != defaults.privacy || !aiUsageChosen && usage != defaults.aiUsage {
+            keepsStricter = true
+        } else if !isHeld, !privacyChosen, !aiUsageChosen {
+            keepsStricter = false
+        }
     }
 
     /// The form left the screen: save the pending draft now (the debounce and the
@@ -652,6 +664,7 @@ final class NodeFormModel {
         privacy = startsAt.privacy
         aiUsage = startsAt.aiUsage
         aiUsageIsAccountDefault = startsAt.aiUsageIsAccountDefault
+        followAccountDefaults()
     }
 
     // MARK: An older edit draft (#761, #766)

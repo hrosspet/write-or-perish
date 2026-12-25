@@ -1,10 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api from "../api";
 import { freePeriodMessageOf, markSpendBlocked } from "../utils/spendCap";
 import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
+import { isDue } from "../utils/accountDefaults";
+import { onPageReturn } from "../utils/pageReturn";
 
 // Create a new context
 const UserContext = createContext(null);
@@ -14,11 +16,16 @@ export const UserProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const userRef = useRef(null);
+  userRef.current = user;
+  // When the account was last asked for (refreshAccountDefaults).
+  const readAtRef = useRef(null);
 
   // Fetch current user info when the provider mounts. profile=0: only `user`
   // is read here, so the server leaves out the profile and decrypts nothing
   // on an app load (#481); the Profile page asks for the profile itself.
   useEffect(() => {
+    readAtRef.current = Date.now();
     api.get("/dashboard", { params: { profile: 0 } })
       .then((response) => {
         const fetchedUser = response.data.user;
@@ -95,6 +102,42 @@ export const UserProvider = ({ children }) => {
       .catch(() => {})
   ), []);
 
+  // Default privacy and Default AI usage as the account has them now: they may
+  // have changed on another device (A.254). Asked when the page is in front
+  // again (below) and when a new entry's form or Voice opens, at most once in
+  // 30 seconds; nothing waits for the answer. Only the two are taken from it,
+  // so no page changes under the person for another reason. A failure changes
+  // nothing.
+  const refreshAccountDefaults = useCallback(() => {
+    const asked = userRef.current;
+    const now = Date.now();
+    if (!asked || !isDue(readAtRef.current, now)) return;
+    readAtRef.current = now;
+    api.get("/dashboard", { params: { profile: 0 } })
+      .then((res) => {
+        const fresh = res?.data?.user;
+        if (!fresh || fresh.id !== asked.id) return;
+        const names = ["default_privacy_level", "default_ai_usage"];
+        const differ = (one, other) => names.some((name) => one[name] !== other[name]);
+        setUser((prev) => {
+          // Changed here meanwhile: the answer can be older than that.
+          if (!prev || prev.id !== asked.id || differ(prev, asked) || !differ(prev, fresh)) return prev;
+          return { ...prev, ...Object.fromEntries(names.map((name) => [name, fresh[name]])) };
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const stop = onPageReturn(refreshAccountDefaults);
+    // Another window lay beside or over this one: the page was visible.
+    window.addEventListener("focus", refreshAccountDefaults);
+    return () => {
+      stop();
+      window.removeEventListener("focus", refreshAccountDefaults);
+    };
+  }, [refreshAccountDefaults]);
+
   // Payments on (#438): the server says the account is not let in (its
   // first payment failed, say): read the user again, so the app shows
   // the subscribe page. Nothing sends this event while payments are off.
@@ -136,7 +179,7 @@ export const UserProvider = ({ children }) => {
   }, []);
 
   return (
-    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries, reloadUser }}>
+    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries, reloadUser, refreshAccountDefaults }}>
       {children}
     </UserContext.Provider>
   );

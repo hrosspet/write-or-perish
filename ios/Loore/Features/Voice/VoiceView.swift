@@ -609,6 +609,8 @@ struct VoiceView: View {
     private func appear() {
         // SwiftUI also calls it for a page that others stand on.
         guard isUp else { return }
+        // A new conversation goes by the account's AI usage, which can have changed on another device.
+        if routeThreadId == nil { Task { await app.refreshAccountDefaults() } }
         let another = app.audio.voiceScreenVisible // the page that is just going, with its recording
         app.audio.voiceScreenVisible = true
         if !ours {
