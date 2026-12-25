@@ -67,11 +67,11 @@ struct StreamingMicButton: View {
         // while this button moves.
     }
 
-    /// Only starting can be locked (offline, a form that is sending, holds a file or may not use
-    /// AI). A recording can always be stopped or resumed and a failed one cleared, also when None
-    /// is chosen while it runs (A.245).
+    /// Only starting can be locked (offline, a form that is sending, holds a file, waits for another
+    /// recording's text or may not use AI). A recording can always be stopped or resumed and a
+    /// failed one cleared, also when None is chosen while it runs (A.245).
     static func isLocked(_ state: DictationController.State, model: NodeFormModel, online: Bool) -> Bool {
-        state == .idle && (model.loading || model.uploadedFile != nil || !model.aiOn || !online)
+        state == .idle && (model.loading || model.uploadedFile != nil || model.isRecoveringAudio || !model.aiOn || !online)
     }
 
     /// What VoiceOver says for the record button (its icons are hidden; the
@@ -155,6 +155,7 @@ struct StreamingMicButton: View {
             session: { model.dictationSession($0) },
             transcript: { model.dictationTranscript($0) },
             finished: { model.dictationFinished(sessionId: $0, transcript: $1) },
+            over: { model.dictationOver() },
             failed: { message, capped in
                 if message == nil && !capped { model.dictationLeft() } else { model.dictationFailed(message, spendCapped: capped) }
             },

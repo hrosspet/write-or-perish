@@ -39,6 +39,8 @@ final class DictationController {
         var transcript: (String) -> Void = { _ in }
         /// Transcription finished: the session id (for `save-as-node`) and the transcript.
         var finished: (String, String) -> Void = { _, _ in }
+        /// Another device goes on with the recording, or ended it (A.247); `failed` says it next.
+        var over: () -> Void = {}
         /// Failed or refused; `spendCapped` = the cap refused the start (a toast was shown).
         var failed: (String?, Bool) -> Void = { _, _ in }
         /// All of a recording left behind (`leave`) is on the server, which offers it from now
@@ -139,7 +141,7 @@ final class DictationController {
                 // The form closed while the session was being made (`leave`,
                 // or sign-out): nothing records into it, and kept it would stay
                 // a draft that no Send or Discard removes (as Voice does).
-                _ = try? await app.api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid)))
+                _ = try? await app.api.data(for: .streamingDiscard(sid))
                 return
             }
             self.sessionId = sid
@@ -151,7 +153,7 @@ final class DictationController {
                                    firstChunkIndex: 0, elapsedOffset: 0)
                 self.recorder = recorder
             } catch {
-                _ = try? await app.api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid)))
+                _ = try? await app.api.data(for: .streamingDiscard(sid))
                 app.audio.session.deactivate()
                 self.fail("The microphone could not start. Close other apps using it (calls, voice memos) and try again.")
                 return
@@ -172,9 +174,12 @@ final class DictationController {
             #endif
         }()
         let recorder = VoiceRecorder(uploader: uploader, debugFile: debugFile)
-        recorder.onFatal = { [weak self] message in self?.fatalUpload(message) }
+        recorder.onFatal = { [weak self] message in self?.cannotGoOn(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onRefused = { [weak self] in self?.stop() }
+        recorder.onOver = { [weak self] words in
+            self?.cannotGoOn(words ?? RecordingDevice.takenOverMessage, isOver: true)
+        }
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in
             self?.holdForInterruption("Recording paused — the microphone stopped after an audio device change. Everything up to here is saved. Press Resume to continue.")
@@ -215,9 +220,11 @@ final class DictationController {
         guard let app else { return }
         let tracker = LastChunkTracker()
         // The device key (#388): a session another device continued answers
-        // `session_taken_over` and ends the stream.
+        // `session_taken_over` and ends the stream. The server says it only to
+        // an app that keeps the audio it still holds (A.247).
         let stream = app.sse.subscribe(path: APIPath.sseDraftTranscription(sid),
-                                       query: [URLQueryItem(name: "device_key", value: RecordingDevice.key)],
+                                       query: [URLQueryItem(name: "device_key", value: RecordingDevice.key),
+                                               URLQueryItem(name: "keeps_audio", value: "1")],
                                        options: Self.streamOptions,
                                        resumeQuery: { tracker.resumeQuery() })
         sseTask = Task { [weak self] in
@@ -242,7 +249,7 @@ final class DictationController {
                     case .other(let name) where name == RecordingDevice.takenOverCode:
                         // #388: another device continued this recording; the
                         // phone learns it here even while paused.
-                        self.fatalUpload(RecordingDevice.takenOverMessage)
+                        self.recorder?.takenOver()
                         return
                     default:
                         continue
@@ -290,21 +297,32 @@ final class DictationController {
         endInterruption()
         VoiceRecorder.finishing.insert(sid)
         flowTask = Task { [weak self] in
-            defer { VoiceRecorder.finishing.remove(sid) }
+            var finalized = false
+            defer {
+                VoiceRecorder.finishing.remove(sid)
+                // Nobody finishes it now: Voice offers it once all of it is on the server.
+                if !finalized { recorder.letGo(sessionId: sid) }
+            }
             guard let self else { return }
             let outcome = await recorder.stop()
             app.audio.session.deactivate()
             if app.audio.activeDictation === self { app.audio.activeDictation = nil }
             guard gen == self.generation else { return }
             self.elapsed = recorder.elapsed
-            if let fatal = outcome.fatalMessage {
-                if fatal == RecordingDevice.takenOverMessage { recorder.forget(sessionId: sid) }
+            if let message = outcome.over ?? outcome.fatalMessage {
                 app.audio.sounds.playError()
-                self.fail(fatal)
+                // Another device goes on with it, or ended it (A.247): as the refusal below.
+                if outcome.over != nil { LocalNotifier.post(.recordingStopped, body: message) }
+                self.fail(message, isOver: outcome.over != nil)
+                return
+            }
+            if outcome.gone {
+                self.reset()
+                self.callbacks.failed(nil, false)
                 return
             }
             if outcome.produced == 0 {
-                _ = try? await app.api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid)))
+                _ = try? await app.api.data(for: .streamingDiscard(sid))
                 recorder.forget(sessionId: sid)
                 self.reset()
                 self.callbacks.failed(nil, false)
@@ -327,18 +345,16 @@ final class DictationController {
                 _ = try await app.api.data(for: request)
             } catch let error as APIError where VoiceTurnController.isAlreadyFinalizing(error) {
                 // A retried finalize whose first answer was lost.
-            } catch let error as APIError where error.code == RecordingDevice.takenOverCode {
-                // #388: another device continued the session.
-                guard gen == self.generation else { return }
-                app.audio.sounds.playError()
-                self.fail(RecordingDevice.takenOverMessage)
-                return
             } catch {
                 guard gen == self.generation else { return }
                 app.audio.sounds.playError()
-                self.fail("Streaming transcription failed")
+                // Another device went on with it, or ended it (#388, A.247): the
+                // server says where what was said is.
+                let over = (error as? APIError).flatMap(RecordingDevice.wordsWhenOver)
+                self.fail(over ?? "Streaming transcription failed", isOver: over != nil)
                 return
             }
+            finalized = true
             recorder.forget(sessionId: sid)
             // On the server now: a form opened again shows the text as it comes.
             VoiceRecorder.finishing.remove(sid)
@@ -462,7 +478,7 @@ final class DictationController {
                     await callbacks.left()
                     _ = try? await api.data(for: .streamingRelease(sid))
                 },
-                discard: { sid in _ = try? await api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid))) })
+                discard: { sid in _ = try? await api.data(for: .streamingDiscard(sid)) })
             [sseTask, flowTask, tickTask].forEach { $0?.cancel() }
             app.audio.session.deactivate()
             if app.audio.activeDictation === self { app.audio.activeDictation = nil }
@@ -517,24 +533,29 @@ final class DictationController {
         if state == .recording { stop() }
     }
 
-    private func fatalUpload(_ message: String) {
-        guard state == .recording else { return }
+    /// Nothing more can be recorded into the session: the server could not read
+    /// its audio, or another device goes on with it or ended it (A.247). It
+    /// stops as when the form goes away, so the unfinished piece is kept with
+    /// the others, and nothing is finalized. The message says what becomes of it.
+    private func cannotGoOn(_ message: String, isOver: Bool = false) {
+        guard state == .recording, let recorder, let app else { return }
         generation += 1
-        recorder?.cancel()
-        // #388: the session is another device's now; its upload state here
-        // would drop the chunks of a later continue on this phone.
-        if message == RecordingDevice.takenOverMessage, let sid = sessionId {
-            recorder?.forget(sessionId: sid)
-        }
-        app?.audio.session.deactivate()
-        app?.audio.sounds.playError()
-        fail(message)
+        let api = app.api
+        recorder.leave(release: { sid in _ = try? await api.data(for: .streamingRelease(sid)) },
+                       discard: { sid in _ = try? await api.data(for: .streamingDiscard(sid)) })
+        app.audio.session.deactivate()
+        if app.audio.activeDictation === self { app.audio.activeDictation = nil }
+        endInterruption()
+        app.audio.sounds.playError()
+        LocalNotifier.post(.recordingStopped, body: message)
+        fail(message, isOver: isOver)
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: String, isOver: Bool = false) {
         sseTask?.cancel()
         tickTask?.cancel()
         state = .error
+        if isOver { callbacks.over() }
         callbacks.failed(message, false)
     }
 }

@@ -93,7 +93,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in .json(200, #"{"node":{"id":9,"content":"same"},"descendants_updated":3}"#) }
         let (model, result) = form(NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .private,
                                                                initialAIUsage: .chat, hasChildren: true)))
-        model.aiUsage = .off
+        model.chooseAIUsage(.off)
         await model.submit()
         XCTAssertTrue(model.showScopeDialog)
         model.answerScope(true)
@@ -186,7 +186,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
             await model.start()
             XCTAssertFalse(model.lockPrivacy)
             XCTAssertEqual(model.privacy, .public)
-            model.privacy = .private
+            model.choosePrivacy(.private)
             XCTAssertFalse(model.autoGenerateLocked)
             model.content = "for me only"
             await model.submit()
@@ -218,7 +218,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         let (model, _) = form(config)
         await model.start()
         XCTAssertTrue(model.lockPrivacy)
-        model.privacy = .private
+        model.choosePrivacy(.private)
         XCTAssertEqual(model.effectivePrivacy, .public)
     }
 
@@ -296,7 +296,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(true, forKey: DefaultsKey.agenticReply)
         defaults.set(false, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = "hello"
         await model.submit()
         XCTAssertEqual(result()?.id, 2)
@@ -316,7 +316,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(true, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         let long = String(repeating: "line\n", count: nodeCharCap / 2)
         model.content = long
         await model.submit()
@@ -340,7 +340,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = "hello"
         await model.submit()
         XCTAssertEqual(result()?.id, 21)
@@ -357,7 +357,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = String(repeating: "line\n", count: nodeCharCap / 2)
         await model.submit()
         model.confirmSplit()

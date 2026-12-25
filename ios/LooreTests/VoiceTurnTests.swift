@@ -33,10 +33,13 @@ final class FakeVoiceBackend: VoiceBackend {
     /// `next_chunk_index` nil: the turn continues from the listed chunk count.
     var claimResult: Result<StreamingClaimResponse, Error> = .success(StreamingClaimResponse(nextChunkIndex: nil))
     var claimed: [String] = []
+    /// Of these, the ones asked for while another device holds them (A.247).
+    var takenOver: [String] = []
     /// Seconds the claim takes.
     var claimDelay: Double = 0
-    func claimSession(sessionId: String) async throws -> StreamingClaimResponse {
+    func claimSession(sessionId: String, takeOver: Bool) async throws -> StreamingClaimResponse {
         claimed.append(sessionId)
+        if takeOver { takenOver.append(sessionId) }
         if claimDelay > 0 { try await Task.sleep(nanoseconds: UInt64(claimDelay * 1_000_000_000)) }
         return try claimResult.get()
     }
@@ -161,7 +164,9 @@ final class FakeRecorder: VoiceRecording {
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
     var onRefused: (() -> Void)?
+    var onOver: ((String?) -> Void)?
     var onSourceFailed: (() -> Void)?
+    /// `totalForFinalize` 0: a recording that began here, numbered from 0.
     var outcome = ChunkUploader.Outcome(produced: 2, stored: 2, failed: [], fatalMessage: nil)
     var startError: Error?
     weak var audio: FakeAudio?
@@ -205,6 +210,8 @@ final class FakeRecorder: VoiceRecording {
         running = nil
         audio?.events.append("recorder.stop")
         if stopDelay > 0 { try? await Task.sleep(nanoseconds: UInt64(stopDelay * 1_000_000_000)) }
+        var outcome = outcome
+        if outcome.totalForFinalize == 0 { outcome.totalForFinalize = outcome.stored }
         return outcome
     }
     func cancel() {
@@ -235,7 +242,9 @@ final class FakeRecorder: VoiceRecording {
             case .stored(let sid):
                 self.forget(sessionId: sid)
                 await release(sid)
-            case .pending, .nothing, .reopened:
+            case .pending(let sid), .over(let sid):
+                self.letGo(sessionId: sid)
+            case .nothing, .reopened:
                 break
             }
             return result
@@ -246,6 +255,9 @@ final class FakeRecorder: VoiceRecording {
         calls.append("forget")
         forgotten.append(sessionId)
     }
+    /// Recordings nobody on this phone finishes any more.
+    var left: [String] = []
+    func letGo(sessionId: String) { left.append(sessionId) }
 }
 
 @MainActor
@@ -830,11 +842,14 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(backend.discarded, [])
         XCTAssertEqual(recorder.forgotten, [])
         XCTAssertFalse(VoiceRecorder.hasInHand("sid-1"), "offered as unfinished from now on")
+        XCTAssertEqual(recorder.left, ["sid-1"])
 
         backend.finalizeError = nil
         turn.stop()
         await wait("the second") { finalized.count == 2 }
         XCTAssertEqual(finalized.last, "finalize total=2 parent=60 model=claude-opus-5-6")
+        await wait("sent") { !VoiceRecorder.hasInHand("sid-2") }
+        XCTAssertEqual(recorder.left, ["sid-1"], "the second is finished")
     }
 
     /// The server refused the first one's audio (#755) while the second is being recorded:
@@ -2222,13 +2237,109 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(notices.toasts, ["This recording is still in progress in another tab or on another device."])
     }
 
-    // #388: the session was continued elsewhere while this phone held it.
-    func testATakenOverFinalizeSaysTheRecordingContinuedElsewhere() async throws {
-        backend.finalizeError = APIError.server(status: 409,
-                                                body: ServerErrorBody(error: "x", code: RecordingDevice.takenOverCode))
+    // A.247: a recording another device still holds (paused, or without a
+    // connection) is taken over when the person continues it here.
+    func testContinuingARecordingThatAnotherDeviceHoldsTakesItOver() async throws {
+        let ordinary = try decode(InterruptedDraft.self,
+            #"{"id":3,"session_id":"old","chunk_count":4,"streaming_mime_type":"audio/mp4"}"#)
+        turn.resumeInterrupted(ordinary)
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(backend.takenOver, [])
+        turn.tearDown()
+
+        backend.claimResult = .success(StreamingClaimResponse(nextChunkIndex: 20_000))
+        let held = try decode(InterruptedDraft.self,
+            #"{"id":4,"session_id":"held","chunk_count":7,"streaming_mime_type":"audio/mp4","live_elsewhere":true}"#)
+        turn.resumeInterrupted(held)
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(backend.takenOver, ["held"])
+        XCTAssertEqual(recorder.calls.last, "release from 20000")
+    }
+
+    // #388, A.247: another device goes on with the recording, or it was ended
+    // there, while this phone records. It stops at once, what was said is kept
+    // with the rest, nothing is finalized, and the server's words stay until
+    // dismissed, with the sound and a notification: the phone may be in a pocket.
+    func testARecordingThatIsOverStopsInTheServersWords() async throws {
+        recorder.leaveResult = .over(sessionId: "sid-1")
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+
+        recorder.onOver?(RecordingDevice.takenOverMessage)
+
+        XCTAssertEqual(turn.state, .idle)
+        XCTAssertEqual(recorder.calls.filter { ["leave", "cancel", "stop"].contains($0) }, ["leave"])
+        XCTAssertEqual(notices.lasting, [RecordingDevice.takenOverMessage])
+        XCTAssertEqual(notices.notified, [.recordingStopped])
+        XCTAssertEqual(notices.notifiedBodies, [RecordingDevice.takenOverMessage])
+        await wait("let go") { recorder.left == ["sid-1"] }
+        XCTAssertEqual(errorSounds, 1)
+        XCTAssertEqual(notices.toasts, [])
+        XCTAssertFalse(backend.log.contains { $0.hasPrefix("finalize") || $0 == "release" || $0 == "discard" })
+    }
+
+    // The same words are said once per recording: a second stop only sounds.
+    func testWordsSaidBeforeAreNotSaidAgain() async throws {
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        recorder.onOver?(nil)
+        XCTAssertEqual(turn.state, .idle)
+        XCTAssertEqual(notices.lasting, [])
+        XCTAssertEqual(notices.notified, [])
+        XCTAssertEqual(errorSounds, 1)
+    }
+
+    // Found at Stop, with the last piece's answer or the finalize's.
+    func testARecordingFoundOverAtStopIsNotFinalized() async throws {
+        recorder.outcome = .init(produced: 2, stored: 2, failed: [], fatalMessage: nil, over: RecordingDevice.endedMessage)
         await recordAndStop()
         await wait("ended") { turn.state == .idle }
-        XCTAssertEqual(notices.toasts.last, RecordingDevice.takenOverMessage)
+        XCTAssertEqual(finalized, [])
+        XCTAssertEqual(notices.lasting, [RecordingDevice.endedMessage])
+        XCTAssertEqual(notices.notified, [.recordingStopped])
+        XCTAssertEqual(recorder.left, ["sid-1"])
+        XCTAssertEqual(recorder.forgotten, [])
+    }
+
+    func testAFinalizeRefusedBecauseTheRecordingIsOverSaysSo() async throws {
+        let discarded = "This recording was ended in another tab or on another device."
+        let cases: [(ServerErrorBody, String)] = [
+            (ServerErrorBody(error: "x", code: RecordingDevice.takenOverCode), RecordingDevice.takenOverMessage),
+            (ServerErrorBody(error: discarded, code: RecordingDevice.endedCode), discarded),
+        ]
+        for (n, (body, words)) in cases.enumerated() {
+            backend.finalizeError = APIError.server(status: 409, body: body)
+            await recordAndStop()
+            await wait("ended") { turn.state == .idle && notices.lasting.count == n + 1 }
+            XCTAssertEqual(notices.lasting.last, words)
+            XCTAssertEqual(notices.toasts, [], "not as a failure")
+            XCTAssertEqual(recorder.left.count, n + 1)
+        }
+    }
+
+    // Its queue went away (discarded on this phone, or signed out): nothing is
+    // finalized, and nothing discarded.
+    func testARecordingWhoseQueueIsGoneEndsQuietly() async throws {
+        recorder.outcome = .init(produced: 0, stored: 0, failed: [], fatalMessage: nil, gone: true)
+        await recordAndStop()
+        await wait("ended") { turn.state == .idle }
+        XCTAssertFalse(backend.log.contains { $0.hasPrefix("finalize") || $0 == "discard" })
+        XCTAssertEqual(notices.toasts + notices.lasting, [])
+    }
+
+    // "Continue recording" and Stop before anything was said: the recording had
+    // audio, so it is finalized, not discarded.
+    func testAContinuedRecordingWithNothingNewIsFinalized() async throws {
+        backend.claimResult = .success(StreamingClaimResponse(nextChunkIndex: 10_000))
+        backend.statuses = [try status("finalizing")]
+        recorder.outcome = .init(produced: 0, stored: 0, failed: [], fatalMessage: nil, totalForFinalize: 10_000, continued: true)
+        turn.resumeInterrupted(try decode(InterruptedDraft.self,
+            #"{"id":3,"session_id":"old","chunk_count":4,"streaming_mime_type":"audio/mp4"}"#))
+        await wait("recording") { turn.state == .recording }
+        turn.stop()
+        await wait("finalized") { finalized.count == 1 }
+        XCTAssertTrue(finalized[0].hasPrefix("finalize total=10000 "))
+        XCTAssertFalse(backend.log.contains("discard"))
     }
 
     func testWebMDraftCannotBeResumedNatively() throws {
@@ -2616,16 +2727,6 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(ChapterTitle.from(content: long), "The river carried the ice past the bridge…")
         XCTAssertEqual(ChapterTitle.numeral(2), "III")
         XCTAssertEqual(ChapterTitle.numeral(9), "10")
-    }
-}
-
-@MainActor
-final class ResumedSessionTotalsTests: XCTestCase {
-    func testResumedSessionCountsTheChunksAlreadyStored() {
-        let outcome = ChunkUploader.Outcome(produced: 2, stored: 2, failed: [], fatalMessage: nil, prior: 1)
-        XCTAssertEqual(outcome.totalForFinalize, 3)
-        let partial = ChunkUploader.Outcome(produced: 3, stored: 2, failed: [5], fatalMessage: nil, prior: 4)
-        XCTAssertEqual(partial.totalForFinalize, 6)
     }
 }
 

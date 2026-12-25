@@ -91,6 +91,14 @@ private struct NodeFormBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let note = model.recordingNote {
+                Text(note)
+                    .font(LooreFont.sans(13.6, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier("nodeForm.recordingNote")
+            }
             editor
             olderDraftBox
             if model.showsSelectors {
@@ -160,6 +168,7 @@ private struct NodeFormBody: View {
             }
             keepEditorInView()
         }
+        .onAppear { model.whileWriting = { [weak model] in UITextView.looreChange({ model?.content }, $0) } }
         .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
         // "Save audio" of a dictation: presented from the form, which stays
         // while the Record button moves.
@@ -224,8 +233,9 @@ private struct NodeFormBody: View {
             .foregroundStyle(LooreColor.textPrimary)
             .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
-            // An edit form waits until it has read the entry (#799 review).
-            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
+            // An edit form waits until it has read the entry (#799 review), and the box for the text
+            // of a recording that is being recovered.
+            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready || model.isRecoveringAudio)
             .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
                                                                     lineHeight: lineHeight, boxMinHeight: boxMinHeight),
                    // This frame fills the box: a text shorter than it starts at the top.
@@ -295,17 +305,43 @@ private struct NodeFormBody: View {
         }
     }
 
+    /// A recording that waits in this place (#389, A.247): the person is asked before its text
+    /// comes into the box.
+    private func recordingOffer(_ offer: RecordingOffer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(offer.title)
+                .font(LooreFont.serif(16, .light, italic: true, relativeTo: .title3))
+                .foregroundStyle(LooreColor.textSecondary)
+            if let note = offer.note {
+                Text(note).foregroundStyle(LooreColor.textMuted)
+            }
+            FlowLayout(spacing: 8, lineSpacing: 8) {
+                Button(offer.goOn) { model.takeRecording() }
+                    .accessibilityIdentifier("nodeForm.recording.take")
+                Button(offer.dismiss) { model.dismissRecording() }
+                    .accessibilityIdentifier("nodeForm.recording.dismiss")
+            }
+            .buttonStyle(.looreOutline)
+            .disabled(model.isDiscardingRecording)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(StatusBox())
+    }
+
     @ViewBuilder private var statusLines: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let offer = model.offer {
+                recordingOffer(offer)
+            }
             if model.isRecoveringAudio {
-                Text("Transcribing recovered audio...")
-                    .font(LooreFont.sans(13.6, .light))
+                Text(NodeFormModel.recovering)
                     .foregroundStyle(LooreColor.textSecondary)
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(LooreColor.bgSurface, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
+                    .modifier(StatusBox())
+            }
+            if let problem = model.offerProblem {
+                Text(problem).foregroundStyle(LooreColor.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("nodeForm.recording.problem")
             }
             if !model.isOnline {
                 Text("You're offline").font(LooreFont.sans(13.6, .regular)).foregroundStyle(LooreColor.textMuted)
@@ -381,6 +417,18 @@ private struct NodeFormBody: View {
     }
 }
 
+/// The box of a line about a recording, under the text.
+private struct StatusBox: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LooreColor.bgSurface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
+    }
+}
+
 /// "This entry will be public." just above Send (Peter, 2026-12-11).
 struct NodeFormPrivacyNotice: View {
     let text: String
@@ -411,7 +459,7 @@ struct NodeFormActionRow: View {
                 Text(model.sendLabel)
             }
             .buttonStyle(.loorePrimary)
-            .disabled(model.loading || !model.isOnline || model.isRecording)
+            .disabled(model.loading || !model.isOnline || model.isRecordingBusy)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityIdentifier("nodeForm.send.\(idSuffix)")
             if !model.config.isEdit {
@@ -421,7 +469,7 @@ struct NodeFormActionRow: View {
                         ButtonIcon(systemName: "paperclip")
                     }
                     .buttonStyle(.looreIcon)
-                    .disabled(model.isRecording || !model.aiOn || !model.isOnline)
+                    .disabled(model.isRecordingBusy || !model.aiOn || !model.isOnline)
                     .accessibilityLabel("Upload audio or video")
                     .accessibilityHint(model.audioDisabledReason ?? "")
                     .accessibilityIdentifier("nodeForm.upload")
@@ -432,7 +480,7 @@ struct NodeFormActionRow: View {
             if model.hasDraft {
                 Button { model.discardPressed() } label: { ButtonIcon(systemName: "trash") }
                     .buttonStyle(.looreIcon)
-                    .disabled(model.loading)
+                    .disabled(model.loading || model.isRecoveringAudio)
                     .accessibilityLabel("Discard draft")
                     .accessibilityIdentifier("nodeForm.discardDraft")
             }
@@ -453,6 +501,27 @@ struct DictationButton: View {
 }
 
 extension UITextView {
+    @MainActor private static weak var looreFocused: UITextView?
+
+    @objc fileprivate func looreIsFocused() { Self.looreFocused = self }
+
+    /// The words of a dictation come into a text that the person may be writing in (A.247). The field
+    /// they write in gets them at once and not with SwiftUI's next update, as a key pressed in between
+    /// would put the older text back, and its caret stays at its letter.
+    @MainActor
+    fileprivate static func looreChange(_ text: () -> String?, _ change: () -> (Int) -> Int) {
+        looreFocused = nil
+        UIApplication.shared.sendAction(#selector(looreIsFocused), to: nil, from: nil, for: nil)
+        // Not another field, nor one with a word that is still being put together (Japanese, for one).
+        let field = looreFocused.flatMap { $0.text == text() && $0.markedTextRange == nil ? $0 : nil }
+        let caret = field?.selectedRange
+        let place = change()
+        guard let field, let caret, let text = text(), field.text != text else { return }
+        field.textStorage.setAttributedString(NSAttributedString(string: text, attributes: field.typingAttributes))
+        let from = place(caret.location)
+        field.selectedRange = NSRange(location: from, length: place(NSMaxRange(caret)) - from)
+    }
+
     /// Sent to whichever text has the focus (`NodeFormBody.showCaretAgain`).
     @objc fileprivate func looreShowCaret() {
         if let manager = textLayoutManager { manager.ensureLayout(for: manager.documentRange) }
