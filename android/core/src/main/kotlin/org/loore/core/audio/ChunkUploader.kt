@@ -589,9 +589,11 @@ class ChunkUploader(
     }
 
     /**
-     * The phone learned that [deleted]'s account is deleted (#777): its
-     * sessions stay while the account can be restored, and leave the phone
-     * when that ends ([DeletedAccount.audioRemovedAt], [removeEnded]).
+     * The phone learned that [deleted]'s account is deleted (#777): the
+     * person deleted it here, the server refused its sign-in and said so, or
+     * a sign-in reached its restore question. Its sessions stay while the
+     * account can be restored, and leave the phone when that ends
+     * ([DeletedAccount.audioRemovedAt], [removeEnded]).
      */
     fun accountDeleted(deleted: DeletedAccount) {
         val removeAt = deleted.audioRemovedAt ?: return
