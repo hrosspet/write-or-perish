@@ -121,6 +121,9 @@ final class NodeFormModel {
     /// or Circles (Peter, 2026-11-24: "they should adhere to the form's selection").
     private(set) var parentOwned = false
     @ObservationIgnored private var parentReads = 0
+    /// The parent's level as the page has said it since the form last asked for the parent
+    /// itself: newer than the answer to that.
+    @ObservationIgnored private var levelSaid: PrivacyLevel?
     /// The person changed the privacy / AI usage selector, here or when they wrote
     /// the draft (A.245): the parent's settings arriving later (the form's request
     /// for the parent, an edit of the parent) leave that choice alone (the user's
@@ -371,6 +374,11 @@ final class NodeFormModel {
     /// A public parent of someone else's pins the reply to public whatever was
     /// chosen (and the public-reply question comes back). The text typed so far stays.
     func parentPrivacyChanged(_ level: PrivacyLevel) {
+        levelSaid = level
+        follow(level)
+    }
+
+    private func follow(_ level: PrivacyLevel) {
         guard config.parentId != nil, !config.isEdit else { return }
         parentPrivacy = level
         startsAt.privacy = level
@@ -401,12 +409,13 @@ final class NodeFormModel {
         guard let parentId = config.parentId, !config.isEdit else { return }
         parentReads += 1
         let read = parentReads
+        levelSaid = nil
         // Asked before a later change: not its answer.
         guard let parent = try? await app.api.nodeDetail(parentId), read == parentReads else { return }
         // An AI reply belongs to the user who asked for it.
         let ownerId = parent.nodeType == .llm ? parent.parentUserId : parent.user?.id
         parentOwned = ownerId != nil && ownerId == app.user?.id
-        parentPrivacyChanged(parent.privacyLevel)
+        follow(levelSaid ?? parent.privacyLevel)
         follow(parent.replyAIUsage ?? parent.aiUsage)
     }
 
