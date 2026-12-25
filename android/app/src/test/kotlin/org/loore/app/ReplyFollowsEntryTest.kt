@@ -78,9 +78,15 @@ class ReplyFollowsEntryTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("aiUsage.select").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat", substring = true)
 
+        /** The entry's edit form is opened, and its answer arrives. */
         fun saved(usage: AIUsage) {
             val entry = thread.node!!.copy(aiUsage = usage, replyAIUsage = usage)
-            compose.runOnIdle { models.scope.launch { thread.editSaved(NodeFormResult(id = 7, editedNode = entry)) } }
+            compose.runOnIdle {
+                models.scope.launch {
+                    thread.beginEdit(thread.target(thread.node!!))
+                    thread.editSaved(NodeFormResult(id = 7, editedNode = entry))
+                }
+            }
             compose.waitForIdle()
         }
         saved(AIUsage.OFF)
