@@ -9,8 +9,8 @@ const say = (line) => ({ text: wroteToYou(line.username), to: `/node/${line.node
 
 // One line on Home when the other person wrote in a thread of two (one
 // that Loore opened), until the thread has been opened. No count, and
-// nothing for an ordinary shared entry.
-export default function HomeThreadLine() {
+// nothing for an ordinary shared entry. *onLine*, *style*: see HomeLine.
+export default function HomeThreadLine({ onLine, style }) {
   const { user } = useUser();
-  return <HomeLine on={!!user?.circles_enabled} load={load} say={say} testId="home-thread-line" />;
+  return <HomeLine on={!!user?.circles_enabled} load={load} say={say} testId="home-thread-line" onLine={onLine} style={style} />;
 }

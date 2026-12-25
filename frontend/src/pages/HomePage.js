@@ -10,6 +10,7 @@ import HomeRequestLine from '../components/introductions/HomeRequestLine';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import PreparedAccountNotice from '../components/PreparedAccountNotice';
 import YearLine from '../components/YearLine';
+import { useHomeLine } from '../utils/homeLine';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
@@ -465,6 +466,7 @@ function LooreHome({ foot = null, still = false }) {
   const first = useFirstQuestion();
   // What the wait for the person's tweets left to say (A.202).
   const afterWait = first.waits ? afterWaitLine(user) : null;
+  const { onThread, requestTurn, onRequest, ownTurn } = useHomeLine(user);
   const displayCards = gleans
     ? purposeCards
     : [...cards, ...(shares ? [shareCard] : [])];
@@ -487,9 +489,9 @@ function LooreHome({ foot = null, still = false }) {
           2026-12-15). Never together with the one above. */}
       {!still && <PreparedAccountNotice />}
       {/* Somebody wrote in a thread of two (Circles). */}
-      {!still && <HomeThreadLine />}
+      {!still && <HomeThreadLine onLine={onThread} />}
       {/* Somebody waits for an answer (Introductions). */}
-      {!still && <HomeRequestLine />}
+      {!still && requestTurn && <HomeRequestLine onLine={onRequest} />}
       {afterWait && (
         <p role="status" data-testid="home-after-wait" style={{
           fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.88rem",
@@ -582,7 +584,9 @@ function LooreHome({ foot = null, still = false }) {
           {first.error}
         </p>
       )}
-      {!still && <YearLine />}
+      {/* Loore's own line, when no person had something to say and the
+          wait for the tweets left nothing: one line at a time. */}
+      {!still && ownTurn && !afterWait && <YearLine />}
       {foot}
     </div>
   );

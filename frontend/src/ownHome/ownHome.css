@@ -28,6 +28,9 @@
   justify-content: flex-end;
   gap: 0 1.4rem;
 }
+.own-home-news { flex: 1 1 22rem; }
+.own-home-news:empty { display: none; }
+.own-home-news .year-line { margin: 0; justify-content: flex-start; }
 .own-home-line {
   flex: 1 1 22rem;
   margin: 0;

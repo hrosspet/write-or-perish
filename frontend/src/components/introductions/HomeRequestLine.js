@@ -13,8 +13,9 @@ const say = ({ people, id, name, until }) => ({
 
 // One line on Home while somebody waits for the person's answer to an
 // introduction, until it is answered or its time is over. The notice tells
-// of a request once; this is what is left of it afterwards.
-export default function HomeRequestLine() {
+// of a request once; this is what is left of it afterwards. *onLine*,
+// *style*: see HomeLine.
+export default function HomeRequestLine({ onLine, style }) {
   const { user } = useUser();
-  return <HomeLine on={!!user?.introductions_available} load={load} say={say} testId="home-request-line" />;
+  return <HomeLine on={!!user?.introductions_available} load={load} say={say} testId="home-request-line" onLine={onLine} style={style} />;
 }

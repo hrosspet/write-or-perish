@@ -6,6 +6,7 @@ import api from '../api';
 import { useAudio } from '../contexts/AudioContext';
 import { useToast } from '../contexts/ToastContext';
 import { useUser } from '../contexts/UserContext';
+import HomeNews from '../components/HomeNews';
 import StreamingMicButton from '../components/StreamingMicButton';
 import { createBridge } from './bridge';
 import {
@@ -49,9 +50,10 @@ const Other = ({ children, ...props }) => (
 );
 
 // Loore's own row, above the frame and outside the page's reach.
-function Row({ line, children }) {
+function Row({ line, news = null, children }) {
   return (
     <div className="own-home-row">
+      {news}
       {line && <p className="own-home-line" role="status">{line}</p>}
       <div className="own-home-row-buttons">{children}</div>
     </div>
@@ -885,7 +887,7 @@ export default function OwnHome({ LooreHome }) {
   if (own?.active && !stopped) {
     return (
       <div className="own-home" ref={top}>
-        <Row line={line || (slip && SLIP) || (unread && couldNotLine('entries'))}>
+        <Row line={line || (slip && SLIP) || (unread && couldNotLine('entries'))} news={<HomeNews />}>
           {waiting}
           {slip && !line && (
             <Quiet onClick={() => askRepair('error', slip.at)}>Ask {own.writer.model} to repair it</Quiet>

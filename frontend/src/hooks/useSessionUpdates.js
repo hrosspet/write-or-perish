@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { INTRODUCTION_PAGE_PREFIX } from '../utils/introductions';
 import { openedFromChangelog } from '../utils/fromChangelog';
+import { noteUpdates } from '../utils/homeLine';
 
 // The page a newly activated user lands on (the approval email links
 // here). The updates modal never opens over it (#392).
@@ -149,6 +150,7 @@ export function useSessionUpdates(user, pathname) {
         (s) => !shownBeforeTerms.current.includes(s.id));
       const count = changelog.length +
         (d.notifications?.length || 0) + (d.polls?.length || 0);
+      noteUpdates(d, user.username);
       if (count > 0) setUpdates({ ...d, changelog });
     }).catch(() => {});
   }, [user, pathname]);
