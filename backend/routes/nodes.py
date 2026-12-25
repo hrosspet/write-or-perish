@@ -1243,9 +1243,11 @@ def update_node(node_id):
     # re-serializing the whole thread here was pure waste: one full
     # subtree walk and a KMS unwrap per descendant on every save.
     own_fields = _focal_own_fields(node, current_user.id)
-    if ai_usage_changed:
+    if "ai_usage" in data:
         # What a reply under it starts with from now on, as GET answers it:
-        # a reply form that is open on the page follows.
+        # a reply form that is open on the page follows. Also when nothing
+        # changed here: the page may still hold the AI usage from before a
+        # change made elsewhere.
         from backend.utils.draft_settings import reply_start_ai_usage
         own_fields["reply_ai_usage"] = reply_start_ai_usage(node, current_user)
     body = {
