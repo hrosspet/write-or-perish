@@ -381,13 +381,14 @@ final class Writing {
     }
 
     /// A draft of the server becomes the text of the box, with what was chosen for it, as if it had
-    /// been chosen here. A choice made here already stays, and is saved with the draft. The text of a
-    /// finished recording keeps its session, so that Send makes the entry of it, with its audio
-    /// (A.247); a choice from before was made for something else.
+    /// been chosen here. What was chosen here before was for something else: it counts where it is
+    /// stricter, or where nothing was chosen for the draft, and is saved with it. The text of a
+    /// finished recording keeps its session, so that Send makes the entry of it, with its audio (A.247).
     /// - Parameters:
     ///   - its: what the draft brings, as this place may have it.
     ///   - saved: what of that the server has already.
-    func show(_ draft: Draft, settings its: ChosenSettings, saved: ChosenSettings) {
+    ///   - words: for the text of a recording, what that has.
+    func show(_ draft: Draft, settings its: ChosenSettings, saved: ChosenSettings, recorded words: ChosenSettings?) {
         content = draft.content
         text = draft.content
         version = draft.version
@@ -396,10 +397,10 @@ final class Writing {
         sessionId = draft.sessionId
         recordingNote = draft.note
         clearsUnchosen = false
-        let both = chosen.after(its)
+        let both = chosen.stricter(than: its).after(its)
         chosen = both
         (recorded, isEmptied) = (nil, false)
-        if draft.sessionId != nil { join(its.after(start)) }
+        if let words { join(words.after(start)) }
         if both != saved { saveChosen() }
     }
 
@@ -407,7 +408,7 @@ final class Writing {
     /// when something was written here already, so both are in the box.
     func showBefore(_ draft: Draft, settings its: ChosenSettings) {
         let written = content
-        show(draft, settings: its, saved: its)
+        show(draft, settings: its, saved: its, recorded: draft.sessionId == nil ? nil : its)
         content = draft.content.trimmingCharacters(in: .newlines) + "\n\n" + written
         save(content, atOnce: true)
     }
@@ -462,6 +463,13 @@ final class Writing {
             recordingSettings.save(new, for: sessionId, api: api)
         }
         saveChosen()
+    }
+
+    /// What was chosen in a form before it had this text was for something else: it counts where it is
+    /// stricter, or where nothing was chosen for the text.
+    func chosenBefore(_ its: ChosenSettings) {
+        let stricter = its.stricter(than: recorded == nil ? chosen : settings)
+        if stricter != ChosenSettings() { choose(stricter) }
     }
 
     /// - Parameter beside: chosen for another text, as anything may be once the recording's doesn't
@@ -548,15 +556,16 @@ final class Writing {
         spoken = SpokenText(after: content)
     }
 
+    /// What the server says the recording has now: maybe chosen elsewhere since it was offered here.
+    /// What it leaves out (an older one) is no stricter than what a new text starts with there now, which
+    /// can have become as strict as the recording: that stays as it was offered.
+    func recordingHas(_ its: ChosenSettings) {
+        if let before = recording { recording?.has = before.chosen.after(its).after(before.has) }
+    }
+
     /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is
     /// stricter: also if the form closes before the text is in.
-    /// - Parameter has: what the server says of it now: maybe chosen elsewhere since it was offered
-    ///   here. What it leaves out is no stricter than what a new text starts with there now, which can
-    ///   have become as strict as the recording: that stays as it was offered.
-    func recoveryGoesOn(has: ChosenSettings? = nil) {
-        if let has, let before = recording { recording?.has = before.chosen.after(has).after(before.has) }
-        chooseForRecording(chosen, beside: true)
-    }
+    func recoveryGoesOn() { chooseForRecording(chosen, beside: true) }
 
     /// Its text so far.
     func recovering(_ words: String) { content = spoken.put(words, into: content) }

@@ -85,10 +85,11 @@ struct LeftRecording {
     /// The text of a recording for the form that takes it over, which ends it.
     /// - Parameters:
     ///   - accepted: the recording is this form's now, and its text on the way.
+    ///   - onSettings: what the recording has now, each time before its text.
     ///   - onText: the text so far.
     ///   - isOver: whether the form is gone.
-    func text(of recording: InterruptedDraft, accepted: () async -> Void, onText: (String) -> Void,
-              isOver: () -> Bool) async -> Outcome {
+    func text(of recording: InterruptedDraft, accepted: () async -> Void, onSettings: (ChosenSettings) -> Void,
+              onText: (String) -> Void, isOver: () -> Bool) async -> Outcome {
         let sessionId = recording.sessionId
         if uploader.isInHand(sessionId) { return .notHere(Self.goesOn) }
         // What this phone still has of it belongs to its text.
@@ -116,6 +117,7 @@ struct LeftRecording {
                 if isOver() { break }
                 // Somebody has gone on recording: it is theirs.
                 if status.live { return .notHere(Self.goesOn) }
+                if let its = status.recorded { onSettings(its) }
                 if status.streamingStatus == .completed || status.streamingStatus == .failed { return .text(status.content) }
                 if !status.content.isEmpty { onText(status.content) }
                 let news = [status.completedChunks, status.failedChunks, status.content.utf16.count]

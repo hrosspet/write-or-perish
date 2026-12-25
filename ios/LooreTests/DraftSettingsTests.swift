@@ -291,6 +291,22 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertTrue(saved)
     }
 
+    /// It was made for something else: it doesn't open a draft that was made stricter.
+    func testAChoiceMadeBeforeTheDraftArrivesOpensNothing() async {
+        server[""] = Row(content: "A first line.", privacy: "private")
+        server.delay("GET /api/drafts/", 0.3)
+        let model = form(newEntry)
+        let opening = Task { await model.start() }
+        let asked = await eventually { calls.contains("GET /api/drafts/") }
+        XCTAssertTrue(asked)
+        model.choosePrivacy(.public)
+        model.chooseAIUsage(.train)
+        await opening.value
+        XCTAssertEqual(shown(model), "private train", "nothing was chosen for its AI usage")
+        let saved = await eventually { server[""] == Row(content: "A first line.", privacy: "private", aiUsage: "train") }
+        XCTAssertTrue(saved)
+    }
+
     /// `/api/textmode/start` takes no Circles. A draft can bring it: a reply's, whose thread is gone.
     func testANewEntryIsNeverCircles() async {
         server[""] = Row(content: "A first line.", privacy: "circles")

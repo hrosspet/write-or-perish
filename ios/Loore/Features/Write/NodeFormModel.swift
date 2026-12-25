@@ -417,7 +417,7 @@ final class NodeFormModel {
         let own = writing
         writing = other
         writing.start = own.start
-        if own.chosen != ChosenSettings() { writing.choose(own.chosen) }
+        writing.chosenBefore(own.chosen)
         writing.openAgain()
         takeKey()
     }
@@ -488,8 +488,9 @@ final class NodeFormModel {
             writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
         } else if isUntouched || (!hasBegun && writing.content == draft.content) {
             // What was chosen for its recording can still be on the way there.
-            let newest = draft.sessionId.map { app.recordingSettings.newest(for: $0, over: draft.chosen) } ?? draft.chosen
-            writing.show(draft, settings: allowedHere(newest), saved: allowedHere(draft.chosen))
+            let saved = allowedHere(draft.chosen)
+            writing.show(draft, settings: draft.sessionId.map { newest($0, over: saved) } ?? saved, saved: saved,
+                         recorded: draft.sessionId.map { newest($0, over: draft.recorded ?? saved) })
             takeKey()
             writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
         } else if draft.version == nil, !config.isEdit, !hasBegun {
@@ -775,7 +776,7 @@ final class NodeFormModel {
     /// What was chosen for it, where that is stricter than what the form shows: a text copied from it
     /// gets the form's settings.
     static func olderDraftSettings(_ older: Draft.OlderEdit, formShows shown: ChosenSettings) -> String {
-        let its = older.chosen.stricter(than: shown)
+        let its = (older.recorded ?? older.chosen).stricter(than: shown)
         let stricter = [its.privacy.flatMap { privacyNames[$0] }, its.aiUsage.flatMap { aiUsageNames[$0] }].compactMap { $0 }
         return stricter.isEmpty ? "" : " It was set to \(stricter.joined(separator: " and "))."
     }
@@ -1382,27 +1383,30 @@ final class NodeFormModel {
         guard let recording = writing.recordingOnOffer, !isRecordingBusy, !isDiscardingRecording else { return }
         offerProblem = nil
         recovers = recording
-        writing.recoveryBegins(recording.sessionId, has: newest(for: recording).after(writing.start))
+        writing.recoveryBegins(recording.sessionId,
+                               has: newest(recording.sessionId, over: recording.chosen).after(writing.start))
         offerTask = Task { [weak self, leftRecording] in
             let outcome = await leftRecording.text(
-                of: recording, accepted: { await self?.taken(recording) }, onText: { self?.recovering($0) },
+                of: recording, accepted: { await self?.taken(recording) },
+                onSettings: { self?.recordingHas($0, recording) }, onText: { self?.recovering($0) },
                 isOver: { self?.isClosed ?? true })
             await self?.recordingAnswered(recording, outcome)
         }
     }
 
     /// What a recording has as the server names it, with what was chosen here and is still on its way.
-    private func newest(for recording: InterruptedDraft) -> ChosenSettings {
-        allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: recording.chosen))
+    private func newest(_ sessionId: String, over its: ChosenSettings) -> ChosenSettings {
+        allowedHere(app.recordingSettings.newest(for: sessionId, over: its))
     }
 
-    /// As the form offers a recording: with what it was spoken under. What the server leaves out is no
-    /// stricter than what a new text starts with, so it is what is known of the recording here, else
+    /// As the form offers a recording: with what it was spoken under. What an older server leaves out is
+    /// no stricter than what a new text starts with, so it is what is known of the recording here, else
     /// what the form starts with now. That can become more open while the recording waits.
     private func offeredHere(_ recording: InterruptedDraft?) -> InterruptedDraft? {
         guard var offered = recording else { return nil }
         let before = writing.recordingOnOffer.flatMap { $0.sessionId == offered.sessionId ? $0.chosen : nil }
-        offered.chosen = newest(for: offered).after(writing.settings(of: offered.sessionId) ?? before)
+        offered.chosen = newest(offered.sessionId, over: offered.chosen)
+            .after(writing.settings(of: offered.sessionId) ?? before)
         // A reply's start is its thread's, which is still asked for when the form opens.
         if isParentRead || config.parentId == nil { offered.chosen = offered.chosen.after(writing.start) }
         return offered
@@ -1412,12 +1416,16 @@ final class NodeFormModel {
     private func taken(_ recording: InterruptedDraft) async {
         let found = try? await writing.find()
         guard !isClosed else { return }
-        var now = found?.recording?.sessionId == recording.sessionId ? found?.recording?.chosen : nil
-        // Its text can be there already.
-        if now == nil, found?.draft?.sessionId == recording.sessionId { now = found?.draft?.chosen }
-        writing.recoveryGoesOn(has: now.map {
-            allowedHere(app.recordingSettings.newest(for: recording.sessionId, over: $0))
-        })
+        if let now = found?.recording, now.sessionId == recording.sessionId {
+            recordingHas(now.chosen, recording)
+        } else if let text = found?.draft, text.sessionId == recording.sessionId {
+            recordingHas(text.recorded ?? text.chosen, recording)
+        }
+        writing.recoveryGoesOn()
+    }
+
+    private func recordingHas(_ its: ChosenSettings, _ recording: InterruptedDraft) {
+        if !isClosed { writing.recordingHas(newest(recording.sessionId, over: its)) }
     }
 
     private func recovering(_ words: String) {

@@ -2100,10 +2100,13 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   and each save names both. It stays so when the entry above is made public later. A choice made since the recording
   began, or since Recover was pressed, counts for the whole and goes to the recording at once. One from before counts
   only where it is stricter; the recording gets it once Loore begins to make the text.
-- What the server leaves out of an offer is no stricter than what the form starts with then, so that is noted with the
-  offer (`NodeFormModel.offeredHere`): the start can become more open while the recording waits. At every "Recover" the
-  form asks what the recording has now. What that answer names counts, and what it leaves out stays as it was offered.
-  A choice still on its way to the recording comes with its text into the next form too (`show`).
+- The server names both of a recording's settings as they are now (`recorded`), with the offer and with each `/status`: the
+  answer that brings the text counts. An older server leaves out what is no stricter than what the form starts with then.
+  That is noted with the offer (`NodeFormModel.offeredHere`), as the start can become more open while the recording waits.
+  At every "Recover" the form asks once more what the recording has. What that answer names counts, and what it leaves
+  out stays as it was offered. A choice still on its way to the recording comes with its text into the next form (`show`).
+- A choice made in a form before its draft was in was made for something else. It counts only where it is stricter than
+  the draft's, or where nothing was chosen for the draft (`Writing.show`).
 - While a recording on offer is turned into text the box is closed: the words so far are shown in it, and no draft gets
   them. When the text doesn't come they go, and the form has the text and the settings it had. The same when the person
   has emptied the box and nothing more is to come, and after "Discard draft".

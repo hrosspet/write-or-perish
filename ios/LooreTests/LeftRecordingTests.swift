@@ -328,6 +328,54 @@ final class LeftRecordingTests: StubbedAppTestCase {
         }
     }
 
+    /// `recorded`: what the recording has, whatever this app takes the account's defaults for.
+    func testTheRecordingsOwnSettingsCountWhereTheServerNamesThem() async {
+        let its = ["privacy_level": "private", "ai_usage": "none"]
+        status("completed", "Spoken.")
+        // Its text is to come, lies beside a typed one, is held elsewhere, or is there already.
+        for (way, more) in [("to come", ["session_id": "s1", "has_stored_chunks": true, "recorded": its]),
+                            ("beside", ["interrupted": ["id": 3, "session_id": "s1", "recorded": its]]),
+                            ("text", ["session_id": "s1", "recorded": its])] as [(String, [String: Any])] {
+            leftBehind(way == "text" ? "Spoken." : "")
+            server.add(more, to: "")
+            let model = await open()
+            if way == "text" {
+                XCTAssertNil(model.offer)
+            } else {
+                XCTAssertEqual(shown(model), "public chat", way)
+                await recover(model)
+            }
+            XCTAssertEqual(model.content, "Spoken.", way)
+            XCTAssertEqual(shown(model), "private none", way)
+            await close(model)
+        }
+    }
+
+    /// What it has when its text comes counts, not what it had when it was offered. A choice made here
+    /// since "Recover" goes before both.
+    func testTheAnswerThatBringsTheTextSaysWhatTheRecordingHas() async {
+        let states: [(offered: String, now: String, chosen: AIUsage?, shown: String)] = [
+            ("chat", "none", nil, "private none"), ("none", "train", nil, "private chat"),
+            ("chat", "none", .chat, "private chat"),
+        ]
+        for state in states {
+            leftBehind("")
+            server.add(["session_id": "s1", "has_stored_chunks": true,
+                        "recorded": ["privacy_level": "private", "ai_usage": state.offered]], to: "")
+            server.answer(choice, 200, "{}")
+            status("finalizing", "Spo")
+            let model = await open()
+            model.takeRecording()
+            await wait("the text so far") { model.content == "Spo" }
+            if let chosen = state.chosen { model.chooseAIUsage(chosen) }
+            status("completed", "Spoken.", more: #","recorded":{"privacy_level":"private","ai_usage":"\#(state.now)"}"#)
+            await model.offerTask?.value
+            XCTAssertEqual(model.content, "Spoken.")
+            XCTAssertEqual(shown(model), state.shown, "\(state)")
+            await close(model)
+        }
+    }
+
     /// A choice still on its way to the recording when another form reads its text as a draft.
     func testAChoiceStillOnItsWayComesWithTheText() async {
         leftBehind("")
