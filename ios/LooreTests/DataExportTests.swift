@@ -26,14 +26,13 @@ final class DataExportTests: StubbedAppTestCase {
         }
     }
 
-    /// The server's answers: `path` after some seconds (`signOut` takes less: it waits for WebKit's stores), everything
-    /// else at once. No request counted yet.
-    private func answer(_ path: String, after seconds: TimeInterval = 0, failWith: URLError? = nil) {
+    /// The server's answers: `path` once `held` is signalled, everything else at once. No request counted yet.
+    private func answer(_ path: String, held: DispatchSemaphore? = nil, failWith: URLError? = nil) {
         StubURLProtocol.install { request in
             switch request.url?.path {
             case path:
                 return StubResponse(headers: ["Content-Type": "text/plain"], chunks: [Data(Self.writing.utf8)],
-                                    chunkDelay: seconds, failWith: failWith)
+                                    failWith: failWith, held: held)
             case "/api/nodes/7/audio":
                 return .json(200, #"{"original_url":null,"tts_url":"/media/speech.mp3","has_audio_chunks":false}"#)
             default:
@@ -42,13 +41,17 @@ final class DataExportTests: StubbedAppTestCase {
         }
     }
 
-    /// Starts `download`, signs out once `path` is asked for, and waits for the download's end.
-    private func signOut(during path: String, _ download: @escaping @MainActor () async throws -> URL?) async throws -> URL? {
+    /// Starts `download`, signs out once `path` is asked for, and only then lets it be answered.
+    private func signOut(during path: String, failWith: URLError? = nil,
+                         _ download: @escaping @MainActor () async throws -> URL?) async throws -> URL? {
+        let held = DispatchSemaphore(value: 0)
+        answer(path, held: held, failWith: failWith)
         let running = Task { try await download() }
         for _ in 0..<200 where !calls.contains("GET \(path)") { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertTrue(calls.contains("GET \(path)"))
         await app.signOut()
         XCTAssertEqual(app.phase, .signedOut)
+        held.signal()
         return try await running.value
     }
 
@@ -62,7 +65,6 @@ final class DataExportTests: StubbedAppTestCase {
     }
 
     func testAnExportThatArrivesAfterTheSignOutIsNotKept() async throws {
-        answer(APIPath.exportThreads, after: 2)
         let file = try await signOut(during: APIPath.exportThreads) { try await DataExport.download(self.app) }
         XCTAssertNil(file)
         XCTAssertEqual(try files(), [])
@@ -74,13 +76,13 @@ final class DataExportTests: StubbedAppTestCase {
             _ = try await DataExport.download(app)
             XCTFail("the person is still there")
         } catch {}
-        answer(APIPath.exportThreads, after: 2, failWith: URLError(.networkConnectionLost))
-        let file = try await signOut(during: APIPath.exportThreads) { try await DataExport.download(self.app) }
+        let file = try await signOut(during: APIPath.exportThreads, failWith: URLError(.networkConnectionLost)) {
+            try await DataExport.download(self.app)
+        }
         XCTAssertNil(file)
     }
 
     func testAnEntrysAudioThatArrivesAfterTheSignOutIsNotKept() async throws {
-        answer("/media/speech.mp3", after: 2)
         let file = try await signOut(during: "/media/speech.mp3") {
             try await self.app.fileOfThisSignIn { try await AudioDownloader.download(nodeId: 7, api: self.app.api) }
         }
