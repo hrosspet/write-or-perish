@@ -123,6 +123,8 @@ export function useDraft(options = {}) {
     let closed = false;
     let timer = null;
     let wait = FIRST_RETRY_MS;
+    // The connection came back while a question was on its way.
+    let isBack = false;
     // What the server has here. *version*: of the draft this form went on
     // with when it asked. A text that the form has already isn't shown again,
     // nor is the recording it came from.
@@ -137,6 +139,7 @@ export function useDraft(options = {}) {
     const ask = async () => {
       clearTimeout(timer);
       timer = null;
+      isBack = false;
       const earlier = underWayAt(place);
       if (earlier) await earlier;
       if (closed) return;
@@ -157,7 +160,7 @@ export function useDraft(options = {}) {
           console.error('Error loading draft:', err);
           setLoadError(worthAsking(err));
           if (worthAsking(err)) {
-            timer = setTimeout(ask, wait);
+            timer = setTimeout(ask, isBack ? 0 : wait);
             wait = Math.min(wait * 2, LONGEST_RETRY_MS);
           }
         }
@@ -165,7 +168,7 @@ export function useDraft(options = {}) {
         if (!closed) setIsLoaded(true);
       }
     };
-    const askNow = () => { if (timer) ask(); };
+    const askNow = () => { if (timer) ask(); else isBack = true; };
     window.addEventListener('online', askNow);
     askRef.current = ask;
     ask();
@@ -216,14 +219,15 @@ export function useDraft(options = {}) {
 
   // What was chosen goes to the recording's own draft. *beside*: it was chosen
   // for another text, as it may be once the recording's doesn't come any more:
-  // then only what is stricter than what the recording has.
+  // then only what is stricter than what the recording has. It can have got
+  // something stricter elsewhere since, so the server compares once more.
   const saveForIt = useCallback((chosen, { beside } = {}) => {
     const recording = recordingRef.current;
-    const more = beside || recording.failed
-      ? stricterThan(recording.has, chosen) : chosen;
+    const onlyStricter = !!(beside || recording.failed);
+    const more = onlyStricter ? stricterThan(recording.has, chosen) : chosen;
     if (!Object.keys(more).length) return;
     recording.has = { ...recording.has, ...more };
-    if (recording.sessionId) saveForRecording(recording.sessionId, more);
+    if (recording.sessionId) saveForRecording(recording.sessionId, more, { onlyStricter });
   }, []);
 
   // Saves `chosen`, a setting the person just chose, at once with the draft's

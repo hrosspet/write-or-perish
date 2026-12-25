@@ -1485,6 +1485,36 @@ class TestSettings:
         assert "recorded" not in body
         assert body["older_draft"]["recorded"] == has
 
+    def test_a_forms_own_settings_never_open_a_recording(
+            self, world, phone, laptop):
+        # "Recover" adds what the form has to the recording, where that is
+        # stricter than what the form knows of it. None was chosen for it on
+        # another device since.
+        def choose(http, **body):
+            got = http.post(
+                f"/api/drafts/streaming/{session}/settings", json=body)
+            assert got.status_code == 200
+            return got.get_json()
+
+        phone.start(ai_usage="train")
+        phone.say("w1")
+        phone.send()
+        session = phone.rec.session
+        phone.release(session)
+        choose(laptop.http, privacy_level="public", ai_usage="none")
+        both = ["privacy_level", "ai_usage"]
+        has = {"privacy_level": "private", "ai_usage": "none"}
+        assert choose(phone.http, privacy_level="private", ai_usage="chat",
+                      only_stricter=both) == has
+        # The same once more changes nothing, and neither does a wrong list.
+        assert choose(phone.http, privacy_level="public", ai_usage="train",
+                      only_stricter=both) == has
+        assert choose(phone.http, only_stricter=["else", 7]) == has
+        # What is chosen for the recording itself counts, whatever it is.
+        assert choose(phone.http, privacy_level="public", ai_usage="chat",
+                      only_stricter=["privacy_level"]) == {
+                          "privacy_level": "private", "ai_usage": "chat"}
+
     def test_none_chosen_for_the_text_while_it_was_dictated(
             self, world, phone, laptop):
         """It is for the text, not for what the person pressed Record for

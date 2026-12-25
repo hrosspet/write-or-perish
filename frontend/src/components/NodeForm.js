@@ -327,7 +327,7 @@ const NodeForm = forwardRef(
       sendKeyRef.current = null;
       // Another form's Send that is on the way may need the place's key.
       const others = formsAt(place).filter((form) => form !== formRef);
-      if (!editMode && !others.some((form) => form.current.isSending())) {
+      if (!editMode && !others.some((form) => form.current.needsKey())) {
         forgetSendKey(parentId);
       }
     }, [editMode, parentId, place]);
@@ -363,10 +363,10 @@ const NodeForm = forwardRef(
     // choice made on this page that is still on its way there. `recorded`, and
     // not what the form starts with where the draft's own say null: this page's
     // copy of the account, or of the entry above, can be older than the server's.
-    const settingsOfRecording = useCallback((found) => ({
-      ...startRef.current, ...ownSettings(found), ...found.recorded,
-      ...choiceOnTheWay(found.session_id),
-    }), []);
+    const settingsOfRecording = useCallback((found) => {
+      const has = { ...startRef.current, ...ownSettings(found), ...found.recorded };
+      return { ...has, ...choiceOnTheWay(found.session_id, has) };
+    }, []);
 
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
@@ -374,7 +374,8 @@ const NodeForm = forwardRef(
     // in this form meanwhile was for an empty box: it counts where it is
     // stricter or where the draft has no choice, and is saved with the draft.
     const takeSettings = useCallback((loaded) => {
-      const draftsOwn = { ...ownSettings(loaded), ...choiceOnTheWay(loaded.session_id) };
+      const own = ownSettings(loaded);
+      const draftsOwn = { ...own, ...choiceOnTheWay(loaded.session_id, own) };
       chosenRef.current = ownSettings(strictestOf(chosenRef.current, draftsOwn));
       recordedRef.current = null;
       if (loaded.session_id) takeRecorded({ has: settingsOfRecording(loaded) });
@@ -704,7 +705,9 @@ const NodeForm = forwardRef(
     // What a form at this place is asked when what was sent at `sent`
     // (handleSubmit) is saved as an entry, in this form or in another one.
     formRef.current = {
-      isSending: () => sendingRef.current,
+      // Does its Send wait with a key? Once the entry is saved the key is
+      // forgotten, though the automatic reply may still be asked for.
+      needsKey: () => sendingRef.current && !!sendKeyRef.current,
       // Does it hold something else: changed after `sent`, or a recording
       // that becomes text?
       holdsAnother: (sent) => {
@@ -717,13 +720,14 @@ const NodeForm = forwardRef(
             .some(([name, value]) => value !== sent.settings[name]));
       },
       // It does: its text and settings stay, for an entry (or an edit) of
-      // their own, and it says what became of the first one.
-      stayOpen: (sent, entryId) => {
+      // their own, and it says what became of the first one. `stored`: an
+      // edited entry's text now; a space around it isn't stored.
+      stayOpen: (sent, entryId, stored = sent.content) => {
         // Not the key of a Send of its own that is on the way.
         if (!sendingRef.current) sendKeyRef.current = null;
         if (streamingSessionId === sent.sessionId) holdRecording(null);
         if (editMode) {
-          setSavedEntry({ content: sent.content, ...sent.settings });
+          setSavedEntry({ content: stored, ...sent.settings });
           startRef.current = sent.settings;
           chosenRef.current = Object.fromEntries(Object.entries(chosenRef.current)
             .filter(([name, value]) => value !== sent.settings[name]));
@@ -756,7 +760,7 @@ const NodeForm = forwardRef(
       sendingRef.current = false;
       const forms = formsAt(place);
       const staying = forms.filter((form) => form.current.holdsAnother(sent));
-      staying.forEach((form) => form.current.stayOpen(sent, entryId));
+      staying.forEach((form) => form.current.stayOpen(sent, entryId, data?.node?.content));
       forms.filter((form) => form !== formRef && !staying.includes(form))
         .forEach((form) => form.current.letGo(sent));
       // What was changed here since without being another text (a space) goes

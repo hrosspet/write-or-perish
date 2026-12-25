@@ -171,6 +171,22 @@ test('an edit that stays goes on from the settings just saved', async () => {
   ]);
 });
 
+test('an edit that only added a space, and was gone on with: it can be saved', async () => {
+  const form = await openForm({
+    editMode: true, nodeId: 7, initialContent: 'The entry.',
+    initialPrivacyLevel: 'private', initialAiUsage: 'chat',
+  });
+  form.write('The entry. ');
+  await form.send();
+  form.write('The entry. More.');
+  await arrives();
+  await form.send();
+  await arrives();
+  // The server doesn't store the space, so the entry's text is as before.
+  expect(server.edits[1]).toMatchObject({ content: 'The entry. More.', base_content: 'The entry.' });
+  expect(server.text).toBe('The entry. More.');
+});
+
 test('two forms open side by side: each one stays with its own text', async () => {
   const [left, right] = [await openForm(), await openForm()];
   left.write('On the left.');
@@ -206,6 +222,22 @@ test('the changed text is sent before the first answer: two entries, each answer
     ['Good morning.', 'Good morning. It snows.']);
   expect(localStorage.getItem('loore_send_key:new')).toBeNull();
   expect(drafts()).toEqual([]);
+});
+
+test('sent from two forms, and the first automatic reply is still asked for: no key is left', async () => {
+  localStorage.setItem('loore_agentic_reply', 'false');
+  const props = { allowAgenticPrompt: true };
+  const [one, two] = [await openForm(props), await openForm(props)];
+  for (const form of [one, two]) {
+    form.write('Good morning.');
+    await form.send();
+  }
+  await arrives();
+  expect(server.replies).toHaveLength(1);
+  expect(localStorage.getItem('loore_send_key:new')).toBe(server.entries[0].send_key);
+  await arrives();
+  expect(server.entries).toHaveLength(1);
+  expect(localStorage.getItem('loore_send_key:new')).toBeNull();
 });
 
 test('a form goes on in the draft it shows', async () => {
@@ -411,19 +443,20 @@ describe('a server from before', () => {
     expect(drafts()).toEqual([]);
   });
 
-  test('one of two drafts is discarded, the other one stays', async () => {
+  test.each(['Discard', 'Discard draft'])('one of two drafts is discarded, by "%s": the other one stays', async (name) => {
     const top = leftDraft('On top.');
     server.onOpening = () => Promise.resolve({
       data: { ...top, older_draft: { id: left.id, content: left.content } } });
     const form = await openForm();
     form.write('On top. Longer.');
     await pass(1000);
+    // Its number is the one that the save answered.
     const [{ id }] = server.drafts;
-    fireEvent.click(within(form.inside.getByTestId('older-draft'))
-      .getByRole('button', { name: 'Discard' }));
+    fireEvent.click(form.inside.getByRole('button', { name }));
     await settle();
-    expect(server.drafts.map((row) => row.id)).not.toContain(left.id);
-    expect(server.drafts.map((row) => row.id)).toContain(id);
+    const [gone, stays] = name === 'Discard' ? [left.id, id] : [id, left.id];
+    expect(server.drafts.map((row) => row.id)).not.toContain(gone);
+    expect(server.drafts.map((row) => row.id)).toContain(stays);
   });
 });
 
