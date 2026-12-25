@@ -2094,3 +2094,13 @@ As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `l
 words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
 Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
 uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
+
+## Small repairs around the Terms and a sign-out (2026-12-25, A.251)
+
+- The Terms screen of an account still waiting to be let in (not `approved`) says "Not ready to agree? You can delete your
+  account or sign out, without agreeing.": it can't export and has no button for it (`TermsAcceptance.notReadyText`, and
+  `outdatedMessage` for an app with older Terms). The same on the web and Android.
+- A file that arrives after its person has signed out is deleted at once, and the sign-in screen reports no failure:
+  `AppState.fileOfThisSignIn`, for every export (`DataExport.download(app)`) and for an entry's audio
+  (`DownloadAudioButton`). The sweep of the sign-out (`PrivateFiles`) runs before such a file is there.
+- Tests: `DataExportTests`, `TermsAcceptTests`.

@@ -1878,6 +1878,24 @@ session's scope): someone without an invitation is offered the free period
 only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
 `TermsTextTest`.
 
+## Small repairs around the Terms and the deletions (A.251, 2026-12-25)
+
+- The Terms screen of an account still waiting to be let in (not `approved`)
+  says "Not ready to agree? You can delete your account or sign out, without
+  agreeing.": it can't export and has no button for it
+  (`TermsAcceptance.notReady`, and `outdatedMessage` for an app with older
+  Terms). The same on the web and the iPhone.
+- The sheets of "Delete my account" and "Delete all my content" stay open
+  while their request runs (`rememberDeletionSheetState`), as on the iPhone. A
+  swipe down or Back hid them, and a request that failed then said nothing.
+- The emailed link's confirmation runs on the session's scope: closing its
+  sheet or rotating the phone no longer cuts it off.
+- The clearing of #777 (a deleted account's recordings that never reached
+  Loore, once the account can't be restored) runs whenever the app comes to
+  the front, its start included, as on the iPhone (`AppContainer`).
+- Tests: `DeletionSheetsTest`, `AppContainerTest`, `TermsWaysOutTest`,
+  `TermsTextTest`.
+
 ## A link to /pricing opens in the phone's browser (2026-12-22)
 
 - `/pricing` was an unknown address, so its links (the Beta announcement, the

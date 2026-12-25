@@ -33,7 +33,7 @@ enum TermsAcceptance {
         return false
     }
 
-    /// An account on the waiting list (not `approved`) can't export, and has no button for it.
+    /// An account that waits for its approval can't export, and has no button for it.
     static func outdatedMessage(approved: Bool) -> String {
         "These Terms are older than Loore's current ones, so they can't be "
             + "accepted here. Update Loore from TestFlight or the App Store to read and accept the new Terms. "
@@ -42,7 +42,7 @@ enum TermsAcceptance {
     static let failedMessage = "Error accepting terms. Please try again."
 
     /// Above the ways out below "I Agree" (Terms §13), in the web's words; an
-    /// account on the waiting list can't export.
+    /// account that waits for its approval can't export.
     static func notReadyText(approved: Bool) -> String {
         approved
             ? "Not ready to agree? You can take your writing with you, delete your account, or sign out, without agreeing."
