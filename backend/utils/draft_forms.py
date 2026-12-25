@@ -33,12 +33,15 @@ From these follow:
 
 A request without ``form_key`` is from a client that doesn't know this. The
 drafts without a key are its own; the one it is given loses its key (hand_over).
+A recording's draft is APART until then, or until such a client saves a text
+that goes on with the recording's (unnamed_row).
 """
 import hashlib
 import hmac
 import json
 from collections import namedtuple
 from datetime import timedelta
+from os.path import commonprefix
 from types import SimpleNamespace
 
 from flask import abort, current_app, jsonify, make_response
@@ -60,6 +63,9 @@ _VERSION_CONTEXT = b"loore-draft-version:"
 Form = namedtuple("Form", "key revision versions session_id")
 # Who ends a recording without being a writing form: the Voice screen.
 NO_FORM = Form("", 0, [], None)
+# The ``form_key`` of a recording's draft that no form has written, and no
+# client without a key has either, nor was it given it.
+APART = "-"
 Seen = namedtuple("Seen", "id updated_at")
 
 
@@ -98,7 +104,8 @@ def of_query(args):
 def _key(value):
     if value in (None, ""):
         return None
-    if not isinstance(value, str) or len(value) > MAX_KEY_LENGTH:
+    if not isinstance(value, str) or len(value) > MAX_KEY_LENGTH \
+            or value == APART:
         _refuse("form_key")
     return value
 
@@ -164,6 +171,17 @@ def _holds(text, other):
     return text.strip().startswith(other.strip())
 
 
+def _change(stored, text):
+    """What makes *text* of *stored*, as a change at one place: how many
+    characters are taken out, and how many are put in."""
+    stored, text = stored.strip(), text.strip()
+    if stored in text:
+        return 0, len(text) - len(stored)
+    start = len(commonprefix([stored, text]))
+    end = len(commonprefix([stored[start:][::-1], text[start:][::-1]]))
+    return len(stored) - start - end, len(text) - start - end
+
+
 # ── Opening a form ───────────────────────────────────────────────────────
 
 def for_opening(rows, form):
@@ -204,6 +222,44 @@ def hand_over(*drafts):
     for state in given:
         write(state, {"form_key": None, "updated_at": state.updated_at})
     db.session.commit()
+
+
+def unnamed_row(rows, text, typed):
+    """The draft into which a client that doesn't name its form saves
+    *text*: *typed*, the typed one it writes in (None: a new one), or that of
+    the recording whose text it goes on with. Such a client doesn't say
+    whether its form holds the dictated text or was open beside it, so that is
+    told from the texts: it is the one that differs least, a recording's
+    before a typed one if all of its text is still there. The other recordings
+    are set APART, until the client is given one of them: what it deletes
+    later is this text, not theirs.
+
+    INTRODUCED HEURISTIC (named in the PR): a text goes on with a recording's
+    if at least half of that is still in it. Two texts written apart have next
+    to nothing in common, and who changes a text seldom takes out more than
+    half of it between two saves. If they do, both stay."""
+    recordings = rows.populate_existing().filter(
+        Draft.session_id.isnot(None),
+        db.or_(Draft.form_key.is_(None), Draft.form_key == APART)).all()
+    if not recordings:
+        return typed
+    others, near = [], []
+    for draft in recordings:
+        stored = draft.get_content().strip()
+        out, put_in = _change(stored, text)
+        if out and draft.form_key is None:
+            others.append(draft)
+        if stored and 2 * out <= len(stored):
+            near.append((out and out + put_in, draft))
+    if typed is not None:
+        near.append((sum(_change(typed.get_content(), text)), typed))
+    chosen = min(near, key=lambda one: one[0], default=(0, None))[1]
+    apart = [seen(draft) for draft in others if draft is not chosen]
+    for state in apart:
+        write(state, {"form_key": APART, "updated_at": state.updated_at})
+    if apart:
+        db.session.commit()  # no lock on them while the text is written
+    return chosen
 
 
 # ── A save ───────────────────────────────────────────────────────────────
@@ -347,7 +403,7 @@ def end_recording(session_id, user_id, form, sent=None):
             return
         state = seen(draft)
         own = draft.form_key == form.key and draft.form_revision <= (
-            form.revision or 0) if form else draft.form_key is None
+            form.revision or 0) if form else draft.form_key in (None, APART)
         over = own or draft.form_revision is None or (
             sent is not None and _holds(sent, draft.get_content()))
         if over and remove(state) or not over and write(state, {

@@ -94,6 +94,7 @@ def app():
         sys.modules[k] = mod
 
 
+from backend.tests.test_draft_settings import dictate  # noqa: E402,F401
 from backend.tests.test_spend_cap_recording import (  # noqa: E402,F401
     _recording as _stored_recording, st,
 )
@@ -541,6 +542,32 @@ def test_an_edit_on_the_entrys_present_text_is_offered_too(client, ines):
         "An entry, on the web.", True)
 
 
+def test_an_edit_that_says_what_the_entry_says_hides_no_other(client, ines):
+    # The answer to its Save was lost, or the change was taken back.
+    entry = _entry(ines)
+    place = {"node_id": entry.id, "base_content": "An entry."}
+    older = Form(client, "older", **place)
+    older.save("An entry, on the phone.")
+    saved = Form(client, "saved", **place)
+    saved.save("An entry.")
+    assert Form(client, "it", **place).open()["content"] \
+        == "An entry, on the phone."
+    # Another setting is something to go on with.
+    saved.save("An entry.", ai_usage="none")
+    got = Form(client, "it", **place).open()
+    assert (got["content"], got["ai_usage"]) == ("An entry.", "none")
+    # Also one from before the entry was changed is offered.
+    saved.save("An entry, changed.", ai_usage=None,
+               base_content="An entry, changed.")
+    entry.set_content("An entry, changed.")
+    _db.session.commit()
+    got = Form(client, "it", **place).open()
+    assert (got["content"], got["older_than_entry"]) == (
+        "An entry, on the phone.", True)
+    assert older.delete()
+    assert Form(client, "it", **place).open() is None
+
+
 def test_an_edit_that_goes_on_after_the_entry_was_changed_elsewhere(
         client, ines):
     # It is still written on the text before, however new its last save is.
@@ -716,11 +743,12 @@ def test_a_recordings_draft_another_form_goes_on_in(client, ines):
     assert _texts() == ["Said aloud. And typed.", "Said aloud. Changed."]
 
 
-def _save_as_entry(client, form=None, text="Said aloud.", **more):
+def _save_as_entry(client, form=None, text="Said aloud.", session="s1",
+                   **more):
     if form is not None:
         more = {"form_key": form.key, **form.press(), **more}
         more.pop("shown")
-    got = client.post("/drafts/streaming/s1/save-as-node", json={
+    got = client.post(f"/drafts/streaming/{session}/save-as-node", json={
         "content": text, "privacy_level": "private", "ai_usage": "chat",
         **more})
     assert got.status_code == 201, got.get_json()
@@ -1125,11 +1153,189 @@ def test_an_installed_app_changes_the_text_of_a_recording(
     assert _texts() == []
 
 
+# ── A dictated text that waits unsent, and a form that was open before it ──
+
+@pytest.fixture(params=["new", "reply"])
+def place(request, ines):
+    return {} if request.param == "new" else {"parent_id": _entry(ines).id}
+
+
+@pytest.fixture
+def dictated(client, place, dictate):  # noqa: F811
+    """Somebody dictates at the place and leaves the text there; its draft."""
+    def leave(text="Said aloud."):
+        dictate(**place)
+        draft = Draft.query.order_by(Draft.id.desc()).first()
+        draft_forms.put_transcript(draft, text)
+        draft.streaming_status = "completed"
+        _db.session.commit()
+        return draft
+    return leave
+
+
+def test_a_form_types_beside_a_dictated_text(client, place, dictated):
+    it = Form(client, "it", **place)
+    assert it.open() is None
+    recording = dictated()
+    first = it.save("Typed.")
+    assert it.save("Typed. Longer.") == first != recording.id
+    assert _texts() == ["Said aloud.", "Typed. Longer."]
+    offered = Form(client, "other", **place).open()
+    assert (offered["content"], offered["older_draft"]["content"]) == (
+        "Typed. Longer.", "Said aloud.")
+    assert it.delete()
+    assert _texts() == ["Said aloud."]
+
+
+@pytest.mark.parametrize("before", [
+    "nobody was given it", "its app has saved it", "an app was given it",
+    "a form has saved it", "it is from before the keys"])
+def test_an_installed_app_types_beside_a_dictated_text(
+        client, place, dictated, before):
+    # Its form was open before: on another device, or in another tab.
+    phone, other = OldForm(client, **place), OldForm(client, **place)
+    recording = dictated()
+    if before == "its app has saved it":
+        assert other.save("Said aloud.") == recording.id
+    elif before == "an app was given it":
+        assert other.open()["id"] == recording.id
+    elif before == "a form has saved it":
+        Form(client, "web", **place).save(
+            "Said aloud.", session_id=recording.session_id)
+    elif before == "it is from before the keys":
+        recording.form_key = None
+        _db.session.commit()
+    written = recording.updated_at
+
+    first = phone.save("Typed on the phone.")
+    assert phone.save("Typed on the phone. Longer.") == first != recording.id
+    assert _texts() == ["Said aloud.", "Typed on the phone. Longer."]
+    assert recording.updated_at == written
+    assert phone.delete()
+    assert _texts() == ["Said aloud."]
+
+    # At the next opening it is there, is gone on with and goes with its text.
+    got = phone.open()
+    assert (got["content"], got["session_id"]) == (
+        "Said aloud.", recording.session_id)
+    assert phone.save("Said aloud. And typed.") == recording.id
+    assert phone.delete()
+    assert _texts() == []
+
+
+def test_two_installed_apps_one_types_and_one_has_dictated(
+        client, place, dictated):
+    typing, dictating = OldForm(client, **place), OldForm(client, **place)
+    typing.save("Typed.")
+    recording = dictated()
+    for more in ["", " More.", " More. And more."]:
+        assert dictating.save("Said aloud." + more) == recording.id
+        typing.save("Typed." + more)
+    assert _texts() == ["Said aloud. More. And more.", "Typed. More. And more."]
+    _save_as_entry(client, text="Said aloud. More. And more.",
+                   session=recording.session_id, **place)
+    assert _texts() == ["Typed. More. And more."]
+
+
+def test_an_installed_app_sends_at_once_beside_a_dictated_text(
+        client, place, dictated):
+    # A pasted text, sent before its first save.
+    dictated()
+    assert not OldForm(client, **place).delete()
+    assert _texts() == ["Said aloud."]
+
+
+def test_an_installed_app_types_beside_a_dictation_without_a_word(
+        client, place, dictated):
+    recording = dictated("")
+    phone = OldForm(client, **place)
+    assert phone.save("Typed.") != recording.id
+    assert phone.delete()
+    assert Draft.query.one().id == recording.id
+
+
+def test_an_installed_app_dictates_after_what_it_has_typed(
+        client, place, dictated):
+    phone = OldForm(client, **place)
+    phone.save("Typed before.")
+    recording = dictated()
+    for text in ["Typed before.\n\nSaid aloud.",
+                 "Typed before.\n\nSaid loud.",
+                 "Typed before.\n\nSaid loud. More.",
+                 "Changed.\n\nSaid loud. More."]:
+        assert phone.save(text) == recording.id
+    assert phone.delete()
+    assert _texts() == []
+
+
+def test_an_installed_app_types_on_what_another_one_has_dictated_on(
+        client, place, dictated):
+    # Both were given the same typed draft.
+    typed = Form(client, "web", **place).save("A long text, typed before.")
+    typing, dictating = OldForm(client, **place), OldForm(client, **place)
+    typing.open()
+    dictating.open()
+    recording = dictated("Said.")
+    dictating.save("A long text, typed before.\n\nSaid.")
+    assert typing.save("A long text, typed before. And after.") == typed
+    assert _texts() == ["A long text, typed before.\n\nSaid.",
+                        "A long text, typed before. And after."]
+    assert typing.delete()
+    assert _texts() == ["A long text, typed before.\n\nSaid."]
+    assert Draft.query.one().id == recording.id
+
+
+def test_an_installed_app_goes_on_with_the_one_of_two_dictated_texts(
+        client, place, dictated):
+    older, newer = dictated("The first one."), dictated("The second one.")
+    phone = OldForm(client, **place)
+    assert phone.open()["id"] == newer.id
+    assert phone.save("The second one. More.") == newer.id
+    assert phone.delete()
+    assert phone.open()["id"] == older.id
+    assert phone.save("The first one. More.") == older.id
+    assert phone.delete()
+    assert _texts() == []
+
+
+def test_an_installed_app_dictates_twice_in_one_form(client, place, dictated):
+    phone = OldForm(client, **place)
+    first = dictated("The first one, which is long.")
+    assert phone.save("The first one, which is long.") == first.id
+    second = dictated("Short.")
+    text = "The first one, which is long.\n\nShort."
+    assert phone.save(text) == second.id
+    assert phone.delete()
+    assert _texts() == []
+
+
+@pytest.mark.parametrize("text,goes_on", [
+    ("Said aloud, and typed.", True),
+    ("Typed before. Said aloud.", True),
+    ("Said very aloud.", True),
+    ("Said al", True),          # 7 of its 11 characters
+    ("Said", False),
+    ("Typed.", False),
+    ("", False),
+])
+@pytest.mark.parametrize("given", [True, False])
+def test_which_text_goes_on_with_a_dictated_one(
+        client, place, dictated, given, text, goes_on):
+    recording = dictated()
+    phone = OldForm(client, **place)
+    if given:
+        phone.open()
+    assert (phone.save(text) == recording.id) is goes_on
+    # Else both are there, also after the text is sent.
+    phone.delete()
+    assert _texts() == ([] if goes_on else ["Said aloud."])
+
+
 # ── What is not a form's ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("bad", [
     {"form_key": 7}, {"form_key": "k" * 65}, {"form_key": ["k"]},
-    {"revision": -1}, {"revision": "1"}, {"revision": True},
+    {"form_key": draft_forms.APART}, {"revision": -1}, {"revision": "1"}, {"revision": True},
     {"revision": None}, {"revision": 2 ** 31}, {"continues": 5},
     {"session_id": 5},
 ])
