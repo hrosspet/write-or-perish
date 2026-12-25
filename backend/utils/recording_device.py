@@ -13,11 +13,11 @@ Each recording client sends its own key, ``device_key``: the web app one
 per page load, the iPhone app one per install. Init stores it as the
 session's writer. A device that continues the session claims it first
 (POST /drafts/streaming/<id>/claim), which makes its key the writer.
-Chunk uploads, finalize, release and the transcription stream sent with
-any other key get 409 ``session_taken_over``: that device stops
-recording and says the recording continued elsewhere. Its audio stays
-where the client keeps it (the web recorder's blob, "Save audio" in Text
-mode).
+Finalize, release and the transcription stream sent with any other key
+get 409 ``session_taken_over``: that device stops recording and says the
+recording continued elsewhere. Its chunks are taken all the same, each
+into the stretch it was recorded in (#769, utils/recording_pieces), and
+the answer tells it to stop.
 
 A request without a key comes from a client built before #388 and is
 handled as before, with no check. So is a session whose init sent none,
@@ -145,12 +145,16 @@ def session_busy_response():
 def claim_session(draft, key, now=None):
     """Make *key* the session's writer and stamp the session alive, so no
     third view recovers it while the claiming device starts recording.
-    A Core UPDATE that keeps ``updated_at`` (as stamp_session_alive): a
-    claim is not an edit of the draft."""
+    What the device before it said about holding the session goes. A Core
+    UPDATE that keeps ``updated_at`` (as stamp_session_alive): a claim is
+    not an edit of the draft."""
+    now = now or datetime.utcnow()
     Draft.query.filter(Draft.id == draft.id).update(
         {
             Draft.streaming_device_key: key,
-            Draft.streaming_heartbeat_at: now or datetime.utcnow(),
+            Draft.streaming_heartbeat_at: now,
+            Draft.streaming_audio_at: now,
+            Draft.streaming_alive_until: None,
             Draft.updated_at: Draft.updated_at,
         },
         synchronize_session=False,

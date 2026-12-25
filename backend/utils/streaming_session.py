@@ -8,16 +8,27 @@ auto-completes it, the recording tab's SSE then reports ``all_complete``
 and the half-spoken turn is sent to the LLM while the recorder keeps
 uploading into a dead session.
 
-The recording tab proves it is still there in two ways, both stamping
-``Draft.streaming_heartbeat_at``:
+The recording tab proves it is still there in three ways. The first two
+stamp ``Draft.streaming_heartbeat_at``:
 
-- every accepted audio chunk (every 15 s while recording), and
+- every accepted audio chunk (every 15 s while recording),
 - the transcription SSE stream: on connect, and on each heartbeat (every
   ~15 s while the stream is open). The stream stays open while the
-  recording is paused, so a paused recording stays live as long as its
-  tab is open.
+  recording is paused, and
+- a word from its app, POST /streaming/<id>/alive (#752): the recording is
+  only paused, or its audio is still on its way. It holds for ALIVE_FOR
+  (``Draft.streaming_alive_until``), so a phone in the background asks
+  once a minute and may miss two.
 
-The tab clears the stamp when it abandons the session (pagehide beacon,
+The last two need no audio, so they hold a recording only for
+ALIVE_WITHOUT_AUDIO after its last audio (``Draft.streaming_audio_at``):
+a recording that is paused stays its device's, and one that is forgotten
+is offered again. And they don't decide for the person: once the audio is
+older than LIVE_SESSION_WINDOW_SEC, the lists of another device name the
+recording as open elsewhere, and "Continue here" takes it over
+(quiet_clause, recording_device.claim_session).
+
+The tab clears the stamps when it abandons the session (pagehide beacon,
 unmount or cancel mid-recording), which makes a reload offer recovery at
 once instead of after the window below.
 
@@ -40,6 +51,17 @@ from backend.models import Draft
 # against how many missed stamps a live tab survives.
 LIVE_SESSION_WINDOW_SEC = 45
 
+# INTRODUCED HEURISTICS (#752). An app that holds a paused recording says so
+# every ALIVE_AGAIN_IN_SEC (a phone in the background can keep to a minute,
+# and it is one small request), and each word holds for ALIVE_FOR, so two
+# may get lost.
+ALIVE_FOR = timedelta(minutes=3)
+ALIVE_AGAIN_IN_SEC = 60
+# How long signs of life without audio hold a recording: longer than a
+# pause anybody means to end, short enough that a recording forgotten in
+# the background is offered again the same day.
+ALIVE_WITHOUT_AUDIO = timedelta(hours=3)
+
 
 def _cutoff(now=None):
     return (now or datetime.utcnow()) - timedelta(
@@ -47,27 +69,88 @@ def _cutoff(now=None):
 
 
 def session_is_live(draft, now=None):
-    """True while a tab is recording this session."""
-    return (
-        draft.streaming_status == "recording"
-        and draft.streaming_heartbeat_at is not None
-        and draft.streaming_heartbeat_at >= _cutoff(now)
-    )
+    """True while a tab is recording this session, or holds it paused."""
+    now = now or datetime.utcnow()
+    if (draft.streaming_status != "recording"
+            or draft.streaming_heartbeat_at is None
+            or _silent_too_long(draft, now)):
+        return False
+    return (draft.streaming_heartbeat_at >= _cutoff(now)
+            or (draft.streaming_alive_until is not None
+                and draft.streaming_alive_until >= now))
+
+
+def _silent_too_long(draft, now):
+    return (draft.streaming_audio_at is not None
+            and draft.streaming_audio_at < now - ALIVE_WITHOUT_AUDIO)
 
 
 def not_live_clause(now=None):
-    """SQL filter keeping every Draft except live recording sessions."""
+    """SQL filter keeping every Draft except live recording sessions
+    (session_is_live)."""
+    now = now or datetime.utcnow()
     return db.or_(
         Draft.session_id.is_(None),
         Draft.streaming_status.is_(None),
         Draft.streaming_status != "recording",
         Draft.streaming_heartbeat_at.is_(None),
-        Draft.streaming_heartbeat_at < _cutoff(now),
+        Draft.streaming_audio_at < now - ALIVE_WITHOUT_AUDIO,
+        db.and_(Draft.streaming_heartbeat_at < _cutoff(now),
+                db.or_(Draft.streaming_alive_until.is_(None),
+                       Draft.streaming_alive_until < now)),
     )
 
 
-def stamp_session_alive(session_id, only_if_unreleased=False, now=None):
-    """Record a sign of life from the recording tab.
+def session_is_quiet(draft, now=None):
+    """Whether the writer's last audio is older than the liveness window: the
+    recording is paused, or its audio does not get through. A person may
+    then go on with it on another device, whatever its first device says.
+    Not known (a recording started before this was kept): False."""
+    return (draft.streaming_audio_at is not None
+            and draft.streaming_audio_at < _cutoff(now))
+
+
+def quiet_clause(now=None):
+    """SQL: a live recording that is quiet (session_is_quiet), so the lists
+    of another device may name it as open elsewhere."""
+    now = now or datetime.utcnow()
+    return db.and_(
+        Draft.session_id.isnot(None),
+        Draft.streaming_status == "recording",
+        Draft.streaming_heartbeat_at.isnot(None),
+        Draft.streaming_audio_at >= now - ALIVE_WITHOUT_AUDIO,
+        Draft.streaming_audio_at < _cutoff(now),
+        db.or_(Draft.streaming_heartbeat_at >= _cutoff(now),
+               Draft.streaming_alive_until >= now),
+    )
+
+
+def keep_alive(draft, resumed=False, now=None):
+    """The writer's app says it still holds the recording (paused, or its
+    audio on its way). True while that counts: for ALIVE_WITHOUT_AUDIO
+    after the last audio. *resumed*: the person pressed Resume, so audio is
+    on its way, and the recording is live again also when it was released.
+    Without it a released recording stays released, as in
+    stamp_session_alive. The caller commits; ``updated_at`` stays."""
+    now = now or datetime.utcnow()
+    values = {Draft.streaming_alive_until: now + ALIVE_FOR,
+              Draft.updated_at: Draft.updated_at}
+    query = Draft.query.filter(Draft.id == draft.id,
+                               Draft.streaming_status == "recording")
+    if resumed:
+        values[Draft.streaming_heartbeat_at] = now
+        values[Draft.streaming_audio_at] = now
+    elif _silent_too_long(draft, now):
+        return False
+    else:
+        query = query.filter(Draft.streaming_heartbeat_at.isnot(None))
+    return bool(query.update(values, synchronize_session=False))
+
+
+def stamp_session_alive(session_id, only_if_unreleased=False, now=None,
+                        audio=False):
+    """Record a sign of life from the recording tab; with *audio*, that its
+    audio came.
 
     A Core UPDATE that also sets ``updated_at`` to itself, so the
     column's onupdate does not fire: several routes pick "the most
@@ -80,23 +163,24 @@ def stamp_session_alive(session_id, only_if_unreleased=False, now=None):
     tab that resumes the session) stamp unconditionally; so does a claim
     (utils/recording_device, #388), with its own update.
     """
+    now = now or datetime.utcnow()
     query = Draft.query.filter(
         Draft.session_id == session_id,
         Draft.streaming_status == "recording",
     )
     if only_if_unreleased:
         query = query.filter(Draft.streaming_heartbeat_at.isnot(None))
-    query.update(
-        {
-            Draft.streaming_heartbeat_at: now or datetime.utcnow(),
-            Draft.updated_at: Draft.updated_at,
-        },
-        synchronize_session=False,
-    )
+    values = {
+        Draft.streaming_heartbeat_at: now,
+        Draft.updated_at: Draft.updated_at,
+    }
+    if audio:
+        values[Draft.streaming_audio_at] = now
+    query.update(values, synchronize_session=False)
 
 
 def release_session(session_id, user_id):
-    """The recording tab left: clear the stamp so the session is
+    """The recording tab left: clear the stamps so the session is
     recoverable now rather than after LIVE_SESSION_WINDOW_SEC."""
     return Draft.query.filter(
         Draft.session_id == session_id,
@@ -105,6 +189,7 @@ def release_session(session_id, user_id):
     ).update(
         {
             Draft.streaming_heartbeat_at: None,
+            Draft.streaming_alive_until: None,
             Draft.updated_at: Draft.updated_at,
         },
         synchronize_session=False,
