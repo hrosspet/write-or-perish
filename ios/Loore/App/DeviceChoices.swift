@@ -24,6 +24,10 @@ enum DeviceChoices {
 
     private static func clear(_ defaults: UserDefaults) {
         for key in keys { defaults.removeObject(forKey: key) }
+        // The people another account's unsent drafts were to be shared with.
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(DraftReaders.prefix) {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     /// Removes the retired keys; the other choices stay. Called at each launch.

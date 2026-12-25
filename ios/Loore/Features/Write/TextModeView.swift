@@ -82,14 +82,14 @@ struct TextModeView: View {
                     "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
                     "ai_usage": .string(s.aiUsage.rawString), "send_key": .optional(s.sendKey),
                 ]))
-                return NodeFormResult(id: answer.id)
+                return NodeFormResult(id: answer.id, audienceSet: answer.audienceSet)
             }
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
                 "ai_usage": .string(s.aiUsage.rawString), "send_key": .optional(s.sendKey),
             ]))
             app.signals.post(.nodeCreated(created.id))
-            return NodeFormResult(id: created.id)
+            return NodeFormResult(id: created.id, audienceSet: created.audienceSet ?? false)
         }
         let stored = defaults.object(forKey: DefaultsKey.autoGenerate)
         let autoGenerate = (stored == nil ? true : defaults.bool(forKey: DefaultsKey.autoGenerate))
@@ -109,7 +109,7 @@ struct TextModeView: View {
                                   spendCapLiftsOn: answer.spendCapLiftsOn,
                                   spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
-                                  llmErrorCode: answer.llmErrorCode)
+                                  llmErrorCode: answer.llmErrorCode, audienceSet: answer.audienceSet)
         }
         var body: [String: JSONValue] = [
             "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
@@ -125,7 +125,7 @@ struct TextModeView: View {
                                   spendCapLiftsOn: answer.spendCapLiftsOn,
                                   spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
-                              llmErrorCode: answer.llmErrorCode)
+                              llmErrorCode: answer.llmErrorCode, audienceSet: answer.audienceSet)
     }
 
     /// Where a Text-mode send lands (web `WritePage.handleSuccess`). The entry's

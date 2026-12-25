@@ -462,12 +462,15 @@ struct CircleLeavePlan: Decodable, Equatable, Sendable {
 struct NodeAudienceSetAnswer: Decodable, Sendable {
     var id: Int
     var audience: NodeAudience?
+    /// The answer to `if_unset`: the readers were chosen before, and nothing was changed.
+    var alreadySet: Bool
 
-    enum CodingKeys: String, CodingKey { case id, audience }
+    enum CodingKeys: String, CodingKey { case id, audience, alreadySet = "already_set" }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         audience = c.tolerant(.audience)
+        alreadySet = c.tolerant(.alreadySet, default: false)
     }
 }

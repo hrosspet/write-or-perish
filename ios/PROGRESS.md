@@ -2228,8 +2228,14 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
   thread), it asks once for each press (`ReplyOnce`): two forms can get the entry of the same press.
 - 409 `recording_closed`: the form lets go of the recording, so the next Send saves the text as a typed entry. 503
   `still_saving`: the server's words, and the key stays.
+- An entry for circles is shared once. The form reads `audience_set` in the answer; if the entry was shared before, it
+  shares nothing and says so when the readers aren't the ones it shows. Otherwise its request has `if_unset`, and the
+  server changes nothing if another form was faster (`NodeFormModel.shareCreated`).
+- The draft's readers are kept beside the key (`DraftReaders`, `loore_draft_readers:<place>`): the circles, the names, the
+  two switches under them, and the AI usage if it was chosen by hand. A form that opens with the draft shows them again.
+  They go with the key, with another choice, and when a different account signs in (`DeviceChoices`).
 - Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
-- Tests: `SendOnceTests`.
+- Tests: `SendOnceTests`, `SendOnceSharedTests`.
 
 ## "Revert to this version" asks first (2026-12-23, #893)
 

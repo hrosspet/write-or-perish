@@ -89,6 +89,8 @@ struct NodeFormResult {
     var privacy: PrivacyLevel?
     /// The press this entry was saved by, where the host asks for the automatic reply (`ReplyOnce`).
     var sendKey: String?
+    /// A page-specific submit: `audience_set` of the server's answer.
+    var audienceSet = false
 }
 
 /// An audio file picked for upload (craft mode).
@@ -315,6 +317,8 @@ final class NodeFormModel {
         started = true
         // Before the draft is asked for: an answer that comes meanwhile takes both away (below).
         let keyBefore = SendKeys.copy(parentId: config.parentId, defaults: defaults)
+        let readersBefore = config.isEdit || config.hidePowerFeatures ? nil
+            : DraftReaders.copy(parentId: config.parentId, user: app.user?.id, defaults: defaults)
         async let draftLoad: Void = drafts.load()
         if let edit = config.edit {
             await readCurrentEntry(edit)
@@ -393,6 +397,12 @@ final class NodeFormModel {
                 // left and opened again): its answer takes the phone's copy away, and this text stays.
                 if !config.isEdit, ownSendKey == nil {
                     ownSendKey = SendKeys.copy(parentId: config.parentId, defaults: defaults) ?? keyBefore
+                }
+                // And with the people it is to be shared with, where that is the author's to choose.
+                if let readersBefore, !privacyChosen, circlesOn, !lockPrivacy, !onlyMe {
+                    choosePrivacy(.circles)
+                    audience.restore(readersBefore)
+                    if let usage = readersBefore.aiUsage, !aiUsageChosen { chooseAIUsage(AIUsage(rawString: usage)) }
                 }
                 // Typed after an older edit was offered, which is still kept.
                 if config.isEdit, let older = draft.olderDraft, older.content != draft.content {
@@ -547,18 +557,45 @@ final class NodeFormModel {
 
     private var audienceChanged: Bool { sharesEntry && audience.changed }
 
+    /// The people this draft is to be shared with, kept with it on the phone (`DraftReaders`).
+    var draftReaders: DraftReaders? {
+        guard !config.isEdit, sharesEntry, let user = app.user?.id,
+              !content.jsTrimmed.isEmpty || streamingSessionId != nil else { return nil }
+        return DraftReaders(user: user, circleIds: audience.circleIds, namesText: audience.namesText,
+                            threadOnly: audience.readsOnlyThread, sharePath: audience.sharePath,
+                            aiUsage: aiUsageChosen ? aiUsage.rawString : nil)
+    }
+
+    /// Once the person has chosen who can read the entry. The view calls it when the choice changes.
+    func keepDraftReaders() {
+        guard !config.isEdit, privacyChosen else { return }
+        DraftReaders.keep(draftReaders, parentId: config.parentId, defaults: defaults)
+    }
+
     /// The second step for entries created on a path that carries no audience
     /// (a recording, an upload, a Text-mode start): until this lands the entry
     /// is "circles" with nobody chosen, which only its author reads. A refusal
     /// leaves it that way and says so; without Loore's own answer the entry may
     /// be shared, and the form says that.
-    private func shareCreated(_ createdId: Int?) async {
+    ///
+    /// An entry is shared once (`docs/SEND-ONCE.md`): `alreadySet` is the server's `audience_set`,
+    /// and `if_unset` asks it to change nothing when another form with the same entry was faster.
+    /// What the author changed since then stays, and the form says to look when it differs.
+    private func shareCreated(_ createdId: Int?, alreadySet: Bool = false) async {
         guard sharesEntry, let createdId else { return }
         // The entry only: an AI reply made along with it stays the
         // author's own until they choose to share it.
-        let body = audience.fields
+        var body = audience.fields
+        body["if_unset"] = .bool(true)
         do {
-            _ = try await app.api.put(APIPath.nodeAudience(createdId), json: .object(body), as: NodeAudienceSetAnswer.self)
+            var before = alreadySet
+            if !before {
+                before = try await app.api.put(APIPath.nodeAudience(createdId), json: .object(body),
+                                               as: NodeAudienceSetAnswer.self).alreadySet
+            }
+            if before, !(await sharedAsChosen(createdId)) {
+                app.toasts.show("The entry is saved and was shared before. Open it to see who can read it.", duration: 12)
+            }
         } catch {
             guard (error as? APIError)?.answeredByLoore == true else {
                 app.toasts.show("The entry is saved. Loore got no answer about sharing it. Open the entry to see who can read it.", duration: 12)
@@ -567,6 +604,15 @@ final class NodeFormModel {
             let why = (error as? APIError)?.userMessage(fallback: "") ?? error.localizedDescription
             app.toasts.show("The entry is saved and no other user can read it. Sharing it did not work: \(why)", duration: 12)
         }
+    }
+
+    /// The entry's readers are the ones the form shows. False too when nobody could be asked.
+    private func sharedAsChosen(_ id: Int) async -> Bool {
+        guard let answer = try? await app.api.get(APIPath.nodeAudience(id), as: NodeAudienceAnswer.self),
+              let now = answer.audience else { return false }
+        return CircleAudienceState.key(circleIds: now.circleIds ?? [], names: now.usernames ?? []) == audience.key
+            && now.readsOnlyThread == audience.readsOnlyThread
+            && (answer.threadPath?.shared ?? false) == (audience.offersSharePath && audience.sharePath)
     }
 
     /// A public or circles entry gets no automatic reply (Peter, 2026-11-12): the
@@ -662,6 +708,7 @@ final class NodeFormModel {
             // its own and keeps the older one (#766).
             drafts.save(new)
             hasDraft = true
+            keepDraftReaders()
         } else if !old.jsTrimmed.isEmpty {
             forgetSendKey()
         }
@@ -970,6 +1017,7 @@ final class NodeFormModel {
     private func sendKey() -> String {
         let key = SendKeys.key(parentId: config.parentId, own: ownSendKey, defaults: defaults)
         ownSendKey = key
+        keepDraftReaders()
         return key
     }
 
@@ -979,6 +1027,7 @@ final class NodeFormModel {
         guard !config.isEdit else { return }
         ownSendKey = nil
         SendKeys.forget(parentId: config.parentId, defaults: defaults)
+        DraftReaders.keep(nil, parentId: config.parentId, defaults: defaults)
     }
 
     /// Returns the result to hand to the host, or nil when the form keeps
@@ -993,7 +1042,7 @@ final class NodeFormModel {
                                                                privacy: privacyLevel, aiUsage: aiUsage,
                                                                streamingSessionId: streamingSessionId,
                                                                sendKey: sendKey()))
-            await shareCreated(result.userNodeId ?? result.id)
+            await shareCreated(result.userNodeId ?? result.id, alreadySet: result.audienceSet)
             await clearAfterSend()
             streamingSessionId = nil
             if result.spendCapped {
@@ -1017,7 +1066,7 @@ final class NodeFormModel {
                 "send_key": .string(sendKey()),
             ])
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
-            await shareCreated(answer.userNodeId)
+            await shareCreated(answer.userNodeId, alreadySet: answer.audienceSet)
             await clearAfterSend()
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
@@ -1047,7 +1096,7 @@ final class NodeFormModel {
             if topLevelWithAI && useAgenticPrompt { body["agentic"] = .bool(true) }
             if topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt { body["auto_generate"] = .bool(true) }
             let answer: SaveAsNodeResponse = try await api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
-            await shareCreated(answer.id)
+            await shareCreated(answer.id, alreadySet: answer.audienceSet)
             await clearAfterSend()
             streamingSessionId = nil
             if answer.spendCapped {
@@ -1087,9 +1136,9 @@ final class NodeFormModel {
         }
 
         if let file = uploadedFile {
-            let nodeId = try await upload(file, privacy: privacyLevel)
-            await shareCreated(nodeId)
-            try await awaitTranscription(nodeId: nodeId, privacy: privacyLevel)
+            let created = try await upload(file, privacy: privacyLevel)
+            await shareCreated(created.id, alreadySet: created.audienceSet == true)
+            try await awaitTranscription(nodeId: created.id, privacy: privacyLevel)
             return nil
         }
 
@@ -1156,7 +1205,7 @@ final class NodeFormModel {
 
     // MARK: Upload and transcription
 
-    private func upload(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> Int {
+    private func upload(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> NodeCreateResponse {
         let access = file.url.startAccessingSecurityScopedResource()
         defer { if access { file.url.stopAccessingSecurityScopedResource() } }
         if file.size > PickedAudioFile.chunkedAbove {
@@ -1177,11 +1226,11 @@ final class NodeFormModel {
         let created: NodeCreateResponse = try await app.api.send(request)
         // Saved: the same file sent again after a failed transcription is a new entry (as on the web).
         forgetSendKey()
-        return created.id
+        return created
     }
 
     /// Port of `utils/chunkedUpload.js`: 5 MB chunks, 3 tries each (1 s, 2 s backoff).
-    private func uploadInChunks(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> Int {
+    private func uploadInChunks(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> NodeCreateResponse {
         let chunkSize = 5 * 1024 * 1024
         let total = Int((Double(file.size) / Double(chunkSize)).rounded(.up))
         let uploadId = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(9).lowercased())"
@@ -1234,7 +1283,7 @@ final class NodeFormModel {
             let finished: NodeCreateResponse = try await app.api.post(APIPath.uploadFinalize, json: .object([
                 "upload_id": .string(uploadId), "node_id": .int(started.node_id),
             ]))
-            return finished.id
+            return finished
         } catch {
             app.api.fireAndForget(.json(.post, APIPath.uploadCleanup, .object(["upload_id": .string(uploadId)])))
             throw error

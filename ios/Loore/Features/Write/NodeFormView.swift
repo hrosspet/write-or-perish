@@ -107,6 +107,7 @@ private struct NodeFormBody: View {
                             model.error = nil
                         }
                     }
+                    .onChange(of: model.draftReaders) { model.keepDraftReaders() }
             }
             if model.showsAgenticToggles {
                 LabeledPillToggle(label: "Agentic Reply", isOn: $model.useAgenticPrompt,

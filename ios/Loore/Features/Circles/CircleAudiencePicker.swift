@@ -162,6 +162,16 @@ final class CircleAudienceState {
         schedulePreview()
     }
 
+    /// The choice that came back with a new entry's draft.
+    func restore(_ kept: DraftReaders) {
+        circleIds = kept.circleIds
+        namesText = kept.namesText
+        committed = names
+        readsOnlyThread = kept.threadOnly
+        if offersSharePath { sharePath = kept.sharePath }
+        schedulePreview()
+    }
+
     func toggle(_ id: Int) {
         if let index = circleIds.firstIndex(of: id) {
             circleIds.remove(at: index)

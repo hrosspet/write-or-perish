@@ -978,7 +978,7 @@ final class ThreadModel {
                                   spendCapLiftsOn: answer.spendCapLiftsOn,
                                   spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
-                                  llmErrorCode: answer.llmErrorCode)
+                                  llmErrorCode: answer.llmErrorCode, audienceSet: answer.audienceSet)
         }
         // With the account at None a plain note too; it keeps the thread's
         // setting, for when the account allows AI again (Peter, 2026-12-14).
@@ -988,7 +988,7 @@ final class ThreadModel {
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
                 "send_key": .optional(submission.sendKey),
             ]))
-            return NodeFormResult(id: created.id)
+            return NodeFormResult(id: created.id, audienceSet: created.audienceSet ?? false)
         }
         var body: [String: JSONValue] = [
             "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
@@ -1003,7 +1003,7 @@ final class ThreadModel {
                                   spendCapLiftsOn: answer.spendCapLiftsOn,
                                   spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
-                              llmErrorCode: answer.llmErrorCode)
+                              llmErrorCode: answer.llmErrorCode, audienceSet: answer.audienceSet)
     }
 
     func readReplySent(_ result: NodeFormResult) {
