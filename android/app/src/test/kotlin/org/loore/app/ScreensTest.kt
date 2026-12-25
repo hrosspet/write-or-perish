@@ -119,8 +119,8 @@ class ScreensTest {
         compose.setContent {
             LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.gates.TermsScreen(modelApp(model), onLink = {}) }
         }
-        compose.onNodeWithText("Terms & Conditions").assertIsDisplayed()
-        compose.onNodeWithText("TL;DR — The 5 Things You Need to Know").assertExists()
+        compose.onNodeWithText("Terms of Service").assertIsDisplayed()
+        compose.onNodeWithText("The short version").assertExists()
         compose.onNodeWithTag("terms.agree").assertExists()
     }
 
@@ -190,9 +190,9 @@ class ScreensTest {
         compose.onNodeWithTag("nodeForm.send.new").assertIsNotEnabled()
         compose.onNodeWithTag("nodeForm.text.new").performTextInput("hello")
         compose.onNodeWithTag("nodeForm.send.new").assertIsEnabled()
-        compose.onNodeWithTag("privacy.select").assertTextContains("Private · Only I can see this", substring = true)
+        compose.onNodeWithTag("privacy.select").assertTextContains("Private · No other user can see this", substring = true)
         compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
-        compose.onNodeWithText("This note is private and only visible to you.").assertExists()
+        compose.onNodeWithText("This note is private. No other user can see it.").assertExists()
         models.close()
     }
 

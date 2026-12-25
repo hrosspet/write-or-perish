@@ -254,7 +254,7 @@ class ThreadModel(
             return (node.ancestors.firstOrNull()?.privacyLevel ?: node.privacyLevel) == PrivacyLevel.PUBLIC
         }
 
-    /** "Only you see this reply": a private AI reply of the viewer's under a node others can read. */
+    /** "No other user sees this reply": a private AI reply of the viewer's under a node others can read. */
     fun showsPrivateReplyNote(n: TreeNode, parentPrivacy: PrivacyLevel?): Boolean = SharedThread.showsPrivateReplyNote(
         isAIReply = n.nodeType == NodeType.LLM || n.llmModel != null,
         owned = ownedByMe(n.userId, n.parentUserId, n.nodeType),
@@ -774,8 +774,36 @@ class ThreadModel(
     /** The Glean button's own model (read models only); null until its picker fills it in. */
     val readModel = MutableStateFlow<String?>(null)
 
-    /** A source chosen in the list beside Glean on this page. */
-    private var pickedSource: String? = null
+    /** The read model the person picked in that picker on this page, else null. */
+    private var pickedReadModel: String? = null
+
+    /** The Glean picker filled in its default by itself (not a pick). */
+    fun readModelSuggested(id: String) {
+        readModel.value = id
+    }
+
+    /** The Glean picker's row was chosen. */
+    fun readModelPicked(id: String) {
+        readModel.value = id
+        pickedReadModel = id
+    }
+
+    /**
+     * The model a Glean asked for on this page names: the one picked here, while the
+     * picker still shows it. Otherwise none, and the server takes the default at that
+     * moment, which follows the both-providers answer, also one given after the page
+     * opened (second review of PR 960; LLM Response does the same, #791).
+     */
+    val gleanRequestModel: String?
+        get() = pickedReadModel?.takeIf { it == readModel.value }
+
+    /**
+     * A source chosen in the list beside Glean on this page. The screen watches
+     * it: choosing the source the person already has changes nothing else.
+     */
+    val pickedGleanSource: StateFlow<String?> get() = _pickedGleanSource.asStateFlow()
+    private val _pickedGleanSource = MutableStateFlow<String?>(null)
+    private val pickedSource: String? get() = _pickedGleanSource.value
 
     val gleanEnabled: Boolean get() = app.capabilities.gleanEnabled
     val gleanThread: Boolean get() = node?.gleanThread ?: false
@@ -812,7 +840,7 @@ class ThreadModel(
     /** A source chosen beside Glean: Glean here gleans it, and it is remembered for the user. */
     fun chooseGleanSource(key: String) {
         if (key !in gleanKeys || key == groupSource) return
-        pickedSource = key
+        _pickedGleanSource.value = key
         app.setGleanSource(key)
     }
 
@@ -845,8 +873,8 @@ class ThreadModel(
             return nodeId
         }
 
-    /** The action row's Glean: on the model picked beside it, of the source it names. */
-    fun gleanHere() = glean(gleanTarget, readModel.value, groupSource)
+    /** The action row's Glean: on the model picked beside it (none unpicked: the server's default), of the source it names. */
+    fun gleanHere() = glean(gleanTarget, gleanRequestModel, groupSource)
 
     /** "Glean for this reflection": the user's own source, on the server's default model. */
     fun gleanFromMenu(targetId: Int) = glean(targetId, null, userSource)
@@ -863,7 +891,14 @@ class ThreadModel(
         _readLoading.value = true
         scope.launch {
             try {
-                val body = buildJsonObject { if (!model.isNullOrEmpty()) put("model", model) }
+                // A picked model goes with `model_picked`: for an account that keeps
+                // to one provider, a model of the other provider runs only then.
+                val body = buildJsonObject {
+                    if (!model.isNullOrEmpty()) {
+                        put("model", model)
+                        put("model_picked", true)
+                    }
+                }
                 val openId = app.api.post(org.loore.core.model.GleanSources.path(source, targetId), body) {
                     it.int("llm_node_id") ?: it.int("prompt_node_id")
                 }
@@ -1077,17 +1112,20 @@ class ThreadModel(
             return
         }
         val edited = result.editedNode
-        if (result.descendantsUpdated > 0) {
-            load()
-        } else if (edited != null) {
+        val usageChanged = edited != null && edited.aiUsage != node.aiUsage
+        if (edited != null) {
             patchNode {
                 it.copy(
                     content = edited.content, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
                     updatedAt = edited.updatedAt, pinnedAt = edited.pinnedAt, hasTTS = edited.hasTTS,
                     permalink = edited.permalink, systemPrompt = edited.systemPrompt,
+                    // What a reply here starts with now: the form below follows it.
+                    replyAIUsage = edited.replyAIUsage ?: if (usageChanged) edited.aiUsage else it.replyAIUsage,
                 )
             }
         }
+        // An older server's answer does not name that value (under a gleaning it is the thread's): the page asks.
+        if (result.descendantsUpdated > 0 || (usageChanged && edited?.replyAIUsage == null)) load()
         refreshQuotesIfNeeded()
         val updated = this.node ?: return
         if (updated.isLLM || updated.llmModel != null) return

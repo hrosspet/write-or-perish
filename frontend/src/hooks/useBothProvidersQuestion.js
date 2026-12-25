@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { WELCOME_PATH, QUIET_PATHS, isLetterPath } from './useSessionUpdates';
 import { isRecordingActive, subscribeRecording } from '../utils/recordingActivity';
 import { PRICING_PATH } from '../utils/pricing';
+import { openedFromChangelog } from '../utils/fromChangelog';
 import { CLIPPER_PRIVACY_PATH } from '../utils/clipperConnect';
 
 // Set for the tab when the user closes the both-providers question
@@ -39,7 +40,8 @@ export function noteBothProvidersLater() {
  * progress, on NO_ASK_PATHS, or while another dialog is open (``blocked``):
  * it waits for the next page or for the recording or dialog to end. A
  * visit that starts on /welcome or a quiet page does not ask, as for the
- * updates modal (#392).
+ * updates modal (#392), nor does a tab opened by a link in a changelog
+ * section.
  *
  * Returns [open, close]; close(answered) records a close without an
  * answer for the rest of the visit.
@@ -56,7 +58,7 @@ export function useBothProvidersQuestion(user, pathname, blocked) {
   useEffect(() => {
     if (skipVisit.current === null) {
       skipVisit.current = pathname === WELCOME_PATH || isLetterPath(pathname)
-        || QUIET_PATHS.includes(pathname);
+        || QUIET_PATHS.includes(pathname) || openedFromChangelog();
     }
     if (shown.current || skipVisit.current) return;
     if (!user || !user.approved || !user.terms_up_to_date) return;

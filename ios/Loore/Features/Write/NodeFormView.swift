@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// The writing form (web `NodeForm`): text, server draft, craft-mode privacy
@@ -36,10 +37,13 @@ struct NodeFormView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model?.drafts.flushInBackground() }
         }
-        // The parent was edited above the form (made public or private): the
-        // reply follows, keeping its text.
+        // The parent was edited above the form (made public or private, its AI
+        // usage changed): the reply follows, keeping its text.
         .onChange(of: config.parentPrivacy) { _, level in
             if let level { model?.parentPrivacyChanged(level) }
+        }
+        .onChange(of: config.parentAIUsage) { _, usage in
+            if let usage, let model { Task { await model.parentAIUsageChanged(usage) } }
         }
         // Default privacy or AI usage changed in Account while the form was
         // kept: an untouched new entry follows them.
@@ -60,6 +64,7 @@ private struct NodeFormBody: View {
     @State private var slot = DictationSlot()
     /// The box's frame (read when the text gains focus and when deciding to scroll).
     @State private var editorGeometry = EditorGeometry()
+    @State private var caretLook: Task<Void, Never>?
     /// Where the box stands (its top, in screen points) while the text has
     /// focus: its height is measured from there
     /// (`NodeFormActionPlacement.focusedBoxMaxHeight`). Noted when the text
@@ -88,7 +93,7 @@ private struct NodeFormBody: View {
         VStack(alignment: .leading, spacing: 0) {
             editor
             olderDraftBox
-            if !config.hidePowerFeatures {
+            if model.showsSelectors {
                 PrivacySelectorView(privacy: Binding(get: { model.privacy }, set: { model.choosePrivacy($0) }),
                                     aiUsage: Binding(get: { model.aiUsage }, set: { model.chooseAIUsage($0) }),
                                     disabled: model.loading,
@@ -219,7 +224,9 @@ private struct NodeFormBody: View {
             // An edit form waits until it has read the entry (#799 review).
             .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
             .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
-                                                                    lineHeight: lineHeight, boxMinHeight: boxMinHeight))
+                                                                    lineHeight: lineHeight, boxMinHeight: boxMinHeight),
+                   // This frame fills the box: a text shorter than it starts at the top.
+                   alignment: .topLeading)
             .padding(.vertical, NodeFormActionPlacement.editorVerticalPadding / 2)
             .padding(.horizontal, 16)
             .frame(minHeight: boxMinHeight, alignment: .topLeading)
@@ -340,6 +347,7 @@ private struct NodeFormBody: View {
     /// frame is in.
     private func keepEditorInView() {
         guard focused, let host = pinHost else { return }
+        showCaretAgain()
         DispatchQueue.main.async {
             let frame = editorGeometry.frame
             guard focused, let viewport = host.viewport,
@@ -347,6 +355,21 @@ private struct NodeFormBody: View {
             else { return }
             boxTop = NodeFormActionPlacement.boxTopAfterScroll(editor: frame, viewport: viewport, anchor: anchor)
             host.scroll?(editorID, anchor)
+        }
+    }
+
+    /// The text view guesses the height of a long text until all of it is laid out. Its own
+    /// scroll to the caret as it gains focus can go by a guess that is too low and end below
+    /// it, a line or two of the text under the box's end (issue 948; in a thread, 6 of 25
+    /// openings with a long draft). So once the focus and the box have settled the text is
+    /// laid out in full and the caret shown again. Heuristic: after 0.3 s.
+    private func showCaretAgain() {
+        guard config.showsCaretAgain else { return }
+        caretLook?.cancel()
+        caretLook = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, focused else { return }
+            UIApplication.shared.sendAction(#selector(UITextView.looreShowCaret), to: nil, from: nil, for: nil)
         }
     }
 
@@ -421,5 +444,15 @@ struct DictationButton: View {
 
     var body: some View {
         StreamingMicButton(model: model, slot: slot)
+    }
+}
+
+extension UITextView {
+    /// Sent to whichever text has the focus (`NodeFormBody.showCaretAgain`).
+    @objc fileprivate func looreShowCaret() {
+        if let manager = textLayoutManager { manager.ensureLayout(for: manager.documentRange) }
+        setNeedsLayout()
+        layoutIfNeeded()
+        scrollRangeToVisible(selectedRange)
     }
 }

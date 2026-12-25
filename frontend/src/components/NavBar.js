@@ -11,10 +11,11 @@ import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import { freePeriodNotStarted } from "../utils/freePeriod";
+import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
-const aboutPaths = ["/why-loore", "/vision", "/how-to"];
+const aboutPaths = ["/why-loore", "/vision", "/how-to", "/pricing"];
 
 function NavBar() {
   const { user, loading: userLoading, setUser } = useUser();
@@ -90,13 +91,19 @@ function NavBar() {
   };
 
   const currentPath = location.pathname;
-  // First letters (#849): before the free period starts, the bar shows
-  // only what is open: the first reflection, Account, the theme, the
-  // about pages and signing out.
+  // First letters (#849): before the free period starts, the bar has its
+  // usual links (Peter, 2026-12-22: "The links should be there similarly to
+  // how they are when a user is not logged in"): the pages behind them open
+  // the dialog that starts the period (useFreePeriodGate). The ⋮ menu shows
+  // only what is open: the first reflection, Account, the theme, the about
+  // pages and signing out.
   const held = freePeriodNotStarted(user);
   const reflectionPath = held
     ? ((user.free_period.paths || {}).reflection || null) : null;
   const isAboutPage = aboutPaths.includes(currentPath);
+  // Pricing stands among the about pages once the Beta is open (Peter,
+  // 2026-12-22); before that the address leads nowhere (routes/pricing).
+  const betaOpen = useBetaWording();
   // The References list or one reference's page.
   const onReferences = currentPath === "/references" || currentPath.startsWith("/references/");
 
@@ -271,6 +278,11 @@ function NavBar() {
               <Link to="/how-to" style={{ ...dropdownItemStyle, color: currentPath === "/how-to" ? "var(--accent)" : "var(--text-muted)" }}>
                 How To
               </Link>
+              {betaOpen && (
+                <Link to="/pricing" style={{ ...dropdownItemStyle, color: currentPath === "/pricing" ? "var(--accent)" : "var(--text-muted)" }}>
+                  Pricing
+                </Link>
+              )}
             </div>
           )}
         </div>
@@ -280,7 +292,7 @@ function NavBar() {
             alone wasn't reading as a link, so the way back gets a named
             button too. Named "Home", not "Reflect" (#436, Peter
             2026-10-09): the home page now has a Reflect card of its own. */}
-        {(!user || (user.approved && !held)) && (
+        {(!user || user.approved) && (
           <Link
             to="/"
             style={{
@@ -299,7 +311,7 @@ function NavBar() {
             Profile, where the ArtifactsNav bubble row cross-links Todo and
             every other artifact (one click each). Logged-out visitors see
             it too; it routes to login. */}
-        {(!user || (user.approved && !held)) && (
+        {(!user || user.approved) && (
           <Link
             to="/profile"
             style={{
@@ -316,7 +328,7 @@ function NavBar() {
           </Link>
         )}
 
-        {(!user || (user.approved && !held)) && (
+        {(!user || user.approved) && (
           <Link to="/log" style={linkStyle("/log")}>
             Log
           </Link>
@@ -327,17 +339,20 @@ function NavBar() {
             two records: Log (private) and Commons (public). Dark behind
             SHARE_V1 via the dashboard payload flag. Shipped dark, so
             logged-out visitors (who can't read the flag) don't see it. */}
-        {user && user.approved && !held && user.share_v1_enabled && (
+        {user && user.approved && user.share_v1_enabled && (
           <Link to="/commons" style={linkStyle("/commons")}>
             Commons
           </Link>
         )}
 
         {/* Before the free period starts (#849): the first reflection,
-            once it was opened from the letter. */}
+            once it was opened from the letter. On a narrow screen there is
+            no room beside the other links (index.css): the wordmark and
+            the ⋮ menu lead there. */}
         {reflectionPath && (
           <Link
             to={reflectionPath}
+            className="nav-first-reflection"
             style={{
               ...linkStyle(reflectionPath),
               color: currentPath.startsWith("/node/") || currentPath === "/voice"
@@ -391,6 +406,17 @@ function NavBar() {
               <div style={dropdownStyle}>
                 {user.approved && (
                   <>
+                    {/* Where the bar has no room for it (index.css). */}
+                    {reflectionPath && (
+                      <Link
+                        to={reflectionPath}
+                        className="nav-first-reflection-menu"
+                        onClick={() => setOverflowOpen(false)}
+                        style={dropdownItemStyle}
+                      >
+                        First reflection
+                      </Link>
+                    )}
                     {!held && (
                     <>
                     {/* References first: what the person saved that
@@ -567,6 +593,11 @@ function NavBar() {
                 <Link to="/how-to" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: currentPath === "/how-to" ? "var(--accent)" : "var(--text-muted)" }}>
                   How To
                 </Link>
+                {betaOpen && (
+                  <Link to="/pricing" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: currentPath === "/pricing" ? "var(--accent)" : "var(--text-muted)" }}>
+                    Pricing
+                  </Link>
+                )}
 
                 <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
                 <a href={`${backendUrl}/auth/logout`} style={dropdownItemStyle}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api';
+import legalTerms from '../../legal/terms.json';
 import { errorStyle } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
 import { freePeriodEnded } from '../../utils/freePeriod';
@@ -51,8 +52,9 @@ export function replyFailed(thread) {
  * Start (or continue) the reflection in the existing Voice or Text page.
  * `knownPath` (the server's `open` path of a thread already going) opens
  * it without a request. With `terms.due` (the account's terms are not up
- * to date), the press first agrees to them (POST /terms/accept, as the
- * acceptance dialog sends it) and calls `terms.onAccepted`, so that the
+ * to date), the press first agrees to them (POST /terms/accept with the
+ * version of terms.json, as the acceptance dialog sends it) and calls
+ * `terms.onAccepted`, so that the
  * app's user says so before the thread or Voice page shows (no dialog
  * there); when that fails, `termsError` says so and nothing starts.
  */
@@ -67,8 +69,15 @@ export function useOpenReflection(onChanged, terms = {}) {
     if (terms.due) {
       setBusy(mode);
       try {
-        await api.post('/terms/accept');
+        await api.post('/terms/accept', { version: legalTerms.version });
       } catch (err) {
+        // The server has newer Terms than this page loaded (#440): it
+        // records nothing; load the page again, as the dialog does.
+        if (err?.response?.status === 409
+            && err.response.data?.error === 'terms_version_mismatch') {
+          window.location.reload();
+          return;
+        }
         setTermsError(SESSION_TEXT.termsFailed);
         setBusy(null);
         return;

@@ -1084,6 +1084,25 @@ def test_the_reflection_needs_ai_and_a_live_invitation(app):
     assert r.status_code == 409 and r.get_json()["code"] == "cohort_not_open"
 
 
+def test_who_can_read_the_reflection_is_said_as_the_privacy_policy_says_it():
+    """No other user can read it, and the founder doesn't: never that
+    nobody, or the founder, could (the Privacy Policy: the server
+    decrypts, and the rule that nobody reads rests on trust)."""
+    from backend.utils import first_reflection as fr
+    prompt = ch.reflection_prompt_text("Peter", "A letter.", "")
+    assert ("It is theirs: no other user can read it, and Peter doesn't "
+            "read it.") in prompt
+    assert ("They are encrypted, but not end to end: Loore's server "
+            "decrypts them") in prompt
+    assert "the rule is that nobody reads users' content" in prompt
+    for question in (QUESTION, ""):
+        assert ("(no other user can read it, and Peter doesn't read it)"
+                in fr.drafting_instruction("Peter", question))
+    for text in (prompt, fr.drafting_instruction("Peter", QUESTION)):
+        assert "cannot read it" not in text
+        assert "nobody else can read" not in text
+
+
 def test_a_question_with_braces_is_asked_word_for_word(app, fr_calls):
     """The drafting request asks the question as written; the first
     message in the thread keeps its braces, every token the prompt layer

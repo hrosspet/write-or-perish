@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { entryQuestion } from '../utils/entryPrompt';
+import { afterWaitLine } from '../utils/tweetSeed';
+import useFirstQuestion from '../hooks/useFirstQuestion';
 import { TextIcon, VoiceIcon } from '../components/ModeIcons';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import PreparedAccountNotice from '../components/PreparedAccountNotice';
@@ -101,14 +103,18 @@ const AccentLine = ({ hovered }) => (
   }} />
 );
 
-function WorkflowCard({ card, delay }) {
+// *onOpen*: what the card does instead of opening its page (an uninvited
+// person's first question, useFirstQuestion).
+function WorkflowCard({ card, delay, onOpen = null }) {
   const { ref, isVisible, hasAnimated } = useCardReveal(delay);
   const navigate = useNavigate();
   const [hovered, setHovered] = useState(false);
 
   const disabled = !!card.disabled;
   const select = () => {
-    if (!disabled) navigate(card.path);
+    if (disabled) return;
+    if (onOpen) onOpen(card.key);
+    else navigate(card.path);
   };
 
   return (
@@ -361,7 +367,7 @@ function SourceSwitch({ sources, source, onChange }) {
 // button, and moving the pointer from the button onto the switch turns
 // the glow off: the card glows only where a click starts something. The
 // glow and the lift are the Voice / Text cards' (cardSurfaceStyle).
-function ModeCard({ card, delay, sources = [], source = null, onSourceChange }) {
+function ModeCard({ card, delay, sources = [], source = null, onSourceChange, onOpen = null }) {
   const { ref, isVisible, hasAnimated } = useCardReveal(delay);
   const navigate = useNavigate();
   const [hovered, setHovered] = useState(false);
@@ -396,7 +402,7 @@ function ModeCard({ card, delay, sources = [], source = null, onSourceChange }) 
         className="home-mode-card-start"
         aria-label={`${card.title} ${chosen.how}`}
         aria-describedby={lineId}
-        onClick={() => navigate(card.paths[mode])}
+        onClick={() => (onOpen ? onOpen(mode) : navigate(card.paths[mode]))}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
       />
@@ -449,6 +455,9 @@ export default function HomePage() {
     saveGleanSource(key, setUser);
   };
   const shares = !!user?.share_v1_enabled;
+  const first = useFirstQuestion();
+  // What the wait for the person's tweets left to say (A.202).
+  const afterWait = first.waits ? afterWaitLine(user) : null;
   const displayCards = gleans
     ? purposeCards
     : [...cards, ...(shares ? [shareCard] : [])];
@@ -470,6 +479,15 @@ export default function HomePage() {
           letter: Loore started it from their tweets, once (Peter,
           2026-12-15). Never together with the one above. */}
       <PreparedAccountNotice />
+      {afterWait && (
+        <p role="status" data-testid="home-after-wait" style={{
+          fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.88rem",
+          color: "var(--text-muted)", lineHeight: 1.6, textAlign: "center",
+          maxWidth: "520px", margin: "0 0 2rem",
+        }}>
+          {afterWait}
+        </p>
+      )}
       <p
         ref={greetingRef}
         style={{
@@ -513,6 +531,7 @@ export default function HomePage() {
               key={card.key}
               card={card}
               delay={400 + i * 120}
+              onOpen={first.waits && card.key === 'reflect' ? first.open : null}
               {...(card.key === 'glean' ? {
                 sources: gleanSources, source: gleanSource, onSourceChange: chooseSource,
               } : {})}
@@ -539,10 +558,19 @@ export default function HomePage() {
               key={card.key}
               card={card}
               delay={400 + displayCards.indexOf(card) * 120}
+              onOpen={first.waits && card.key !== 'share' ? first.open : null}
             />
           ))}
         </div>
       ))}
+      {first.error && (
+        <p role="alert" style={{
+          fontFamily: "var(--sans)", fontSize: "0.9rem", color: "var(--error)",
+          margin: "1.5rem 0 0", textAlign: "center",
+        }}>
+          {first.error}
+        </p>
+      )}
     </div>
   );
 }

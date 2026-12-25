@@ -79,8 +79,10 @@ final class ThreadReplyModelTests: StubbedAppTestCase {
     }
 
     func testAnEditsAutomaticReplyNamesNoModel() async throws {
-        let model = await loadedModel(entryJSON)
+        let model = await loadedModel(entryJSON.replacingOccurrences(of: #""ai_usage":"chat""#,
+                                                                     with: #""ai_usage":"chat","reply_ai_usage":"train""#))
         let node = try XCTUnwrap(model.node)
+        XCTAssertEqual(node.replyAIUsage, .train)
         model.beginEdit(model.target(focal: node))
         let edited = try decode(NodeDetail.self, """
             {"id":10,"content":"entry, rewritten","node_type":"user","privacy_level":"private","ai_usage":"chat"}
@@ -89,6 +91,26 @@ final class ThreadReplyModelTests: StubbedAppTestCase {
         let sent = body(of: "POST /api/nodes/10/llm")
         XCTAssertEqual(sent?["auto_generate"] as? Bool, true)
         XCTAssertNil(sent?["model"])
+    }
+
+    /// The reply form follows it (`NodeFormConfig.parentAIUsage`).
+    func testWhatAReplyStartsWithChangesOnlyWithTheEntrysAIUsage() async throws {
+        let model = await loadedModel(entryJSON.replacingOccurrences(of: #""ai_usage":"chat""#,
+                                                                     with: #""ai_usage":"chat","reply_ai_usage":"none""#))
+        let node = try XCTUnwrap(model.node)
+        XCTAssertEqual(model.target(focal: node).replyAIUsage, .off)
+        let edits: [(answer: String, reply: AIUsage?)] = [
+            (#""ai_usage":"chat""#, .off), (#""ai_usage":"train""#, nil), (#""ai_usage":"none","reply_ai_usage":"none""#, .off),
+        ]
+        for (n, edit) in edits.enumerated() {
+            model.beginEdit(model.target(focal: node))
+            let edited = try decode(NodeDetail.self, """
+                {"id":10,"content":"entry, rewritten \(n)","node_type":"user","privacy_level":"private",\(edit.answer)}
+                """)
+            await model.editSaved(NodeFormResult(id: 10, editedNode: edited, privacy: .private), autoGenerate: .constant(false))
+            XCTAssertEqual(model.node?.content, "entry, rewritten \(n)")
+            XCTAssertEqual(model.node?.replyAIUsage, edit.reply, edit.answer)
+        }
     }
 
     func testARepliesTypedOrRecordedUnderAGleanReplyNameNoModel() async throws {

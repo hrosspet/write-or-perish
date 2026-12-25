@@ -15,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.audio.DictationController
 import org.loore.core.audio.DictationPermissions
+import org.loore.core.audio.RecordingDevice
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
 import org.loore.core.model.Draft
@@ -51,6 +52,8 @@ data class NodeFormConfig(
     val parentId: Int? = null,
     /** The parent's privacy as the host shows it now (a reply). */
     val parentPrivacy: PrivacyLevel? = null,
+    /** What a reply under the parent starts with, as the host has it now (`reply_ai_usage`, else the parent's own). */
+    val replyAIUsage: AIUsage? = null,
     /** The parent is the viewer's own, as the host knows it; the form's own request for the parent replaces it. */
     val parentOwned: Boolean? = null,
     val edit: Edit? = null,
@@ -126,8 +129,18 @@ data class NodeFormResult(
  *
  * Privacy and AI usage go to the server exactly as the selectors show them;
  * nothing is sent before the person presses Send, except the draft of what
- * they typed (`/api/drafts/`, private to them) and, after they tap the
- * microphone, the recording for its transcript.
+ * they typed with the settings they chose for it (`/api/drafts/`, private to
+ * them) and, after they tap the microphone, the recording for its transcript.
+ *
+ * The privacy and AI usage chosen by hand belong to the draft (A.245): they
+ * are saved with it ([saveDraft], at once: [saveChoice]; while a recording's
+ * text is still to come, with the recording's draft: [RecordingSettings]) and
+ * stand in the form again when it is opened again ([takeSettings]). Send
+ * ends both, and so does Discard draft, unless a recording's text is still to
+ * come: then they are for that. What was not chosen is the form's own start: the
+ * account's defaults, the thread's or the entry's settings, as they are then.
+ * Without craft mode the form shows its selectors only for such a draft
+ * ([showsSelectors]).
  */
 class NodeFormModel(
     val config: NodeFormConfig,
@@ -159,6 +172,8 @@ class NodeFormModel(
         val hasDraft: Boolean = false,
         val privacy: PrivacyLevel,
         val aiUsage: AIUsage,
+        /** The draft in the form brought a privacy or AI usage chosen by hand. */
+        val draftHasSettings: Boolean = false,
         val parentPrivacy: PrivacyLevel? = null,
         val parentOwned: Boolean = false,
         val useAgenticPrompt: Boolean,
@@ -187,6 +202,9 @@ class NodeFormModel(
         config.edit?.initialContent, scope, debounceMs, intervalMs,
     )
 
+    /** The dictation, or the recovered recording, whose text is still to come. */
+    private val recordingSettings = RecordingSettings(app.api, scope, intervalMs)
+
     private val _state: MutableStateFlow<State>
     val state: StateFlow<State>
 
@@ -197,6 +215,8 @@ class NodeFormModel(
         private set
 
     private var started = false
+    /** The text of this form's draft, as last queued or loaded; null while it has none. */
+    private var draftText: String? = null
     private var privacyChosen = false
     private var aiUsageChosen = false
     private var splitAcknowledged = false
@@ -209,6 +229,13 @@ class NodeFormModel(
 
     /** The AI usage is the account's default (not an edited entry's or a parent's). */
     private var aiUsageIsAccountDefault = false
+
+    /** What a reply starts with, from the thread: as the host has it, then as the form has read it. */
+    private var threadAIUsage: AIUsage? = null
+
+    /** The values the host last gave for the entry above: its privacy, and what replies under it start with. */
+    private var hostPrivacy: PrivacyLevel? = null
+    private var hostAIUsage: AIUsage? = null
 
     /**
      * A new top-level entry (not an edit, not a reply). It starts from the account's defaults, with or
@@ -228,10 +255,12 @@ class NodeFormModel(
      * The account's default privacy for this form. For a new entry, one it cannot be sent with
      * (Circles, set only through the API: `/api/textmode/start` refuses it) is not used: Private.
      */
-    private fun accountPrivacy(user: org.loore.core.model.CurrentUser?): PrivacyLevel {
-        val level = user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE
-        return if (!newEntry || level in NEW_ENTRY_PRIVACY) level else PrivacyLevel.PRIVATE
-    }
+    private fun accountPrivacy(user: org.loore.core.model.CurrentUser?): PrivacyLevel =
+        sendable(user?.defaultPrivacyLevel ?: PrivacyLevel.PRIVATE)
+
+    /** [level], or Private in place of one a new entry cannot be sent with. */
+    private fun sendable(level: PrivacyLevel): PrivacyLevel =
+        if (!newEntry || level in NEW_ENTRY_PRIVACY) level else PrivacyLevel.PRIVATE
 
     init {
         val user = app.user.value
@@ -262,10 +291,16 @@ class NodeFormModel(
     val dictation: DictationController? = if (config.isEdit) null else makeDictation?.invoke()?.also { d ->
         d.callbacks = DictationController.Callbacks(
             started = ::dictationStarted,
+            session = recordingSettings::named,
             transcript = ::dictationTranscript,
             finished = ::dictationFinished,
             failed = { message, refused ->
-                if (message == null && !refused) _state.update { it.copy(isRecording = false) } else dictationFailed(message, refused)
+                if (message == null && !refused) {
+                    recordingSettings.leave()
+                    _state.update { it.copy(isRecording = false) }
+                } else {
+                    dictationFailed(message, refused)
+                }
             },
         )
     }
@@ -326,6 +361,9 @@ class NodeFormModel(
             if (parentId != null && !config.isEdit) {
                 config.parentPrivacy?.let { parentPrivacyChanged(it) }
                 config.parentOwned?.let { owned -> _state.update { it.copy(parentOwned = owned) } }
+                config.replyAIUsage?.let { replyAIUsageChanged(it) }
+                val privacyBefore = hostPrivacy
+                val usageBefore = hostAIUsage
                 val parent = try {
                     ThreadModel.fetch(app.api, parentId)
                 } catch (e: ApiError) {
@@ -336,29 +374,31 @@ class NodeFormModel(
                     val ownerId = if (parent.nodeType == NodeType.LLM) parent.parentUserId else parent.user?.id
                     val me = app.user.value?.id
                     _state.update { it.copy(parentOwned = ownerId != null && ownerId == me) }
-                    parentPrivacyChanged(parent.privacyLevel)
-                    // A None picked before this answer arrived stays None.
-                    if (!aiUsageChosen) {
-                        aiUsage = parent.replyAIUsage ?: parent.aiUsage
-                        aiUsageIsAccountDefault = false
-                    }
+                    // Where the parent was edited on its page since the form asked, this answer is the older word.
+                    if (hostPrivacy == privacyBefore) followPrivacy(parent.privacyLevel)
+                    if (hostAIUsage == usageBefore) followThread(parent.replyAIUsage ?: parent.aiUsage)
                 }
             }
             draftLoad.await()
         }
         val draft = drafts.draft
+        val chosenHere = privacyChosen || aiUsageChosen
         if (draft != null && draft.content.isNotEmpty()) {
             if (config.isEdit && draft.olderThanEntry) {
                 // Saved before the entry changed: offered, never loaded over the newer text (#761).
                 if (draft.content != base) {
                     _state.update {
                         it.copy(
-                            olderDraft = Draft.OlderEdit(draft.id, draft.content, draft.updatedAt),
+                            olderDraft = Draft.OlderEdit(
+                                draft.id, draft.content, draft.updatedAt, draft.privacyLevel, draft.aiUsage,
+                            ),
                             entryChangedAt = draft.entryUpdatedAt,
                         )
                     }
                 }
             } else {
+                takeSettings(draft.privacyLevel, draft.aiUsage)
+                draftText = draft.content
                 _state.update { it.copy(content = draft.content, hasDraft = true) }
                 // Typed after an older edit was offered, which is still kept (#766).
                 val older = draft.olderDraft
@@ -370,7 +410,17 @@ class NodeFormModel(
         _state.update { it.copy(ready = true) }
         // A recording left in this place's draft (a dictation the app lost) whose chunks are stored, not transcribed.
         val sid = draft?.sessionId
-        if (sid != null && draft.hasStoredChunks) recoverAudio(sid)
+        if (sid != null && draft.hasStoredChunks) {
+            takeSettings(draft.privacyLevel, draft.aiUsage)
+            // Its row takes no typed text: until the transcript is here a choice goes to the recording alone.
+            draftText = null
+            recordingSettings.begin(sid)
+            if (chosenHere) saveChoice()
+            recoverAudio(sid)
+        } else if (chosenHere) {
+            // Chosen here before the draft arrived: saved with its text now.
+            saveChoice()
+        }
     }
 
     /** An edit form works on the entry as the server has it now (#799 review). Offline: the page's copy. */
@@ -393,19 +443,44 @@ class NodeFormModel(
     }
 
     /**
-     * The parent's privacy now: the reply takes it, unless the person chose
-     * the reply's level themselves.
+     * The parent's privacy as its page has it now: a change of it moves the reply's. The same value again
+     * (the page is drawn again) is no change: what the form has read itself since then is newer.
      */
     fun parentPrivacyChanged(level: PrivacyLevel) {
-        if (config.parentId == null || config.isEdit) return
+        if (config.parentId == null || config.isEdit || level == hostPrivacy) return
+        hostPrivacy = level
+        followPrivacy(level)
+    }
+
+    /** The parent's privacy now: the reply takes it, unless the person chose the reply's level themselves. */
+    private fun followPrivacy(level: PrivacyLevel) {
         _state.update { it.copy(parentPrivacy = level) }
         if (!privacyChosen) privacy = level
+    }
+
+    /**
+     * What a reply under the parent starts with, as the parent's page has it now: a change of it moves the
+     * reply's AI usage as the parent's privacy moves the reply's.
+     */
+    fun replyAIUsageChanged(usage: AIUsage) {
+        if (config.parentId == null || config.isEdit || usage == hostAIUsage) return
+        hostAIUsage = usage
+        followThread(usage)
+    }
+
+    /** The thread's AI usage for a reply, unless the person chose one here or with the draft. */
+    private fun followThread(usage: AIUsage) {
+        threadAIUsage = usage
+        if (aiUsageChosen) return
+        aiUsage = usage
+        aiUsageIsAccountDefault = false
     }
 
     /** The person picked a level in the selector. */
     fun choosePrivacy(level: PrivacyLevel) {
         privacyChosen = true
         privacy = level
+        saveChoice()
     }
 
     /** The person picked an AI usage in the selector. */
@@ -413,6 +488,52 @@ class NodeFormModel(
         aiUsageChosen = true
         aiUsageIsAccountDefault = false
         aiUsage = usage
+        saveChoice()
+    }
+
+    /**
+     * What was chosen by hand for the draft whose text the form shows holds as if it had been chosen in this
+     * form (the server answers what stands now); a choice already made here stays.
+     */
+    private fun takeSettings(level: PrivacyLevel?, usage: AIUsage?) {
+        _state.update { it.copy(draftHasSettings = level != null || usage != null) }
+        if (level != null && !privacyChosen) {
+            privacyChosen = true
+            privacy = sendable(level)
+        }
+        if (usage != null && !aiUsageChosen) {
+            aiUsageChosen = true
+            aiUsageIsAccountDefault = false
+            aiUsage = usage
+        }
+    }
+
+    /** What was chosen goes with the draft: the entry's, the thread's or the account's settings again, as they are now. */
+    private fun forgetSettings() {
+        privacyChosen = false
+        aiUsageChosen = false
+        _state.update { it.copy(draftHasSettings = false) }
+        val user = app.user.value
+        privacy = openedPrivacy ?: parentPrivacy ?: accountPrivacy(user)
+        val own = openedAIUsage ?: threadAIUsage
+        aiUsageIsAccountDefault = own == null
+        aiUsage = own ?: user?.defaultAIUsage ?: AIUsage.OFF
+    }
+
+    /** Queues [text] with the settings chosen by hand for it. */
+    private fun saveDraft(text: String = content) {
+        draftText = text
+        drafts.save(text, privacy.takeIf { privacyChosen }, aiUsage.takeIf { aiUsageChosen })
+    }
+
+    /**
+     * A choice counts at once: it is saved with the draft's text, also when no letter follows it, and with a
+     * recording whose text is still to come. While there is neither, the first text saved takes it along.
+     */
+    private fun saveChoice() {
+        recordingSettings.save(privacy.takeIf { privacyChosen }, aiUsage.takeIf { aiUsageChosen })
+        saveDraft(draftText ?: return)
+        scope.launch { drafts.flush() }
     }
 
     /**
@@ -420,7 +541,7 @@ class NodeFormModel(
      * a form kept between visits (Text mode's, until it is sent) that the person did not change gets
      * the privacy and AI usage the account has now, so a default changed in Account in the meantime
      * reaches the entry, and Record opens once Default AI usage allows it. A value picked in the
-     * selector stays. Replies and edits are left alone.
+     * selector stays, one that came with the draft too. Replies and edits are left alone.
      */
     fun followAccountDefaults(user: org.loore.core.model.CurrentUser? = app.user.value) {
         if (!newEntry || user == null) return
@@ -463,6 +584,12 @@ class NodeFormModel(
 
     val autoGenerateOn: Boolean get() = useAutoGenerate && !autoGenerateLocked
 
+    /**
+     * The privacy and AI usage selectors: without craft mode only for a draft that brought one of the two chosen
+     * by hand, until Discard draft or Send, so that the person sees what will be used and can change it.
+     */
+    val showsSelectors: Boolean get() = !config.hidePowerFeatures || _state.value.draftHasSettings
+
     val showsAgenticToggles: Boolean
         get() = config.allowAgenticPrompt && !config.isEdit && config.parentId == null && !config.hidePowerFeatures && aiOn
 
@@ -481,7 +608,7 @@ class NodeFormModel(
 
     /**
      * Why Record is unavailable (the web's tooltip, #62). Without the AI usage
-     * control (craft mode off) it names a place the person can reach: Account's
+     * control ([showsSelectors]) it names a place the person can reach: Account's
      * Default AI usage when the None is the account's default, else craft mode.
      */
     val audioDisabledReason: String?
@@ -490,7 +617,7 @@ class NodeFormModel(
             // the full form (choosing Chat here would not help).
             accountAIOff -> AI_OFF_REASON_ACCOUNT
             aiUsage == AIUsage.OFF -> when {
-                !config.hidePowerFeatures -> AI_OFF_REASON
+                showsSelectors -> AI_OFF_REASON
                 aiUsageIsAccountDefault -> AI_OFF_REASON_ACCOUNT
                 else -> AI_OFF_REASON_CRAFT
             }
@@ -500,12 +627,12 @@ class NodeFormModel(
         }
 
     /**
-     * Without the privacy control (craft mode off), a new entry that will not
+     * Without the privacy control ([showsSelectors]), a new entry that will not
      * be private says so near Send (Peter, 2026-12-11). Only Public can be
      * sent from there: an account default of Circles falls back (see `init`).
      */
     val hiddenPrivacyNotice: String?
-        get() = if (config.hidePowerFeatures && !config.isEdit && config.parentId == null && effectivePrivacy == PrivacyLevel.PUBLIC) {
+        get() = if (!showsSelectors && !config.isEdit && config.parentId == null && effectivePrivacy == PrivacyLevel.PUBLIC) {
             PUBLIC_ENTRY_NOTICE
         } else {
             null
@@ -535,7 +662,7 @@ class NodeFormModel(
         _state.update { it.copy(content = new) }
         if (JsText.trim(new).isNotEmpty()) {
             // With an older edit on offer the server saves this in a row of its own (#766).
-            drafts.save(new)
+            saveDraft(new)
             _state.update { it.copy(hasDraft = true) }
         }
     }
@@ -544,6 +671,13 @@ class NodeFormModel(
         val older = olderDraft
         scope.launch { if (older != null) drafts.deleteOwn(older.id) else drafts.delete() }
         _state.update { it.copy(hasDraft = false, content = if (config.isEdit) it.base else "") }
+        draftText = null
+        // What was chosen is for the recording's text, if one is still to come.
+        if (isRecording || isRecoveringAudio) return
+        // A recording whose text was here goes with it: what is written next is a typed text.
+        streamingSessionId = null
+        recordingSettings.leave()
+        forgetSettings()
     }
 
     /** "Use my edit" is offered while the form still shows the entry's text: it never replaces text typed here. */
@@ -555,7 +689,8 @@ class NodeFormModel(
         val older = olderDraft
         if (!canUseOlderDraft || older == null) return
         _state.update { it.copy(olderDraft = null, content = older.content, hasDraft = true) }
-        drafts.save(older.content)
+        takeSettings(older.privacyLevel, older.aiUsage)
+        saveDraft()
         scope.launch {
             drafts.flush()
             if (!drafts.hasPendingChanges) drafts.deleteRow(older.id)
@@ -593,7 +728,7 @@ class NodeFormModel(
         val paste = _state.value.pendingPaste
         if (paste != null) {
             _state.update { it.copy(dialog = null, content = paste, hasDraft = true, pendingPaste = null) }
-            drafts.save(paste)
+            saveDraft()
         } else {
             dialogSubmit = scope.launch { submit(splitConfirmed = true) }
         }
@@ -672,6 +807,7 @@ class NodeFormModel(
         try {
             val result = send(regenerateTts, applyToReplies)
             _state.update { it.copy(loading = false) }
+            if (!config.isEdit) app.markHasOwnEntries()
             onSuccess(result)
         } catch (e: CancellationException) {
             _state.update { it.copy(loading = false) }
@@ -692,7 +828,7 @@ class NodeFormModel(
                 // The entry changed since the form was opened (#799): the text stays here and in a draft.
                 _state.update { it.copy(newerVersion = true, error = NEWER_ENTRY_EDIT_MESSAGE) }
                 if (content != base) {
-                    drafts.save(content)
+                    saveDraft()
                     drafts.flush()
                     _state.update { it.copy(hasDraft = true) }
                 }
@@ -842,6 +978,8 @@ class NodeFormModel(
         } else {
             drafts.delete()
         }
+        draftText = null
+        recordingSettings.leave()
         _state.update { it.copy(hasDraft = false, olderDraft = null) }
     }
 
@@ -855,6 +993,8 @@ class NodeFormModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 409: another device is recording it; 404: it is gone. What is chosen here from now on is not for it.
+                if ((e as? ApiError)?.status in listOf(404, 409)) recordingSettings.leave() else recordingSettings.failed(effectivePrivacy, aiUsage)
                 return
             }
             val outcome = Poller.run(
@@ -863,10 +1003,13 @@ class NodeFormModel(
                 isTerminal = { it.streamingStatus == StreamingStatus.COMPLETED || it.streamingStatus == StreamingStatus.FAILED },
                 onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
             )
-            if (outcome is Poller.Outcome.Finished && outcome.value.content.isNotEmpty()) {
-                drafts.save(outcome.value.content)
-                _state.update { it.copy(hasDraft = true) }
+            if (outcome !is Poller.Outcome.Finished || outcome.value.content.isEmpty()) {
+                recordingSettings.failed(effectivePrivacy, aiUsage)
+                return
             }
+            recordingSettings.end()
+            saveDraft(outcome.value.content)
+            _state.update { it.copy(hasDraft = true) }
         } finally {
             _state.update { it.copy(isRecoveringAudio = false) }
         }
@@ -904,6 +1047,7 @@ class NodeFormModel(
 
     fun dictationStarted() {
         preDictationContent = content
+        recordingSettings.begin()
         _state.update { it.copy(isRecording = true) }
     }
 
@@ -916,11 +1060,13 @@ class NodeFormModel(
         _state.update { it.copy(isRecording = false, loading = false) }
         dictationTranscript(transcript)
         streamingSessionId = sessionId
-        drafts.save(content)
+        recordingSettings.end()
+        saveDraft()
         _state.update { it.copy(hasDraft = true) }
     }
 
     fun dictationFailed(message: String?, spendCapped: Boolean) {
+        if (message == RecordingDevice.TAKEN_OVER_MESSAGE) recordingSettings.leave() else recordingSettings.failed(effectivePrivacy, aiUsage)
         _state.update {
             it.copy(isRecording = false, loading = false, error = if (spendCapped) it.error else message ?: "Streaming transcription failed")
         }

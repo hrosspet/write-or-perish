@@ -25,7 +25,7 @@ import org.loore.core.state.PrefKey
 class WriteNewEntryTest : StubbedAppTest() {
     private fun form(craftMode: Boolean): NodeFormModel = NodeFormModel(WriteNewEntry.config(craftMode), app, scope)
 
-    /** The entry's requests (drafts left out: they carry only the typed text). */
+    /** The entry's requests (the draft's left out). */
     private fun sent(): List<Pair<String, JsonObject?>> =
         backend.seen.filterNot { it.path.startsWith("/api/drafts") }.map { it.call to it.json }
 

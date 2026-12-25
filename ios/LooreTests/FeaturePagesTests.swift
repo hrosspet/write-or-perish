@@ -281,7 +281,7 @@ final class AccountModelTests: StubbedAppTestCase {
         try signIn(["twitter_login": true, "twitter_handle": "sw", "prefilled_handle": "sw_tw"])
         XCTAssertEqual(AccountModel.tweetSeedHelp(app.user!),
                        "With Yes, Loore fills your account with your public tweets as @sw_tw from the Community "
-                       + "Archive, as private entries that only you can read, and drafts your profile from them. "
+                       + "Archive, as private entries that no other user can read, and drafts your profile from them. "
                        + "With No, it brings in no more of them "
                        + "and leaves the ones it brought in out whenever it reads through your writing. What it "
                        + "already made stays: those tweets, which you can delete, and your profile and intentions, "
@@ -330,21 +330,21 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertEqual(PrefillText.yes, "Yes, fill my account")
         XCTAssertEqual(PrefillText.notNow, "Not now")
         XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "bundle", profile: true, intentions: true)),
-                       "Loore can start from them. Your tweets come into your account as private entries that only "
-                       + "you can read, together with a profile and a list of intentions Loore has drafted from them. "
+                       "Loore can start from them. Your tweets come into your account as private entries that no "
+                       + "other user can read, together with a profile and a list of intentions Loore has drafted from them. "
                        + "Should Loore fill your account with them?")
         XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "bundle", profile: true)),
-                       "Loore can start from them. Your tweets come into your account as private entries that only "
-                       + "you can read, together with a profile Loore has drafted from them. Should Loore fill your "
+                       "Loore can start from them. Your tweets come into your account as private entries that no "
+                       + "other user can read, together with a profile Loore has drafted from them. Should Loore fill your "
                        + "account with them?")
         XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "tweets")),
-                       "Loore can start from them. Your tweets come into your account as private entries that only "
-                       + "you can read, and Loore drafts your profile from them. Should Loore fill your account with "
+                       "Loore can start from them. Your tweets come into your account as private entries that no "
+                       + "other user can read, and Loore drafts your profile from them. Should Loore fill your account with "
                        + "them?")
         // The tweets alone into an account with a profile (Peter, 2026-12-15).
         XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "tweets", hasProfile: true)),
-                       "Loore can start from them. Your tweets come into your account as private entries that only "
-                       + "you can read. Loore takes them into account when it next updates your profile. Should "
+                       "Loore can start from them. Your tweets come into your account as private entries that no "
+                       + "other user can read. Loore takes them into account when it next updates your profile. Should "
                        + "Loore fill your account with them?")
         XCTAssertEqual(PrefillText.accountLabel, "Fill your account from your tweets")
         XCTAssertEqual(PrefillText.refused("nothing_found"),
@@ -550,7 +550,7 @@ final class StartingPointTests: StubbedAppTestCase {
         XCTAssertTrue(model.waitEnded)
         XCTAssertTrue(calls.contains("GET /api/dashboard/"))
         XCTAssertEqual(app.router.workspace, .todo, "no profile opens")
-        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint),
+        XCTAssertEqual(PrefillText.afterWait(app.user),
                        "Your starting point is still being prepared. It will appear when it is ready.")
         XCTAssertEqual(StartingPointModel.text("preparing", kind: "bundle", inFlow: true),
                        "Your public tweets and the profile drafted from them are on their way into your Loore. "
@@ -567,19 +567,19 @@ final class StartingPointTests: StubbedAppTestCase {
     }
 
     /// A.202 review: a check that has not answered within the limit lets the
-    /// person on; a Yes that found nothing says so above the question.
+    /// person on; a Yes that found nothing says so on Home.
     func testAfterTheWaitTheLineThatFits() throws {
         try signIn(["prefill_consent": "yes",
                     "starting_point": ["status": "checking", "waited_out": true]])
-        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+        XCTAssertEqual(PrefillText.afterWait(app.user),
                        "Your starting point is still being prepared. It will appear when it is ready.")
         XCTAssertFalse(app.user?.startingPoint?.keepsWaiting == true)
         try signIn(["prefill_consent": "yes", "prefill_refused": "nothing_found"])
-        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+        XCTAssertEqual(PrefillText.afterWait(app.user),
                        "Loore did not find your tweets in the Community Archive. To bring them in, upload your "
                        + "X archive on the Import page.")
         try signIn(["prefill_consent": "no", "prefill_refused": "nothing_found"])
-        XCTAssertNil(PrefillText.afterWait(app.user?.startingPoint, user: app.user))
+        XCTAssertNil(PrefillText.afterWait(app.user))
     }
 
     /// A.202 review: the notice is shown once on this phone too.
@@ -628,7 +628,7 @@ final class StartingPointTests: StubbedAppTestCase {
     /// and goes to Home. The user the app held still said the account was
     /// empty; Home reads it again and shows nothing.
     func testAfterTheFirstAnswerAndAReplyHomeSaysNothing() async throws {
-        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true,
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true, "has_own_entries": false,
                     "free_period": ["state": "running", "days": 14, "source": "signup",
                                     "question": ["text": "Q?", "pending": true]]])
         StubURLProtocol.install { request in
@@ -646,13 +646,16 @@ final class StartingPointTests: StubbedAppTestCase {
                 return .json(404, #"{"error":"No draft"}"#)
             }
         }
-        try await app.answerFirstQuestion(byVoice: false)
+        try await app.openFirstQuestion(byVoice: false)
         XCTAssertTrue(app.user?.emptyAccountNotice == true, "the app still holds the old answer")
+        XCTAssertTrue(app.user?.firstQuestionWaits == true)
         let reply = NodeFormModel(config: NodeFormConfig(parentId: 12), app: app, defaults: defaults)
         await reply.start()
         reply.content = "My first answer."
         await reply.submit()
         XCTAssertTrue(calls.contains("POST /api/nodes/"))
+        XCTAssertFalse(app.user?.firstQuestionWaits ?? true, "answered: Home's cards open as always")
+        XCTAssertEqual(app.user?.homeQuestion, "What's on your mind?")
         let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertFalse(shown, "Home: no notice")
         XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
@@ -701,7 +704,7 @@ final class StartingPointTests: StubbedAppTestCase {
     /// Peter, 2026-12-15: a prepared account whose owner got no letter is told
     /// once on Home; the words are the web's (PreparedAccountNotice.test.js).
     func testThePreparedNoticeHasTheWebsWords() {
-        let rest = "so that you begin with your own words. Only you can read them. If you do not want them, "
+        let rest = "so that you begin with your own words. No other user can read them. If you do not want them, "
             + "\"Delete all my content\" on the Account page removes them."
         XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice(profile: true, intentions: true)),
                        "Loore started your account from your public tweets and drafted a profile and a list of "

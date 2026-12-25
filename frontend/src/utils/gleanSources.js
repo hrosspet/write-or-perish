@@ -45,6 +45,19 @@ export const GLEAN_TITLES = {
     + 'profile and your intentions',
 };
 
+// What a screen opened from the Glean card asks, everybody and whatever
+// they have written before, with a line on what Glean does with the answer
+// (Peter's words, 2026-12-22).
+export const GLEAN_QUESTION = 'What are you up to today?';
+const LOOKED_THROUGH = {
+  [PEOPLE]: "today's tweets",
+  [NEWS]: "today's news",
+  [WORLD_RISKS]: 'the latest world risks',
+};
+export const gleanLine = (source) => (
+  `Loore looks through ${LOOKED_THROUGH[source] || LOOKED_THROUGH[PEOPLE]} for what `
+  + 'could help. After Loore replies, press Glean.');
+
 // What a gleaning's picks are called by the source it read (the iPhone's
 // `GleanSources.pickNoun(source:)`): a tweet, an article, an item.
 const PICK_NOUN_OF_SOURCE = { [NEWS]: 'article', [WORLD_RISKS]: 'item' };

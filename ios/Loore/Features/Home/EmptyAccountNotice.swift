@@ -17,7 +17,8 @@ import SwiftUI
 @MainActor
 struct EmptyAccountNotice: ViewModifier {
     @Environment(AppState.self) private var app
-    /// Decided when Home first shows: the server stops saying so once it is shown.
+    /// Decided when Home first shows (after the start, at the next visit): the
+    /// server stops saying so once it is shown.
     @State private var open: Bool?
     /// No other modal for a moment (`clearDelay`): a cover presented while a
     /// sheet is still closing does not show.
@@ -63,7 +64,15 @@ struct EmptyAccountNotice: ViewModifier {
 
     private func decide() async {
         guard open == nil else { return }
-        open = await Self.shows(app)
+        open = await Self.decide(app)
+    }
+
+    /// Nil: not over the Home an uninvited person lands on right after starting
+    /// their free days, which asks them their first question (as on the web).
+    /// The next visit to Home decides, if they still have no entries.
+    static func decide(_ app: AppState, defaults: UserDefaults = .standard) async -> Bool? {
+        if app.takeHomeAfterStart() { return nil }
+        return await shows(app, defaults: defaults)
     }
 
     /// The dialog is on screen: marked seen on this phone, and the server is

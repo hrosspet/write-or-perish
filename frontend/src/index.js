@@ -8,6 +8,7 @@ import App from "./App";
 import { UserProvider } from "./contexts/UserContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
+import { takeChangelogMark } from "./utils/fromChangelog";
 
 // Error monitoring — no-op unless REACT_APP_SENTRY_DSN is set at build time.
 // sentryPrivacy.js keeps user content (queries, console output, element
@@ -19,6 +20,9 @@ if (process.env.REACT_APP_SENTRY_DSN) {
     ...sentryPrivacyOptions(),
   });
 }
+
+// Before the router reads the address.
+takeChangelogMark();
 
 const container = document.getElementById("root");
 const root = createRoot(container);

@@ -97,7 +97,8 @@ import org.loore.core.text.JsText
 
 /**
  * The writing form (port of `NodeFormView.swift`): the editor, an older edit
- * on offer, the privacy and AI usage selectors (craft mode), Write New
+ * on offer, the privacy and AI usage selectors
+ * ([NodeFormModel.showsSelectors]), Write New
  * Entry's toggles, the status lines, Send and Discard draft, the dictation
  * microphone (new entries and replies), and the dialogs of the send order.
  * Its model lives in [SessionModels] under [key], so a rotation keeps the
@@ -135,6 +136,11 @@ fun NodeForm(
     val parentPrivacy = config.parentPrivacy
     DisposableEffect(parentPrivacy) {
         if (parentPrivacy != null) model.parentPrivacyChanged(parentPrivacy)
+        onDispose {}
+    }
+    val replyAIUsage = config.replyAIUsage
+    DisposableEffect(replyAIUsage) {
+        if (replyAIUsage != null) model.replyAIUsageChanged(replyAIUsage)
         onDispose {}
     }
     NodeFormBody(model, app, modifier)
@@ -214,7 +220,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 }
             }
         }
-        if (!config.hidePowerFeatures) {
+        if (model.showsSelectors) {
             PrivacySelector(
                 privacy = s.privacy,
                 aiUsage = s.aiUsage,
@@ -300,8 +306,9 @@ private fun FormActions(
     val s by model.state.collectAsState()
     val online by app.online.collectAsState()
     Column(Modifier.fillMaxWidth().onSizeChanged { sendInView.blockHeight = it.height }) {
-        // Craft mode off: a new entry that will be public says so (Peter, 2026-12-11).
-        model.hiddenPrivacyNotice?.let { notice ->
+        // Without the selectors a new entry that will be public says so (Peter, 2026-12-11), also when that
+        // changes while the form is on screen (its draft arrives, or is discarded).
+        remember(s) { model.hiddenPrivacyNotice }?.let { notice ->
             Text(
                 notice, style = LooreType.sans(13.6f), color = c.textSecondary,
                 modifier = Modifier.padding(top = 8.dp).testTag("nodeForm.privacyNotice"),
@@ -589,7 +596,7 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     )
 }
 
-/** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`, craft mode). */
+/** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`). */
 @Composable
 fun PrivacySelector(
     privacy: PrivacyLevel,
@@ -645,7 +652,7 @@ fun PrivacySelector(
 /** The selectors' options and words, as the iPhone and the web show them. */
 object PrivacyOptions {
     val privacy: List<Pair<PrivacyLevel, String>> = listOf(
-        PrivacyLevel.PRIVATE to "🔒 Private · Only I can see this",
+        PrivacyLevel.PRIVATE to "🔒 Private · No other user can see this",
         PrivacyLevel.CIRCLES to "👥 Circles · Shared with specific groups (coming soon)",
         PrivacyLevel.PUBLIC to "🌐 Public · Anyone can see this",
     )
@@ -672,8 +679,8 @@ object PrivacyOptions {
     }
 
     fun privacyDescription(p: PrivacyLevel) = when (p) {
-        PrivacyLevel.PRIVATE -> "This note is private and only visible to you."
-        PrivacyLevel.CIRCLES -> "This note will be shared with your selected circles (feature coming soon)."
+        PrivacyLevel.PRIVATE -> "This note is private. No other user can see it."
+        PrivacyLevel.CIRCLES -> "Circles is coming soon. Until then no other user can see this note."
         PrivacyLevel.PUBLIC -> "This note will be visible to all users."
         else -> ""
     }

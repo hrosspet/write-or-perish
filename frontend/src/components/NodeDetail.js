@@ -177,7 +177,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user: currentUser, setUser } = useUser();
+  const { user: currentUser, setUser, markHasOwnEntries } = useUser();
   const { addToast } = useToast();
   const craftMode = !!currentUser?.craft_mode;
   // Opened from another node: its data was fetched before this page opened
@@ -208,6 +208,26 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // (#355), so it never shares the LLM Response picker's choice. Null
   // until its picker loads; the backend then picks (resolve_read_model).
   const [readModel, setReadModel] = useState(null);
+  // The read model the person picked in a Glean picker on this page, else
+  // null. A Glean names a model only while the picker still shows that
+  // pick, and says it was picked (`model_picked`); otherwise it names none
+  // and the server takes the default at that moment (resolve_read_model),
+  // which follows the both-providers answer, also one given after the
+  // page opened (second review of PR 960; LLM Response does the same,
+  // #791).
+  const [pickedReadModel, setPickedReadModel] = useState(null);
+  const handleReadModelChange = useCallback((model, { picked = false } = {}) => {
+    setReadModel(model);
+    if (picked) setPickedReadModel(model);
+  }, []);
+  const gleanModel = pickedReadModel && pickedReadModel === readModel ? pickedReadModel : null;
+  // The picker asks for its default again when the both-providers answer
+  // or the account's own provider changes (an answer given in the dialog
+  // over this page, or on the Account page).
+  const gleanDefaultKey = [
+    currentUser?.profile_both_providers, currentUser?.profile_both_providers_answered_at,
+    currentUser?.profile_provider,
+  ].join('|');
   const [llmTaskNodeId, setLlmTaskNodeId] = useState(null);
   // True from the click until POST /nodes/:id/llm answers: the spinner is
   // otherwise driven by the returned node id, so the round trip (a cold
@@ -219,6 +239,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // focal content (and so its quote markers) is unchanged, but a quoted
   // node may be that bubble, so the resolved quotes must be refetched.
   const [quotesVersion, setQuotesVersion] = useState(0);
+  // How many edits were saved here: the reply form follows each (parentEdits).
+  const [editsSaved, setEditsSaved] = useState(0);
   const [pinLoading, setPinLoading] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [readLoading, setReadLoading] = useState(false);
@@ -828,7 +850,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
 
   // For user-typed nodes: owner must match current user
   // For LLM nodes: parent node's owner must match current user (they requested the response)
-  // "Only you see this reply": the viewer's own AI reply, private, under
+  // "No other user sees this reply": the viewer's own AI reply, private, under
   // a node other people can read.
   const privateNoteFor = (n, parentPrivacy) => onlyYouSeeReply(
     n, parentPrivacy, ownedByMe(n));
@@ -1082,6 +1104,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const handleInlineSuccess = async (data) => {
     const newNodeId = data?.tip_id || data?.id;
     if (!newNodeId) return;
+    // An answer to an uninvited person's first question is their first
+    // entry: Home is the everyday one from now on.
+    if (markHasOwnEntries) markHasOwnEntries();
     setError("");
     try {
       const chain = [node, ...(node.ancestors || [])];
@@ -1182,6 +1207,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       try {
         const refreshed = await api.get(`/nodes/${id}`).then((r) => r.data);
         setNode(refreshed);
+        setEditsSaved((n) => n + 1);
         setQuotesVersion((v) => v + 1);
       } catch (err) {
         console.error(err);
@@ -1202,6 +1228,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       }
     }
     setNode(updated);
+    setEditsSaved((n) => n + 1);
     const editedIsLlm = updated.node_type === "llm" || !!updated.llm_model;
     if (editedIsLlm) return;
     try {
@@ -1279,12 +1306,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     setReadLoading(true);
     setError("");
     api
-      .post(gleanPath(source, targetId), {
-        // The model picked beside the Glean button (everyone who gleans
-        // has the picker, #435); without one the server takes the
-        // default, the glean model set for the user's provider.
-        model: readModel || undefined,
-      })
+      .post(gleanPath(source, targetId), gleanModel
+        // The model the person picked beside the Glean button; without a
+        // pick none, and the server takes the default.
+        ? { model: gleanModel, model_picked: true }
+        : {})
       .then((response) => {
         const { llm_node_id, prompt_node_id } = response.data;
         navigate(`/node/${llm_node_id || prompt_node_id}`);
@@ -1603,7 +1629,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       title={readTitle}
       nodeId={node.id}
       readModel={readModel}
-      onReadModelChange={setReadModel}
+      onReadModelChange={handleReadModelChange}
+      readDefaultKey={gleanDefaultKey}
       groupStyle={actionGroupStyle}
       buttonStyle={{ ...joinedButtonStyle, flex: 1 }}
       pickerStyle={joinedPickerStyle}
@@ -1688,7 +1715,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       title={groupSource === PEOPLE || !groupSource ? GLEAN_TITLE : GLEAN_TITLES[groupSource]}
       nodeId={newestOwnEntry.id}
       readModel={readModel}
-      onReadModelChange={setReadModel}
+      onReadModelChange={handleReadModelChange}
+      readDefaultKey={gleanDefaultKey}
       inActionRow={false}
       groupStyle={{
         display: 'inline-flex', alignItems: 'stretch', height: '32px',
@@ -2175,6 +2203,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             key={`inline-${id}`}
             parentId={parseInt(id, 10)}
             parentPrivacyLevel={node.privacy_level}
+            parentReplyAiUsage={node.reply_ai_usage}
+            parentEdits={editsSaved}
             parentOwnedByViewer={!!isOwner}
             hidePowerFeatures={!craftMode}
             hideAudioUpload={!craftMode}
@@ -2354,6 +2384,12 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           onClose={() => setReplyTarget(null)}
           nodeFormProps={{
             parentId: replyTarget.id,
+            // Until the form's own request for the entry answers. The
+            // entry's own AI usage stands in for reply_ai_usage, which only
+            // the page's entry has.
+            parentPrivacyLevel: replyTarget.privacy_level,
+            parentReplyAiUsage: replyTarget.reply_ai_usage || replyTarget.ai_usage,
+            parentOwnedByViewer: ownedByMe(replyTarget),
             hidePowerFeatures: !craftMode,
             onSuccess: (data) => {
               setReplyTarget(null);

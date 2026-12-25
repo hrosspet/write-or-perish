@@ -258,6 +258,17 @@ enum MarkdownSpacing {
     static let markerColumn: CGFloat = 18
     static let markerGap: CGFloat = 6
 
+    /// The column of this list: wider where its widest marker is ("10.", or any number at
+    /// a large text size). In a text run the item's text begins at a tab stop behind the
+    /// column; behind a marker that reached past it TextKit found no stop, and nothing from
+    /// there to the end of the run was drawn (found 2026-12-24 in an errand's findings).
+    static func markerColumn(_ list: MDList, depth: Int, style: MarkdownStyle, traits: UITraitCollection) -> CGFloat {
+        let font = style.uiFont(traits: traits)
+        return list.items.indices.reduce(markerColumn) { widest, index in
+            max(widest, ceil((marker(list, index: index, depth: depth) as NSString).size(withAttributes: [.font: font]).width))
+        }
+    }
+
     static func marker(_ list: MDList, index: Int, depth: Int) -> String {
         if list.ordered { return "\(list.start + index)." }
         switch depth % 3 {
@@ -648,8 +659,11 @@ private struct ListBlockView: View {
     let list: MDList
     let context: MarkdownRenderContext
     let depth: Int
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        let column = MarkdownSpacing.markerColumn(list, depth: depth, style: context.style, traits: traits)
         VStack(alignment: .leading, spacing: MarkdownSpacing.itemSpacing(list, style: context.style)) {
             ForEach(Array(list.items.enumerated()), id: \.element.id) { index, item in
                 if list.isTaskList {
@@ -659,7 +673,8 @@ private struct ListBlockView: View {
                         Text(MarkdownSpacing.marker(list, index: index, depth: depth))
                             .font(context.style.baseFont)
                             .foregroundStyle(context.style.color)
-                            .frame(width: MarkdownSpacing.markerColumn, alignment: .trailing)
+                            .fixedSize()
+                            .frame(width: column, alignment: .trailing)
                             .padding(.trailing, MarkdownSpacing.markerGap)
                             .accessibilityHidden(true)
                         ItemContent(item: item, list: list, context: context, depth: depth)

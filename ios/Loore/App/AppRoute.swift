@@ -23,7 +23,10 @@ enum AppRoute: Hashable, Sendable {
     case home
     /// `glean`: opened from the Glean card (`?glean=1`, #435), or continuing a
     /// thread started there: the thread offers the Glean button.
-    case voice(parentId: Int?, resumeLLMId: Int?, glean: Bool = false)
+    /// `opening`: given by the router, another one for each Voice page it opens. A
+    /// stack keeps the page of a route that stands there again, and the page kept its
+    /// old conversation: "Voice Mode" in one thread went on in another.
+    case voice(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0)
     /// `glean`: opened from the Glean card (`/textmode?glean=1`): the new
     /// thread is marked as a Glean thread.
     case textMode(glean: Bool = false)
@@ -57,7 +60,11 @@ enum AppRoute: Hashable, Sendable {
     case confirmAccountDeletion(token: String?)
     case waitlist
     /// Marketing and public pages shown as web views (`/@user`, `/vision`, …).
+    /// `path` may end in the web hash of a part of the page.
     case webPage(path: String)
+    /// A public page of Loore that opens in the phone's own browser, never as a
+    /// page inside the app (`/pricing`).
+    case browserPage(URL)
     /// A link to another site.
     case external(URL)
 
@@ -69,13 +76,13 @@ enum AppRoute: Hashable, Sendable {
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("/") && !trimmed.hasPrefix("//") {
             guard let components = URLComponents(string: trimmed) else { return nil }
-            return route(for: components)
+            return route(for: components, environment: environment)
         }
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { return nil }
         if scheme == "http" || scheme == "https" {
             if let host = url.host?.lowercased(), environment.ownHosts.contains(host),
                let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                return route(for: components)
+                return route(for: components, environment: environment)
             }
             return .external(url)
         }
@@ -95,7 +102,7 @@ enum AppRoute: Hashable, Sendable {
         return nil
     }
 
-    private static func route(for components: URLComponents) -> AppRoute {
+    private static func route(for components: URLComponents, environment: AppEnvironment) -> AppRoute {
         let parts = components.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         let query = Dictionary(
             (components.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
@@ -145,13 +152,24 @@ enum AppRoute: Hashable, Sendable {
         case ("confirm-account-deletion", 1): return .confirmAccountDeletion(token: query["token"])
         case ("beta-thank-you", 1), ("alpha-thank-you", 1): return .waitlist
         case ("landing", 1), ("vision", 1), ("why-loore", 1), ("how-to", 1), ("terms", 1), ("privacy", 1):
-            // The terms and the privacy text are a public web page, as the
-            // About pages (the sign-in screen's "Terms & privacy").
-            return .webPage(path: "/" + first)
+            // The Terms and the Privacy Policy are public web pages, as the
+            // About pages (the sign-in screen's "Terms" and "Privacy", #440).
+            // The hash is kept: the page opens at that part (`/vision#find-your-people`).
+            let hash = components.percentEncodedFragment.flatMap { $0.isEmpty ? nil : "#" + $0 }
+            return .webPage(path: "/" + first + (hash ?? ""))
+        case ("pricing", 1):
+            // The address as the link names it; a path is on this environment's site.
+            return components.url(relativeTo: environment.frontendOrigin).map { .browserPage($0.absoluteURL) } ?? .home
         case ("login", 1): return .home
         default:
             return .home // the web's catch-all redirects to "/"
         }
+    }
+
+    /// The number of a Voice page (`opening`), nil for any other route.
+    var voiceOpening: Int? {
+        if case .voice(_, _, _, let opening) = self { return opening }
+        return nil
     }
 
     /// The tab a route belongs to when opened from outside a stack.
@@ -166,7 +184,16 @@ enum AppRoute: Hashable, Sendable {
              .confirmAccountDeletion:
             return .more
         case .thread: return nil
-        case .waitlist, .webPage, .external: return nil
+        case .waitlist, .webPage, .browserPage, .external: return nil
+        }
+    }
+
+    /// The address of a link that opens outside the app. The sheet or screen it
+    /// was tapped in stays as it is (the changelog, #442).
+    var outsideURL: URL? {
+        switch self {
+        case .browserPage(let url), .external(let url): return url
+        default: return nil
         }
     }
 
@@ -175,7 +202,7 @@ enum AppRoute: Hashable, Sendable {
     /// as on the web. Pushed onto Reflect's own stack it landed on that tab's older
     /// screens, and Back led into them.
     var carriesItsThreadToReflect: Bool {
-        if case .voice(let parentId, let resumeLLMId, _) = self { return parentId != nil || resumeLLMId != nil }
+        if case .voice(let parentId, let resumeLLMId, _, _) = self { return parentId != nil || resumeLLMId != nil }
         return false
     }
 
@@ -200,10 +227,10 @@ enum AppRoute: Hashable, Sendable {
         }
     }
 
-    /// Routes shown modally as web pages rather than pushed.
+    /// Routes shown as web pages, modally or in the browser, rather than pushed.
     var isWebPresentation: Bool {
         switch self {
-        case .webPage, .external: return true
+        case .webPage, .browserPage, .external: return true
         default: return false
         }
     }

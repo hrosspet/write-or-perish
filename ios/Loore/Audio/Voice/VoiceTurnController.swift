@@ -37,7 +37,10 @@ final class VoiceTurnController {
     private(set) var state: State = .idle {
         // The approval dialog waits for the reply's audio to end (or for any
         // turn in progress to settle) before it opens by itself.
-        didSet { if state != oldValue { openApprovalDialogIfDue() } }
+        didSet {
+            if !recordingRuns { ledBack = false }
+            if state != oldValue { openApprovalDialogIfDue() }
+        }
     }
     private(set) var isPaused = false
     private(set) var isInterrupted = false
@@ -75,6 +78,9 @@ final class VoiceTurnController {
     private(set) var gleanSession = false
     /// The thread has a recorded message (a continued thread has its messages).
     private(set) var hasRecordedMessage = false
+    /// The reply that ended without any audio: the Voice screen writes the first
+    /// question then (`VoiceView.prompt`).
+    private(set) var silentReplyId: Int?
     /// The node a glean starts under: the last finished reply, else the node the
     /// session opened on, or the turn's failed reply. Nil while a turn's reply is
     /// still coming, so the glean reads that reply too (web `gleanAnchor`).
@@ -91,6 +97,8 @@ final class VoiceTurnController {
     /// The gleaning finished, failed, or its wait gave up: the owner opens it in
     /// text mode (the thread page shows either and keeps watching). Never played.
     @ObservationIgnored var onGleaningReady: ((Int) -> Void)?
+    /// The server saved a recording as an entry, whatever becomes of its reply.
+    @ObservationIgnored var onEntrySaved: (() -> Void)?
     @ObservationIgnored private var gleanTask: Task<Void, Never>?
     /// The glean wait's limits, counted only while the app is active: a locked
     /// phone suspends the app after a lock-screen Glean, and that time must not
@@ -111,6 +119,8 @@ final class VoiceTurnController {
     private(set) var approvalDialogDue = false
     /// The list was asked for with the dialog to open: it opens when nothing plays.
     @ObservationIgnored private var approvalDialogWanted = false
+    /// The screen's reply has yet to start (`startNewConversation(replyFollows:)`).
+    @ObservationIgnored private var replyFollowing = false
     /// Bumped when the conversation changes: a list asked for an earlier one is dropped.
     @ObservationIgnored private var approvalsEpoch = 0
     /// A list arrived from the server for a node of the thread (the owner keeps
@@ -205,6 +215,11 @@ final class VoiceTurnController {
 
     var isStopping: Bool { state == .stopping }
     var isActive: Bool { state != .idle && state != .done }
+    /// From Record to Stop, also while paused.
+    var recordingRuns: Bool { state == .starting || state == .recording }
+    /// The person asked for Voice somewhere else and was led back to this recording
+    /// (`AppState.returnToRecording`): its page says why, until it ends or the page is left.
+    var ledBack = false
 
     // MARK: Configuration
 
@@ -333,7 +348,18 @@ final class VoiceTurnController {
 
     // MARK: Record
 
-    /// The Voice screen opened with `?parent=`: the next recording replies there.
+    /// The Voice page this conversation was begun on (`AppRoute.voiceOpening`), nil where
+    /// none was: only that page shows it and records into it (`VoiceView.ours`).
+    private(set) var page: Int?
+
+    /// A recording that no page began (Record on a lock-screen card that should have gone)
+    /// is shown by the next page that comes up.
+    func adopt(page: Int) {
+        if self.page == nil { self.page = page }
+    }
+
+    /// The Voice screen opened with `?parent=` (or `?resume=`), before the server has said
+    /// whether Voice may run there: the next recording replies there.
     func setThreadParent(_ id: Int?) {
         guard state == .idle || state == .done else { return }
         threadParentId = id
@@ -342,8 +368,11 @@ final class VoiceTurnController {
     /// A new Voice screen: whatever the last turn was doing (thinking, playing,
     /// done) is set aside, as when the web's Voice page unmounts; the server
     /// still finishes a reply it is writing. Not while recording.
-    func startNewConversation(parentId: Int?, glean: Bool = false) {
-        guard phase != .recording else { return }
+    /// `replyFollows`: `resumeReply` comes once the screen's checks are done; the
+    /// dialog of a waiting change opens after that reply, not before it.
+    func startNewConversation(parentId: Int?, glean: Bool = false, page: Int? = nil, replyFollows: Bool = false) {
+        guard !recordingRuns else { return }
+        self.page = page
         if state != .idle {
             timing.endTurn()
             resetTurn(keepQueue: false)
@@ -352,6 +381,8 @@ final class VoiceTurnController {
         }
         threadParentId = parentId
         lastReplyNodeId = nil
+        silentReplyId = nil
+        replyFollowing = replyFollows
         // A turn that ended in an error leaves its reply named: it belongs to
         // the last conversation, not to this one's Text Mode.
         textModeReplyId = nil
@@ -429,6 +460,7 @@ final class VoiceTurnController {
         textModeReplyId = nil
         generation += 1
         let gen = generation
+        replyFollowing = false
         state = .starting
         hasError = false
         isPaused = false
@@ -717,54 +749,88 @@ final class VoiceTurnController {
         cueOn()
         audio.refreshNowPlaying()
         tickTask?.cancel()
+        let parentId = threadParentId, model = model(), entry = entry
+        VoiceRecorder.finishing.insert(sid)
+        let sending = Task { await self.send(sid, gen, parentId: parentId, model: model, entry: entry) }
+        sends[sid] = sending
         flowTask = Task { [weak self] in
+            let sent = await sending.value
             guard let self else { return }
-            let outcome = await self.recorder.stop()
-            // After the guard: a turn torn down meanwhile must not reactivate the session (M11).
-            guard gen == self.generation else { return }
-            self.audio.switchToPlayback()
-            self.elapsed = self.recorder.elapsed
-            if let fatal = outcome.fatalMessage {
-                // #388: see uploadFailedFatally.
-                if fatal == RecordingDevice.takenOverMessage { self.recorder.forget(sessionId: sid) }
-                self.endTurnWithError(fatal, sound: true)
+            guard gen == self.generation else {
+                // The conversation ended meanwhile: only a failure is still said, without
+                // a sound, since another recording may run.
+                if case .failed(let message) = sent { self.notices.toast(message, duration: 8) }
                 return
             }
-            if outcome.produced == 0 && outcome.prior == 0 {
-                await self.backend.discard(sessionId: sid)
-                self.recorder.forget(sessionId: sid)
-                guard gen == self.generation else { return }
-                self.finishQuietly()
-                return
+            switch sent {
+            case .failed(let message): self.endTurnWithError(message, sound: true)
+            case .nothing: self.finishQuietly()
+            case .sent:
+                self.timing.mark("finalize_acked")
+                self.state = .transcribing
+                self.audio.refreshNowPlaying()
+                await self.waitForTranscript(sid, gen)
             }
-            if !outcome.failed.isEmpty {
-                // Finalizing now would leave those chunks out of the transcript (B1).
-                // They stay queued on the phone; the draft stays on the server.
-                self.endTurnWithError(Self.missingChunksMessage, sound: true)
-                return
-            }
-            do {
-                try await self.backend.finalize(sessionId: sid, totalChunks: outcome.totalForFinalize,
-                                                parentId: self.threadParentId, model: self.model(),
-                                                entry: self.entry)
-            } catch let error as APIError where Self.isAlreadyFinalizing(error) {
-                // A retried finalize whose first answer was lost (C §8.1).
-            } catch let error as APIError where error.code == RecordingDevice.takenOverCode {
-                // #388: another device continued the session while this phone held it.
-                guard gen == self.generation else { return }
-                self.endTurnWithError(RecordingDevice.takenOverMessage, sound: true)
-                return
-            } catch {
-                guard gen == self.generation else { return }
-                self.endTurnWithError("Your recording could not be sent. It is kept on the server: open Voice again to continue or discard it.", sound: true)
-                return
-            }
-            guard gen == self.generation else { return }
-            self.timing.mark("finalize_acked")
-            self.state = .transcribing
-            self.audio.refreshNowPlaying()
-            await self.waitForTranscript(sid, gen)
         }
+    }
+
+    /// Recordings finished with Stop and still on their way to the server, by session. Each is
+    /// a task of its own that knows its thread: leaving Voice, or a new conversation, ends the
+    /// turn and never the sending.
+    @ObservationIgnored private var sends: [String: Task<Sent, Never>] = [:]
+
+    private enum Sent {
+        case sent
+        /// Nothing was recorded, or the person signed out.
+        case nothing
+        /// The recording is kept; the message says where.
+        case failed(String)
+    }
+
+    /// Signed out: nothing more is sent.
+    func stopSending() { sends.values.forEach { $0.cancel() } }
+
+    private func send(_ sid: String, _ gen: Int, parentId: Int?, model: String?, entry: String?) async -> Sent {
+        // Without a turn no cue keeps the app running when the phone is locked.
+        let time = BackgroundTime("loore.voice-send")
+        defer {
+            sends[sid] = nil
+            VoiceRecorder.finishing.remove(sid)
+            time.end()
+        }
+        let outcome = await recorder.stop()
+        // A turn torn down meanwhile must not reactivate the session (M11).
+        if gen == generation {
+            audio.switchToPlayback()
+            elapsed = recorder.elapsed
+        }
+        if Task.isCancelled { return .nothing }
+        if let fatal = outcome.fatalMessage {
+            // #388: see uploadFailedFatally.
+            if fatal == RecordingDevice.takenOverMessage { recorder.forget(sessionId: sid) }
+            return .failed(fatal)
+        }
+        if outcome.produced == 0 && outcome.prior == 0 {
+            await backend.discard(sessionId: sid)
+            recorder.forget(sessionId: sid)
+            return .nothing
+        }
+        // Finalizing now would leave those chunks out of the transcript (B1).
+        // They stay queued on the phone; the draft stays on the server.
+        guard outcome.failed.isEmpty else { return .failed(Self.missingChunksMessage) }
+        do {
+            try await backend.finalize(sessionId: sid, totalChunks: outcome.totalForFinalize,
+                                       parentId: parentId, model: model, entry: entry)
+        } catch let error as APIError where Self.isAlreadyFinalizing(error) {
+            // A retried finalize whose first answer was lost (C §8.1).
+        } catch let error as APIError where error.code == RecordingDevice.takenOverCode {
+            // #388: another device continued the session while this phone held it.
+            return .failed(RecordingDevice.takenOverMessage)
+        } catch {
+            if Task.isCancelled { return .nothing }
+            return .failed("Your recording could not be sent. It is kept on the server: open Voice again to continue or discard it.")
+        }
+        return .sent
     }
 
     /// "Continue recording" could not claim the session (#388) and the server
@@ -787,7 +853,7 @@ final class VoiceTurnController {
     /// error sound plays, as in dictation and on the web; and a notification
     /// with the same words is posted, as at 59 minutes.
     private func reachedLimit(_ message: String) {
-        guard state == .recording || state == .stopping else { return }
+        guard state == .recording || !sends.isEmpty else { return }
         notices.lastingToast(message)
         audio.playErrorSound()
         notices.notify(.recordingStopped, body: message)
@@ -935,6 +1001,7 @@ final class VoiceTurnController {
     func resumeReply(nodeId: Int, parentId: Int?) {
         guard state == .idle || state == .done else { return }
         generation += 1
+        replyFollowing = false
         initialResume = true
         threadParentId = parentId
         // A resumed reply belongs to a thread with messages; Glean waits for it.
@@ -1375,6 +1442,7 @@ final class VoiceTurnController {
                 playErrorSoundThenDeactivate()
             }
         } else {
+            silentReplyId = nodeId
             endTurnWithError(message, sound: true)
         }
     }
@@ -1553,6 +1621,7 @@ final class VoiceTurnController {
         hasRecordedMessage = true
         gleanAnchor = nil
         audio.refreshNowPlaying()
+        onEntrySaved?()
     }
 
     private func resetGlean(session: Bool) {
@@ -1786,7 +1855,7 @@ final class VoiceTurnController {
     /// audio ended (`done`), or between turns. A reply the user paused keeps
     /// the dialog closed (the screen's Review opens it).
     private func openApprovalDialogIfDue() {
-        guard approvalDialogWanted, approvalWaiting, state == .idle || state == .done else { return }
+        guard approvalDialogWanted, approvalWaiting, !replyFollowing, state == .idle || state == .done else { return }
         approvalDialogWanted = false
         approvalDialogDue = true
     }
@@ -1847,6 +1916,7 @@ final class VoiceTurnController {
         // A refusal's sentence goes with the screen (#648).
         stopSpeech()
         // The next Voice screen is a new conversation, not a reply to this one.
+        page = nil
         threadParentId = nil
         lastReplyNodeId = nil
         resetGlean(session: false)

@@ -1700,7 +1700,8 @@ place to buy; dates in words are month first.
   and `question`. The start dialog and its screen in words without a letter
   ("Your account is ready. Loore opens when you start your free period: …",
   "Your free period has not started."); the user is read again after the
-  terms are accepted (the server offers the period only then). Once the
+  terms are accepted (the server offers the period only then). (Replaced on
+  2026-12-22 by Home, "Home asks the first question" below:) Once the
   period runs and the server says the question is pending, the root screen
   is the first question's page (`RootScreen.FIRST_QUESTION`,
   `FirstQuestionScreen`, `FirstQuestionModel`): the server's question,
@@ -1861,6 +1862,161 @@ change.
   largest font. The new-token dialog above the sheet cannot be reached from
   Android's UI (the phone has no Create token, #899); its place is unit
   tested only through the model.
+
+## The Terms screen's ways out (A.250, 2026-12-25)
+
+Below "I Agree" stands what a person can do without accepting the Terms
+(their section 13), in the web's and the iPhone's words: "Export my data"
+(More's export, whose file goes to the share sheet; a waitlisted account has
+no such button, since the server refuses its export), "Sign out" (which asks
+first when audio still waits on the phone, as everywhere) and the Account
+page's "Delete my account", where the link of the email can be pasted too.
+An app whose Terms are older than the server's says that the three still
+work. TalkBack reads the screen part by part, and nothing of the page behind
+it. After "I Agree" the user is read again although the screen has gone (the
+session's scope): someone without an invitation is offered the free period
+only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
+`TermsTextTest`.
+
+## A link to /pricing opens in the phone's browser (2026-12-22)
+
+- `/pricing` was an unknown address, so its links (the Beta announcement, the
+  Terms) opened Home. `AppRoute.BrowserPage`, as on the iPhone: the default
+  browser opens the address (`ACTION_VIEW`, not a Custom Tab), and the
+  changelog sheet or the Terms screen stays as it is.
+- The hash of the About and legal pages is kept (`/vision#find-your-people`).
+- **Fixed on the way:** an in-app link in the Updates sheet (a changelog link,
+  "Take a look") closed the sheet and opened nothing: the opening waited 0.35 s
+  in the sheet's own coroutine scope, which ends with the sheet. It now opens
+  as the sheet closes.
+- Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
+  over the Terms, the Terms screen).
+
+## Home asks the first question of a person without an invitation (2026-12-22)
+
+For an account that signed up without an invitation (`free_period.source`
+"signup"), as on the web and the iPhone:
+
+- **One press starts the free days.** The start screen's "Start the 14 days"
+  sends `POST /api/free-period/start` itself ("Starting…" and disabled
+  meanwhile; a failure is said under it), without the dialog again. The
+  dialog stays where it opens by itself. Under the button: "Started today,
+  they end on January 5. Nothing is charged unless you choose it then."
+  (`FreePeriodText.startNote`, web `accountStartNote`).
+- **After the start the usual Home shows.** While the person has written
+  nothing (`has_own_entries` false) its heading is the question's first
+  sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and
+  Voice and Text, or the Reflect card in the chosen way, open the thread that
+  holds the question (`CurrentUser.firstQuestionWaits`,
+  `FirstQuestionModel.reflect`, `AppState.openFirstQuestion`: `POST
+  /api/free-period/reflection`, then the server's `open` path). The same when
+  that thread was made and left unanswered; not with the account's AI usage
+  at None. Glean and Share stay as they are. A failure is said under the
+  cards. An entry sent from any form, or a Voice turn, ends it without reading
+  the user again (`AppState.markHasOwnEntries`). `FirstQuestionScreen`, its
+  Listen button and "Not now" are gone.
+- **The step about the person's public tweets** and its wait stay before Home
+  (`RootScreen.STEP_BEFORE_HOME`, `StepBeforeHomeScreen`), not for a person
+  who has already written something. What the wait left to say stands above
+  Home's greeting. The empty-account notice does not open over the Home right
+  after the start, but at the next visit (`EmptyAccountNotice.decide`).
+- **Voice says the question aloud**, as any completed reply
+  (`/voice?resume=<id>&parent=<id>`; its speech is
+  `/api/free-period/question.mp3`, which the player asks for through the app's
+  own HTTP client, with the session's cookie), then waits at the record
+  button. Nothing of the question is written there; without its audio, or on
+  a route that does not play it, the text shows (`VoiceScreenModel.prompt`).
+- **Continue asks for the microphone as Record does**
+  (`VoiceScreenModel.afterMicrophone`), since on this route the first
+  recording starts with Continue. Refused, the same toast says so and the
+  question stays.
+- **An unfinished recording is offered here too**, on every `/voice?resume=`
+  route, as on the web: the reply starts only once `GET
+  /api/drafts/interrupted` found nothing or the banner was answered
+  (`VoiceRouteParameters.playReplyOnce`).
+- Tests: core `FirstQuestionTest`, `FreePeriodStartTest`, `OnboardingTest`,
+  `VoiceTurnTest`, `VoiceScreenModelTest`; app `FirstVisitScreensTest`,
+  `BetaWalkScreensTest`.
+
+## Glean asks its own question (2026-12-22)
+
+A fresh Text or Voice screen opened from Home's Glean card asks "What are you
+up to today?", also of a person whose first question still waits, with a quiet
+line under it: "Loore looks through today's tweets for what could help. After
+Loore replies, press Glean." ("today's news" for News, "the latest world
+risks" for World risks; `GleanSources.QUESTION`, `GleanSources.line`,
+`GleanLine`). In Voice both stand until the thread has a message. Reflect and
+Home are unchanged. Tests: core `VoiceScreenModelTest`.
+
+Voice's Glean button chooses its source (the same day; web `GleanSourceCell`
+on the Voice page): with more than one source an arrow at the button's right
+end opens the list of them with what is waiting in each (`GleanSourceArrow`,
+`AppState.gleanWaiting`). A choice is saved with `AppState.setGleanSource` and
+starts nothing; the name gleans. The two parts are off together while Loore's
+reply is awaited, a glean runs or the phone is offline. With one source:
+"Glean", no arrow. The Glean button of a thread has the same arrow
+(`ThreadGleanButton`): it starts on the thread's own source, and a choice goes
+through `ThreadModel.chooseGleanSource`. Tests: core `VoiceScreenModelTest`,
+app `VoiceScreenTest`, `ThreadGleanSourceTest`.
+
+## A form opened again keeps the settings chosen with its draft (2026-12-25)
+
+- The privacy and AI usage chosen by hand belong to the draft (A.245), as on
+  the web. Every save of the draft (`POST /api/drafts/`) carries the chosen
+  ones (`privacy_level`, `ai_usage`); one not chosen is left out.
+- A choice is saved at once with the draft's text, also when no letter
+  follows it, and also over an emptied form, whose draft still has its text
+  (`NodeFormModel.saveChoice`). A save that fails is tried again every 3 s,
+  when the form leaves the screen and at `ON_STOP`, as for the text. While
+  there is no draft (no text yet, or an edit whose text is still the entry's)
+  nothing is saved: the first text takes the choice along.
+- While the form dictates, and until the text is in it, a choice is also saved
+  at once with the recording's own draft (`RecordingSettings`, `POST
+  …/streaming/<id>/settings`): everything chosen so far, one request at a
+  time, as soon as the recording has its id. Without an answer or with a 5xx
+  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  entry already, or discarded) is final, and the choice stays in the form. The
+  same while a recording left behind is turned into text. After a failure the
+  recording waits in this place, so a later choice still reaches it, but never
+  makes it more open: the form may hold another text by then. Once it
+  continues on another device, or was discarded or sent, the next choice is
+  for the next text. What was chosen before still goes to the recording, also
+  when the form was closed meanwhile. "Discard draft" while its text is still
+  to come takes the typed text alone. Text typed before the
+  dictation has its own draft, which takes the choice too. None chosen
+  meanwhile is for the text: the recording goes on to its end. AI usage None
+  locks only the start: Stop, Resume, "Stop & save" and Retry always work.
+- Opened again, the form takes over what the server answers with the draft
+  (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
+  the form's own start. What is chosen in the form before the draft arrives
+  stays and is saved with the draft's text. An older edit brings its settings
+  when it is used ("Use my edit").
+- Discard draft returns both selectors to the form's start, and what is
+  written next is a typed text, also where a recording's was. After Send the
+  next entry starts from the account's defaults.
+- Without craft mode the form shows its two selectors for a draft that brings
+  one of the two, until Discard draft or Send, so that the person sees what
+  will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic,
+  the same on the web and the iPhone). For any other draft it shows none.
+- A reply's AI usage follows the entry above it, as its privacy does: the
+  page gives the form what replies there start with (`reply_ai_usage`), when
+  it is opened and after an edit on the same page. What the page has said since
+  the form asked for the entry itself goes before that answer, for the privacy
+  too, and the same value again is no change. A value chosen by hand for
+  the reply stays. When the answer to a saved edit does not name it (an older
+  server), the page is loaded again, and until that has answered the entry's
+  own value counts. Tests: core `NodeFormModelTest`, `ThreadPageTest`; app
+  `ReplyFollowsEntryTest`.
+- **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
+  sheet with its two selectors and Discard draft, with and without craft
+  mode), `DictationButtonTest` (the buttons with
+  None chosen while it records).
+
+## The thread's heading on a narrow screen (2026-12-25)
+
+- On a thread's page the title keeps its line; where Voice Mode or
+  Auto-generate has no room beside it (a phone 360 dp wide, large text), it
+  stands below, at the right. Test: `ThreadHeaderTest`.
 
 ## Differences from the iPhone app
 

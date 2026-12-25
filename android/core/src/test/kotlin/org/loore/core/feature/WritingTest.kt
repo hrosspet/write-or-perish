@@ -1,5 +1,6 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.boolean
@@ -284,6 +285,136 @@ class NodeFormModelTest : StubbedAppTest() {
         theirs.start()
         assertTrue(theirs.lockPrivacy)
         assertEquals(PrivacyLevel.PUBLIC, theirs.effectivePrivacy)
+    }
+
+    // The reply's AI usage follows the entry's on its page
+
+    private fun parentFor(replies: String) =
+        """{"id":7,"content":"p","node_type":"user","user":{"id":5,"username":"seowriter"},"privacy_level":"private","ai_usage":"chat","reply_ai_usage":"$replies"}"""
+
+    private suspend fun NodeFormModel.sentAIUsage(): String? {
+        content = "under it"
+        submit()
+        return body("POST /api/nodes/")?.str("ai_usage")
+    }
+
+    @Test
+    fun aReplyFollowsTheEntryWhoseAIUsageIsChangedAboveTheForm() = test {
+        stubParent(parentFor("chat"))
+        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT, hidePowerFeatures = true))
+        model.start()
+        model.content = "begun"
+        model.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals("begun", model.content)
+        assertEquals(AIUsage.OFF, model.aiUsage)
+        model.replyAIUsageChanged(AIUsage.TRAIN)
+        assertEquals(AIUsage.TRAIN, model.aiUsage)
+        model.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    /** The account's default is Chat: it must not stand in for an entry at None. */
+    @Test
+    fun aReplyStartsWithWhatThePageHasAlsoWhenItsOwnRequestFails() = test {
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/7" -> json(500, """{"error":"boom"}""")
+                "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
+                else -> json(201, """{"id":8}""")
+            }
+        }
+        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.OFF))
+        model.start()
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    /** The entry was changed elsewhere: the page still has the older values, and gives them again when it is drawn again. */
+    @Test
+    fun whatTheFormReadsItselfStandsOverThePagesOlderValue() = test {
+        stubParent(parentFor("none"))
+        val model = form(NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.PUBLIC, replyAIUsage = AIUsage.CHAT))
+        model.start()
+        assertEquals(AIUsage.OFF, model.aiUsage)
+        model.replyAIUsageChanged(AIUsage.CHAT)
+        model.parentPrivacyChanged(PrivacyLevel.PUBLIC)
+        assertEquals("none", model.sentAIUsage())
+        assertEquals("private", body("POST /api/nodes/")?.str("privacy_level"))
+    }
+
+    /** A form that asks for its entry, and gets [answer] only once [meanwhile] has happened. */
+    private suspend fun CoroutineScope.answeredLate(
+        answer: String, config: NodeFormConfig, meanwhile: (NodeFormModel) -> Unit,
+    ): NodeFormModel {
+        val gate = CountDownLatch(1)
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/7" -> {
+                    gate.await(5, TimeUnit.SECONDS)
+                    json(200, answer)
+                }
+                "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
+                else -> json(201, """{"id":8}""")
+            }
+        }
+        val model = form(config)
+        val starting = launch { model.start() }
+        assertTrue(eventually { calls.contains("GET /api/nodes/7") })
+        meanwhile(model)
+        gate.countDown()
+        starting.join()
+        return model
+    }
+
+    @Test
+    fun anAnswerFromBeforeTheEditDoesNotUndoIt() = test {
+        val model = answeredLate(parentFor("chat"), NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT)) {
+            it.replyAIUsageChanged(AIUsage.OFF)
+        }
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    /** The same for the level: an entry of one's own made private on its page, and somebody else's that became public there. */
+    @Test
+    fun anAnswerFromBeforeTheEditDoesNotUndoTheLevel() = test {
+        fun entry(owner: Int, level: String) =
+            """{"id":7,"content":"p","node_type":"user","user":{"id":$owner,"username":"ines"},"privacy_level":"$level","ai_usage":"chat"}"""
+
+        val own = NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.PUBLIC, parentOwned = true)
+        val reply = answeredLate(entry(owner = 5, "public"), own) { it.parentPrivacyChanged(PrivacyLevel.PRIVATE) }
+        assertEquals(PrivacyLevel.PRIVATE, reply.privacy)
+        assertEquals(PrivacyLevel.PRIVATE, reply.parentPrivacy)
+        assertFalse(reply.asksPublicReply)
+
+        backend.seen.clear()
+        val theirs = NodeFormConfig(parentId = 7, parentPrivacy = PrivacyLevel.CIRCLES, parentOwned = false)
+        val answer = answeredLate(entry(owner = 6, "circles"), theirs) { it.parentPrivacyChanged(PrivacyLevel.PUBLIC) }
+        assertTrue(answer.lockPrivacy)
+        assertEquals(PrivacyLevel.PUBLIC, answer.effectivePrivacy)
+        assertTrue(answer.asksPublicReply)
+    }
+
+    @Test
+    fun aChoiceForTheReplyWinsUntilItsDraftIsDiscarded() = test {
+        stubParent(parentFor("chat"))
+        val chosen = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        chosen.start()
+        chosen.chooseAIUsage(AIUsage.TRAIN)
+        chosen.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals(AIUsage.TRAIN, chosen.aiUsage)
+
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/7" -> json(200, parentFor("chat"))
+                "GET /api/drafts/" -> json(200, """{"id":3,"content":"begun","privacy_level":null,"ai_usage":"train"}""")
+                else -> json(200, "{}")
+            }
+        }
+        val kept = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        kept.start()
+        kept.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals(AIUsage.TRAIN, kept.aiUsage)
+        kept.discardDraft()
+        assertEquals("the entry's, as it is now", AIUsage.OFF, kept.aiUsage)
     }
 
     /** The form's request for the parent failed: the host's knowledge decides. */

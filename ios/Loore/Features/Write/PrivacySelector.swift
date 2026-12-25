@@ -61,7 +61,7 @@ struct PrivacySelectorView: View {
     static let unselectablePrivacy: Set<PrivacyLevel> = [.circles]
 
     static let privacyOptions: [(PrivacyLevel, String)] = [
-        (.private, "🔒 Private · Only I can see this"),
+        (.private, "🔒 Private · No other user can see this"),
         (.circles, "👥 Circles · Shared with specific groups (coming soon)"),
         (.public, "🌐 Public · Anyone can see this"),
     ]
@@ -73,8 +73,8 @@ struct PrivacySelectorView: View {
 
     static func privacyDescription(_ p: PrivacyLevel) -> String {
         switch p {
-        case .private: return "This note is private and only visible to you."
-        case .circles: return "This note will be shared with your selected circles (feature coming soon)."
+        case .private: return "This note is private. No other user can see it."
+        case .circles: return "Circles is coming soon. Until then no other user can see this note."
         case .public: return "This note will be visible to all users."
         case .unknown: return ""
         }

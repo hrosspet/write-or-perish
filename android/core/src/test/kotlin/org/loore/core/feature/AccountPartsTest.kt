@@ -130,7 +130,7 @@ class AccountPartsTest {
         assertEquals("Couldn't save your answer. Please try again.", model.state.value.backgroundTasksError)
         assertEquals("the saved answer stays", "both", model.backgroundTasksChoice)
 
-        val sentence = "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+        val sentence = "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI."
         assertEquals(sentence, AccountModel.backgroundTasksNote(app.user.value))
         assertEquals(sentence, AccountModel.OPENAI_PATHS_NOTE)
         assertNull(AccountModel.backgroundTasksNote(CurrentUser(id = 1, profileProvider = "openai")))

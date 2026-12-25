@@ -372,7 +372,8 @@ Release build they are compiled out.
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
   -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,495 unit tests (2026-12-14, train)
-python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
+python3 ios/scripts/check_terms_text.py                          # TermsText.swift == frontend/src/legal/terms.json
+python3 ios/scripts/check_terms_text.py --write                  # regenerate TermsText.swift after editing terms.json
 ```
 
 With `TEST_RUNNER_LOORE_SNAPSHOT_DIR=<folder>` some tests draw their screens there (light and dark) for a
@@ -402,6 +403,7 @@ xcodebuild -project Loore.xcodeproj -scheme LooreUITests \
 | `M4ScreensUITests` (M4) | Todo, Profile, artifacts, references, prompts, Account, Confirm email, import, Share, Welcome | `LOORE_IMPORT_DIR`, `LOORE_KEEP_SHARE_IDS`, `LOORE_PICKER_FILE` (a markdown zip in the simulator's Files → On My iPhone, for the real file picker); a test user with no todo or profile; afterwards `state m4_cleanup` |
 | `M5ParityUITests` (M5) | signed-out About link, a sign-in link landing on Welcome, a permalink opening the native thread, a toast above the mini-player | `LOORE_WELCOME_LINK` (`magic-link /welcome`), `LOORE_PERMALINK` (a live `/@user/slug` of the test user), `LOORE_LISTEN_NODE` (a node whose audio already exists) |
 | `VoiceUITests`, `VoiceWiringUITests` (M3) | a voice turn, Continue; speaker, download, dictation, Voice Mode from a thread | billed, see below |
+| `VoiceThreadUITests` (#1002) | Voice opens where it was pressed: "Voice Mode" in another thread right after Stop and while the recording is still being sent, Voice on Home with a reply paused half-way; Voice on Home while a recording runs leads back to it. A recording finished with Stop is sent with the app in the background, after it is opened again, and offered as unfinished when the app was ended or the server refused | a played server, nothing billed, no Docker: `python3 -I scripts/voice_server.py 5098` running, `LOORE_BACKEND_URL=http://127.0.0.1:5098`, `LOORE_AUDIO_FILE` (a clip of 30 s or more) |
 | `NodeOpeningUITests` (#447) | Text → Send (auto-generate off), then the same entry from the Log: each time the screen stays with the spinner and the thread opens with no "Loading node..." page | `LOORE_BACKEND_URL=http://localhost:5099` with `python3 scripts/delay_proxy.py 5099 0.8` running (node GETs held 0.8 s; without a delay the spinner is too short to see). The test user's sent entries stay in the Log |
 | `HomeCardsUITests` (2026-10-13) | a user who gleans: a tap on a card's Voice / Text switch (middle, edge, end) opens nothing and changes what the card opens; the card opens Text mode or Voice; each card's choice survives a relaunch; the home in both modes, dark and light | a user with Glean (skips otherwise); no billed step |
 | `ArtifactDeleteUITests` (#603) | a long press on each kind of bubble: Edit and Delete on custom artifacts, Edit only on built-ins, the digest, Profile and Todo, no menu on "+"; Edit from the menu opens each form; the delete dialog (Cancel, unsaved edits); deleting the open, a not-open and the last bubble; a link to a deleted artifact; dark and light | makes three custom artifacts (`landlord-case`, `loore-development-map`, `winter-solstice-gathering`) through the API and deletes them; skips when the user already has one of those names. `LOORE_BACKEND_URL` for a backend other than :5010 |
@@ -544,9 +546,17 @@ xcrun devicectl device copy from --device <device id> \
       form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
       near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
       text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
+- [ ] **A draft's settings (A.245).** Craft mode on: Log → "+" → type a line, choose Private and None, close the sheet at
+      once, open it again: the text and both choices are there; the same in a thread's reply form and in Edit Text (its
+      text changed). "Discard draft" brings the defaults back. With such a draft waiting, turn craft mode off: the form
+      shows the two selectors for it, and none for a draft without a choice. Record in the form and choose None while
+      speaking: the recording goes on, Stop works and the text comes in; closed before that and opened again, the form
+      shows None.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.
+- [ ] VoiceOver: send an entry in Text mode; while the reply is being written, open an entry above it, wait until the
+      reply is there, go Back: the thread can still be used (2026-12-24; an iPhone SE's screen shows it best).
 - [ ] Larger Text (Settings → Accessibility → Display & Text Size) at the largest
       size: Home, Voice, a thread, Log, Profile, Account have no clipped controls.
 - [ ] A Release build reaches production and has no "touch and hold" switcher on

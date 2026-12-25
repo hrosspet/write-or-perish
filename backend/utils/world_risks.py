@@ -34,9 +34,7 @@ FURTHER_MARKER = news_glean.WORLD_RISKS_FURTHER_MARKER
 PICK_KIND = KIND_WORLD_RISK
 
 NONE_CODE = "world_risks_empty"
-NONE_MESSAGE = ("There are no items from Sentinel yet. The digest is "
-                "fetched twice a day once an admin has signed in to "
-                "Sentinel.")
+NONE_MESSAGE = "No reports have come in yet. Please try again later."
 DONE_CODE = "world_risks_done"
 DONE_MESSAGE = ("You've gleaned through all of Sentinel's latest digest. A "
                 "new one comes once a day.")

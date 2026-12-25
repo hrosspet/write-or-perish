@@ -759,7 +759,103 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(Array(audio.events.suffix(2)), ["deactivate", "conversation.ended"])
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertFalse(audio.events.contains("category.playback"))
-        XCTAssertFalse(backend.log.contains { $0.hasPrefix("finalize") })
+    }
+
+    // MARK: What was finished with Stop goes on being sent (#1002)
+
+    private var finalized: [String] { backend.log.filter { $0.hasPrefix("finalize") } }
+
+    /// Stop under entry 50 with the model of then, and at once another conversation at 60.
+    private func stopHereAndRecordElsewhere() async {
+        backend.statuses = [try! status("finalizing")]
+        recorder.stopDelay = 0.4
+        await recordAndStop()
+        await wait("on its way") { recorder.calls.last == "stop" }
+        turn.model = { "claude-opus-5-6" }
+        turn.startNewConversation(parentId: 60)
+        XCTAssertEqual(turn.state, .idle)
+        recorder.stopDelay = 0
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        turn.start()
+        await wait("recording again") { turn.state == .recording }
+    }
+
+    func testLeavingVoiceRightAfterStopStillSendsTheRecording() async throws {
+        recorder.stopDelay = 0.1
+        await recordAndStop()
+        turn.tearDown()
+        XCTAssertTrue(VoiceRecorder.hasInHand("sid-1"))
+        await wait("sent") { !VoiceRecorder.hasInHand("sid-1") }
+        XCTAssertEqual(finalized, ["finalize total=2 parent=50 model=gpt-6-luna"])
+        XCTAssertFalse(recorder.calls.contains("cancel"))
+        XCTAssertEqual(turn.state, .idle)
+        XCTAssertFalse(backend.log.contains("status"), "nobody waits for its reply")
+        XCTAssertEqual(notices.toasts, [])
+    }
+
+    /// Two at once: each lands in its thread with its model, also when the second is sent
+    /// first, and only the second's reply is read.
+    func testTwoRecordingsAreSentAtOnceEachIntoItsOwnThread() async throws {
+        await stopHereAndRecordElsewhere()
+        backend.statuses = [try status("completed", llm: 201)]
+        backend.llmStatuses[201] = [try llm(201, "processing", tts: "processing", streaming: true)]
+        turn.stop()
+        await wait("the second's reply") { backend.streams[201] != nil }
+        XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=claude-opus-5-6"])
+        XCTAssertTrue(VoiceRecorder.hasInHand("sid-1"))
+        backend.push(201, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/r0.mp3","duration":2}"#)
+        await wait("playing") { turn.state == .playing }
+        await wait("the first is sent") { !VoiceRecorder.hasInHand("sid-1") }
+        XCTAssertEqual(finalized, ["finalize total=2 parent=60 model=claude-opus-5-6",
+                                   "finalize total=2 parent=50 model=gpt-6-luna"])
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(turn.state, .playing)
+        XCTAssertEqual(audio.fakeQueue.urls, ["/media/r0.mp3"])
+        XCTAssertEqual(backend.streamRequests.map(\.0), [201])
+    }
+
+    /// The first can't be sent while the second is being recorded: said without a sound, the
+    /// second goes on, and the first is kept.
+    func testARefusedRecordingDoesNotDisturbTheNextOne() async throws {
+        await stopHereAndRecordElsewhere()
+        backend.finalizeError = APIError.server(status: 503, body: nil)
+        await wait("refused") { !notices.toasts.isEmpty }
+        XCTAssertEqual(notices.toasts, ["Your recording could not be sent. It is kept on the server: open Voice again to continue or discard it."])
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertFalse(turn.hasError)
+        XCTAssertFalse(turn.isPaused)
+        XCTAssertFalse(audio.events.contains("sound.error"))
+        XCTAssertEqual(audio.events.last, "activate.record")
+        XCTAssertEqual(backend.discarded, [])
+        XCTAssertEqual(recorder.forgotten, [])
+        XCTAssertFalse(VoiceRecorder.hasInHand("sid-1"), "offered as unfinished from now on")
+
+        backend.finalizeError = nil
+        turn.stop()
+        await wait("the second") { finalized.count == 2 }
+        XCTAssertEqual(finalized.last, "finalize total=2 parent=60 model=claude-opus-5-6")
+    }
+
+    /// Its limit was found while it was sent, after its page was left.
+    func testTheLimitIsSaidAfterVoiceWasLeft() async {
+        recorder.stopDelay = 0.1
+        await recordAndStop()
+        turn.tearDown()
+        recorder.onLimit?("The longest.")
+        XCTAssertEqual(notices.lasting, ["The longest."])
+        await wait("sent") { finalized.count == 1 }
+    }
+
+    func testNothingIsSentAfterASignOut() async throws {
+        recorder.stopDelay = 0.1
+        recorder.outcome = .init(produced: 2, stored: 1, failed: [1], fatalMessage: nil)
+        await recordAndStop()
+        turn.stopSending()
+        turn.tearDown()
+        await wait("over") { !VoiceRecorder.hasInHand("sid-1") }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(finalized, [])
+        XCTAssertEqual(notices.toasts, [])
     }
 
     // M10: returning to the Voice screen must not apply its route parameters again.
@@ -782,6 +878,7 @@ final class VoiceTurnTests: XCTestCase {
         backend.llmStatuses[201] = [try llm(201, "completed", content: "Branch.")]
         var branch = VoiceRouteParameters(parentId: 50, resumeLLMId: 201)
         branch.applyOnce(to: turn)
+        branch.playReplyOnce(on: turn)
         XCTAssertEqual(turn.state, .awaitingAudio, "the new reply is awaited, not the old session shown")
         XCTAssertEqual(turn.threadParentId, 50)
         XCTAssertTrue(audio.fakeQueue.urls.isEmpty, "the old reply is not part of the new conversation")
@@ -806,6 +903,35 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertNil(turn.threadParentId)
         XCTAssertNil(turn.lastReplyNodeId)
         XCTAssertNil(turn.textModeNodeId, "the next Voice screen's Text Mode starts afresh")
+    }
+
+    /// An uninvited person's first question (Peter, 2026-12-22: "It should be
+    /// read out loud as Loore's first message"): a completed reply whose speech
+    /// the server answers at once, played as any reply; then the record button.
+    func testTheFirstQuestionIsPlayedAsAReplyThenVoiceWaitsForTheAnswer() async throws {
+        let audioPath = "/api/free-period/question.mp3?v=abc"
+        backend.llmStatuses[12] = [try llm(12, "completed", tts: nil, content: "What brought you here?")]
+        backend.ttsTrigger[12] = .ready(url: audioPath)
+        var saved = 0
+        turn.onEntrySaved = { saved += 1 }
+        var route = VoiceRouteParameters(parentId: 12, resumeLLMId: 12)
+        route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
+        await wait("the question is queued") { audio.fakeQueue.urls == [audioPath] }
+        XCTAssertEqual(turn.phase, .playback)
+        turn.queueFinished()
+        XCTAssertEqual(turn.state, .done)
+        XCTAssertFalse(turn.hasError)
+        XCTAssertEqual(turn.threadParentId, 12, "the answer goes under the question")
+        XCTAssertEqual(saved, 0)
+        turn.continueConversation()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(turn.threadParentId, 12)
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "processing", tts: "processing", streaming: true)]
+        turn.stop()
+        await wait("the reply") { backend.streams[101] != nil }
+        XCTAssertEqual(saved, 1, "the person has written something")
     }
 
     // MARK: Text Mode (2026-12-15)
@@ -890,6 +1016,7 @@ final class VoiceTurnTests: XCTestCase {
         backend.llmStatuses[300] = [try llm(300, "processing", tts: "processing", streaming: true)]
         var route = VoiceRouteParameters(parentId: 9, resumeLLMId: 300)
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         await wait("attached") { backend.streams[300] != nil }
         XCTAssertEqual(turn.textModeNodeId, 300)
     }
@@ -975,11 +1102,13 @@ final class VoiceTurnTests: XCTestCase {
         backend.llmStatuses[300] = [try llm(300, "processing", tts: "processing")]
         var route = VoiceRouteParameters(parentId: 9, resumeLLMId: 300)
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         await wait("attached") { backend.streams[300] != nil }
         XCTAssertEqual(turn.threadParentId, 9)
         turn.cancelProcessing()
         let requests = backend.streamRequests.count
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(turn.state, .idle, "no cue, no replay of reply 300")
         XCTAssertEqual(backend.streamRequests.count, requests)
