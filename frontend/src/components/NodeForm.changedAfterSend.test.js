@@ -65,6 +65,15 @@ const openForm = async (props) => {
   };
 };
 const arrives = async () => { server.waiting.shift().arrives(); await settle(); };
+// The next deletion reaches the server only when it `ends()`.
+const slowDeletion = () => {
+  const { api } = jest.requireActual('../draftServerHarness');
+  const now = api.delete;
+  let through;
+  const spy = jest.spyOn(api, 'delete').mockImplementation((url) =>
+    new Promise((resolve) => { through = () => resolve(now(url)); }));
+  return { ends: async () => { through(); await settle(); spy.mockRestore(); } };
+};
 const entries = () => server.entries.map(({ content, privacy_level, ai_usage }) =>
   [content, privacy_level, ai_usage]);
 
@@ -230,32 +239,26 @@ test('the deletion of what was sent takes long: the changed text is saved meanwh
   const form = await openForm();
   form.write('Good morning.');
   await pass(1000);
-  const { api } = jest.requireActual('../draftServerHarness');
-  const slow = jest.spyOn(api, 'delete').mockReturnValue(new Promise(() => {}));
+  const slow = slowDeletion();
   await form.send();
   form.write('Good morning. It snows.');
   await arrives();
   expect(drafts()).toEqual(['Good morning. It snows.']);
-  slow.mockRestore();
+  await slow.ends();
+  expect(drafts()).toEqual(['Good morning. It snows.']);
 });
 
 test('the next form asks for a draft after the deletion of what was sent', async () => {
   const form = await openForm();
   form.write('Good morning.');
   await pass(1000);
-  const { api } = jest.requireActual('../draftServerHarness');
-  const now = api.delete;
-  let through;
-  const slow = jest.spyOn(api, 'delete').mockImplementation((url) =>
-    new Promise((resolve) => { through = () => resolve(now(url)); }));
+  const slow = slowDeletion();
   await form.send();
   await arrives();
   form.close();
   const next = await openForm();
-  through();
-  await settle();
+  await slow.ends();
   expect(next.box()).toHaveValue('');
-  slow.mockRestore();
 });
 
 test('Send and "Discard draft" leave the draft that lies under the one shown', async () => {
