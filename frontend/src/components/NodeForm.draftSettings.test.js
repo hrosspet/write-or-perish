@@ -465,17 +465,24 @@ describe('a dictation', () => {
       .toEqual([{ ai_usage: 'none' }, { ai_usage: 'chat' }]);
   });
 
-  test('a request that fails is sent again, unless the recording is gone', async () => {
+  test.each([404, 402])('a request that fails is sent again, unless the server refused it (%s)', async (status) => {
     await openForm();
     await record();
     mockServer.recordingAnswer = () => Promise.reject(new Error('Network Error'));
     await choose(aiUsage, 'none');
     expect(mockServer.forRecording).toHaveLength(1);
-    mockServer.recordingAnswer = () => Promise.reject({ response: { status: 404 } });
+    mockServer.recordingAnswer = () => Promise.reject({ response: { status: 502 } });
     await act(async () => { jest.advanceTimersByTime(3000); });
     expect(mockServer.forRecording).toHaveLength(2);
+    mockServer.recordingAnswer = () => Promise.reject({ response: { status } });
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(mockServer.forRecording).toHaveLength(3);
     await act(async () => { jest.advanceTimersByTime(30000); });
-    expect(mockServer.forRecording).toHaveLength(2);
+    expect(mockServer.forRecording).toHaveLength(3);
+    // The choice stays in the form and goes with the text.
+    await act(async () => { mockMic.onComplete({ content: 'Said aloud.', sessionId: 's' }); });
+    await autosave();
+    expect(draft()).toMatchObject({ content: 'Said aloud.', ai_usage: 'none' });
   });
 
   test('with text typed before it, both drafts take the choice', async () => {
