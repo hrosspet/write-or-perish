@@ -30,7 +30,8 @@ def _deploy_block():
         m = re.search(line, text, re.M)
         if m:
             parts.append(m.group(0))
-    for fn in ("log", "error", "warn", "upgrade_schema"):
+    for fn in ("log", "error", "warn", "upgrade_schema",
+               "waited_for_a_lock"):
         m = re.search(rf"^{fn}\(\) \{{\n.*?^\}}$", text, re.M | re.S)
         assert m, fn
         parts.append(m.group(0))
@@ -43,6 +44,7 @@ def _deploy_block():
 
 
 _FAKES = """
+git() { :; }
 stop_services_for_upgrade() { echo "services stopped"; }
 end_open_transactions() {
     echo "open transactions ended"; touch "$PROJECT_DIR/shell_ended"
@@ -110,7 +112,7 @@ def test_a_failed_upgrade_prints_no_database_text(tmp_path):
     assert "the deploy went on" not in printed
     # The full text stays on the VM, for the owner only.
     kept = log_file.read_text()
-    assert kept.count(VALUE) == 3    # the upgrade is tried twice
+    assert kept.count(VALUE) == 2    # the migrate's and the upgrade's
     assert "Running upgrade aaaa1111 -> bbbb2222" in kept
     assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
 

@@ -273,7 +273,9 @@ the deploy's page.
 and merge the pull request this makes. The deploy that follows runs the
 version before. It deletes nothing the newer version had added to the
 database, and names it in one line; when that version comes back, everything
-is still there (`docs/RUNBOOKS.md`, "Deleting a column or a table").
+is still there (`docs/RUNBOOKS.md`, "Deleting a column or a table"). Settings
+that came with the newer version may have to be taken out of the VM's
+environment file first.
 
 ---
 

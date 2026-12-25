@@ -58,8 +58,8 @@ CREATE TABLE mark (id INTEGER PRIMARY KEY, words TEXT,
 CREATE TABLE look (id INTEGER PRIMARY KEY, words TEXT, node_id INTEGER,
     FOREIGN KEY(node_id) REFERENCES node (id));
 CREATE TABLE version (id INTEGER PRIMARY KEY, words TEXT);
-ALTER TABLE node ADD COLUMN written_with TEXT;
-ALTER TABLE node ADD COLUMN send_key VARCHAR(64);
+ALTER TABLE node ADD COLUMN later_text TEXT;
+ALTER TABLE node ADD COLUMN later_key VARCHAR(64);
 ALTER TABLE user ADD COLUMN motto TEXT NOT NULL DEFAULT '';
 ALTER TABLE user ADD COLUMN tempo VARCHAR(16);
 ALTER TABLE user_notification ADD COLUMN actor_id INTEGER REFERENCES user (id)
@@ -115,7 +115,7 @@ def later(world):  # noqa: F811
             f"""INSERT INTO look VALUES (1, 'from hers', {hers}),
                 (2, 'from her placeholder', {kept}), (3, 'from his', {his})""",
             "INSERT INTO version VALUES (1, 'nobody''s')",
-            f"""UPDATE node SET written_with = 'text', send_key = 'k'
+            f"""UPDATE node SET later_text = 'text', later_key = 'k'
                 WHERE id IN ({hers}, {kept}, {his})""",
             f"""UPDATE user SET motto = 'words', tempo = 'slow'
                 WHERE id IN ({a}, {b})""",
@@ -170,7 +170,7 @@ def test_deleting_the_account_follows_the_rules_of_the_database(
         ("from hers", None), ("from her placeholder", later.kept),
         ("from his", later.his)]
     assert (later.note, None) in _rows("user_notification", "id", "actor_id")
-    assert [n for n, text in _rows("node", "id", "written_with") if text] == [
+    assert [n for n, text in _rows("node", "id", "later_text") if text] == [
         later.his]
     assert _words("version") == ["nobody's"]
     assert _db.session.get(UserDataPurge, job_id).counts["ask.user_id"] == 2
@@ -218,7 +218,7 @@ def test_the_nightly_cleanup_of_deleted_entries_reaches_what_hangs_on_them(
     assert _rows("look", "words", "node_id") == [
         ("from hers", None), ("from her placeholder", later.kept),
         ("from his", later.his)]
-    assert [n for n, text in _rows("node", "id", "written_with") if text] == [
+    assert [n for n, text in _rows("node", "id", "later_text") if text] == [
         later.his]
     assert _words("ask") == ["hers", "his", "hers, new"]
 

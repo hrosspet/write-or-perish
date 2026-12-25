@@ -486,8 +486,10 @@ it, or the length of a text (`backend/utils/migrations_keep_data.py`). The
 deploy goes on and names in one line what it kept.
 
 **After a release was taken back** (Revert and Merge on GitHub) that line
-names what the release had added. There is nothing to do. The older code
-runs without it, and when the release comes back, everything is still there.
+names what the release had added. In the database there is nothing to do. The
+older code runs without it, and when the release comes back, everything is
+still there. (Settings that came with the release may have to be taken out
+of the VM's environment file first; its pull request says so.)
 Meanwhile deleting an account, all of its content, or an entry reaches these
 rows too (`backend/utils/kept_rows.py`). In a kept table a row whose
 `user_id` is the account is its own, and goes. For the other columns the
@@ -506,13 +508,17 @@ is a part of removing the feature:
 2. On the server, in the repository, with the names from that line:
 
    ```bash
+   git pull --ff-only origin main
    MAY_DELETE="user.description old_table" bash deploy.sh
    ```
 
    This one deploy deletes these and nothing else. It stops the site for a
    moment, as every migration does. What it deleted comes back only from a
-   backup. When a table is named and another one that points at it is not,
-   the deploy ends before it has changed anything, and says which.
+   backup.
+3. What another table or column points at goes last, in a deploy of its own:
+   the same two lines once more, with its name. A deploy that is asked for
+   both at once ends before it has changed anything, and says which one to
+   delete first.
 
 **When a deploy ends with a line about a column** ("every row must have a
 value in it", "would change from ... to ..."), nothing was changed and the
@@ -522,9 +528,21 @@ the same way.
 - Take the change back (Revert and Merge), and make it so that the older
   code can run beside it: the column stays in the models as `nullable=True`
   for one release; a new type gets a new column.
-- Or let it happen, when nothing in the column is needed: on the server
-  `git pull --ff-only origin main` (the deploy put the code of the version
-  before back), then the command above, with the column's name.
+- Or, for a column that was removed and holds nothing anybody needs, delete
+  it: the two lines above, with its name.
+
+**When a deploy ends with "would delete ..., and nobody asked for that"**,
+the rule did not reach alembic. `create_app` hands it to Flask-Migrate, and
+`migrations/env.py` on the VM has to pass it on. That file is not in git. Its
+call of `context.configure(...)` needs this line, as in Flask-Migrate's own
+template:
+
+```python
+**current_app.extensions['migrate'].configure_args
+```
+
+Until it stands there, every deploy ends the same way, with the version before
+running, as long as the database has something the models don't know.
 
 ---
 

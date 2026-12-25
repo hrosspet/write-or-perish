@@ -81,17 +81,26 @@ celery_worker_units() {
 # the new ones. The next deploy pulls the new code again.
 # refs/deploy/running, written below, is the commit of the version that runs;
 # --keep never overwrites a file that somebody changed on the server.
-NEW_VERSION_RUNS=0
+NEW_VERSION_RUNS=0  # 1: its web process runs; 2: its workers and its beat too
 leave_as_found() {
     set +e
-    [ "$NEW_VERSION_RUNS" -eq 0 ] || return
-    cd "$PROJECT_DIR" && git rev-parse -q --verify refs/deploy/running >/dev/null || return
+    [ "$NEW_VERSION_RUNS" -lt 2 ] && cd "$PROJECT_DIR" || return
+    if [ "$NEW_VERSION_RUNS" -eq 1 ]; then
+        # Ended between the two, as when the connection to GitHub is lost.
+        sudo systemctl stop write-or-perish-celery-beat
+        rm -f celerybeat-schedule celerybeat-schedule.* celery-beat.pid
+        sudo systemctl restart $CELERY_WORKER_UNITS write-or-perish-celery-beat
+        return
+    fi
+    git rev-parse -q --verify refs/deploy/running >/dev/null || return
     if ! git reset -q --keep refs/deploy/running >> "$LOG_FILE" 2>&1; then
         warn "The code of the version before could not be put back; the reason is in deployment.log on the VM"
+        [ "${SERVICES_STOPPED:-0}" -eq 0 ] || warn "The site is stopped"
         return
     fi
     if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
-        sudo systemctl stop write-or-perish-celery-beat
+        # The web process too: it may run the new code already.
+        sudo systemctl stop write-or-perish-celery-beat write-or-perish
         rm -f celerybeat-schedule celerybeat-schedule.* celery-beat.pid
         sudo systemctl start write-or-perish $CELERY_WORKER_UNITS write-or-perish-celery-beat
         sleep 3
@@ -246,6 +255,10 @@ upgrade_schema() {
     return "$status"
 }
 
+waited_for_a_lock() {
+    echo "$UPGRADE_OUTPUT" | grep -q "lock timeout"
+}
+
 # Somebody's shell (flask shell, psql) that has read a table and was left
 # open holds a lock on it, and the upgrade would wait for that shell with the
 # site stopped. Everything of the site is stopped by now, so a transaction in
@@ -270,12 +283,41 @@ with create_engine(Config.SQLALCHEMY_DATABASE_URI).connect() as conn:
 PY
 }
 
+# The tables ("letter") and columns ("user.hidden") that a migration's
+# upgrade() deletes and MAY_DELETE does not name.
+deletes_unasked() {
+    python - "$1" <<'PY'
+import ast
+import os
+import sys
+
+
+def deleted(part, table=()):
+    if isinstance(part, ast.With):  # with op.batch_alter_table("user")
+        table = part.items[0].context_expr.args[:1]
+    if isinstance(part, ast.Call) and getattr(part.func, "attr", "") in (
+            "drop_table", "drop_column"):
+        yield ".".join(name.value for name in (*table, *part.args))
+    for inner in ast.iter_child_nodes(part):
+        yield from deleted(inner, table)
+
+
+with open(sys.argv[1]) as migration:
+    parts = {getattr(p, "name", ""): p for p in ast.parse(migration.read()).body}
+asked = os.environ.get("MAY_DELETE", "").split()
+print(*(name for name in deleted(parts["upgrade"]) if name not in asked),
+      sep=", ")
+PY
+}
+
 log "Running database migrations..."
 export FLASK_APP="$BACKEND_DIR/app.py"
 if [ -d "migrations" ]; then
     # Auto-generate migrations if models changed (services stay up)
     log "Checking for model changes..."
     MIGRATE_STATUS=0
+    MIGRATION_COMMITTED=0
+    NOT_PUSHED=$(git ls-files --others --exclude-standard migrations/versions)
     MIGRATION_OUTPUT=$(flask db migrate -m "auto-generated migration from deployment" 2>&1) || MIGRATE_STATUS=$?
     # Kept on the VM only (see LOG_FILE); the lines below say what it did.
     echo "$MIGRATION_OUTPUT" >> "$LOG_FILE"
@@ -309,15 +351,23 @@ if [ -d "migrations" ]; then
     # a change was taken back, that is what the change had added.
     KEPT=$(echo "$MIGRATION_OUTPUT" | sed -n 's/^Kept in the database: /, /p' | sort | tr -d '\n')
     if [ -n "$KEPT" ]; then
-        warn "Kept with everything in it, though this version does not use it: ${KEPT#, }. After going back to an older version there is nothing to do; deleting an account or its content still reaches it. To delete it for good: docs/RUNBOOKS.md, \"Deleting a column or a table\""
+        warn "Kept with everything in it, though this version does not use it: ${KEPT#, }. After going back to an older version there is nothing to do in the database; deleting an account or its content still reaches it. To delete it for good: docs/RUNBOOKS.md, \"Deleting a column or a table\""
     fi
 
     if echo "$MIGRATION_OUTPUT" | grep -q "Generating"; then
+        # A second look, at what was written: the rule above reaches alembic
+        # through migrations/env.py, which is not in git, and the VM's copy
+        # may not hand it on.
+        MIGRATION_FILE=$(git ls-files --others --exclude-standard migrations/versions | grep -vxF "$NOT_PUSHED" || true)
+        if ! DELETES=$(deletes_unasked "$MIGRATION_FILE" 2>> "$LOG_FILE") || [ -n "$DELETES" ]; then
+            rm -f "$MIGRATION_FILE"
+            error "The migration written for this deploy would delete ${DELETES:-something this script could not read}, and nobody asked for that. Its file is gone again; nothing was changed, stopped or restarted. The rule that a deploy never deletes did not reach alembic: look at migrations/env.py on the VM (docs/RUNBOOKS.md, \"Deleting a column or a table\")"
+        fi
         log "New migration generated, committing to git..."
         git add migrations/versions/*.py
         if git commit -m "Auto-generated migration from deployment [skip ci]"; then
-            log "Migration committed, pushing to repository..."
-            git push origin main || warn "Failed to push migration file (will be available locally)"
+            log "Migration committed; it goes to GitHub once it is applied"
+            MIGRATION_COMMITTED=1
         else
             log "No changes to commit"
         fi
@@ -339,14 +389,22 @@ if [ -d "migrations" ]; then
         log "Pending migration (${CURRENT_REV:-none} -> $HEAD_REV)"
         stop_services_for_upgrade
         if ! upgrade_schema; then
+            waited_for_a_lock || error "Database migration failed; the error is in deployment.log on the VM"
             warn "The schema upgrade is tried once more, after ending database sessions that were left open; the first try's error is in deployment.log on the VM"
             end_open_transactions
             if ! upgrade_schema; then
-                if echo "$UPGRADE_OUTPUT" | grep -q "lock timeout"; then
-                    error "The schema was not changed, because something is working in the database: a backup, or a script or a shell on the server. Let it end, or close it"
-                fi
-                error "Database migration failed; the error is in deployment.log on the VM"
+                waited_for_a_lock || error "Database migration failed; the error is in deployment.log on the VM"
+                error "The schema was not changed, because something is working in the database: a backup, or a script or a shell on the server. Let it end, or close it"
             fi
+        fi
+        # Only now does its file go to GitHub: one that can't be applied would
+        # wait there for every later deploy, a Revert's too. Nothing is
+        # printed before this: that ends the script when the connection is
+        # lost. One that is not pushed stays here as a new file beside main's
+        # own, so the next pull goes well and the next migration takes it along.
+        if [ "$MIGRATION_COMMITTED" -eq 1 ] && ! timeout 30 git push origin main >> "$LOG_FILE" 2>&1; then
+            git reset -q HEAD~1
+            warn "The migration could not be pushed to GitHub: its file stays on the VM and is pushed with the next one"
         fi
         NEW_REV=$( (flask db current 2>/dev/null || true) | grep -oE '^[a-f0-9]+' | head -1 || true)
         log "Database now at ${NEW_REV:-unknown}"
@@ -645,6 +703,7 @@ log "Restarting Celery beat service..."
 sudo systemctl stop write-or-perish-celery-beat 2>/dev/null || true
 rm -f "$PROJECT_DIR"/celerybeat-schedule "$PROJECT_DIR"/celerybeat-schedule.* "$PROJECT_DIR"/celery-beat.pid
 sudo systemctl restart write-or-perish-celery-beat || error "Failed to restart Celery beat service"
+NEW_VERSION_RUNS=2
 
 # Wait for Celery services to start
 sleep 3

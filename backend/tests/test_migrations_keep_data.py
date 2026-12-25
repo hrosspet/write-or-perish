@@ -36,7 +36,7 @@ def _migration(before, after, monkeypatch=None):
             render_as_batch=True)
 
 
-def _newer():
+def _newer(points_at_letter=True):
     """A release's additions: a table with people's entries, a column
     that points at it, one with a default, an index on a new column."""
     models = sa.MetaData()
@@ -45,8 +45,9 @@ def _newer():
                        nullable=False),
              sa.Column("content", sa.Text, nullable=False),
              sa.Index("ix_letter_account_id", "account_id"))
-    _account(models, sa.Column("letter_id", sa.ForeignKey(
-                 "letter.id", name="fk_account_letter", use_alter=True)),
+    _account(models, *[sa.Column("letter_id", sa.ForeignKey(
+                 "letter.id", name="fk_account_letter", use_alter=True))
+                       ][:points_at_letter],
              sa.Column("hidden", sa.Boolean, nullable=False,
                        server_default=sa.text("false")),
              sa.Column("send_key", sa.String(64)),
@@ -143,21 +144,37 @@ def test_the_word_deletes_what_it_names_and_nothing_else(
     assert "user.send_key" not in capsys.readouterr().out
 
 
-def test_the_word_deletes_a_table(monkeypatch):
-    monkeypatch.setenv("MAY_DELETE", "letter user.letter_id")
+def test_a_table_is_deleted_after_what_points_at_it(monkeypatch):
+    """Not with it: alembic would write the table first, and the database
+    refuses that, after the services were stopped."""
+    for word in ("letter", "letter user.letter_id"):
+        monkeypatch.setenv("MAY_DELETE", word)
+        with pytest.raises(RuntimeError, match=(
+                r"^Refused: letter can't be deleted while user\.letter_id "
+                r"points at it: delete that first, in a deploy of its own")):
+            _migration(_newer(), _older(), monkeypatch)
+    monkeypatch.setenv("MAY_DELETE", "user.letter_id")
     text = _migration(_newer(), _older(), monkeypatch)
-    assert "drop_table('letter')" in text
-    assert "drop_column('letter_id')" in text
-    assert "hidden" not in text
-
-
-def test_a_table_is_not_deleted_while_a_kept_one_points_at_it(monkeypatch):
-    """The database would refuse that after the services were stopped."""
+    assert "drop_column('letter_id')" in text and "drop_table" not in text
     monkeypatch.setenv("MAY_DELETE", "letter")
+    text = _migration(_newer(points_at_letter=False), _older(), monkeypatch)
+    assert "drop_table('letter')" in text and "drop_column" not in text
+
+
+def test_of_two_tables_the_one_that_points_at_the_other_goes_first(
+        monkeypatch):
+    """Named by itself: of a table the models don't know, no single column
+    can be deleted."""
+    before = _newer(points_at_letter=False)
+    sa.Table("page", before, sa.Column("id", sa.Integer, primary_key=True),
+             sa.Column("letter_id", sa.ForeignKey("letter.id")))
+    monkeypatch.setenv("MAY_DELETE", "letter page")
     with pytest.raises(RuntimeError, match=(
-            r"^Refused: letter can't be deleted while user\.letter_id "
-            r"points at it")):
-        _migration(_newer(), _older(), monkeypatch)
+            r"^Refused: letter can't be deleted while page points at it")):
+        _migration(before, _older(), monkeypatch)
+    monkeypatch.setenv("MAY_DELETE", "page")
+    text = _migration(before, _older(), monkeypatch)
+    assert "drop_table('page')" in text and "'letter'" not in text
 
 
 def test_a_column_that_would_block_every_new_row_ends_the_migration(
@@ -173,12 +190,14 @@ def test_a_column_that_would_block_every_new_row_ends_the_migration(
     assert "drop_column('kind')" in _migration(before, _older())
 
 
-def test_a_unique_pair_that_would_refuse_the_second_row_goes(monkeypatch):
+@pytest.mark.parametrize("nullable", [False, True])
+def test_a_unique_pair_that_would_refuse_the_second_row_goes(
+        monkeypatch, nullable):
     """The kept column always has its default, so the pair is the same in
     every row the older code saves for one name."""
     monkeypatch.delenv("MAY_DELETE", raising=False)
     before = sa.MetaData()
-    _account(before, sa.Column("kind", sa.String(8), nullable=False,
+    _account(before, sa.Column("kind", sa.String(8), nullable=nullable,
                                server_default="post"),
              sa.Index("uq_account_name_kind", "name", "kind", unique=True))
     text = _migration(before, _older())

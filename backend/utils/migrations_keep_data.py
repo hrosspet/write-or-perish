@@ -21,8 +21,10 @@ anything is stopped or changed:
   database: kept, it would let nothing be saved in its table any more.
 * A column whose type becomes another one (a fraction a whole number, a
   time a date), which may lose a part of every value.
-* A table that is to be deleted (below) while a kept one points at it:
-  the database refuses that, and by then the services are stopped.
+* A table that is to be deleted (below) while anything points at it, also
+  something that is to be deleted with it: alembic writes the tables first,
+  in any order, the database refuses that, and by then the services are
+  stopped.
 
 Deleting on purpose, for one deploy, on the server, with the names the
 deploy printed:
@@ -32,7 +34,8 @@ deploy printed:
 (docs/RUNBOOKS.md, "Deleting a column or a table".)
 
 ``create_app`` hands ``options`` to Migrate, and migrations/env.py passes
-them on to alembic.
+them on to alembic. That file is not in git: whether it did, deploy.sh sees
+in the migration that was written (``deletes_unasked``).
 """
 import os
 import re
@@ -81,33 +84,34 @@ def _type_kept(context, in_database, in_models, old, new):
         f"values with it.")
 
 
-def _refuse_half(table):
-    """Raise when something that is kept points at *table*."""
-    points = sorted(
-        f"{other}.{column}"
+def _refuse_while_pointed_at(table, models):
+    """Raise when anything points at *table*: a column of a table that the
+    models know, or a whole table that they don't."""
+    points = sorted({
+        f"{other}.{column}" if other in models else other
         for (_, other), keys in inspect(
             db.session.connection()).get_multi_foreign_keys().items()
         for key in keys if key["referred_table"] == table != other
-        for column in key["constrained_columns"]
-        if not _word_given(other) and not _word_given(f"{other}.{column}"))
+        for column in key["constrained_columns"]})
     if points:
         raise RuntimeError(
             f"{REFUSED}{table} can't be deleted while {', '.join(points)} "
-            f"points at it: MAY_DELETE has to name both.")
+            f"points at it: delete that first, in a deploy of its own.")
 
 
 def _uses_kept(item, models):
     """Whether an index or a constraint uses a column that is kept, by
     itself or in its condition, and so stays as well. One that allows a
-    value only once stays only when a kept column in it can be empty: the
-    older code leaves that empty, and empty values are never the same.
-    Another one could refuse its second row."""
+    value only once stays only when a kept column in it is empty in every
+    row the older code saves: empty values are never the same. Another one
+    could refuse its second row."""
     if models is None:
         return False    # It goes with its table.
     kept = [c for c in item.table.columns if c.name not in models.columns
             and not _word_given(f"{item.table.name}.{c.name}")]
     if getattr(item, "unique", False) or isinstance(item, UniqueConstraint):
-        return any(c.nullable and c.name in item.columns for c in kept)
+        return any(c.nullable and c.server_default is None
+                   and c.name in item.columns for c in kept)
     used = re.findall(r"\w+", " ".join(map(str, (
         *item.columns, *getattr(item, "expressions", ()),
         item.dialect_options["postgresql"].get("where")))))
@@ -124,7 +128,7 @@ def options(metadata):
             return True
         if kind == "table":
             if _word_given(name):
-                _refuse_half(name)
+                _refuse_while_pointed_at(name, metadata.tables)
                 return True
             if "user_id" in item.columns or {"user", "node"} & {
                     key.target_fullname.split(".")[0]
