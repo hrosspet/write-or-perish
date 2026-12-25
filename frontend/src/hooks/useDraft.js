@@ -309,23 +309,18 @@ export function useDraft(options = {}) {
     if (revision === deletedRef.current && !shown.length) return Promise.resolve();
     deletedRef.current = revision;
     const unchanged = () => revisionRef.current === revision;
-    const letGo = () => {
-      if (!unchanged()) return;
+    if (unchanged()) {
       pendingContentRef.current = null;
       draftTextRef.current = null;
       versionRef.current = null;
       clearTimeout(debounceTimerRef.current);
-    };
-    letGo();
+    }
     const request = (async () => {
       try {
         // Wait for a save already on the wire; the DELETE must reach the
         // server after it. The save never rejects, so a failed save does not
         // skip the DELETE.
-        if (inFlightSaveRef.current) {
-          await inFlightSaveRef.current;
-          letGo();
-        }
+        if (inFlightSaveRef.current) await inFlightSaveRef.current;
         await api.delete(`/drafts/?${buildParams({ revision, shown })}`);
       } catch (err) {
         if (err.response?.status !== 404) {

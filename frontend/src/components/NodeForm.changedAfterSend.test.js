@@ -207,6 +207,44 @@ test('a form goes on in the draft it shows', async () => {
   expect(drafts()).toEqual(['Yesterday. And today.']);
 });
 
+test('the changed text is sent too and its answer is lost: pressed again, it is saved once', async () => {
+  const first = await openForm();
+  first.write('Good morning.');
+  await pass(1000);
+  await first.send();
+  first.close();
+  const again = await openForm();
+  again.write('Good morning. It snows.');
+  await again.send();
+  await arrives();
+  server.waiting.shift().fails();
+  await settle();
+  await again.send();
+  await arrives();
+  expect(again.on).toHaveBeenCalledTimes(1);
+  expect(entries().map(([content]) => content)).toEqual(
+    ['Good morning.', 'Good morning. It snows.']);
+});
+
+test('the next form asks for a draft after the deletion of what was sent', async () => {
+  const form = await openForm();
+  form.write('Good morning.');
+  await pass(1000);
+  const { api } = jest.requireActual('../draftServerHarness');
+  const now = api.delete;
+  let through;
+  const slow = jest.spyOn(api, 'delete').mockImplementation((url) =>
+    new Promise((resolve) => { through = () => resolve(now(url)); }));
+  await form.send();
+  await arrives();
+  form.close();
+  const next = await openForm();
+  through();
+  await settle();
+  expect(next.box()).toHaveValue('');
+  slow.mockRestore();
+});
+
 test('Send and "Discard draft" leave the draft that lies under the one shown', async () => {
   leftDraft('An older one.');
   leftDraft('The newest.');
@@ -248,7 +286,9 @@ describe('a dictation', () => {
     await dictate(form, 's1', 'Said aloud.');
     await pass(1000);
     expect(server.drafts).toMatchObject([{ content: 'Said aloud.', session_id: 's1' }]);
+    const { form: form_key, revision } = server.drafts[0];
     await form.send();
+    expect(server.entries).toMatchObject([{ form_key, revision }]);
     form.write('Said aloud. And typed.');
     await arrives();
     expect(form.box()).toHaveValue('Said aloud. And typed.');
@@ -259,6 +299,18 @@ describe('a dictation', () => {
     expect(entries().map(([content]) => content)).toEqual(
       ['Said aloud.', 'Said aloud. And typed.']);
     expect(drafts()).toEqual([]);
+  });
+
+  test('more is typed after Send, and the form is closed: it stays a draft', async () => {
+    const form = await openForm();
+    await dictate(form, 's1', 'Said aloud.');
+    await pass(1000);
+    await form.send();
+    form.write('Said aloud. And typed.');
+    form.close();
+    await settle();
+    await arrives();
+    expect(server.drafts).toMatchObject([{ content: 'Said aloud. And typed.', session_id: null }]);
   });
 
   test('begun in the form opened again: the answer leaves it alone', async () => {
@@ -296,6 +348,19 @@ describe('an audio file', () => {
     expect(form.box()).toHaveValue('');
     fireEvent.click(form.inside.getByRole('button', { name: 'Remove' }));
     expect(form.box()).toHaveValue('Typed before.');
+  });
+
+  test('chosen in the form opened again after Send: the form stays with it', async () => {
+    const first = await openForm();
+    first.write('Good morning.');
+    await pass(1000);
+    await first.send();
+    first.close();
+    const again = await pick(await openForm());
+    await arrives();
+    expect(first.on).not.toHaveBeenCalled();
+    expect(again.notice()).toBeInTheDocument();
+    expect(again.inside.getByText(/walk\.m4a/)).toBeInTheDocument();
   });
 
   test('sent beside another form: what was typed and emptied there stays a draft', async () => {
