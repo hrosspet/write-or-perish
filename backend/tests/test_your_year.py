@@ -698,12 +698,13 @@ def test_the_daily_cleanup_takes_them_out(app, ines, monkeypatch):
     """Through the cleanup's own run: it purges the deleted entry, then
     takes its quotes out."""
     from backend.tasks import node_cleanup
+    from backend.utils import audio_sweep
     row = made(app, ines, monkeypatch)
     node_with(DAY).deleted_at = datetime(2026, 1, 2)
     _db.session.commit()
-    monkeypatch.setattr(node_cleanup, "_sweep_orphaned_audio",
-                        lambda *_: {"folders": 0, "files": 0,
-                                   "failed": 0, "crashed": False})
+    # No audio folders are looked at here.
+    monkeypatch.setattr(audio_sweep, "sweep", lambda **_: {
+        "done": (0, 0), "failed": 0, "categories": {}})
     assert node_cleanup.finalize_deleted_nodes()["purged"] == 1
     assert DAY not in fresh(row).get_content()
 
