@@ -37,6 +37,7 @@ import hashlib
 import hmac
 import json
 from collections import namedtuple
+from datetime import timedelta
 from types import SimpleNamespace
 
 from flask import abort, current_app, jsonify, make_response
@@ -56,7 +57,7 @@ _TRIES = 3
 _VERSION_CONTEXT = b"loore-draft-version:"
 
 Form = namedtuple("Form", "key revision versions session_id")
-Seen = namedtuple("Seen", "id updated_at form_key form_revision")
+Seen = namedtuple("Seen", "id updated_at")
 
 
 # ── What a request says ──────────────────────────────────────────────────
@@ -135,9 +136,9 @@ def _of_version(rows, named):
 
 
 def seen(draft):
-    """The row's state now, for write() and remove()."""
-    return Seen(draft.id, draft.updated_at, draft.form_key,
-                draft.form_revision)
+    """The row's state now, for write() and remove(). Whatever writes a draft
+    changes its time."""
+    return Seen(draft.id, draft.updated_at)
 
 
 def write(state, values):
@@ -152,9 +153,7 @@ def remove(state):
 
 def _unchanged(state):
     return Draft.query.filter(
-        Draft.id == state.id, Draft.updated_at == state.updated_at,
-        Draft.form_key.is_not_distinct_from(state.form_key),
-        Draft.form_revision.is_not_distinct_from(state.form_revision))
+        Draft.id == state.id, Draft.updated_at == state.updated_at)
 
 
 def _holds(text, other):
@@ -207,8 +206,10 @@ def save(rows, form, content, settings, base, user, node=None, parent=None):
             session_id=draft.session_id, privacy_level=draft.privacy_level,
             ai_usage=draft.ai_usage, started_ai_usage=draft.started_ai_usage)
         store_settings(kept, settings, user, node=node, parent=parent)
-        values = {**vars(kept), "content": encrypted, "form_key": form.key,
-                  "form_revision": form.revision}
+        values = {
+            "privacy_level": kept.privacy_level, "ai_usage": kept.ai_usage,
+            "started_ai_usage": kept.started_ai_usage, "content": encrypted,
+            "form_key": form.key, "form_revision": form.revision}
         if base is not None and draft.get_base_content() != base:
             values["base_content"] = encrypt_content(base)
         return values
@@ -218,7 +219,7 @@ def save(rows, form, content, settings, base, user, node=None, parent=None):
         if draft is None:
             break
         state = seen(draft)
-        if state.form_key == form.key and state.form_revision > form.revision:
+        if draft.form_key == form.key and draft.form_revision > form.revision:
             return draft  # an earlier state of the text, arriving late
         if write(state, columns(draft)):
             # The form's text was in another row before (typed, then
@@ -297,15 +298,17 @@ def end_recording(session_id, user_id, form=None, sent=None):
         if draft is None:
             return
         state = seen(draft)
-        over = state.form_key is None or (
-            form is not None and state.form_key == form.key
-            and state.form_revision <= (form.revision or 0)) or (
+        over = draft.form_key is None or (
+            form is not None and draft.form_key == form.key
+            and draft.form_revision <= (form.revision or 0)) or (
             sent is not None and _holds(sent, draft.get_content()))
         if over and remove(state) or not over and write(state, {
                 "session_id": None, "streaming_status": None,
                 "streaming_total_chunks": None, "label": None,
                 "streaming_heartbeat_at": None, "streaming_device_key": None,
-                "started_ai_usage": None, "updated_at": state.updated_at,
+                "started_ai_usage": None,
+                # As old as it was; not the very same time, see seen().
+                "updated_at": state.updated_at + timedelta(microseconds=1),
                 **settings_for_form(draft, draft.user, node=draft.node,
                                     parent=draft.parent)}):
             return

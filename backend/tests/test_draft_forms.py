@@ -9,6 +9,7 @@ before.
 """
 import os
 import sys
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 os.environ["ENCRYPTION_DISABLED"] = "true"
@@ -448,6 +449,14 @@ def test_nothing_is_offered_that_is_in_the_text_already(client, older):
     assert "older_draft" not in Form(client, "c").open()
 
 
+@pytest.mark.parametrize("older", ["  ", "Newer.", "An entry."])
+def test_nor_in_an_edit_what_it_or_the_entry_says_too(client, ines, older):
+    place = {"node_id": _entry(ines).id, "base_content": "An entry."}
+    Form(client, "a", **place).save(older)
+    Form(client, "b", **place).save("Newer.")
+    assert "older_draft" not in Form(client, "c", **place).open()
+
+
 def test_a_draft_without_text_hides_nothing(client, ines):
     Form(client, "a").save("Typed.")
     # Record and Stop without a word.
@@ -620,8 +629,9 @@ def test_what_was_typed_while_the_recording_was_saved_stays(client, ines):
     entry = _save_as_entry(client, it, "Said aloud.",
                            revision=pressed["revision"])
     kept = Draft.query.one()
-    assert (kept.get_content(), kept.updated_at) == (
-        "Said aloud. And more.", before)
+    assert kept.get_content() == "Said aloud. And more."
+    # As old as it was, so it doesn't lie over what was written since.
+    assert kept.updated_at - before < timedelta(milliseconds=1)
     # A typed draft from now on: the sound belongs to the entry.
     assert (kept.session_id, kept.streaming_status, kept.label,
             kept.started_ai_usage) == (None, None, None, None)
