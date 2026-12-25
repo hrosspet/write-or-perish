@@ -366,6 +366,89 @@ describe('a form opened again with the draft', () => {
     expect(mockPut).not.toHaveBeenCalled();
   }, 15000);
 
+  describe('a recording for Circles on offer', () => {
+    // `now`: the recording's settings as the server names them with its text.
+    const recover = async (left, now, props = {}) => {
+      settings = { ...settings, ...left };
+      const drafts = mockGet.getMockImplementation();
+      mockGet.mockImplementation((url) => (url === '/drafts/streaming/s/status'
+        ? Promise.resolve({ data: { streaming_status: 'completed', content: 'Said aloud.', recorded: now } })
+        : drafts(url)));
+      const { ref } = show(props);
+      return { ref, press: async () => {
+        fireEvent.click(await screen.findByRole('button', { name: /Recover/ }));
+        await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue('Said aloud.'), { timeout: 6000 });
+        await heard();
+      } };
+    };
+    const forCircles = { privacy_level: 'circles', ai_usage: 'chat' };
+    const left = { session_id: 's', has_stored_chunks: true, recorded: forCircles, privacy_level: 'circles' };
+
+    // Whether "Close friends" is chosen, in every form that shows it.
+    const people = async () => (await screen.findAllByRole('button', { name: 'Close friends' }))
+      .map((button) => button.getAttribute('aria-pressed'));
+
+    test('it comes with the people kept with it', async () => {
+      keep(1, [1]);
+      draft = 'Said';
+      await (await recover(left, forCircles)).press();
+      expect(await people()).toEqual(['true']);
+      await screen.findByText(SENTENCE);
+    }, 15000);
+
+    // The entry above it changed meanwhile, or the form shows no selectors:
+    // the server then says Private for it (draft_settings.recorded_for_form).
+    const now = { ...forCircles, privacy_level: 'private' };
+    test.each([
+      ['since it was offered', left, {}],
+      ['before', { ...left, privacy_level: null, recorded: now }, {}],
+      ['before, in a form without selectors', { ...left, privacy_level: null, recorded: now },
+        { hidePowerFeatures: true }],
+    ])('it became Private %s: nobody is named, and Send saves it so', async (_, offered, props) => {
+      keep(1, [1]);
+      draft = 'Said';
+      const { ref, press } = await recover(offered, now, props);
+      await press();
+      expect(screen.queryByRole('button', { name: 'Close friends' })).toBeNull();
+      expect(screen.queryByText(SENTENCE)).toBeNull();
+      await act(async () => { await ref.current.submit(); });
+      await heard();
+      expect(mockPost).toHaveBeenCalledWith('/drafts/streaming/s/save-as-node',
+        expect.objectContaining({ privacy_level: 'private' }));
+      expect(mockPut).not.toHaveBeenCalled();
+    }, 15000);
+
+    test('the people of a text that was discarded beside it are not its people', async () => {
+      keep(1, [1]);
+      draft = 'For my friends.';
+      const { press } = await recover({ privacy_level: 'circles', interrupted: { id: 9, content: '', ...left } }, forCircles);
+      await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue(draft));
+      await screen.findByText(SENTENCE);
+      fireEvent.click(screen.getByText('Discard draft'));
+      await heard();
+      await press();
+      // Circles, with nobody chosen: Send asks for them.
+      expect(await people()).toEqual(['false']);
+    }, 15000);
+
+    test('nor in a second form of the place that was open too', async () => {
+      const boxes = () => screen.getAllByRole('textbox').filter((box) => box.tagName === 'TEXTAREA');
+      keep(1, [1]);
+      draft = 'Said';
+      await recover(left, forCircles);
+      show({});
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /Recover/ })).toHaveLength(2));
+      fireEvent.change(boxes()[0], { target: { value: 'Something else.' } });
+      fireEvent.change(boxes()[0], { target: { value: '' } });
+      expect(readersKept()).toEqual([]);
+      const offers = screen.getAllByRole('button', { name: /Recover/ });
+      fireEvent.click(offers[offers.length - 1]);
+      await waitFor(() => expect(boxes()[1]).toHaveValue('Said aloud.'), { timeout: 6000 });
+      await heard();
+      expect(await people()).toEqual(['false']);
+    }, 15000);
+  });
+
   test('"Discard draft" forgets the people too', async () => {
     await open({});
     fireEvent.click(screen.getByText('Discard draft'));

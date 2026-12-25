@@ -37,8 +37,9 @@ is in (/streaming/<id>/settings). It answers one only when it is stricter
 than the form's own start, else null. Except Circles where the form starts at
 Private: nothing begins at Circles there, so the person chose it, and the form
 has to know. The device keeps the people for a place, and they may be those of
-another draft. When the recording is finished on the Voice screen instead, its
-AI usage counts there too (voice_turn_ai_usage).
+another draft. Where the form gets its own start instead, ``recorded`` says so
+too (recorded_for_form). When the recording is finished on the Voice screen
+instead, its AI usage counts there too (voice_turn_ai_usage).
 
 Words of a recording never stand in a draft with more open settings than the
 recording's, unless the person chose them since (A.247): null clears none of a
@@ -142,6 +143,29 @@ def settings_for_form(draft, user, node=None, parent=None):
 def settings_of_recording(draft):
     """Both settings of *draft*'s recording as they are now."""
     return dict(zip(("privacy_level", "ai_usage"), settings_now(draft)))
+
+
+def recorded_for_form(draft, user):
+    """``recorded`` of an answer: both settings of *draft*'s recording as they
+    are now. Circles only where settings_for_form answers it, or where the
+    form starts at it (a reply in a shared thread): the form takes that
+    together with the people kept on the device. Where the entry changed since,
+    or the form has no pickers, it is as strict as the form's own start."""
+    now = settings_of_recording(draft)
+    if now["privacy_level"] != "circles":
+        return now
+    from backend.extensions import db
+    from backend.models import Node
+    node, parent = (number and db.session.get(Node, number)
+                    for number in (draft.node_id, draft.parent_id))
+    shown = settings_for_form(draft, user, node=node, parent=parent)
+    if shown["privacy_level"] is None:
+        if parent is not None and not can_user_access_node(parent, user.id):
+            parent = None
+        start = _own_start("privacy_level", user, node, parent)
+        now["privacy_level"] = min(
+            "circles", start, key=lambda one: _openness("privacy_level", one))
+    return now
 
 
 def settings_as_typed(draft, user, node=None, parent=None):

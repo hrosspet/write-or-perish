@@ -307,6 +307,48 @@ def test_a_recording_for_circles_follows_what_became_stricter(
     assert _opened(client) == (None, None)
 
 
+@pytest.mark.parametrize("what", [
+    None, "the entry changed", "the entry is gone", "craft mode is off",
+    "circles are off", "a shared thread", "public by default"])
+def test_what_a_recording_for_circles_has_is_what_its_form_may_have(
+        app, client, ines, dictate, what):
+    # A form takes Circles from `recorded` with the people kept on the device.
+    app.config["CIRCLES_V1"] = True
+    ines.default_privacy_level = "private"
+    entry = _entry(ines, privacy="circles" if what == "a shared thread"
+                   else "private")
+    place = {} if what in ("craft mode is off", "public by default") else {
+        "parent_id": entry.id}
+    session = dictate(privacy_level="circles", **place)
+    _text_is_in()
+
+    def named():
+        got = client.get("/drafts/", query_string=place).get_json()
+        return (got["privacy_level"], got["recorded"]["privacy_level"],
+                client.get(f"{session}/status").get_json()[
+                    "recorded"]["privacy_level"])
+
+    if what != "a shared thread":
+        assert named() == ("circles", "circles", "circles")
+    # Something is different by the time the text is in.
+    if what == "the entry changed":
+        _change(client, entry, ai_usage="none")
+    elif what == "the entry is gone":
+        entry.deleted_at = datetime.utcnow()
+    elif what == "craft mode is off":
+        ines.craft_mode = False
+    elif what == "circles are off":
+        app.config["CIRCLES_V1"] = False
+    elif what == "public by default":
+        ines.default_privacy_level = "public"
+    _db.session.commit()
+    assert named() == {
+        None: ("circles", "circles", "circles"),
+        "a shared thread": (None, "circles", "circles"),
+        "public by default": ("circles", "circles", "circles"),
+    }.get(what, (None, "private", "private"))
+
+
 def test_a_recording_left_behind_answers_the_same(client, ines):
     draft = _recording(ines, "private", "chat", status="recording")
     _db.session.add(NodeTranscriptChunk(

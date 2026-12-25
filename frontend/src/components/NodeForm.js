@@ -372,11 +372,22 @@ const NodeForm = forwardRef(
     const takeKey = useCallback(() => {
       sendKeyRef.current = sendKeyRef.current || keyAtOpening;
     }, [keyAtOpening]);
+    // The people a draft is to be shared with, chosen in this browser
+    // (utils/draftReaders), as the form found them: the server keeps only the
+    // level with the draft. They were chosen for one text, and are forgotten
+    // with it: what comes into the form later is not for them.
+    const readersAtOpeningRef = useRef(undefined);
+    if (readersAtOpeningRef.current === undefined) {
+      readersAtOpeningRef.current = circlesOn && !editMode && !initialPrivacyLevel
+        ? keptReaders(parentId, myId) : null;
+    }
     const forgetKey = useCallback(() => {
       sendKeyRef.current = null;
+      readersAtOpeningRef.current = null;
+      const others = formsAt(place).filter((form) => form !== formRef);
+      others.forEach((form) => form.current.forgetReaders());
       // Another form's Send that is on the way may need the place's key, and
       // the people kept with it.
-      const others = formsAt(place).filter((form) => form !== formRef);
       if (!editMode && !others.some((form) => form.current.needsKey())) {
         forgetSendKey(parentId);
         keepReaders(parentId, myId, null);
@@ -388,11 +399,6 @@ const NodeForm = forwardRef(
       if (noDraft && !sendKeyRef.current) forgetKey();
     }, [noDraft, forgetKey]);
 
-    // The people a draft is to be shared with, chosen in this browser
-    // (utils/draftReaders): the server keeps only the level with the draft.
-    const [readersAtOpening] = useState(() => (
-      circlesOn && !editMode && !initialPrivacyLevel
-        ? keptReaders(parentId, myId) : null));
     // Whom the picker names while nothing was chosen here: nobody, or the
     // people an edited entry is shared with (GET /audience).
     const readersAtStartRef = useRef({ circleIds: [], namesText: '' });
@@ -451,7 +457,7 @@ const NodeForm = forwardRef(
       if (draftsOwn.privacy_level === "circles" && !circlesOn) draftsOwn.privacy_level = "private";
       chosenRef.current = ownSettings(strictestOf(here, draftsOwn));
       if (chosenRef.current.privacy_level === "circles" && here.privacy_level !== "circles"
-        && readersAtOpening) showReaders(readersAtOpening);
+        && readersAtOpeningRef.current) showReaders(readersAtOpeningRef.current);
       recordedRef.current = null;
       if (loaded.session_id) takeRecorded({ has: settingsOfRecording(loaded) });
       else showSettings();
@@ -459,7 +465,7 @@ const NodeForm = forwardRef(
       const chosen = chosenRef.current;
       if (Object.keys(chosen).some((name) => chosen[name] !== draftsOwn[name])) saveChosen(chosen);
     }, [showSettings, takeRecorded, settingsOfRecording, saveChosen,
-      showReaders, readersAtOpening, circlesOn]);
+      showReaders, circlesOn]);
 
     // The dictation that runs or is being finished: the text that was in the
     // box before it, its own text as it came last, and whether some of it is
@@ -809,7 +815,9 @@ const NodeForm = forwardRef(
         ...(recorded && { has: settingsOfRecording({ ...left, recorded }) }),
       };
       if (words.has.privacy_level === "circles" && !typedBefore.trim()) {
-        if (readersAtOpening && !chosenRef.current.privacy_level) showReaders(readersAtOpening);
+        if (readersAtOpeningRef.current && !chosenRef.current.privacy_level) {
+          showReaders(readersAtOpeningRef.current);
+        }
         chosenRef.current = { privacy_level: "circles", ...chosenRef.current };
       }
       takeRecorded(words);
@@ -826,7 +834,7 @@ const NodeForm = forwardRef(
       if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
       endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow,
-      showReaders, readersAtOpening]);
+      showReaders]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
@@ -895,6 +903,7 @@ const NodeForm = forwardRef(
       // Does its Send wait with a key? Once the entry is saved the key is
       // forgotten, though the automatic reply may still be asked for.
       needsKey: () => sendingRef.current && !!sendKeyRef.current,
+      forgetReaders: () => { readersAtOpeningRef.current = null; },
       // Does it hold something else: changed after `sent`, or a recording
       // that becomes text?
       holdsAnother: (sent) => {

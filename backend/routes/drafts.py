@@ -23,7 +23,7 @@ from backend.utils.audio_storage import (
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
 from backend.utils.draft_settings import (
-    chosen_settings, settings_for_form, settings_of_recording,
+    chosen_settings, recorded_for_form, settings_for_form,
     store_settings,
 )
 from backend.utils.recording_files import piece_name
@@ -285,7 +285,7 @@ def _as_recording(draft):
     note = recording_pieces.notes_for(
         current_user.id, [draft.session_id]).get(draft.session_id)
     return {"session_id": draft.session_id,
-            "recorded": settings_of_recording(draft),
+            "recorded": recorded_for_form(draft, current_user),
             **({"recovered": True, "note": note} if note else {})}
 
 
@@ -2383,7 +2383,7 @@ def get_streaming_status(session_id):
             recording_pieces.memory_of(current_user.id, session_id)),
         # Asked anew with the text: they can have become stricter since the
         # form was offered the recording.
-        "recorded": settings_of_recording(draft),
+        "recorded": recorded_for_form(draft, current_user),
     }
     if draft.llm_node_id:
         status_data["llm_node_id"] = draft.llm_node_id
