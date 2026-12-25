@@ -2054,6 +2054,7 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   very digest, or says that the person discarded the recording on this phone (`session_discarded`). A server that names no
   digest is an older one: its 2xx counts as before, if it is a JSON object. Every other answer keeps the piece
   (`ChunkUploader.classify`), a network's own page in place of the server's answer too.
+- The folder of the audio that waits is in no backup of the phone (`PrivateFiles.keepOutOfBackups`, set at every start).
 - Stop waits for the pieces of the latest stretch (since the start, or since "Continue recording"). One of an earlier
   stretch that the server doesn't take now stays on the phone and takes its place later (`Manifest.isPart`).
 - What waits is tried again at the next launch, when the app or the connection is back, with the next recording and with

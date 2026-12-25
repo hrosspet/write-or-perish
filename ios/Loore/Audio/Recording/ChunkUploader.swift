@@ -319,6 +319,8 @@ final class ChunkUploader: NSObject {
         }
         try? fileManager.createDirectory(at: base, withIntermediateDirectories: true,
                                          attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        // At every start, so for a folder that an earlier version of the app made too.
+        PrivateFiles.keepOutOfBackups(base)
         if useBackgroundSession {
             NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                                                    object: nil, queue: .main) { [weak self] _ in
