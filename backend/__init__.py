@@ -865,6 +865,11 @@ def create_app():
     from backend.routes.circles import circles_bp
     app.register_blueprint(circles_bp, url_prefix="/api/circles")
 
+    # What the person asked for, and the private copy to try a fix in
+    # (FIX_REQUESTS_V1; routes 404 while off).
+    from backend.routes.fix_requests import fix_requests_bp
+    app.register_blueprint(fix_requests_bp, url_prefix="/api/fix-requests")
+
     # Dev-update channel: changelog + notifications + polls (#207).
     from backend.routes.updates import updates_bp
     app.register_blueprint(updates_bp, url_prefix="/api/updates")
@@ -1094,6 +1099,8 @@ def create_app():
     app.cli.add_command(dependency_check_command)
     from backend.review_account_cli import review_account_command
     app.cli.add_command(review_account_command)
+    from backend.fix_requests_cli import fix_requests_command
+    app.cli.add_command(fix_requests_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

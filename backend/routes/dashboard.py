@@ -37,6 +37,7 @@ from backend.utils.introduction_jobs import introductions_user_fields
 from backend.utils.circles import circles_user_fields
 from backend.utils.year_page import user_fields as year_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
+from backend.utils.fix_requests import user_fields as fix_request_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
 from backend.utils.live_call import live_call_allowed
 from backend.utils.news_glean import news_glean_available
@@ -211,6 +212,9 @@ def _serialize_current_user():
         # Their own Home page (OWN_HOME_V1; no key while it is off):
         # whether Home shows it.
         **own_home_user_fields(current_user, current_app.config),
+        # What the person asked for (FIX_REQUESTS_V1 only; no key while it
+        # is off): whether the menu shows it.
+        **fix_request_fields(current_user),
         # First letters (COHORT_V1 only; no key while it is off): the
         # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),
@@ -847,6 +851,11 @@ def update_user():
             # longer allowed: another provider, AI usage None, the switch.
             from backend.utils.intention_matching import after_save
             after_save(current_user, provider_changed)
+        if "default_ai_usage" in data or "preferred_model" in data:
+            # A private copy made with AI, or for another company's model,
+            # does not outlive the setting (FIX_REQUESTS_V1).
+            from backend.utils.fix_requests import settings_changed
+            settings_changed(current_user)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
             # made some for their X id (#698), or fetches their tweets
