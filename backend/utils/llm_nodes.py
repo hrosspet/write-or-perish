@@ -848,10 +848,11 @@ def reply_ai_usage(parent_node, user, chain=None, parent_content=None):
             continue
         if (n.node_type == "llm"
                 and getattr(n, "unlicensed_input", None) in INPUT_MARKS):
-            # An AI reply written from posts fetched from X (#689), or
-            # from another person's writing in a shared thread, is Chat
-            # by construction: that describes it, not the thread, so what
-            # is written under it takes the setting above it.
+            # An AI reply written from posts fetched from X (#689), from
+            # another person's writing in a shared thread, or from an
+            # errand's pages, is Chat by construction: that describes it,
+            # not the thread, so what is written under it takes the setting
+            # above it.
             continue
         return n.ai_usage or default
     return default

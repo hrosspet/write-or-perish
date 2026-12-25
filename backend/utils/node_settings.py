@@ -167,8 +167,9 @@ def apply_settings_to_descendants(root, user_id, *, privacy_level=None,
             # A read's nodes never take 'train' (ca_feed.FEED_AI_USAGE),
             # nor do entries fetched through the X API (#689) or replies
             # written from another person's writing in a shared thread
-            # (Circles): the cascade leaves them as they are, like the
-            # editor refuses the same change on the node itself.
+            # (Circles) or from an errand's pages: the cascade leaves them
+            # as they are, like the editor refuses the same change on the
+            # node itself.
             if ai_usage == "train" and never_train(n):
                 if kept_from_train is not None:
                     kept_from_train.append(n)

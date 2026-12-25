@@ -68,8 +68,9 @@ export function keptFromTrainNote(count) {
 }
 
 /** The toast after "apply to my replies" left replies off Train (#689):
- * replies written from posts fetched from X stay at Chat. */
-export function keptFromTrainRepliesNote(count) {
+ * replies written from posts fetched from X stay at Chat, and so do those
+ * written from an errand's pages. *reason*: the server's sentence on it. */
+export function keptFromTrainRepliesNote(count, reason) {
   if (!count) return null;
-  return `${count} ${count === 1 ? 'reply stays' : 'replies stay'} at Chat. ${TRAIN_REFUSED_MESSAGE}`;
+  return `${count} ${count === 1 ? 'reply stays' : 'replies stay'} at Chat. ${reason || TRAIN_REFUSED_MESSAGE}`;
 }

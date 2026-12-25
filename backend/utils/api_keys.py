@@ -14,8 +14,8 @@ from backend.utils.privacy import (
 def chain_inputs(node_chain) -> set:
     """The marks (INPUT_MARKS) the chain's own nodes carry: X API input
     (#689), text written from another person's writing in a shared thread
-    (CIRCLE_INPUT). AI replies count here: one written from such input may
-    repeat its words."""
+    (CIRCLE_INPUT), an errand's pages (WEB_INPUT). AI replies count here:
+    one written from such input may repeat its words."""
     return {kind for kind in (unlicensed_input(n) for n in node_chain)
             if kind}
 
@@ -186,9 +186,10 @@ class PayloadLicence:
         self.rows = {} if track_rows else None
         # The marks (INPUT_MARKS) of what the payload took in: X API posts
         # or text written from them (#689), another person's writing in a
-        # shared thread or text written from it (CIRCLE_INPUT). Recorded
-        # whether or not the key had already dropped, since the reply and
-        # any artifact written in the turn are marked from it.
+        # shared thread or text written from it (CIRCLE_INPUT), an
+        # errand's pages (WEB_INPUT). Recorded whether or not the key had
+        # already dropped, since the reply and any artifact written in the
+        # turn are marked from it.
         self.inputs = set()
 
     def track_row(self, table: str, row_ids) -> None:
@@ -203,7 +204,8 @@ class PayloadLicence:
     @property
     def unlicensed_input(self):
         """The mark for text written from this payload: X_API_INPUT
-        (#689), CIRCLE_INPUT, or None (privacy.strongest_input)."""
+        (#689), CIRCLE_INPUT, WEB_INPUT, or None
+        (privacy.strongest_input)."""
         return strongest_input(self.inputs)
 
     def mark(self, *kinds) -> None:
@@ -284,6 +286,9 @@ class PayloadLicence:
                 self.to_chat(f"{what} {node_id} was written from another "
                              "person's writing in a shared thread",
                              CIRCLE_INPUT)
+            elif mark in INPUT_MARKS:
+                self.to_chat(f"{what} {node_id} was written from {mark} "
+                             "input", mark)
             else:
                 self.to_chat(f"{what} {node_id} is {ai_usage!r}")
 

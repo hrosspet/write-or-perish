@@ -586,7 +586,18 @@ def _is_system_prompt_node(node):
     return bool(node.prompt_key) or node.has_artifact("prompt")
 
 
-def _add_artifact_free_entry(resolver, node):
+def _entry_text(node, for_model):
+    """The text of *node* for an export. What an errand brought back is not
+    the person's writing: an export that goes to a model (the profile, the
+    recent writing) has one fixed line in its place (A.240). Loore's own
+    words about it, the entry below, stay."""
+    from backend.utils.errands import RESULT_ENTRY, RESULT_LINE
+    if for_model and node.provenance == RESULT_ENTRY:
+        return RESULT_LINE
+    return node.get_content()
+
+
+def _add_artifact_free_entry(resolver, node, for_model):
     """Add *node* to the budget resolver of an export that omits artifacts
     (#550). Every node counts its stored units, as the window selection
     counted it. A system-prompt node renders nothing, so its prompt adds
@@ -598,7 +609,7 @@ def _add_artifact_free_entry(resolver, node):
     resolver.add_node(
         node_id=node.id,
         created_at=node.created_at,
-        content="" if is_system else node.get_content(),
+        content="" if is_system else _entry_text(node, for_model),
         token_count=node.token_count,
     )
 
@@ -654,7 +665,7 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     # someone else's at any depth), a quote resolves only when every
     # reader of that text can read the quoted node, and a saved
     # reference stays as written (quotes_inside).
-    content = node.get_content()
+    content = _entry_text(node, filter_ai_usage)
     inside = only = keep_ext = None
     if user_id and (has_quotes(content) or has_ext_quotes(content)):
         inside = quotes_inside(user_id)
@@ -2015,9 +2026,9 @@ def _build_user_export_incremental(
                                        TOMBSTONE_UNITS)
                 continue
             if omit_artifacts:
-                _add_artifact_free_entry(resolver, node)
+                _add_artifact_free_entry(resolver, node, filter_ai_usage)
                 continue
-            content = node.get_content()
+            content = _entry_text(node, filter_ai_usage)
             node_artifacts = [
                 (a.artifact_type, a.artifact_id)
                 for a in node.context_artifacts
@@ -2728,9 +2739,9 @@ def build_user_export_content(
                     TOMBSTONE_UNITS if node.id in connecting else 0)
                 continue
             if omit_artifacts:
-                _add_artifact_free_entry(resolver, node)
+                _add_artifact_free_entry(resolver, node, filter_ai_usage)
                 continue
-            content = node.get_content()
+            content = _entry_text(node, filter_ai_usage)
             # Collect artifact tuples from join table
             node_artifacts = [
                 (a.artifact_type, a.artifact_id)
@@ -3257,7 +3268,8 @@ def iter_user_export(user):
     built while it is sent (#591). The pieces join to the text of
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
-    drafts (iter_drafts_part), its introductions (introduction_jobs.
+    drafts (iter_drafts_part), its errands (utils/errands.
+    iter_export_part), its introductions (introduction_jobs.
     iter_export_part), the inferred intentions the person deleted
     (deleted_intentions.iter_export_part), what Loore suggested they
     could give (share_looks.iter_export_part) and its look backs at a year
@@ -3271,6 +3283,7 @@ def iter_user_export(user):
     (_Pieces.turn): under the gevent worker that lets the worker's other
     requests run during the export, which they could not while one
     request built a whole archive."""
+    from backend.utils.errands import iter_export_part as iter_errands_part
     roots = _export_roots(user.id)
     alive = _threads_with_alive_node(
         r.id for r in roots if r.deleted_at is not None)
@@ -3281,6 +3294,7 @@ def iter_user_export(user):
         if not pieces:
             yield NO_THREADS_TEXT
             yield from iter_drafts_part(user)
+            yield from iter_errands_part(user)
             yield from iter_export_part(user)
             yield from iter_deleted_part(user)
             yield from iter_suggestions_part(user)
@@ -3290,6 +3304,7 @@ def iter_user_export(user):
         for piece in pieces:
             yield piece
         yield from iter_drafts_part(user)
+        yield from iter_errands_part(user)
         yield from iter_export_part(user)
         yield from iter_deleted_part(user)
         yield from iter_suggestions_part(user)
@@ -3373,6 +3388,7 @@ def iter_user_export(user):
             yield out.take()
     yield out.take()
     yield from iter_drafts_part(user)
+    yield from iter_errands_part(user)
     yield from iter_export_part(user)
     yield from iter_deleted_part(user)
     yield from iter_suggestions_part(user)

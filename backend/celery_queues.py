@@ -166,12 +166,12 @@ TASK_QUEUES = {
     # page can be left.
     "backend.tasks.introductions.draft_message": _I,
     "backend.tasks.introductions.run_search": _B,
-    # Beat: the next request to a person, in its turn.
-    "backend.tasks.introductions.next_requests": _B,
     # Your year (A.232): the person who asked for it waits a few minutes
     # and may leave; it holds a worker for all of them, so not among the
     # voice turns.
     "backend.tasks.year.make_year": _B,
+    # Beat: the next request to a person, in its turn.
+    "backend.tasks.introductions.next_requests": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.
@@ -180,6 +180,12 @@ TASK_QUEUES = {
     # Share suggestions (SHARE_SUGGEST_V1): a look through a person's
     # writing takes minutes, and the page says that it can be left.
     "backend.tasks.share_suggestions.look": _B,
+    # Errands (A.240): the note a person waits for; the errand itself, one
+    # request a task, at most ERRANDS_AT_ONCE at a time; and the beat that
+    # sends one again whose worker died.
+    "backend.tasks.errands.write_note": _I,
+    "backend.tasks.errands.go": _B,
+    "backend.tasks.errands.poll_errands": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

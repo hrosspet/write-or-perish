@@ -953,23 +953,37 @@ X_API_INPUT = "x_api"
 # writing trains without their own choice, and in a shared thread the
 # turn's input holds the other person's words whichever side asks.
 CIRCLE_INPUT = "circle"
-INPUT_MARKS = (X_API_INPUT, CIRCLE_INPUT)
 CIRCLE_TRAIN_REFUSED_MESSAGE = (
     "Written from a thread shared with other people: it can't be used "
     "for training.")
 CIRCLE_TRAIN_REFUSED_CODE = "circle_no_train"
+# The mark on what an errand brought back from the web and on what a model
+# wrote with it in view (A.240, docs/ERRANDS.md): the two entries Loore
+# puts into the thread and every later reply there. Chat at most, like
+# X_API_INPUT. It stays with entries: a memory or a list written in such a
+# thread with the person's yes doesn't carry it on, as after a glean.
+WEB_INPUT = "web"
+INPUT_MARKS = (X_API_INPUT, CIRCLE_INPUT, WEB_INPUT)
+WEB_TRAIN_REFUSED_MESSAGE = (
+    "Written from pages of the web: it can't be used for training.")
+WEB_TRAIN_REFUSED_CODE = "web_no_train"
 
 
 def strongest_input(kinds):
-    """The one mark a row written from input of these *kinds* carries:
-    X_API_INPUT before CIRCLE_INPUT (the column holds one value, and both
-    keep the row off Train), else None."""
+    """The one mark a row written from input of these *kinds* carries
+    (the column holds one value), in the order of INPUT_MARKS, else
+    None."""
     kinds = set(kinds or ())
-    if X_API_INPUT in kinds:
-        return X_API_INPUT
-    if CIRCLE_INPUT in kinds:
-        return CIRCLE_INPUT
-    return None
+    return next((mark for mark in INPUT_MARKS if mark in kinds), None)
+
+
+def written_input(kinds):
+    """The one mark a list, a memory or another document written from
+    input of these *kinds* carries: strongest_input, but never WEB_INPUT,
+    which stays with entries."""
+    return strongest_input(set(kinds or ()) - {WEB_INPUT})
+
+
 # The documents Loore's models write from the person's writing: profile
 # versions and windows, recent context, the todo list, the artifacts
 # (intentions, memory, digest, ...), and the inferred intentions the
@@ -1022,7 +1036,8 @@ def unlicensed_input(row):
     version marked so, or any document derived from the writing of an
     account that has had an X API pre-fill (``x_api_account``).
     ``CIRCLE_INPUT`` when it is marked as written from another person's
-    writing in a shared thread (Circles). Else None."""
+    writing in a shared thread (Circles), ``WEB_INPUT`` when as written
+    from an errand's pages. Else None."""
     mark = getattr(row, "unlicensed_input", None)
     if mark == X_API_INPUT:
         return X_API_INPUT
@@ -1031,8 +1046,8 @@ def unlicensed_input(row):
     if (getattr(row, "__tablename__", None) in DERIVED_TABLES
             and x_api_account(getattr(row, "user_id", None))):
         return X_API_INPUT
-    if mark == CIRCLE_INPUT:
-        return CIRCLE_INPUT
+    if mark in (CIRCLE_INPUT, WEB_INPUT):
+        return mark
     return None
 
 
@@ -1043,16 +1058,24 @@ def train_refused(row) -> bool:
 
 
 def never_train(row) -> bool:
-    """Whether *row* may never be at Train: it holds X API input, or was
-    written from another person's writing in a shared thread."""
+    """Whether *row* may never be at Train: it carries one of INPUT_MARKS
+    (X API input, another person's writing in a shared thread, an errand's
+    pages)."""
     return unlicensed_input(row) is not None
 
 
 def train_refused_message(row) -> str:
     """Why *row* (never_train) may not be at Train, in the user's words."""
-    return (CIRCLE_TRAIN_REFUSED_MESSAGE
-            if unlicensed_input(row) == CIRCLE_INPUT
-            else TRAIN_REFUSED_MESSAGE)
+    return {CIRCLE_INPUT: CIRCLE_TRAIN_REFUSED_MESSAGE,
+            WEB_INPUT: WEB_TRAIN_REFUSED_MESSAGE}.get(
+                unlicensed_input(row), TRAIN_REFUSED_MESSAGE)
+
+
+def train_refused_code(row) -> str:
+    """The code that goes with train_refused_message."""
+    return {CIRCLE_INPUT: CIRCLE_TRAIN_REFUSED_CODE,
+            WEB_INPUT: WEB_TRAIN_REFUSED_CODE}.get(
+                unlicensed_input(row), TRAIN_REFUSED_CODE)
 
 
 def others_circle_writing(nodes, user_id) -> bool:
@@ -1106,8 +1129,9 @@ def effective_ai_usage(row):
     """The AI usage the training licence reads, and the screens show, for
     *row*: its stored ai_usage, Chat at most when the row holds X API input
     (``unlicensed_input``, #689) or was written from another person's
-    writing in a shared thread (CIRCLE_INPUT), so nothing stored at Train
-    reaches the training key. Other rows read as stored."""
+    writing in a shared thread (CIRCLE_INPUT) or from an errand's pages
+    (WEB_INPUT), so nothing stored at Train reaches the training key.
+    Other rows read as stored."""
     stored = getattr(row, 'ai_usage', AIUsage.NONE.value)
     return chat_at_most(stored) if never_train(row) else stored
 

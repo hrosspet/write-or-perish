@@ -190,7 +190,11 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   const navigate = useNavigate();
   const eyebrow = NOTIFICATION_EYEBROWS[notification.type];
   const stamp = metaLine(notification.meta);
-  const lookFirst = LOOK_FIRST.includes(notification.type);
+  const lookReads = LOOK_FIRST.includes(notification.type);
+  // The notice of an errand's end only says that something is waiting
+  // behind the link: there too looking is the main button, in its last
+  // place. It stays unread until the session or the errand was opened.
+  const lookFirst = (lookReads || notification.type === "errand") && !!notification.link;
   const putAway = TOLD_ONCE[notification.type];
   const { id } = notification;
   useEffect(() => {
@@ -209,7 +213,7 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   // still-open overlay looks like the click did nothing; the unread
   // item comes back next visit.
   const takeALook = () => {
-    api.post(`/updates/notifications/${notification.id}/${lookFirst ? "read" : "skip"}`)
+    api.post(`/updates/notifications/${notification.id}/${lookReads ? "read" : "skip"}`)
       .catch(() => {});
     if (/^https?:\/\//.test(notification.link)) {
       window.open(notification.link, "_blank", "noopener,noreferrer");

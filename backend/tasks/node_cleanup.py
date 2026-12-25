@@ -5,7 +5,8 @@ Runs once per day. Two distinct actions per soft-deleted candidate:
 
 1. **Full purge** when the row has zero children in DB. Deletes the
    node's audio files, then NodeVersion / NodeTranscriptChunk / TTSChunk /
-   Draft references and the row itself. Same body as the legacy
+   Draft references, the errands agreed in it and the row itself. Same
+   body as the legacy
    `delete_node()` cleanup minus the orphan-children step (which is
    unnecessary by the predicate).
 
@@ -154,6 +155,10 @@ def _full_purge(node):
         {"public_node_id": None}
     )
 
+    # Errands agreed in it (A.240), and what one brought back into it.
+    from backend.utils.errands import entries_gone
+    entries_gone([node.id])
+
     # No orphan-children: predicate guarantees zero child rows.
     db.session.delete(node)
     return audio
@@ -197,28 +202,14 @@ def _wipe_content_and_versions(node):
         {"base_content": None}, synchronize_session=False)
     # Where they spoke over it (a live call): says nothing without the text.
     node.heard_chars = None
+    # The errands agreed in it (A.240), and what one brought back into it.
+    from backend.utils.errands import entries_gone
+    entries_gone([node.id])
     # The files are gone; clear the URL columns too so the frontend
     # doesn't try to fetch them.
     node.audio_original_url = None
     node.audio_tts_url = None
     return audio
-
-
-def _forget_suggestions():
-    """What Loore suggested a person could give goes with the entries it
-    was made from (utils/share_looks.tidy). It does so whenever they open
-    it; this is for whoever does not. Never raises."""
-    from backend.models import ShareLook, ShareSuggestion
-    from backend.utils.share_looks import tidy
-    for (user_id,) in db.session.query(ShareSuggestion.user_id).union(
-            db.session.query(ShareLook.user_id).filter(
-                ShareLook.note.isnot(None))).all():
-        try:
-            tidy(user_id)
-        except Exception as e:  # noqa: BLE001 - the next one goes on
-            db.session.rollback()
-            logger.error("cleanup_deleted_nodes: share suggestions of user "
-                         "%s: %s", user_id, type(e).__name__)
 
 
 def sweep_answers_of_deleted_entries(cutoff):
@@ -249,6 +240,23 @@ def sweep_answers_of_deleted_entries(cutoff):
             synchronize_session=False)
     db.session.commit()
     return len(ids)
+
+
+def _forget_suggestions():
+    """What Loore suggested a person could give goes with the entries it
+    was made from (utils/share_looks.tidy). It does so whenever they open
+    it; this is for whoever does not. Never raises."""
+    from backend.models import ShareLook, ShareSuggestion
+    from backend.utils.share_looks import tidy
+    for (user_id,) in db.session.query(ShareSuggestion.user_id).union(
+            db.session.query(ShareLook.user_id).filter(
+                ShareLook.note.isnot(None))).all():
+        try:
+            tidy(user_id)
+        except Exception as e:  # noqa: BLE001 - the next one goes on
+            db.session.rollback()
+            logger.error("cleanup_deleted_nodes: share suggestions of user "
+                         "%s: %s", user_id, type(e).__name__)
 
 
 def finalize_deleted_nodes(now=None):

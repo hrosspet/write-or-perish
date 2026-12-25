@@ -151,7 +151,8 @@ from backend.utils.share_guidance import (  # noqa: E402
 from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
     REFERENCES_DIGEST_OFF_ERROR, archive_search_enabled,
-    render_external_guidance, external_references_enabled_for_user,
+    errands_offered, render_external_guidance,
+    external_references_enabled_for_user,
     external_references_switch_on,
 )
 
@@ -211,6 +212,8 @@ def _render_variant(user_id):
     The `x` part marks an account that has had an X API pre-fill (#689):
     its documents and index read as Chat, so a pre-fill after a render
     takes a fresh key. Absent for everyone else.
+    The `g` part marks an account whose replies may offer an errand
+    (A.240). Absent for everyone else.
     The `k` part is the "External references" switch while the killswitch
     is off, when `e` reads 0 whatever the switch says: the artifacts index
     lists the Saved References Digest by the switch alone
@@ -228,6 +231,7 @@ def _render_variant(user_id):
             f"e{int(_external_references_for_user(user_id))}"
             + (f"d{deleted}" if deleted else "")
             + ("x" if x_api_account(user_id) else "")
+            + ("g" if errands_offered(flask_app.config, user_id) else "")
             + ("k" if not archive and _digest_open_to_ai(user_id) else "")
             + ("i" if introductions_for_user(flask_app.config, user_id)
                else ""))
@@ -947,13 +951,35 @@ VOICE_TOOLS = [
 ]
 
 
+# In the list only while ERRANDS_V1 is on (gated_voice_tools).
+ERRAND_TOOL = {
+    "name": "apply_errand",
+    "description": (
+        "Have the note written for the errand you offered earlier (the "
+        "### Errand heading at the end of your reply). Call this ONLY when "
+        "the user says yes to that offer (e.g. 'yes, write the note', 'do "
+        "that'), never in the turn in which you offer it. It only has the "
+        "note written: nothing goes out before the user has read it and "
+        "pressed \"Send it\" themselves, so say that the note is waiting "
+        "for them on the screen, and never that you are looking or have "
+        "looked anything up. Always produce a text response."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+    },
+}
+
+
 def gated_voice_tools(config):
     """The agentic voice tool list, with gated tools filtered out:
     ``semantic_search`` + ``read_full`` behind the ``SEMANTIC_SEARCH_AGENTIC``
     env killswitch (on for every user otherwise — own-archive search is
     not a per-user opt-in, #329; the "External references" toggle only
     decides whether the search ALSO returns saved references, inside the
-    handler) and ``apply_share`` behind ``SHARE_V1`` (Upload v1).
+    handler) and ``apply_share`` behind ``SHARE_V1`` (Upload v1); and
+    ``apply_errand`` added behind ``ERRANDS_V1`` (A.240).
 
     Shared by BOTH generation and the #187 pre-warm so their tool prefix is
     byte-identical: tools sit at the front of the Anthropic cache prefix, so
@@ -976,9 +1002,10 @@ def gated_voice_tools(config):
                      t["description"], on=True)}
                  if t.get("name") == "apply_github_issue" else t
                  for t in tools]
-    if not dropped:
+    added = [ERRAND_TOOL] if config.get("ERRANDS_V1", False) else []
+    if not dropped and not added:
         return tools
-    return [t for t in tools if t.get("name") not in dropped]
+    return [t for t in tools if t.get("name") not in dropped] + added
 
 
 _ARTIFACT_KIND_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,47}$')
@@ -1420,11 +1447,9 @@ def _circle_thread_note(llm_node, node_chain, user_id, model_id,
     can turn to somebody who will not see it. Also in the author's private
     branch below a reader's reply (the reply points at no entry, and the
     reader's text is in the prompt). None everywhere else."""
+    from backend.utils.circles import others_in
     in_thread = llm_node.audience_root_id is not None
-    if not in_thread and not any(
-            n.audience_root_id is not None
-            and (n.human_owner_id or n.user_id) != user_id
-            for n in node_chain):
+    if not in_thread and not others_in(node_chain, user_id):
         return None
     from backend.utils.llm_nodes import circle_reply_label
     requester = User.query.get(user_id)
@@ -1955,6 +1980,7 @@ ACTION_TOOL_LABELS = {
     "apply_github_issue": "filing the issue",
     "apply_feedback": "sending your feedback",
     "apply_share": "saving the share draft",
+    "apply_errand": "writing the note",
 }
 
 
@@ -2448,6 +2474,10 @@ def _action_result_text(tr):
             return "[apply_feedback: feedback sent to the team.]"
         if name == "apply_share":
             return "[apply_share: share saved as a private draft.]"
+        if name == "apply_errand":
+            return ("[apply_errand: the note is being written. The user "
+                    "finds it on the screen, under your offer, reads it and "
+                    "sends it themselves. Nothing has gone out.]")
         return f"[{name}: done.]"
     if status == "ignored":
         return (f"[{name}: not a tool — write the proposal as a heading "
@@ -2570,8 +2600,17 @@ def _scan_proposal_statuses(node_chain, user_id, licence=None):
             name = entry.get("name")
             reported = entry.get("status_reported")
 
-            if name in ("propose_todo", "propose_github_issue",
-                        "propose_feedback", "propose_share"):
+            if name == "propose_errand":
+                if entry.get("apply_status") == "completed" and not reported:
+                    notes.append(
+                        f"[errand offered in {node.id}: the user had the note "
+                        "written. It goes out only when they send it; what it "
+                        "brings back appears in this conversation under "
+                        "\"What came back\".]")
+                    to_mark.append((node, name))
+
+            elif name in ("propose_todo", "propose_github_issue",
+                          "propose_feedback", "propose_share"):
                 status = entry.get("apply_status")
                 tag = {
                     "propose_todo": "todo-proposal",
@@ -2676,8 +2715,12 @@ def _supersede_old_proposals(node_chain, tool_name, exclude_node_id,
             node.tool_calls_meta = json.dumps(meta)
 
 
-def _auto_create_drafts(llm_text, llm_node, node_chain, user_id):
+def _auto_create_drafts(llm_text, llm_node, node_chain, user_id,
+                        read_ids=()):
     """Auto-detect proposals in LLM text and create draft flags.
+
+    *read_ids*: the entries whose text the reply was given, those that its
+    session quotes among them.
 
     Returns list of auto-created draft metadata (same shape as tool results)
     so the frontend can show accept buttons.
@@ -2798,6 +2841,36 @@ def _auto_create_drafts(llm_text, llm_node, node_chain, user_id):
                 node_chain, "propose_share", llm_node.id, user_id)
             results.append({
                 "name": "propose_share",
+                "status": "success",
+                "draft_id": draft.id,
+                "apply_status": "pending_approval",
+            })
+
+    # An errand (A.240) only where the prompt has its guidance, and none
+    # where a note would be written from other people's words in a shared
+    # thread (Circles): errands.refusal, errand_private._context.
+    from backend.utils import errands
+    from backend.utils.circles import among_others
+    if (errands_offered(flask_app.config, user_id)
+            and errands.offer_in(llm_text)
+            and not among_others(llm_node, user_id)
+            and not others_circle_writing_ids(read_ids, user_id)):
+        waiting = Draft.query.filter(
+            Draft.user_id == user_id, Draft.label == errands.OFFER_LABEL,
+            Draft.parent_id.in_([n.id for n in node_chain] + [llm_node.id]),
+        ).all()
+        if all(d.parent_id != llm_node.id for d in waiting):
+            for old in waiting:
+                db.session.delete(old)
+            draft = Draft(user_id=user_id, parent_id=llm_node.id,
+                          label=errands.OFFER_LABEL)
+            draft.set_content("")
+            db.session.add(draft)
+            db.session.flush()
+            _supersede_old_proposals(
+                node_chain, errands.OFFER_TOOL, llm_node.id, user_id)
+            results.append({
+                "name": errands.OFFER_TOOL,
                 "status": "success",
                 "draft_id": draft.id,
                 "apply_status": "pending_approval",
@@ -2935,16 +3008,18 @@ def _redact_tool_input(inp):
 
 def _written_from(licence, llm_node, node_chain, previous=None,
                   user_id=None):
-    """The mark of a tool write of this turn (privacy.strongest_input):
+    """The mark of a tool write of this turn (privacy.written_input):
     X_API_INPUT when it is written from X API posts (#689), CIRCLE_INPUT
-    when from another person's writing in a shared thread, else None. From
+    when from another person's writing in a shared thread, else None (an
+    errand's pages mark entries only, not what the person had written into
+    a list or memory, as a glean's tweets don't: Peter, 2026-09-29). From
     what the turn's payload took in (*licence*, None when the call runs
     later, on approval), what the reply that made the call was marked with
     when it was finalized, the chain's own marks and its other people's
     shared writing (for *user_id*, the requester), and the version the
     write replaces (update_artifact rewrites the whole text)."""
     from backend.utils.privacy import (
-        others_circle_writing, strongest_input, unlicensed_input)
+        others_circle_writing, unlicensed_input, written_input)
     kinds = set(chain_inputs(node_chain))
     if licence is not None:
         kinds |= licence.inputs
@@ -2954,7 +3029,7 @@ def _written_from(licence, llm_node, node_chain, previous=None,
             kinds.add(kind)
     if others_circle_writing(node_chain, user_id):
         kinds.add(CIRCLE_INPUT)
-    return strongest_input(kinds)
+    return written_input(kinds)
 
 
 def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
@@ -3551,6 +3626,20 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                             result["status"] = "success"
                             result["share_id"] = share_ids[0]
                             result["share_ids"] = share_ids
+
+            elif name == "apply_errand":
+                # A spoken yes to an errand: the note is written, nothing
+                # is sent. Not held for approval: it writes into no
+                # document of the user's, and they read it before it goes.
+                from backend.utils import errands
+                errand_id = errands.write_after_yes(
+                    user_id, node_chain, llm_node)
+                if errand_id is None:
+                    result["status"] = "error"
+                    result["error"] = "No errand is waiting for a yes"
+                else:
+                    result["status"] = "success"
+                    result["errand_id"] = errand_id
 
             elif name in ("propose_todo", "propose_github_issue"):
                 # These are no longer tools — proposals are auto-detected
@@ -4453,15 +4542,31 @@ def _guidance_values(user_id):
     }
 
 
-def render_system_message(system_node, user_id, usage=None):
+def volatile_prompt(text):
+    """Whether a prompt's *text* carries a placeholder that is resolved
+    again on every call: its render is not cached and not pre-warmed. A
+    {quote_ext:ID} is volatile too: a cached render would replay the
+    resolved reference on later turns without the licence hearing of it
+    (#325 review)."""
+    from backend.utils.news_glean import NEWS_ITEMS_PATTERN
+    return bool(USER_EXPORT_PATTERN.search(text)
+                or CA_TWEETS_PATTERN.search(text)
+                or NEWS_ITEMS_PATTERN.search(text)
+                or has_quotes(text) or has_ext_quotes(text))
+
+
+def render_system_message(system_node, user_id, usage=None, patterns=(),
+                          finish=release_quotes):
     """Render the system node's full message text exactly as the
     generation loop would (#192/#187).
 
     Used by the finalize pre-warm so the provider-cache warm and the
     real generation share byte-identical prefixes: the result is stored
     in the #192 Redis cache, and generation prefers those cached bytes.
-    Only valid for prompts without volatile placeholders ({user_export},
-    {quote:..}, {quote_ext:..}) — callers must check first. The rows the
+    Only valid for prompts without volatile placeholders
+    (volatile_prompt) — callers must check first, or fill them in
+    themselves: *patterns* as in fill_placeholders, and *finish*, which
+    resolves the quotes and releases the held markers. The rows the
     placeholders resolve to report to *usage* (a ContextUsage, #326).
     A system node that is not *user_id*'s own renders its personal
     placeholders empty, as the generation loop does. Whether the call
@@ -4485,7 +4590,8 @@ def render_system_message(system_node, user_id, usage=None):
     values.update(_guidance_values(user_id))
     # Markers held in the recent raw window come back as written, as the
     # generation loop releases them (the same bytes).
-    return system_block_text(release_quotes(fill_placeholders(text, values)))
+    return system_block_text(finish(fill_placeholders(
+        text, values, patterns)))
 
 
 def system_block_text(text):
@@ -4515,6 +4621,33 @@ def _note_in_render(usage, sys_text, node_ids, item_ids):
     collector.note_nodes(node_ids, what="quoted node in the system prompt")
     collector.note_external(item_ids,
                             what="saved reference in the system prompt")
+
+
+def system_render(system_node, user_id):
+    """(text, why its own rows are not licensed for training or None, the
+    marks of its rows, the ids of the entries in it) of the system message
+    of a prompt without volatile placeholders: from the #192 cache, else
+    rendered and stored there as the generation loop would. The pre-warm
+    and the errands' private requests (utils/errand_private) ask here."""
+    from backend.utils.prompt_cache import get_cached_render, store_render
+    render_variant = _system_render_variant(system_node, user_id)
+    cached = get_cached_render(
+        flask_app.config, system_node, render_variant, user_id=user_id)
+    if cached is not None:
+        return cached.text, cached.unlicensed, cached.inputs, cached.nodes
+    sys_content = system_node.get_content() or ""
+    usage = ContextUsage()
+    sys_text = render_system_message(system_node, user_id, usage=usage)
+    # The render resolves only the placeholders in its own text, so this
+    # is the same filtered verdict generation stores.
+    unlicensed = usage.reason(sys_content)
+    inputs = usage.inputs(sys_content)
+    store_render(flask_app.config, system_node, sys_text, render_variant,
+                 unlicensed=unlicensed, rows=usage.rows(sys_content),
+                 references=usage.named_references, inputs=inputs,
+                 user_id=user_id)
+    return (sys_text, unlicensed, inputs,
+            tuple(usage.rows(sys_content).get("node", ())))
 
 
 @celery.task(name='backend.tasks.llm_completion.prewarm_anthropic_cache')
@@ -4641,28 +4774,19 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                     or owners_without_ai({node_owner_id(system_node)})):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
-            from backend.utils.news_glean import NEWS_ITEMS_PATTERN
-            if (USER_EXPORT_PATTERN.search(sys_content)
-                    or CA_TWEETS_PATTERN.search(sys_content)
-                    or NEWS_ITEMS_PATTERN.search(sys_content)
-                    or has_quotes(sys_content)
-                    or has_ext_quotes(sys_content)):
+            if volatile_prompt(sys_content):
                 return {"status": "skipped", "reason": "volatile_prompt"}
 
             model_config = flask_app.config["SUPPORTED_MODELS"].get(model_id)
             if not model_config or model_config["provider"] != "anthropic":
                 return {"status": "skipped", "reason": "not_anthropic"}
 
-            from backend.utils.prompt_cache import (
-                call_render_key, get_cached_render, store_render,
-            )
-            render_variant = _system_render_variant(system_node, user_id)
-            cached = None if passing else get_cached_render(
-                flask_app.config, system_node, render_variant,
-                user_id=user_id)
-            if cached is not None:
-                sys_text, unlicensed = cached.text, cached.unlicensed
-            else:
+            if passing:
+                # The node was made for the render only.
+                from backend.utils.prompt_cache import (
+                    call_render_key, store_render,
+                )
+                render_variant = _system_render_variant(system_node, user_id)
                 usage = ContextUsage()
                 sys_text = render_system_message(
                     system_node, user_id, usage=usage)
@@ -4670,17 +4794,17 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # text, so this is the same filtered verdict generation
                 # stores.
                 unlicensed = usage.reason(sys_content)
+            else:
+                sys_text, unlicensed, _inputs, _nodes = system_render(
+                    system_node, user_id)
 
             key_type = determine_api_key_type([system_node], logger=logger)
             has_tools = chain_has_agentic_prompt([system_node])
-            stored_for = system_node
             if passing:
-                # The node was made for the render only.
                 stored_for = call_render_key(
                     user_id, datetime.fromisoformat(call_started),
                     system_node.context_artifacts)
                 db.session.rollback()
-            if cached is None:
                 store_render(flask_app.config, stored_for, sys_text,
                              render_variant, unlicensed=unlicensed,
                              rows=usage.rows(sys_content),
@@ -5517,14 +5641,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The saved references a cached render's window names
             # (prompt_cache.CachedRender.references).
             cached_system_references = ()
+            # The entries it holds, quoted ones among them.
+            cached_system_nodes = ()
             # Its rows' unlicensed input kinds (#689), replayed with it.
             cached_system_inputs = ()
             if system_node is not None:
                 _sys_text = system_node.get_content() or ""
-                # Exclude prompts carrying per-call volatile placeholders.
-                # A {quote_ext:ID} is volatile too: a cached render would
-                # replay the resolved reference on later turns without
-                # the licence hearing of it (#325 review).
+                # Volatile placeholders are resolved again on every call.
                 # Nor a shared prompt rendered for a member: it reads
                 # the member's latest artifacts, not pinned versions, so
                 # a stored render would go stale. (A stored render is
@@ -5536,11 +5659,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 system_render_cacheable = (
                     system_node.id not in circle_prompts
                     and system_node.id not in agreed_prompts
-                    and not USER_EXPORT_PATTERN.search(_sys_text)
-                    and not CA_TWEETS_PATTERN.search(_sys_text)
-                    and not news_glean.NEWS_ITEMS_PATTERN.search(_sys_text)
-                    and not has_quotes(_sys_text)
-                    and not has_ext_quotes(_sys_text)
+                    and not volatile_prompt(_sys_text)
                 )
                 render_variant = _system_render_variant(
                     system_node, user_id, tools=chain_tools)
@@ -5555,6 +5674,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         cached_system_unlicensed = _cached.unlicensed
                         cached_system_references = _cached.references
                         cached_system_inputs = _cached.inputs
+                        cached_system_nodes = _cached.nodes
 
             def _placeholder_node(placeholder):
                 """The first of the user's own nodes carrying
@@ -6995,6 +7115,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     with_profile=bool(circle_prompts))
                 if circle_note:
                     notes.append(circle_note)
+                if (is_agentic and errands_offered(flask_app.config, user_id)
+                        and (_cz.among_others(llm_node, user_id)
+                             or others_circle_writing_ids(
+                                 sent_node_ids.union(cached_system_nodes),
+                                 user_id))):
+                    from backend.utils.errands import NOT_AMONG_OTHERS
+                    notes.append(NOT_AMONG_OTHERS)
                 if thread_only:
                     notes.append(ONLY_THIS_THREAD_NOTE)
                 if reference_marks:
@@ -7457,9 +7584,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 at Chat at most, and every later licence decision reads
                 it as Chat; Train is never offered for it. The same for a
                 payload that held another person's writing in a shared
-                thread (Circles, CIRCLE_INPUT). Set on each node as it is
-                finalized, from the licence as it then is. Other people's
-                saved writing marks nothing (Peter, 2026-09-29)."""
+                thread (Circles, CIRCLE_INPUT) or an errand's pages
+                (WEB_INPUT). Set on each node as it is finalized, from the
+                licence as it then is. Other people's saved writing marks
+                nothing (Peter, 2026-09-29)."""
                 kind = licence.unlicensed_input
                 target.unlicensed_input = kind
                 if kind:
@@ -7633,7 +7761,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         and call_reply is None
                         and not resp.get("cut_off")):
                     auto_drafts = _auto_create_drafts(
-                        f_llm_text, target_node, node_chain, user_id
+                        f_llm_text, target_node, node_chain, user_id,
+                        sent_node_ids.union(cached_system_nodes),
                     )
                     if auto_drafts:
                         if f_tool_meta is None:

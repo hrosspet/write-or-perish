@@ -81,7 +81,7 @@ from sqlalchemy import and_, case, false, func, or_, select, true
 from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, DeletedIntention, Draft,
-    ExternalAccount,
+    Errand, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
     FeedRender, FirstMessageDraft, FixAnswer, FixCopy, FixRequest,
     IntentionsRun, Introduction, IntroductionCard, IntroductionSearch,
@@ -1022,6 +1022,13 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     response_ids = {r for (r,) in db.session.query(PollResponse.id).filter(
         scope.rows(PollResponse))}
 
+    # Errands (A.240) under way: the worker sends nothing more. A content
+    # deletion's purge stops those of before the request; one agreed
+    # since is the fresh start's.
+    from backend.utils import errands
+    counts["errands_stopped"] = errands.stop_all(
+        user_id, rows=scope.rows(Errand), dry_run=dry_run)
+
     if dry_run:
         for model, belongs, key in _batch_tables(user_id, response_ids,
                                                  scope):
@@ -1187,6 +1194,10 @@ _USER_TABLES = (
     (FixCopy, "fix_copy"),
     (FixAnswer, "fix_answer"),
     (FixRequest, "fix_request"),
+    # Errands (A.240): the note, what was left out of it, the questions
+    # and answers, what came back. Those whose entries go in a round have
+    # gone with them (_delete_node_rows_dependents).
+    (Errand, "errand"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1349,6 +1360,8 @@ def _delete_node_rows_dependents(ids, counts):
     from backend.utils.circles import node_rows_filters
     for model, cond in node_rows_filters(ids):
         counts["node_audience"] += _delete(model, cond)
+    from backend.utils.errands import entries_gone
+    counts["errand"] += entries_gone(ids)
 
 
 def _clear_references_to(ids, plan, counts):

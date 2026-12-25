@@ -90,7 +90,8 @@ class SpokenTextProjector:
     agentic reply): NORMAL speaks; STRUCT is a proposal's structured part
     (suppressed); VALUE suppresses the one-line value under a
     ``### Category``-style heading and then speaks the TRAILING commentary
-    until the next ``###``; NOTE speaks the ``### Note`` body. FENCE
+    until the next ``###``; NOTE speaks the ``### Note`` body, or an
+    errand's offer (``### Errand``). FENCE
     suppresses a ``:::share`` block (in every mode) until its closing
     ``:::`` line."""
 
@@ -261,7 +262,9 @@ class SpokenTextProjector:
             if h in _VALUE_HEADINGS:
                 self._mode = self.VALUE
                 return
-            if h == "note" and mode != self.NORMAL:
+            if (h == "note" and mode != self.NORMAL) or h == "errand":
+                # An errand's offer (A.240): its sentence is the question
+                # a spoken yes answers.
                 self._mode = self.NOTE
                 return
             if _is_structural_heading(h):

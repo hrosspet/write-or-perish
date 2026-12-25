@@ -17,6 +17,7 @@ from backend.models import (
     ChangelogReadState, UserNotification, Poll, PollResponse,
 )
 from backend.utils.changelog import parse_changelog, unread_sections_for
+from backend.utils.errands import NOTIFICATION as ERRAND, notice_link
 from backend.utils.own_entries import has_own_entries
 from backend.utils.profile_versions import current_profile_version
 from backend.utils.timefmt import iso_utc
@@ -251,6 +252,9 @@ def get_updates():
             "title": n.title,
             **dict(zip(("body", "link"),
                        fix_requests.for_client(n, client))),
+            # An errand's page isn't there while errands are off for them.
+            **({"link": notice_link(n, current_user)}
+               if n.type == ERRAND else {}),
             "created_at": iso_utc(n.created_at),
             "meta": profile_meta if n.type == "profile_ready" else None,
             **(said.get(n.id) or {}),

@@ -1361,17 +1361,16 @@ def update_node(node_id):
         # the stored value back with a text edit: the edit is saved and
         # the entry takes Chat, what the training licence reads anyway.
         # The same for a reply written from another person's writing in a
-        # shared thread (Circles, CIRCLE_INPUT), with its own text.
+        # shared thread (Circles, CIRCLE_INPUT) or from an errand's pages
+        # (WEB_INPUT), each with its own text.
         from backend.utils.privacy import (
-            CIRCLE_TRAIN_REFUSED_CODE, TRAIN_REFUSED_CODE, never_train,
-            train_refused, train_refused_message,
+            never_train, train_refused_code, train_refused_message,
         )
         if ai_usage == "train" and never_train(node):
             if node.ai_usage != "train":
                 return jsonify({
                     "error": train_refused_message(node),
-                    "code": (TRAIN_REFUSED_CODE if train_refused(node)
-                             else CIRCLE_TRAIN_REFUSED_CODE),
+                    "code": train_refused_code(node),
                 }), 400
             ai_usage = "chat"
         # A read's nodes quote other people's public tweets, which Loore
@@ -1571,17 +1570,21 @@ def update_node(node_id):
         "descendants_updated": len(cascaded),
     }
     if kept_from_train:
-        # Replies fetched through the X API stayed off Train (#689); the
-        # clients say so with this text. Replies written from another
-        # person's writing in a shared thread (Circles) stayed too: their
-        # own count and text, which today's clients do not show.
+        # Replies fetched through the X API stayed off Train (#689), or
+        # replies written from an errand's pages; the clients say so with
+        # this text. Replies written from another person's writing in a
+        # shared thread (Circles) stayed too: their own count and text,
+        # which today's clients do not show.
         from backend.utils.privacy import (
-            CIRCLE_TRAIN_REFUSED_MESSAGE, TRAIN_REFUSED_MESSAGE, train_refused)
-        x_kept = [n for n in kept_from_train if train_refused(n)]
-        circle_kept = len(kept_from_train) - len(x_kept)
-        if x_kept:
-            body["kept_from_train"] = len(x_kept)
-            body["kept_from_train_message"] = TRAIN_REFUSED_MESSAGE
+            CIRCLE_INPUT, CIRCLE_TRAIN_REFUSED_MESSAGE, train_refused,
+            train_refused_message, unlicensed_input)
+        said = [n for n in kept_from_train
+                if unlicensed_input(n) != CIRCLE_INPUT]
+        circle_kept = len(kept_from_train) - len(said)
+        if said:
+            body["kept_from_train"] = len(said)
+            body["kept_from_train_message"] = train_refused_message(next(
+                (n for n in said if train_refused(n)), said[0]))
         if circle_kept:
             body["kept_from_train_circle"] = circle_kept
             body["kept_from_train_circle_message"] = (
@@ -2264,9 +2267,9 @@ def get_node(node_id):
     # there, so other threads pay no chain queries).
     from backend.utils.privacy import INPUT_MARKS, shown_ai_usage_to
     reply_usage = shown_ai_usage_to(node) or current_user.default_ai_usage
-    # An AI reply written from posts fetched from X (#689), or from another
-    # person's writing in a shared thread, is Chat by construction: the
-    # walk looks through it too.
+    # An AI reply written from posts fetched from X (#689), from another
+    # person's writing in a shared thread, or from an errand's pages, is
+    # Chat by construction: the walk looks through it too.
     x_capped_reply = (node.node_type == "llm"
                       and node.unlicensed_input in INPUT_MARKS)
     if ((in_read_thread or x_capped_reply)
