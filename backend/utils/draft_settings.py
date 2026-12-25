@@ -34,8 +34,12 @@ own start is forgotten with the text it was made for, a stricter one stays.
 A recording's draft holds the settings the recording started with
 (/streaming/init), chosen by hand or not, and what is chosen before its text
 is in (/streaming/<id>/settings). It answers one only when it is stricter
-than the form's own start, else null. When the recording is finished on the
-Voice screen instead, its AI usage counts there too (voice_turn_ai_usage).
+than the form's own start, else null. A page can start with something else than
+the server thinks: its copy of the account or of the entry is older. So each
+answer about a recording also names what it has, never null (``recorded``,
+settings_of_recording), and the form takes the stricter of that and its start.
+When the recording is finished on the Voice screen instead, its AI usage counts
+there too (voice_turn_ai_usage).
 
 Words of a recording never stand in a draft with more open settings than the
 recording's, unless the person chose them since (A.247): null clears none of a
@@ -105,7 +109,7 @@ def settings_for_form(draft, user, node=None, parent=None):
     if recorded:
         # What holds for it now: a part that came late follows the recording
         # it belongs to, and that one's entry (A.247).
-        now = dict(zip(("privacy_level", "ai_usage"), settings_now(draft)))
+        now = settings_of_recording(draft)
         stored = {field: value and now[field]
                   for field, value in stored.items()}
     chosen = {field: stored[field]
@@ -130,6 +134,11 @@ def settings_for_form(draft, user, node=None, parent=None):
                 value = None if recorded else start
         settings[field] = value
     return settings
+
+
+def settings_of_recording(draft):
+    """Both settings of *draft*'s recording as they are now."""
+    return dict(zip(("privacy_level", "ai_usage"), settings_now(draft)))
 
 
 def settings_as_typed(draft, user, node=None, parent=None):

@@ -2140,3 +2140,15 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   page shows it, then as the server names it for a reply (`reply_ai_usage`). One chosen in the form stays. An edit of the
   text alone changes nothing there.
 - Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).
+
+## Small repairs around the Terms and a sign-out (2026-12-25, A.251)
+
+- The Terms screen of an account still waiting to be let in (not `approved`) says "Not ready to agree? You can delete your
+  account or sign out, without agreeing.": it can't export and has no button for it (`TermsAcceptance.notReadyText`, and
+  `outdatedMessage` for an app with older Terms). The same on the web and Android.
+- A file that arrives after its person has signed out is deleted at once, and the sign-in screen reports no failure:
+  `AppState.fileOfThisSignIn`, for every export (`DataExport.download(app)`) and for an entry's audio
+  (`DownloadAudioButton`). The sweep of the sign-out (`PrivateFiles`) runs before such a file is there.
+- "Keep my account" and "Keep my content" are off while the deletion's request runs, as a swipe down is, so that a
+  failure is seen. The same on the web and Android.
+- Tests: `DataExportTests`, `TermsAcceptTests`.

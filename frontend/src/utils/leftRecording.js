@@ -89,9 +89,10 @@ async function takeFromElsewhere(sessionId) {
  * the text so far. *isOver*: the form is gone; the recording then stays where
  * it is, and is offered again.
  *
- * Resolves to { text, problem, stays }. *text*: null when the form doesn't
- * get the recording; *stays*: it can still be offered here. *problem*: a
- * sentence for the person, or null.
+ * Resolves to { text, recorded, problem, stays }. *text*: null when the form
+ * doesn't get the recording; *stays*: it can still be offered here. *recorded*:
+ * the settings the recording has now. *problem*: a sentence for the person, or
+ * null.
  */
 export async function recordingText(recording, { userId, onStart, onText, isOver }) {
   const { session_id: sessionId } = recording;
@@ -132,7 +133,7 @@ export async function recordingText(recording, { userId, onStart, onText, isOver
       if (status.live) return notHere(GOES_ON);
       const text = status.content || '';
       if (['completed', 'failed'].includes(status.streaming_status)) {
-        return { text, problem: text ? null : NO_WORDS };
+        return { text, recorded: status.recorded, problem: text ? null : NO_WORDS };
       }
       if (text) onText(text);
       const now = `${status.completed_chunks} ${status.failed_chunks} ${text.length}`;

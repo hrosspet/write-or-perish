@@ -47,7 +47,7 @@ jest.mock('./components/LandingPage', () => () => <div>landing-page</div>);
 jest.mock('./components/LoginPage', () => () => <div>login-page</div>);
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import App from './App';
 
@@ -85,4 +85,22 @@ test.each(PAGES)('%s for a person the subscribe page stands for: no bar, the nam
   await open(path, title);
   expect(screen.queryByText('nav-bar')).toBeNull();
   expect(screen.getByRole('link', { name: 'Loore' })).toHaveAttribute('href', '/');
+});
+
+// The floating audio player covers the bottom of a phone's screen: every
+// page under the bar ends with as much room, or its last buttons could not
+// be reached (a thread's Send and Record).
+test('a public page and a page of the app end with room for the floating player', async () => {
+  mockUser = { ...newTerms, terms_up_to_date: true };
+  const last = () => {
+    const room = screen.getByTestId('player-room');
+    expect(room.style.minHeight).toBe('var(--floating-player-offset, 0px)');
+    expect(room.nextElementSibling).toBeNull();
+  };
+  await open('/pricing', 'Pricing');
+  last();
+  cleanup();
+  render(<MemoryRouter initialEntries={['/landing']}><App /></MemoryRouter>);
+  expect(await screen.findByText('landing-page')).toBeInTheDocument();
+  last();
 });

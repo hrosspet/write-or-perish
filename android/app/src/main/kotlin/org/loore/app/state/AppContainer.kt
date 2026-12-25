@@ -3,6 +3,7 @@ package org.loore.app.state
 import android.content.Context
 import android.os.Build
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
@@ -32,9 +33,10 @@ import java.io.File
 /**
  * The application-scoped objects (§2): preferences, the client with its
  * in-memory cookie jar, the encrypted session store, and [AppState]. Made once
- * per process, from the first launch's options.
+ * per process, from the first launch's options. [process]: when the app comes
+ * to the front and leaves it (a test gives its own).
  */
-class AppContainer(context: Context, val options: LaunchOptions) {
+class AppContainer(context: Context, val options: LaunchOptions, private val process: Lifecycle = ProcessLifecycleOwner.get().lifecycle) {
     private val appContext = context.applicationContext
 
     /** The main-thread scope everything app-wide runs in. */
@@ -137,11 +139,13 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         app.withdrawSignedOut = { audioCenter?.withdraw(LocalNotice.SIGNED_OUT) }
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
-        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+        process.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 scope.launch { app.refreshPayments() }
                 // A deletion of the content may have reached its date or finished (#268).
                 scope.launch { app.refreshDataDeletionIfPending() }
+                // A deleted account's date may have passed since: its recorded audio goes (#777). At the app's start too.
+                uploads.uploader.removeEnded()
                 // The profile watcher polls only while the app is in front (review 3, finding 5).
                 app.profileWatcher.resume()
                 org.loore.app.audio.Alerts.appInFront = true

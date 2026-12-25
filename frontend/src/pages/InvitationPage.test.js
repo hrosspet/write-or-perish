@@ -904,6 +904,61 @@ test.each([
   expect(screen.queryByText(/A letter from/)).toBeNull();
 });
 
+// The Terms: "If the invitation is closed or declined, ... you can still
+// read your letter". Only the letter: none of the open letter's buttons.
+test.each([
+  ['declined', INVITATION_TEXT.declined],
+  ['closed', INVITATION_TEXT.closed],
+])('%s after they accepted it: their letter stays under the sentence, to read', async (state, sentence) => {
+  accepted();
+  routes.get['/cohort/me'] = { invitation: { ...MINE, state }, owner_of: [] };
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state,
+    viewer: { invited: true, founder: false, let_in: true, on_waitlist: false, delete_at_once: false },
+  };
+  await renderPage();
+  const line = screen.getByText(sentence);
+  const letter = screen.getByTestId('letter-to-read');
+  expect(line.compareDocumentPosition(letter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(letter).getByRole('heading', { name: 'A letter from Peter' })).toBeInTheDocument();
+  expect(within(letter).getByText(OPEN.opening)).toBeInTheDocument();
+  expect(within(letter).getByText(OPEN.letter)).toBeInTheDocument();
+  expect(within(letter).getByText(PRIVATE)).toBeInTheDocument();
+  expect(within(letter).queryByRole('button', { name: /reflect|continue|not for me|voice|text/i })).toBeNull();
+  expect(screen.queryByText(INVITATION_TEXT.notForMe)).toBeNull();
+  // The deletion of a declined one stays where it was, above the letter.
+  const removal = screen.queryByRole('button', { name: INVITATION_TEXT.deleteButton });
+  if (state === 'closed') expect(removal).toBeNull();
+  else expect(removal.compareDocumentPosition(letter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('Not for me on a letter they accepted: the letter stays under the sentence at once', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: false };
+  await renderPage();
+  const scrollTo = jest.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.notForMe })); });
+  expect(screen.getByText(INVITATION_TEXT.declined)).toBeInTheDocument();
+  expect(within(screen.getByTestId('letter-to-read')).getByText(PRIVATE)).toBeInTheDocument();
+  // The button stood at the letter's end; the sentence is above the letter.
+  expect(scrollTo).toHaveBeenCalledWith(0, 0);
+  scrollTo.mockRestore();
+});
+
+test.each(['declined', 'closed'])('%s: nobody else is shown the letter, nor asked about one of their own', async (state) => {
+  // Someone else, let in, at the link; the server would answer them their
+  // own invitation, with another code.
+  mockUser = { id: 9, username: 'zed', approved: true, terms_up_to_date: true };
+  routes.get['/cohort/me'] = { invitation: { ...MINE, code: 'another' }, owner_of: [] };
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state,
+    viewer: { invited: false, founder: false, let_in: true, on_waitlist: false },
+  };
+  await renderPage();
+  expect(screen.queryByTestId('letter-to-read')).toBeNull();
+  expect(mockGet).not.toHaveBeenCalledWith('/cohort/me');
+});
+
 test('accepted, signed out: the way back is Sign in with X, straight back to this letter', async () => {
   routes.get[`/invitation/${CODE}`] = { cohort: OPEN.cohort, founder: 'Peter', state: 'claimed', viewer: null };
   await renderPage();

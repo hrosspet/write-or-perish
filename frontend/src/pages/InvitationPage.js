@@ -432,6 +432,56 @@ function Frame({ children, hidden = false }) {
   );
 }
 
+// The parts of the letter anyone with the link reads while it is open. The
+// quotes in the opening show as a row of cards (Peter, 2026-12-04); the
+// text around them as it is.
+function publicPartsOf(shared, letter) {
+  const split = splitQuotes(shared);
+  // Right before the part written for the person, the page's own line
+  // with its note on "public tweets" (A.218, letterLinks.js); none
+  // without that part.
+  const leadIn = leadInPart(letter, 'loore-invitation-part');
+  const personal = [
+    ...(leadIn ? [leadIn] : []),
+    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+  ];
+  return split ? [
+    { key: 'shared', text: split.before, className: 'loore-invitation-part' },
+    { key: 'quotes', node: <LetterQuotes quotes={split.quotes} />, className: 'loore-invitation-part' },
+    { key: 'shared-after', text: split.after, className: 'loore-invitation-part' },
+    ...personal,
+  ] : [
+    { key: 'shared', text: shared, className: 'loore-invitation-part' },
+    ...personal,
+  ];
+}
+
+/**
+ * Under "This invitation was declined." or "is closed.", for the person who
+ * had accepted it: their letter, to read and nothing else (the Terms say
+ * that they still can). `inv` is their own invitation (GET /api/cohort/me).
+ */
+function LetterToRead({ inv, previews }) {
+  return (
+    <section data-testid="letter-to-read" style={{ marginTop: '3rem' }}>
+      <LinkPreviews table={previews && previews.links}
+        notes={withPreparedNote(previews && previews.notes)}>
+        <h1>A letter from {inv.cohort.founder}</h1>
+        <div className="loore-invitation-letter">
+          <RevealMarkdown testId="letter-public" animate={false}
+            parts={publicPartsOf(inv.opening, inv.letter)} />
+        </div>
+        {inv.letter_private && (
+          <div className="loore-invitation-letter loore-invitation-part" style={{ marginTop: '0.9em' }}>
+            <RevealMarkdown testId="letter-private" part="private" animate={false}
+              parts={[{ key: 'private', text: inv.letter_private, className: 'loore-invitation-part' }]} />
+          </div>
+        )}
+      </LinkPreviews>
+    </section>
+  );
+}
+
 // Whether a part is written out word by word now: the first time on this
 // device, and not with reduced motion. Decided once per page and code.
 function useFirstTime(code, part) {
@@ -498,10 +548,15 @@ export default function InvitationPage() {
   const onPreview = useLetterTracking(code, !!(invitation && !invitation.missing
     && !invitation.failed && !(viewer && viewer.founder)), trackInfo);
 
+  // Closed or declined after they had accepted it: the letter stays theirs
+  // to read. The server answers it to nobody else.
+  const endedForMe = !!(invitation && viewer && viewer.invited
+    && (invitation.state === 'declined' || invitation.state === 'closed'));
+
   const haveMine = !!mine;
   useEffect(() => {
-    if (acceptedByMe && user && !haveMine) loadMine();
-  }, [acceptedByMe, user, haveMine, loadMine]);
+    if ((acceptedByMe || endedForMe) && user && !haveMine) loadMine();
+  }, [acceptedByMe, endedForMe, user, haveMine, loadMine]);
 
   // Signed in with an account that is not the invited one and not let in:
   // the page tells the server once, and the account is on the waiting list
@@ -668,6 +723,10 @@ export default function InvitationPage() {
     setBusy(false);
   };
 
+  // Not for me stands under the whole letter, and the letter stays on the
+  // page: what the press did is said above it, so the page goes to its top.
+  useLayoutEffect(() => { if (declined) window.scrollTo(0, 0); }, [declined]);
+
   const onPublicDone = useCallback(() => {
     markLetterShown(code, 'public');
     setPublicDone(true);
@@ -700,6 +759,7 @@ export default function InvitationPage() {
       <Frame>
         <p className="loore-invitation-sentence">{INVITATION_TEXT.declined}</p>
         {user && <DeleteAfterDecline user={user} code={code} atOnce={declined.atOnce} />}
+        {user && mine && <LetterToRead inv={mine} previews={previews} />}
       </Frame>
     );
   }
@@ -757,6 +817,7 @@ export default function InvitationPage() {
         {invitation.state === 'declined' && user && viewer && viewer.invited && (
           <DeleteAfterDecline user={user} code={code} atOnce={!!viewer.delete_at_once} />
         )}
+        {endedForMe && user && mine && <LetterToRead inv={mine} previews={previews} />}
       </Frame>
     );
   }
@@ -769,26 +830,7 @@ export default function InvitationPage() {
   const privateText = mine ? mine.letter_private : null;
   const hasPrivate = mine ? !!mine.letter_private : !!invitation.has_private;
 
-  // The quotes in the opening show as a row of cards (Peter, 2026-12-04);
-  // the text around them as it is.
-  const split = splitQuotes(shared);
-  // Right before the part written for the person, the page's own line
-  // with its note on "public tweets" (A.218, letterLinks.js); none
-  // without that part.
-  const leadIn = leadInPart(letter, 'loore-invitation-part');
-  const personal = [
-    ...(leadIn ? [leadIn] : []),
-    { key: 'personal', text: letter, className: 'loore-invitation-part' },
-  ];
-  const publicParts = split ? [
-    { key: 'shared', text: split.before, className: 'loore-invitation-part' },
-    { key: 'quotes', node: <LetterQuotes quotes={split.quotes} />, className: 'loore-invitation-part' },
-    { key: 'shared-after', text: split.after, className: 'loore-invitation-part' },
-    ...personal,
-  ] : [
-    { key: 'shared', text: shared, className: 'loore-invitation-part' },
-    ...personal,
-  ];
+  const publicParts = publicPartsOf(shared, letter);
   const thread = (mine && mine.reflection) || {};
   trackInfo.current = {
     // The parts as RevealMarkdown draws them (an empty one is left out).

@@ -134,6 +134,26 @@ test('Keep my account and Escape close the dialog without sending', () => {
   expect(mockPost).not.toHaveBeenCalled();
 });
 
+test('while the request runs the dialog stays, and says when it failed', async () => {
+  let refuse;
+  mockPost.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+  renderPage();
+  openDialog();
+  fireEvent.change(screen.getByLabelText(/type your username/i), { target: { value: 'alice' } });
+  fireEvent.click(screen.getByRole('button', { name: /email me the confirmation link/i }));
+  const keep = screen.getByRole('button', { name: /keep my account/i });
+  expect(keep.disabled).toBe(true);
+  fireEvent.click(keep);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('dialog').parentElement);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  refuse({ response: { data: { error: 'Not now. Please try again.' } } });
+  await waitFor(() => expect(screen.getByText('Not now. Please try again.')).toBeTruthy());
+  expect(screen.getByLabelText(/type your username/i).value).toBe('alice');
+  fireEvent.click(keep);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 test('the dialog says a waiting content deletion is replaced, and how to remove X', () => {
   renderPage({
     data_deletion: { status: 'scheduled', grace_days: 30, purge_at: '2026-10-20T12:00:00Z', x_connected: true },

@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1016, 1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763]
+FOUND = [1016, 1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763, 3788]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -522,13 +522,16 @@ class Run:
         for device in self.devices:
             device.online = True
             for _ in range(3):
-                device.send()
+                answers = device.send()
                 if device.rec is not None and (
                         device.stop() is not None or device.rec.state
                         in ("continued_elsewhere", "ended")):
                     device.rec = None
-            assert not device.knows or device.queue == [], (
-                device.key, device.queue)
+            # With too many recordings open the rest waits on the device
+            # until the person has taken one up (check() asks again).
+            assert not device.knows or device.queue == [] \
+                or answers[-1].get_json()["code"] == "too_many_recordings", (
+                    device.key, device.queue)
         for _ in range(12):
             self.work_off()
             self._pass_time(minutes=16)

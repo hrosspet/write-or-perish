@@ -1440,6 +1440,54 @@ class TestSettings:
         world.work_off()
         assert world.heard == heard
 
+    def test_each_answer_names_what_the_recording_has(
+            self, world, phone, laptop):
+        # The account was at Public when a page was opened, and is at Private
+        # by now. The null means the account's present default, so the page is
+        # told besides what the recording has.
+        def account(level):
+            with world.app.app_context():
+                db.session.get(User, world.user_id).default_privacy_level = \
+                    level
+                db.session.commit()
+
+        account("public")
+        phone.start(ai_usage="chat")
+        phone.say("w1", "w2")
+        phone.send()
+        session = phone.rec.session
+        with world.app.app_context():
+            assert Draft.query.one().privacy_level == "private"
+        has = {"privacy_level": "private", "ai_usage": "chat"}
+        phone.alive()
+        world.pass_time(minutes=1)
+        held = Form(world, key="form-1").open()["live_elsewhere"]
+        assert (held["privacy_level"], held["recorded"]) == ("private", has)
+        account("private")
+        held = Form(world, key="form-2").open()["live_elsewhere"]
+        assert (held["privacy_level"], held["recorded"]) == (None, has)
+        phone.release(session)
+        form = Form(world, key="form-3")
+        body = form.open()
+        assert (body["privacy_level"], body["recorded"]) == (None, has)
+        # Chosen for it on another device, after it was offered here.
+        assert laptop.http.post(
+            f"/api/drafts/streaming/{session}/settings",
+            json={"ai_usage": "none"}).status_code == 200
+        has["ai_usage"] = "none"
+        world.work_off()
+        assert form.poll()["recorded"] == has
+        body = Form(world, key="form-4").open()
+        assert (_words(body["content"]), body["recorded"]) == (
+            ["w1", "w2"], has)
+        # Beside a typed text, and never with that.
+        typed = Form(world, key="form-5")
+        typed.session = None
+        typed.write("Typed.")
+        body = Form(world, key="form-6").open()
+        assert "recorded" not in body
+        assert body["older_draft"]["recorded"] == has
+
     def test_none_chosen_for_the_text_while_it_was_dictated(
             self, world, phone, laptop):
         """It is for the text, not for what the person pressed Record for

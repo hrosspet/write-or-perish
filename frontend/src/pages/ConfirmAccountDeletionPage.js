@@ -79,7 +79,9 @@ export default function ConfirmAccountDeletionPage() {
           style={{ ...choiceStyle, color: "var(--error)", opacity: busy ? 0.5 : 1 }}>
           {busy ? "One moment…" : "Delete my account"}
         </button>
-        <Link to="/account" style={{ ...choiceStyle, textDecoration: "none", textAlign: "center" }}>
+        <Link to="/account" aria-disabled={busy || undefined}
+          onClick={(e) => { if (busy) e.preventDefault(); }}
+          style={{ ...choiceStyle, textDecoration: "none", textAlign: "center", opacity: busy ? 0.5 : 1 }}>
           Keep my account
         </Link>
         {error && (

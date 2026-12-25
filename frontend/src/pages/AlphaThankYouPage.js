@@ -97,11 +97,12 @@ export default function AlphaThankYouPage() {
       padding: "4rem 2rem", textAlign: "center",
       position: "relative",
     }}>
-      {/* Warm glow */}
-      <div style={{
+      {/* Warm glow: never wider than a phone's screen, or the page gets
+          wider too, and a dialog and the menu over it are cut off. */}
+      <div data-testid="waiting-glow" style={{
         position: "absolute", top: "30%", left: "50%",
         transform: "translate(-50%, -50%)",
-        width: 500, height: 500, borderRadius: "50%",
+        width: "100vw", maxWidth: 500, height: "100vw", maxHeight: 500, borderRadius: "50%",
         background: "radial-gradient(circle, var(--accent-glow) 0%, transparent 65%)",
         pointerEvents: "none", opacity: 0.4,
       }} />

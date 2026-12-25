@@ -263,6 +263,8 @@ class TermsWaysOutTest {
     @Test
     fun aWaitingAccountSignsOutOrDeletesItself() {
         show(waiting = true)
+        compose.onNodeWithText("Not ready to agree? You can delete your account or sign out, without agreeing.").assertExists()
+        compose.onNodeWithText("take your writing with you", substring = true).assertDoesNotExist()
         compose.onNodeWithTag("terms.export").assertDoesNotExist()
         compose.onNodeWithTag("terms.signOut").assertExists()
         compose.onAllNodesWithTag("deleteAccount.open").assertCountEquals(2).onLast().performScrollTo().performClick()

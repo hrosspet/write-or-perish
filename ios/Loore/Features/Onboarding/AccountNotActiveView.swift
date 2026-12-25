@@ -74,16 +74,8 @@ struct AccountNotActiveView: View {
         Task {
             defer { exporting = false }
             do {
-                var request = APIRequest(.get, APIPath.exportThreads)
-                request.accept = "text/plain,*/*"
-                request.timeout = 120
-                let (tempURL, _) = try await app.api.download(request)
-                let day = LooreDateFormat.ymd(Date()).replacingOccurrences(of: "/", with: "-")
-                let target = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("loore-export-\(day).txt")
-                try? FileManager.default.removeItem(at: target)
-                try FileManager.default.moveItem(at: tempURL, to: target)
-                exportFile = ExportFile(url: target)
+                guard let file = try await DataExport.download(app) else { return }
+                exportFile = ExportFile(url: file)
             } catch {
                 app.toasts.show("The download couldn't start. Please try again.")
             }

@@ -33,7 +33,7 @@ import {
 import { accountAiOff } from "../utils/aiUsage";
 import { WORDS_AT_THE_END, withLateWords } from "../utils/lateWords";
 import { discardRecording, recordingText } from "../utils/leftRecording";
-import { strictestOf } from "../utils/recordingSettings";
+import { choiceOnTheWay, strictestOf } from "../utils/recordingSettings";
 import { AUDIO_ARRIVED } from "../utils/unsentAudio";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
@@ -360,21 +360,30 @@ const NodeForm = forwardRef(
       showSettings();
     }, [showSettings]);
 
+    // The settings of a recording as the server names it (*found*), with a
+    // choice made on this page that is still on its way there. `recorded`, and
+    // not what the form starts with where the draft's own say null: this page's
+    // copy of the account, or of the entry above, can be older than the server's.
+    const settingsOfRecording = useCallback((found) => ({
+      ...startRef.current, ...ownSettings(found), ...found.recorded,
+      ...choiceOnTheWay(found.session_id),
+    }), []);
+
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
-    // in this form meanwhile wins, and is saved with the draft; for the text of
-    // a recording only where it is stricter.
+    // in this form meanwhile was for an empty box: it counts where it is
+    // stricter or where the draft has no choice, and is saved with the draft.
     const takeSettings = useCallback((loaded) => {
-      const here = chosenRef.current;
-      const draftsOwn = ownSettings(loaded);
-      chosenRef.current = { ...draftsOwn, ...here };
+      const draftsOwn = { ...ownSettings(loaded), ...choiceOnTheWay(loaded.session_id) };
+      chosenRef.current = ownSettings(strictestOf(chosenRef.current, draftsOwn));
       recordedRef.current = null;
-      if (loaded.session_id) takeRecorded({ has: { ...startRef.current, ...draftsOwn } });
+      if (loaded.session_id) takeRecorded({ has: settingsOfRecording(loaded) });
       else showSettings();
       setDraftHasSettings(Object.keys(draftsOwn).length > 0);
-      if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) saveChosen(here);
-    }, [showSettings, takeRecorded, saveChosen]);
+      const chosen = chosenRef.current;
+      if (Object.keys(chosen).some((name) => chosen[name] !== draftsOwn[name])) saveChosen(chosen);
+    }, [showSettings, takeRecorded, settingsOfRecording, saveChosen]);
 
     // The dictation that runs or is being finished: the text that was in the
     // box before it, its own text as it came last, and whether some of it is
@@ -530,11 +539,8 @@ const NodeForm = forwardRef(
     const [offerProblem, setOfferProblem] = useState(null);
     useEffect(() => {
       if (!isDraftLoaded) return;
-      // Null in the answer: no stricter than what the form starts with now.
-      setOffer(recording && {
-        ...recording, has: { ...startRef.current, ...ownSettings(recording) },
-      });
-    }, [isDraftLoaded, recording]);
+      setOffer(recording && { ...recording, has: settingsOfRecording(recording) });
+    }, [isDraftLoaded, recording, settingsOfRecording]);
     // Closed meanwhile: the recording stays at its place, with its text.
     const goneRef = React.useRef(false);
     useEffect(() => {
@@ -614,7 +620,7 @@ const NodeForm = forwardRef(
       const withTyped = (transcript) =>
         typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
-      const { text, problem, stays } = await recordingText(left, {
+      const { text, recorded, problem, stays } = await recordingText(left, {
         userId: user?.id,
         // What was chosen here before counts for the recording too.
         onStart: () => saveForIt(chosenRef.current, { beside: true }),
@@ -638,9 +644,13 @@ const NodeForm = forwardRef(
         }
         return;
       }
-      // Its settings come with it. Not before: nobody can change the box
+      // Its settings come with it, as they are now: somebody may have changed
+      // them since it was offered here. Not before: nobody can change the box
       // until then, and what was typed there has its own.
-      takeRecorded(recordingRef.current);
+      takeRecorded({
+        ...recordingRef.current,
+        ...(recorded && { has: settingsOfRecording({ ...left, recorded }) }),
+      });
       endRecording();
       // From now on in the recording's own draft, also what was typed beside
       // one without words.
@@ -653,7 +663,7 @@ const NodeForm = forwardRef(
       // Another recording can be there too.
       if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
-      endRecording, recordingRef, takeRecorded, askAgain, saveDraftNow, user?.id]);
+      endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow, user?.id]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
@@ -681,6 +691,7 @@ const NodeForm = forwardRef(
       setContent(entryText || "");
       // A recording's text that is still to come goes after that, all of it.
       dictationRef.current = { typed: entryText || "", had: "", moved: false };
+      textBesideFileRef.current = "";
       forgetSettings();
     }, [deleteDraft, entryText, forgetKey, forgetSettings, holdRecording]);
 
@@ -737,6 +748,7 @@ const NodeForm = forwardRef(
       letGo: (sent) => {
         if (sent.file || content.trim() !== sent.content.trim()) return;
         deleteDraft();
+        if (!sendingRef.current) sendKeyRef.current = null;
         clear();
       },
     };
@@ -767,7 +779,9 @@ const NodeForm = forwardRef(
         if (onSavedMeanwhile) onSavedMeanwhile(data, sendKey);
         return;
       }
-      if (editMode && olderDraft) discardOlder(olderDraft);
+      // An older edit of the entry's text before goes with the Save; one of
+      // its present text is an edit of its own.
+      if (editMode && olderDraft?.older_than_entry) discardOlder(olderDraft);
       // The key of the press, where the page asks for the reply (askOnce).
       if (sendKey) onSuccess(data, sendKey);
       else onSuccess(data);
@@ -839,8 +853,9 @@ const NodeForm = forwardRef(
       setError("");
       setUploadedFile(file);
       changedRef.current = moment();
-      // Clear text content; "Remove" brings it back
-      textBesideFileRef.current = content;
+      // Clear text content; "Remove" brings it back, also when another file
+      // was chosen before.
+      if (!uploadedFile) textBesideFileRef.current = content;
       setContent("");
     };
 
@@ -959,7 +974,8 @@ const NodeForm = forwardRef(
             revision: sent.revision,
           });
           forgetKey();
-          deleteDraft(sent);
+          const entryId = data?.user_node_id || data?.id;
+          deleteDraft(sent, entryId);
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder (e.g. /textmode/start). Surface the banner.
           if (data && data.spend_capped) {
@@ -973,7 +989,7 @@ const NodeForm = forwardRef(
           if (data && data.llm_error && !replySkippedForLength(data)) {
             addToast(data.llm_error, 10000);
           }
-          succeed(sent, data, { entryId: data?.user_node_id || data?.id });
+          succeed(sent, data, { entryId });
           setLoading(false);
           return;
         }
@@ -997,7 +1013,7 @@ const NodeForm = forwardRef(
             send_key: sendKey,
           });
           forgetKey();
-          deleteDraft(sent);
+          deleteDraft(sent, res.data.user_node_id);
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder. Surface the banner; the no-llm_node_id branch
           // below lands the user on their new thread without a placeholder.
@@ -1051,7 +1067,7 @@ const NodeForm = forwardRef(
             revision: sent.revision,
           });
           forgetKey();
-          deleteDraft(sent);
+          deleteDraft(sent, response.data.id);
           if (response.data.spend_capped) {
             notifySpendBlocked(response.data.spend_cap_lifts_on,
               response.data.spend_cap_lifts_with_payment);
@@ -1186,7 +1202,7 @@ const NodeForm = forwardRef(
         // Delete draft after successful save: this form's own. Another
         // device's unsaved edit of the entry stays (#799 review), and the
         // older edit on offer goes when the form closes (succeed).
-        deleteDraft(sent);
+        deleteDraft(sent, editMode ? null : response.data.id);
 
         // Auto-generate path (without Agentic Reply): after creating
         // the plain /nodes/ entry, trigger an LLM response so the user
@@ -1395,6 +1411,7 @@ const NodeForm = forwardRef(
             draft={olderDraft}
             edit={editMode}
             formShowsNewerText={hasDraft}
+            formSettings={{ privacy_level: privacyLevel, ai_usage: aiUsage }}
             onDiscard={handleDiscardOlderDraft}
           />
         )}
