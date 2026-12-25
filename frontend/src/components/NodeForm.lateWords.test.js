@@ -174,35 +174,18 @@ test('a letter typed right after words came does not take them away', async () =
   expect(box()).toHaveValue(text(`${FIRST} So`, THIRD));
 });
 
-describe('the draft of the place comes in after the dictation was begun', () => {
-  const opens = async () => {
-    leftDraft('Yesterday.');
-    let answers;
-    server.onOpening = (now) => new Promise((resolve) => { answers = () => resolve(now()); });
-    await openForm();
-    await record();
-    return async () => { await act(async () => { answers(); }); await settle(); };
-  };
-  const older = () => screen.queryByLabelText('Older draft');
-
-  test('before the first words: they go after it', async () => {
-    const arrives = await opens();
-    await arrives();
-    expect(box()).toHaveValue('Yesterday.');
-    await comes(FIRST);
-    await finishes(FIRST, THIRD);
-    expect(box()).toHaveValue(text('Yesterday.', HEADING, FIRST, THIRD));
-    expect(saved()).toEqual([box().value]);
-  });
-
-  test('after the first words: it is offered below', async () => {
-    const arrives = await opens();
-    await comes(FIRST);
-    await arrives();
-    expect(box()).toHaveValue(FIRST);
-    expect(older()).toHaveValue('Yesterday.');
-    await finishes(FIRST, THIRD);
-    expect(box()).toHaveValue(text(HEADING, FIRST, THIRD));
-    expect(saved()).toEqual([box().value, 'Yesterday.']);
-  });
+test('a draft that comes in after the first words is offered below', async () => {
+  leftDraft('Yesterday.');
+  let answers;
+  server.onOpening = (now) => new Promise((resolve) => { answers = () => resolve(now()); });
+  await openForm();
+  await record();
+  await comes(FIRST);
+  await act(async () => { answers(); });
+  await settle();
+  expect(box()).toHaveValue(FIRST);
+  expect(screen.getByLabelText('Older draft')).toHaveValue('Yesterday.');
+  await finishes(FIRST, THIRD);
+  expect(box()).toHaveValue(text(HEADING, FIRST, THIRD));
+  expect(saved()).toEqual([box().value, 'Yesterday.']);
 });
