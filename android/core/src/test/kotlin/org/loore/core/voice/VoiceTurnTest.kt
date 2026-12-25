@@ -1166,6 +1166,31 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertFalse(audio.cueOn)
     }
 
+    // #755: the server refused the recording's audio (the usage limit, too many
+    // open recordings). The turn stops at once and says why in the server's
+    // words, on the screen until dismissed and as a notification; never as a
+    // missing connection. Nothing is finalized: the audio stays on the phone.
+    @Test
+    fun aRefusedRecordingStopsAtOnceInTheServersWords() = test {
+        val words = "You have several recordings that are not finished. Save, finish or discard one of them, then start a new one."
+        recorder.outcome = UploadOutcome(produced = 2, stored = 0, failed = listOf(0, 1), refusal = words)
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+
+        recorder.onRefused?.invoke()
+
+        assertEquals(State.STOPPING, turn.state)
+        wait("ended") { turn.state == State.IDLE }
+        assertTrue(recorder.calls.contains("stop"))
+        assertFalse(backend.log.toString(), backend.log.any { it.startsWith("finalize") })
+        assertEquals(listOf(words), notices.lasting)
+        assertEquals("nothing about the connection", emptyList<String>(), notices.toasts)
+        assertEquals(listOf(LocalNotice.RECORDING_STOPPED), notices.notified)
+        assertEquals(listOf<String?>(words), notices.notifiedBodies)
+        assertEquals(1, errorSounds)
+        assertTrue(turn.hasError)
+    }
+
     // The server took no more of the recording (past what one recording may
     // hold, four hours): the turn stops at once, says it in the server's words,
     // and is finalized with the chunks the server holds, never with the ones it

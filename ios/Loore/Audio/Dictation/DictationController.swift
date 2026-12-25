@@ -168,6 +168,7 @@ final class DictationController {
         let recorder = VoiceRecorder(uploader: uploader, debugFile: debugFile)
         recorder.onFatal = { [weak self] message in self?.fatalUpload(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
+        recorder.onRefused = { [weak self] in self?.stop() }
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in
             self?.holdForInterruption("Recording paused — the microphone stopped after an audio device change. Everything up to here is saved. Press Resume to continue.")
@@ -304,7 +305,10 @@ final class DictationController {
             if !outcome.failed.isEmpty {
                 // Finalizing now would leave those chunks out of the transcript (B1).
                 app.audio.sounds.playError()
-                self.fail(VoiceTurnController.missingChunksMessage)
+                // Refused by the server (#755): in its words, also as a
+                // notification for a dictation in the background.
+                if let refusal = outcome.refusal { LocalNotifier.post(.recordingStopped, body: refusal) }
+                self.fail(outcome.refusal ?? VoiceTurnController.missingChunksMessage)
                 return
             }
             do {
@@ -463,8 +467,9 @@ final class DictationController {
         }
     }
 
-    /// Sign-out (`AudioCenter.signedOut`): everything stops at once, and the
-    /// segment not yet cut is dropped. Stored chunks stay on the server.
+    /// Everything stops at once, and the segment not yet cut is dropped. Stored
+    /// chunks stay on the server. (A sign-out leaves a running recording,
+    /// `leave()`, and cancels only what is not recording.)
     func cancel() {
         generation += 1
         recorder?.cancel()
