@@ -633,6 +633,16 @@ def test_a_recording_saved_as_an_entry_leaves_no_draft(client, ines):
     assert _texts() == []
 
 
+def test_a_recordings_text_rewritten_right_before_send_leaves_no_draft(
+        client, ines):
+    _recording(ines)
+    it = Form(client, "it")
+    it.save("Said aloud. And typed.", session_id="s1")
+    it.revision += 1                            # not saved any more
+    _save_as_entry(client, it, "Said it aloud.")
+    assert _texts() == []
+
+
 def test_what_was_typed_while_the_recording_was_saved_stays(client, ines):
     _recording(ines, ai_usage="none", started_ai_usage="chat", label="Voice")
     it = Form(client, "it")
@@ -640,12 +650,15 @@ def test_what_was_typed_while_the_recording_was_saved_stays(client, ines):
     pressed = it.press()
     it.save("Said aloud. And more.", session_id="s1")
     before = Draft.query.one().updated_at
+    state = draft_forms.seen(Draft.query.one())
     entry = _save_as_entry(client, it, "Said aloud.",
                            revision=pressed["revision"])
     kept = Draft.query.one()
     assert kept.get_content() == "Said aloud. And more."
-    # As old as it was, so it doesn't lie over what was written since.
+    # As old as it was, so it doesn't lie over what was written since. But
+    # another request that looked before looks again.
     assert kept.updated_at - before < timedelta(milliseconds=1)
+    assert not draft_forms.remove(state)
     # A typed draft from now on: the sound belongs to the entry.
     assert (kept.session_id, kept.streaming_status, kept.label,
             kept.started_ai_usage) == (None, None, None, None)
