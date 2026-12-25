@@ -38,16 +38,15 @@ enum SendKeys {
 
 /// Who a new entry's draft is to be shared with ("Circles" in the form): kept on the phone per place,
 /// like the draft's key, and gone with it (web `utils/draftReaders.js`). A form that opens with the
-/// draft takes both: with the text alone it would show "Only me", and Send would save the text a
-/// second time instead of finding the entry the first press shared. Only for the account that chose.
+/// draft takes both: with the text alone it would name nobody, and Send would save the text a second
+/// time instead of finding the entry the first press shared. Only for the account that chose. The
+/// level and the AI usage are kept with the draft on the server (A.245).
 struct DraftReaders: Codable, Equatable {
     var user: Int
     var circleIds: [Int]
     var namesText: String
     var threadOnly: Bool
     var sharePath: Bool
-    /// Only when it was chosen by hand: another AI usage would be another entry for the same people.
-    var aiUsage: String?
 
     static let prefix = "loore_draft_readers:"
     static func name(_ parentId: Int?) -> String { prefix + (parentId.map(String.init) ?? "new") }

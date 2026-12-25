@@ -2256,9 +2256,11 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
 - An entry for circles is shared once. The form reads `audience_set` in the answer; if the entry was shared before, it
   shares nothing and says so when the readers aren't the ones it shows. Otherwise its request has `if_unset`, and the
   server changes nothing if another form was faster (`NodeFormModel.shareCreated`).
-- The draft's readers are kept beside the key (`DraftReaders`, `loore_draft_readers:<place>`): the circles, the names, the
-  two switches under them, and the AI usage if it was chosen by hand. A form that opens with the draft shows them again.
-  They go with the key, with another choice, and when a different account signs in (`DeviceChoices`).
+- The draft's readers are kept beside the key (`DraftReaders`, `loore_draft_readers:<place>`): the circles, the names and
+  the two switches under them. A form that opens with the draft shows them again. They go with the key, with another
+  choice, and when a different account signs in (`DeviceChoices`). The level and the AI usage come with the server's
+  draft (A.245): a phone that doesn't know the readers shows Circles with nobody chosen, and Send asks for them.
+  "Discard draft" of an edit returns the readers the entry has.
 - Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
 - Tests: `SendOnceTests`, `SendOnceSharedTests`.
 
@@ -2268,3 +2270,49 @@ As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `l
 words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
 Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
 uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
+
+## A form opened again keeps the settings chosen with its draft (2026-12-25, A.245)
+
+The privacy level and the AI usage a person chose by hand for a new entry, a reply or an edit belong to the draft, as on
+the web. `DraftAutosaver.chosen` (`ChosenSettings`) holds them, nil for one not chosen, and every save carries the chosen
+ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is left out.
+
+- A choice counts at once: it is saved with the draft's text, also after the last letter, during a save on its way (then
+  after it) and over an emptied box, whose draft still has its text (`DraftAutosaver.choose`). A save that fails is tried
+  again as for the text. Without a draft there is nothing to keep: the first text takes the choice along.
+- Opened again, the form takes over what `GET /api/drafts/` answers, as if it had been chosen in it
+  (`NodeFormModel.takeChoice`); null leaves the form's own start (`startsAt`: the account's defaults, the thread's or the
+  entry's settings, as they are now). The server has already taken the stricter one where the entry, the thread or the
+  account changed since. A choice made in the form before its draft arrives stays, and is saved with the draft's text. An
+  older edit brings its settings when it is used ("Use my edit"), a recording with its recovered text.
+- While a dictation runs, or a recording's text is still to come (also one being recovered), a choice goes to the
+  recording's own draft at once (`POST /api/drafts/streaming/<id>/settings`, every setting chosen so far;
+  `DraftAutosaver.recordingStarts`, `recordingStarted`, `recordingEnds`), so it is there when the form is left before the
+  text is in. Chosen before `/streaming/init` has answered, it follows once the session is known. The request is made
+  again every 3 s until the server has the choice or refuses it (any 4xx; 404 is an entry already, a discarded one or an
+  older server), also when the form has let go of the recording by then or was closed: it is the app's
+  (`RecordingSettings`, as the web's `recordingSettings.js`), and ends with a sign-out. A recording left behind is offered
+  once it is there (`DictationController.Callbacks.left`).
+- A recording that ends for the form (its text is in, it goes on on another device, holds nothing, was left behind, sent or
+  discarded) takes no later choice, which is for the form's text. Only while an earlier one is still on its way there and
+  the recording's text is in the box does a later one follow it, so that the newest arrives last.
+- A recording that ended without its text (it failed, or could not be recovered) is still there, and its text may come
+  later. What is chosen in the form from then on may be for another text, so the recording takes a stricter choice and
+  never a more open one (`recordingFailed`, `ChosenSettings.stricter`). A recovered one's settings stand in the form also
+  when its text can't be made then: Send would send it.
+- The first part of a recording's text, shown while the rest is still turned into text, is no draft of its own: a choice
+  made then goes to the recording only.
+- Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
+  chosen while it runs (`StreamingMicButton`). What is said is still turned into text; the entry is None from then on.
+- "Discard draft" and Send forget the choice with the draft (`DraftAutosaver.forget`); after "Discard draft" the form
+  shows its start again. From then on the form's saves say null for what is not chosen, so nothing of the discarded draft
+  stays, also where its DELETE did not get through; the same in a form that could not read its draft. While a recording's
+  text is still to come, "Discard draft" takes only what is typed: the recording goes on with what was chosen.
+- Without craft mode the form shows its two selectors for a draft that brings a setting, until "Discard draft" or Send, so
+  the person sees what will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic, the same on the web
+  and Android). For any other draft it shows none.
+- A new entry is never sent as Circles: where a draft brings it (a reply's, whose thread is gone), Private stands.
+- A reply form follows its entry's AI usage when that is changed on the page, as it follows its privacy: at once as the
+  page shows it, then as the server names it for a reply (`reply_ai_usage`). One chosen in the form stays. An edit of the
+  text alone changes nothing there.
+- Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).

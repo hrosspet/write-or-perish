@@ -1228,6 +1228,9 @@ final class CirclesFormTests: StubbedAppTestCase {
         model.privacy = .circles
         model.audience.toggle(3)
         model.audience.sharePath = true
+        // The entry above gets another AI usage meanwhile, so the form reads it again: the tick stays.
+        await model.parentAIUsageChanged(.chat)
+        XCTAssertTrue(model.audience.sharePath)
         await waitForSentence(model)
         await model.submit()
         XCTAssertEqual(result()?.id, 21)
@@ -1286,6 +1289,8 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertEqual(model.effectivePrivacy, .private)
         XCTAssertFalse(model.audience.offersSharePath)
         XCTAssertFalse(model.sharesEntry)
+        await model.parentAIUsageChanged(.chat)
+        XCTAssertEqual(model.effectivePrivacy, .private, "also after the form has read it again")
         model.content = "a note to myself"
         await model.submit()
         XCTAssertNil(model.dialog)

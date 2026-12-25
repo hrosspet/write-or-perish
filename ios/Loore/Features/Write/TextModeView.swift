@@ -171,7 +171,8 @@ struct GleanLine: View {
 /// those four controls are hidden and the entry is sent with the values they
 /// would show: the same `NodeFormModel` fills them in either way. Privacy and
 /// AI usage are the account's defaults in both (Peter, 2026-12-14), never the
-/// last values used.
+/// last values used. A draft that brings one of the two shows both selectors
+/// without craft mode too (A.245, `NodeFormModel.showsSelectors`).
 struct WriteNewEntrySheet: View {
     var craftMode = true
     @Environment(AppState.self) private var app

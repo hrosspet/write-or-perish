@@ -29,6 +29,7 @@ final class CircleAudienceState {
     /// The names the entry was shared with when the edit form opened (nil
     /// for a new entry). The save sends them (`circle_usernames_from`).
     private(set) var startedNames: [String]?
+    @ObservationIgnored private var startedCircleIds: [Int] = []
     /// An entry of the author's own with something above it in its thread:
     /// "Share also the discussion leading up to this node?" is offered, off
     /// by default. Sharing an entry does not share what is above it.
@@ -155,6 +156,7 @@ final class CircleAudienceState {
         self.circleIds = circleIds
         self.readsOnlyThread = readsOnlyThread
         savedReadsOnlyThread = readsOnlyThread
+        startedCircleIds = circleIds
         startedNames = usernames
         namesText = usernames.map { "@\($0)" }.joined(separator: ", ")
         committed = names
@@ -169,6 +171,16 @@ final class CircleAudienceState {
         committed = names
         readsOnlyThread = kept.threadOnly
         if offersSharePath { sharePath = kept.sharePath }
+        schedulePreview()
+    }
+
+    /// "Discard draft": the people an edited entry has, or nobody.
+    func restart() {
+        circleIds = startedCircleIds
+        namesText = (startedNames ?? []).map { "@\($0)" }.joined(separator: ", ")
+        committed = names
+        readsOnlyThread = savedReadsOnlyThread
+        sharePath = pathWasShared
         schedulePreview()
     }
 

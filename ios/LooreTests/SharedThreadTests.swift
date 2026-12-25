@@ -200,6 +200,69 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         XCTAssertEqual(edit.privacy, .private)
     }
 
+    /// Its AI usage too: at once as the page shows it, then as the server names it for a reply.
+    func testAReplyFormFollowsItsParentsAIUsage() async {
+        var parent = #""ai_usage":"chat","reply_ai_usage":"chat""#
+        var status = 200
+        StubURLProtocol.install { request in
+            switch (request.httpMethod ?? "", request.url?.path(percentEncoded: true) ?? "") {
+            case ("GET", "/api/nodes/7"):
+                return .json(status, #"{"id":7,"content":"p","privacy_level":"private",\#(parent)}"#)
+            case ("GET", "/api/drafts/"): return .json(404, #"{"error":"No draft"}"#)
+            default: return .json(200, "{}")
+            }
+        }
+        var config = NodeFormConfig(parentId: 7, hidePowerFeatures: true)
+        config.parentAIUsage = .chat
+        let (model, _) = form(config)
+        await model.start()
+        model.content = "half a thought"
+        XCTAssertTrue(model.aiOn)
+
+        parent = #""ai_usage":"none","reply_ai_usage":"none""#
+        await model.parentAIUsageChanged(.off)
+        XCTAssertEqual(model.aiUsage, .off)
+        XCTAssertFalse(model.aiOn)
+        XCTAssertEqual(model.content, "half a thought")
+        // What the form starts with, also after "Discard draft".
+        model.discardDraft()
+        XCTAssertEqual(model.aiUsage, .off)
+
+        // An entry a reply looks through.
+        parent = #""ai_usage":"chat","reply_ai_usage":"train""#
+        await model.parentAIUsageChanged(.chat)
+        XCTAssertEqual(model.aiUsage, .train)
+
+        // Without an answer: as the page shows it.
+        status = 503
+        await model.parentAIUsageChanged(.off)
+        XCTAssertEqual(model.aiUsage, .off)
+
+        // Chosen here: that stays.
+        model.chooseAIUsage(.chat)
+        await model.parentAIUsageChanged(.off)
+        XCTAssertEqual(model.aiUsage, .chat)
+    }
+
+    /// The form's first question was still on its way when the parent was changed.
+    func testAnAnswerFromBeforeTheParentsChangeIsNotUsed() async {
+        var asked = 0
+        StubURLProtocol.install { request in
+            guard request.url?.path(percentEncoded: true) == "/api/nodes/7" else { return .json(404, "{}") }
+            asked += 1
+            let usage = asked == 1 ? "chat" : "none"
+            return StubResponse(chunks: [Data(#"{"id":7,"content":"p","privacy_level":"private","ai_usage":"\#(usage)"}"#.utf8)],
+                                chunkDelay: asked == 1 ? 0.4 : 0)
+        }
+        let (model, _) = form(NodeFormConfig(parentId: 7))
+        let start = Task { await model.start() }
+        let isAsked = await eventually { asked == 1 }
+        XCTAssertTrue(isAsked)
+        await model.parentAIUsageChanged(.off)
+        await start.value
+        XCTAssertEqual(model.aiUsage, .off)
+    }
+
     func testAPublicAgenticEntryAsksForNoReply() async {
         StubURLProtocol.install { _ in .json(202, #"{"conversation_id":1,"user_node_id":2}"#) }
         let model = writeNewEntry(agentic: true)

@@ -579,6 +579,12 @@ xcrun devicectl device copy from --device <device id> \
       mode while writing: "Your changes are not saved yet.", and "Saved." by itself after it is off. Type, and lock the
       phone within a second: the words are there on the web. While it is on its way: lock the phone, come back after some
       minutes: the page shows what was read meanwhile, or that it is back.
+- [ ] **A draft's settings (A.245).** Craft mode on: Log → "+" → type a line, choose Private and None, close the sheet at
+      once, open it again: the text and both choices are there; the same in a thread's reply form and in Edit Text (its
+      text changed). "Discard draft" brings the defaults back. With such a draft waiting, turn craft mode off: the form
+      shows the two selectors for it, and none for a draft without a choice. Record in the form and choose None while
+      speaking: the recording goes on, Stop works and the text comes in; closed before that and opened again, the form
+      shows None.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.
