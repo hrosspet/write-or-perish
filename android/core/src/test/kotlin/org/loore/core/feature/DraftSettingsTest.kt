@@ -806,7 +806,7 @@ class DraftSettingsTest : StubbedAppTest() {
         assertEquals(PrivacyLevel.PRIVATE to AIUsage.CHAT, model.shown)
         model.drafts.flush()
         assertEquals("Said aloud.", saves.single().str("content"))
-        assertEquals("private" to null, saves.single().settings())
+        assertEquals("private" to "chat", saves.single().settings())
     }
 
     /** "Recover" at the recording on offer, until its text is in the box or it is clear that it doesn't come. */
@@ -1110,8 +1110,8 @@ class DraftSettingsTest : StubbedAppTest() {
     }
 
     /**
-     * A recording left behind is turned into text. What was chosen in the form before and until its text is here holds for
-     * the text; the recording itself, whose text may not come, gets of it only what is stricter.
+     * A recording left behind is turned into text. What was chosen in the form before counts for it only where it is
+     * stricter; what is chosen from then on is for it, whatever it is.
      */
     @Test
     fun aChoiceWhileARecordingIsRecoveredIsSavedWithIt() = test {
@@ -1131,14 +1131,16 @@ class DraftSettingsTest : StubbedAppTest() {
         assertEquals("its own settings come with its text", PrivacyLevel.PUBLIC to AIUsage.TRAIN, model.shown)
         model.chooseAIUsage(AIUsage.OFF)
         assertTrue(eventually { told == listOf(null to "none") })
+        model.choosePrivacy(PrivacyLevel.PUBLIC)
+        assertTrue(eventually { told.lastOrNull() == "public" to "none" })
         assertTrue(saves.isEmpty())
         status.set("""{"streaming_status":"completed","content":"Said aloud."}""")
         model.offerJob!!.join()
-        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
+        assertEquals(PrivacyLevel.PUBLIC to AIUsage.OFF, model.shown)
         model.drafts.flush()
         assertEquals("Said aloud.", saves.single().str("content"))
-        assertEquals("private" to "none", saves.single().settings())
-        assertEquals(1, told.size)
+        assertEquals("public" to "none", saves.single().settings())
+        assertEquals(2, told.size)
         leave(model)
     }
 

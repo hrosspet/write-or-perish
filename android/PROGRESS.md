@@ -2168,13 +2168,17 @@ Android's half of #769, #752 and #987; the server's is
   `interrupted`). `older_draft` comes only to a request with a `form_key`, so
   the form asks a second time with one when a recording lies on top; its other
   requests stay without. "Discard" at the offer leaves the text.
-- A recording's words never stand in the form with more open settings than the
-  recording has: where they go into one entry with a text, or something was
-  chosen in the form before they came, the stricter of what it would show for
-  each alone holds (`ChosenSettings.joined`). A choice made once they are here
-  counts as any other. What was chosen for the recording comes into the
-  selectors with its text, not before: a text that doesn't come leaves the form
-  as it was. Until then only a stricter choice reaches the recording.
+- A recording's words never stand in the form, or in its draft, with more open
+  settings than the recording has (`docs/DRAFTS.md`, "The words of a recording
+  keep its settings"; `NodeFormModel.takeRecorded`, `recorded`). In a dictation
+  that is from its first words on, after "Recover" once the text is whole: the
+  form shows the stricter of the two, without craft mode too, each save names
+  both, and it stays so when the entry above becomes more open. A choice made
+  after the recording began, or after "Recover", counts for the whole and goes
+  to the recording at once; one from before only where it is stricter. A text
+  that doesn't come, or is discarded, leaves the form with its own settings,
+  and so does a dictation that is left with Text mode's form, unless words of it
+  are in what the person wrote.
 - The box can be changed while a dictation becomes text, and what was changed
   stays (`SpokenText`, the web's `utils/lateWords.js`): only paragraphs that are
   new are added, at their place in the recording, or at the end where the person
@@ -2189,8 +2193,9 @@ Android's half of #769, #752 and #987; the server's is
   without anything new (the web's); Voice and Text mode's form wait at most 5 s
   for what is left to be sent and released (`RecordingUploads.awaitReleases`).
 - **Tests:** core `RecordingsKeptTest` (against `KeepingServer`, the server's
-  rules in small), `SignsOfLifeTest`, `LeftRecordingTest`, `SpokenTextTest`,
-  `UploadBytesTest`; app `RecordingUploadsTest`, `LeftRecordingScreenTest`;
+  rules in small), `SignsOfLifeTest`, `LeftRecordingTest`,
+  `RecordedSettingsTest`, `SpokenTextTest`, `UploadBytesTest`; app
+  `RecordingUploadsTest`, `LeftRecordingScreenTest`;
   changed: `ChunkUploaderTest`, `VoiceRecorderTest`, `DictationTest`,
   `VoiceTurnTest`, `VoiceScreenModelTest`, `VoiceRefusalSpeechTest`,
   `DraftSettingsTest`, `DictationFormTest`, `VoiceScreenTest`.

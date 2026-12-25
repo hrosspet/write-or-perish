@@ -181,13 +181,16 @@ class LeftRecordingTest : StubbedAppTest() {
 
     @Test
     fun noWordsWereHeard() = test {
-        leftBehind("")
+        leftBehind("", privacy("private"))
         status("completed", "")
         val model = open()
         model.type("Typed.")
         recover(model)
         assertEquals("Typed.", model.content)
         assertEquals("Loore didn't hear any words in this recording. Its audio is saved with what you write and send here.", model.problem)
+        assertEquals("its settings go with its sound", "private chat", model.shown)
+        model.drafts.flush()
+        assertEquals("private" to "chat", body(SAVE)!!.let { it.str("privacy_level") to it.str("ai_usage") })
         model.submit()
         assertTrue(calls.contains(SEND))
         assertNull(model.problem)
@@ -242,8 +245,8 @@ class LeftRecordingTest : StubbedAppTest() {
         model.dismissRecording()
         assertNull(model.offer)
         assertEquals("Typed.", model.content)
-        model.offerJob!!.join()
-        assertNull("not again in this form", model.offer)
+        delay(50)
+        assertEquals("nothing more is asked", 1, calls.count { it == PLACE })
         assertFalse(calls.any { "/streaming/" in it || it.startsWith("DELETE") })
         assertNotNull("a form opened later offers it", open().offer)
     }
@@ -364,34 +367,6 @@ class LeftRecordingTest : StubbedAppTest() {
             assertEquals("public none", model.shown)
         }
         assertFalse(calls.contains("DELETE /api/drafts/"))
-    }
-
-    /** Of what the form would show for each text alone. */
-    @Test
-    fun theStricterOfTheTwoSettingsHolds() {
-        val (private, circles, public) = listOf(PrivacyLevel.PRIVATE, PrivacyLevel.CIRCLES, PrivacyLevel.PUBLIC)
-        // The recording's (null: the form's start), what the form shows for the text it has, its start; null: as it is.
-        val levels = listOf(
-            listOf(private, public, public, private), listOf(private, private, public, private),
-            listOf(circles, private, public, private), listOf(circles, public, public, circles),
-            listOf(null, public, public, null), listOf(null, private, public, null), listOf(null, public, private, private),
-            // Nothing to compare with.
-            listOf(public, null, private, public), listOf(null, null, private, null),
-        )
-        for (row in levels) {
-            val (own, shown, start, holds) = row
-            val joined = ChosenSettings(privacy = own).joined(ChosenSettings(privacy = shown), ChosenSettings(privacy = start))
-            assertEquals("$row", ChosenSettings(privacy = holds), joined)
-        }
-        val (off, chat, train) = listOf(AIUsage.OFF, AIUsage.CHAT, AIUsage.TRAIN)
-        val usages = listOf(
-            listOf(off, train, chat, off), listOf(chat, off, train, off), listOf(null, train, chat, chat), listOf(null, off, chat, null),
-        )
-        for (row in usages) {
-            val (own, shown, start, holds) = row
-            val joined = ChosenSettings(aiUsage = own).joined(ChosenSettings(aiUsage = shown), ChosenSettings(aiUsage = start))
-            assertEquals("$row", ChosenSettings(aiUsage = holds), joined)
-        }
     }
 
     /** Only then: a draft the server answers to a form without a name is that form's to go on in and to delete. */
@@ -687,16 +662,21 @@ class LeftRecordingTest : StubbedAppTest() {
     @Test
     fun theTextOfARecordingThatEndedIsSentWithItsAudio() = test {
         val note = "This part of a recording reached Loore after it had ended."
-        place(draft("Spoken.", privacy("private"), ended(), """"note":"$note""""))
-        val model = open()
-        assertEquals("Spoken.", model.content)
-        assertEquals(note, model.note)
-        assertNull(model.offer)
-        model.submit()
-        assertEquals("Spoken.", body(SEND)?.str("content"))
-        assertEquals("private", body(SEND)?.str("privacy_level"))
-        assertNull(model.note)
-        assertNull(model.streamingSessionId)
+        val its = listOf(privacy("private"), ended(), """"note":"$note"""")
+        val older = """"older_draft":{"id":4,"content":"Spoken.","updated_at":"2026-12-24T09:00:00Z",${its.joinToString(",")}}"""
+        // Alone, and under another one that nobody ended: that is offered once this one is sent or discarded.
+        for (found in listOf(draft("Spoken.", *its.toTypedArray()), draft("", unfinished("s2"), older))) {
+            place(found)
+            val model = open()
+            assertEquals("Spoken.", model.content)
+            assertEquals(note, model.note)
+            assertNull(model.offer)
+            model.submit()
+            assertEquals("Spoken.", body(SEND)?.str("content"))
+            assertEquals("private", body(SEND)?.str("privacy_level"))
+            assertNull(model.note)
+            assertNull(model.streamingSessionId)
+        }
     }
 
     /** Sent or discarded elsewhere; or an older server answers so for one that nobody ended. */

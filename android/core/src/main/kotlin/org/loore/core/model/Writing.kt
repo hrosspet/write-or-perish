@@ -26,25 +26,11 @@ data class ChosenSettings(val privacy: PrivacyLevel? = null, val aiUsage: AIUsag
     /** These, and where nothing was chosen what [before] has. */
     fun after(before: ChosenSettings): ChosenSettings = ChosenSettings(privacy ?: before.privacy, aiUsage ?: before.aiUsage)
 
-    /**
-     * These are of a text that goes into one entry with the text a form has already: of what the form would show
-     * for each alone, the stricter holds (#1027). Null where that is what it shows anyway. [shown]: what the form
-     * shows for the text it has (null: it has nothing to compare with); [start]: what it shows where nothing was chosen.
-     */
-    fun joined(shown: ChosenSettings, start: ChosenSettings): ChosenSettings {
-        fun <T : Any> stricter(own: T?, start: T?, shown: T?, openness: (T) -> Int): T? {
-            val has = own ?: start
-            return when {
-                shown == null || has == null -> own
-                openness(has) < openness(shown) -> has
-                else -> shown.takeIf { own != null }
-            }
-        }
-        return ChosenSettings(
-            stricter(privacy, start.privacy, shown.privacy, PrivacyLevel::openness),
-            stricter(aiUsage, start.aiUsage, shown.aiUsage, AIUsage::openness),
-        )
-    }
+    /** Of each setting the stricter one of these and [other]; where only one of the two has it, that. */
+    fun strictestWith(other: ChosenSettings?): ChosenSettings = ChosenSettings(
+        listOfNotNull(privacy, other?.privacy).minByOrNull { it.openness },
+        listOfNotNull(aiUsage, other?.aiUsage).minByOrNull { it.openness },
+    )
 
     /** Of these only what is stricter than what a recording has. */
     fun stricterThan(has: ChosenSettings): ChosenSettings = ChosenSettings(
@@ -103,18 +89,20 @@ data class Draft(
         val updatedAt: Instant?,
         val privacyLevel: PrivacyLevel? = null,
         val aiUsage: AIUsage? = null,
-        /** The finished recording whose text this is. */
+        /** The finished recording whose text this is, and what the server says about that. */
         val sessionId: String? = null,
+        val note: String? = null,
     ) {
         /** As the draft of its place. */
         fun asDraft() = Draft(
-            id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage,
+            id, content, updatedAt = updatedAt, sessionId = sessionId, privacyLevel = privacyLevel, aiUsage = aiUsage, note = note,
         )
 
         companion object {
             fun from(o: JsonObject) = OlderEdit(
                 o.requireInt("id"), o.string("content", ""), o.instant("updated_at"),
                 o.string("privacy_level")?.let(::PrivacyLevel), o.string("ai_usage")?.let(::AIUsage), o.string("session_id"),
+                o.string("note"),
             )
         }
     }

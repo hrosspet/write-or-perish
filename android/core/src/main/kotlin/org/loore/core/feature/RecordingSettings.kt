@@ -63,89 +63,98 @@ internal class RecordingChoices(private val scope: CoroutineScope) {
 }
 
 /**
- * The recording whose text is still to come into a form. A privacy or AI usage
- * chosen meanwhile is saved at once with the recording's own draft (A.245):
- * the form has no text to save yet, and that draft is what is taken up once
- * the form was left. Once the text is in the form its own draft takes the
- * choices ([NodeFormModel]). A recording whose text did not come is offered in
- * this place again, so a choice still reaches it ([failed]).
+ * The recording whose text is still to come into a form, dictated there or
+ * taken up at the offer. A privacy or AI usage chosen for it is saved at once
+ * with the recording's own draft (A.245): the form has no text to save yet, and
+ * that draft is what is taken up once the form was left. Once the text is in
+ * the form its own draft takes the choices ([NodeFormModel]). A recording whose
+ * text did not come waits in this place, so a choice still reaches it ([failed]).
  */
 internal class RecordingSettings(private val api: ApiClient, private val choices: RecordingChoices, private val intervalMs: Long) {
-    private class Recording(var sessionId: String?) {
-        /** Chosen before the recording had its id. */
-        var unsent: ChosenSettings? = null
+    private class Recording(var sessionId: String?, var has: ChosenSettings) {
+        /** Those of its settings that the person chose here since it began, or since they took it up. */
+        var since = ChosenSettings()
 
-        /** Its text is in the form. */
-        var hasText = false
-
-        /**
-         * Where its text may never come into this form (it failed, or was on offer): what its own draft has, and what
-         * holds where that has none.
-         */
-        var has: ChosenSettings? = null
-        var start = ChosenSettings()
+        /** Its text does not come any more: it waits until the person takes it up again. */
+        var failed = false
     }
 
     private var recording: Recording? = null
 
-    /** A recording begins; its id comes later ([named]). */
-    fun begin() {
-        recording = Recording(null)
-    }
+    /** What the recording whose text is still to come has by now; null: there is none. */
+    val has: ChosenSettings? get() = recording?.has
 
-    /**
-     * One that waited, and [has] these, is turned into text for this form ([start]: what the form shows where nothing
-     * was chosen). Until that is here the form has another text, or none: no choice makes the recording more open.
-     */
-    fun recover(sessionId: String, has: ChosenSettings, start: ChosenSettings) {
-        recording = Recording(sessionId).also {
-            it.has = has
-            it.start = start
-        }
-    }
+    /** Of that, what the person chose here since it began. */
+    val since: ChosenSettings get() = recording?.since ?: ChosenSettings()
 
-    /** What a recording has by now that this form asked for its text; null: the form is through with it, or never asked. */
-    fun settingsOf(sessionId: String): ChosenSettings? = recording?.takeIf { it.sessionId == sessionId }?.has
+    /** A dictation begins with these settings; its id comes later ([named]). */
+    fun begin(has: ChosenSettings) {
+        recording = Recording(null, has)
+    }
 
     fun named(sessionId: String) {
         val r = recording ?: return
         r.sessionId = sessionId
-        r.unsent?.let { choices.save(api, sessionId, it, intervalMs) }
-        r.unsent = null
-    }
-
-    /** What was chosen by hand so far. */
-    fun save(chosen: ChosenSettings) {
-        val r = recording ?: return
-        val sessionId = r.sessionId
-        // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
-        if (r.hasText && (sessionId == null || !choices.isOnTheWay(sessionId))) return
-        val has = r.has
-        val forIt = if (has == null) chosen else chosen.stricterThan(has.after(r.start))
-        if (forIt.isEmpty) return
-        if (has != null) r.has = forIt.after(has)
-        if (sessionId == null) r.unsent = forIt.after(r.unsent ?: forIt) else choices.save(api, sessionId, forIt, intervalMs)
-    }
-
-    /** The text is in the form. */
-    fun end() {
-        recording?.hasText = true
-        recording?.has = null
+        save(r, r.since)
     }
 
     /**
-     * Its text did not come, and it waits for the person with [privacy] and [aiUsage]. What they choose now is for
-     * it too, but the form may hold another text by then: no choice makes the recording more open.
+     * One that waited, and [has] these, is turned into text for this form. When its text did not come the last time,
+     * this form knows better what it has since then.
      */
-    fun failed(privacy: PrivacyLevel, aiUsage: AIUsage) {
-        recording?.has = ChosenSettings(privacy, aiUsage)
+    fun recover(sessionId: String, has: ChosenSettings) {
+        val last = recording?.takeIf { it.sessionId == sessionId }
+        recording = Recording(sessionId, choices.newest(sessionId, last?.has ?: has))
+    }
+
+    /** What the server says that it has now: maybe chosen where it was held, since it was offered here. */
+    fun hasNow(has: ChosenSettings) {
+        val r = recording ?: return
+        r.has = r.since.after(choices.newest(r.sessionId ?: return, has))
+    }
+
+    /** The person chose [setting] just now. [held]: the recording whose text the form has already. */
+    fun choose(setting: ChosenSettings, held: String?) {
+        val r = recording
+        if (r != null) {
+            r.since = setting.after(r.since)
+            save(r, r.since)
+        } else if (held != null && choices.isOnTheWay(held)) {
+            // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
+            choices.save(api, held, setting, intervalMs)
+        }
+    }
+
+    /** [chosen] was chosen in the form for something else: for the recording it counts only where it is stricter. */
+    fun beside(chosen: ChosenSettings) {
+        recording?.let { save(it, chosen.stricterThan(it.has)) }
     }
 
     /**
-     * The form is through with the recording (left behind, another device's, discarded, sent): what was chosen
-     * until now still goes to it, later choices are for the next text.
+     * Its text did not come, and it waits in this place. What the person has chosen and chooses now is for it too, but
+     * the form may hold another text by then: no choice makes the recording more open.
+     */
+    fun failed(chosen: ChosenSettings) {
+        val r = recording ?: return
+        // It never began.
+        if (r.sessionId == null) return leave()
+        r.failed = true
+        save(r, chosen)
+    }
+
+    /**
+     * The form is through with the recording (its text is in the form, it was left behind, is another device's, was
+     * discarded or sent): what was chosen until now still goes to it, later choices are for the form's text.
      */
     fun leave() {
         recording = null
+    }
+
+    private fun save(r: Recording, settings: ChosenSettings) {
+        val forIt = if (r.failed) settings.stricterThan(r.has) else settings
+        if (forIt.isEmpty) return
+        r.has = forIt.after(r.has)
+        // Without its id yet: it goes there with that ([named]).
+        r.sessionId?.let { choices.save(api, it, forIt, intervalMs) }
     }
 }

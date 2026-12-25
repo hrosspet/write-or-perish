@@ -12,8 +12,9 @@ internal class SpokenText(box: String = "") {
     private var typed = box
     private var had = ""
 
-    /** The box as the person last left it, and as it was last put together. */
+    /** The box as the person last left it, whether words of the recording stood there then, and as it was last put together. */
     private var written = box
+    private var writtenHasWords = false
     private var shown = box
 
     /** Something is at the end that belongs elsewhere. */
@@ -25,7 +26,10 @@ internal class SpokenText(box: String = "") {
 
     /** The text for the [box], with the recording's text as it [has] it now. */
     fun put(has: String, box: String): String {
-        if (box != shown) written = box
+        if (box != shown) {
+            written = box
+            writtenHasWords = hasWords
+        }
         shown = withLateWords(box, has)
         had = has
         return shown
@@ -35,6 +39,7 @@ internal class SpokenText(box: String = "") {
     fun discardWritten(): String {
         typed = ""
         written = ""
+        writtenHasWords = false
         moved = false
         shown = had
         return shown
@@ -42,6 +47,10 @@ internal class SpokenText(box: String = "") {
 
     /** The text for the [box] when the form doesn't get the recording after all: as the person last left it. */
     fun without(box: String): String = if (box == shown) written else box
+
+    /** Whether words of the recording are in that text: the person changed the box after they had come. */
+    fun leavesWords(box: String): Boolean =
+        (if (box == shown) writtenHasWords else hasWords) && without(box).isNotBlank()
 
     private fun withLateWords(box: String, has: String): String {
         val start = typed + gapAfter(typed)
