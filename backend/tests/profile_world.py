@@ -346,7 +346,7 @@ class Said:
         self.versions = frozenset()
         self.written = frozenset()   # every mark of theirs so far
         self.aside = frozenset()     # the versions they went back past
-        self.at = {}         # version id -> the five, when it was saved
+        self.at = {}         # version id -> now(), when it was saved
         self.changes = {}    # version id -> the marks and subjects it removed
         self.deleted = {}    # mark -> the version that left it out, the words
         self.wrote = {}      # mark -> the words, as they wrote them
@@ -355,7 +355,7 @@ class Said:
 
     def now(self):
         return (self.kept, self.gone, self.versions, self.written,
-                self.aside)
+                self.aside, dict(self.deleted))
 
     def edited(self, before, after, version_id, subjects, held):
         """The person turned the text ``before`` into ``after``.
@@ -396,8 +396,10 @@ class Said:
         holds or is known now (``World._known``). Whether an edit from
         before it waited then or was put aside, nobody can tell: what they
         wrote there may be there, and what they removed there may not."""
-        kept, gone, versions, written, aside = self.at.get(
+        kept, gone, versions, written, aside, deleted = self.at.get(
             version_id, self.now())
+        # Of two removals of a sentence, the one from before that counts.
+        self.deleted.update(deleted)
         self.kept, self.versions, there = kept, versions, all_marks(text)
         if known is not None:
             in_texts, ids, in_edits = known
