@@ -1886,9 +1886,17 @@ change.
   (`NodeFormModel.saveChoice`). A save that fails is tried again every 3 s,
   when the form leaves the screen and at `ON_STOP`, as for the text. While
   there is no draft (no text yet, or an edit whose text is still the entry's)
-  nothing is saved: the first text takes the choice along. While a recording
-  runs, a choice is saved with the text typed before it, and at the
-  recording's end with the transcript.
+  nothing is saved: the first text takes the choice along.
+- While the form dictates, and until the text is in it, a choice is also saved
+  at once with the recording's own draft (`RecordingSettings`, `POST
+  …/streaming/<id>/settings`): everything chosen so far, one request at a
+  time, as soon as the recording has its id. Without an answer or with a 5xx
+  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  entry already, or discarded) is final, and the choice stays in the form. The
+  same while a recording left behind is turned into text. Text typed before
+  the dictation has its own draft, which takes the choice too. None chosen
+  meanwhile is for the text: the recording goes on to its end. AI usage None
+  locks only the start: Stop, Resume, "Stop & save" and Retry always work.
 - Opened again, the form takes over what the server answers with the draft
   (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
   the form's own start. What is chosen in the form before the draft arrives
@@ -1902,7 +1910,8 @@ change.
   the same on the web and the iPhone). For any other draft it shows none.
 - **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
   sheet with its two selectors and Discard draft, with and without craft
-  mode).
+  mode), `DictationButtonTest` (the buttons with
+  None chosen while it records).
 
 ## Differences from the iPhone app
 

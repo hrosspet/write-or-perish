@@ -1,0 +1,89 @@
+package org.loore.core.feature
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.loore.core.model.AIUsage
+import org.loore.core.model.PrivacyLevel
+import org.loore.core.net.ApiClient
+import org.loore.core.net.ApiError
+import org.loore.core.net.ApiPath
+import org.loore.core.net.ApiRequest
+
+/**
+ * A privacy or AI usage chosen in the form while it dictates, or before the
+ * text is in it, is saved at once with the recording's own draft (A.245): the
+ * form has no text to save yet, and that draft is what is taken up once the
+ * form was left. One request at a time, with everything chosen so far; one
+ * without an answer, or with a 5xx, goes again after [intervalMs]. Once the
+ * text is in the form its own draft takes the choices ([NodeFormModel]).
+ */
+internal class RecordingSettings(private val api: ApiClient, private val scope: CoroutineScope, private val intervalMs: Long) {
+    private class Recording(var sessionId: String?) {
+        /** What the recording's draft has not taken yet. */
+        var unsaved: JsonObject? = null
+        var sending = false
+    }
+
+    private var recording: Recording? = null
+
+    /** A recording begins (its id comes later: [named]), or one left behind is turned into text. */
+    fun begin(sessionId: String? = null) {
+        recording = Recording(sessionId)
+    }
+
+    fun named(sessionId: String) {
+        val r = recording ?: return
+        r.sessionId = sessionId
+        send(r)
+    }
+
+    /** What was chosen by hand so far (null: not chosen). */
+    fun save(privacy: PrivacyLevel?, aiUsage: AIUsage?) {
+        val r = recording ?: return
+        r.unsaved = buildJsonObject {
+            privacy?.let { put("privacy_level", it.raw) }
+            aiUsage?.let { put("ai_usage", it.raw) }
+        }
+        send(r)
+    }
+
+    /** The text is in the form. */
+    fun end() {
+        recording?.unsaved = null
+        recording = null
+    }
+
+    /** The form has left the recording behind: what was chosen until now still goes to it, later choices do not. */
+    fun leave() {
+        recording = null
+    }
+
+    private fun send(r: Recording) {
+        val path = ApiPath.streamingSettings(r.sessionId ?: return)
+        if (r.sending) return
+        r.sending = true
+        scope.launch {
+            while (true) {
+                val settings = r.unsaved ?: break
+                try {
+                    api.send(ApiRequest.json("POST", path, settings))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Refused (4xx), as an entry already or as discarded: the choice stays in the form.
+                    if ((e as? ApiError)?.status !in 400..499) {
+                        delay(intervalMs)
+                        continue
+                    }
+                }
+                if (r.unsaved === settings) r.unsaved = null
+            }
+            r.sending = false
+        }
+    }
+}

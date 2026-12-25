@@ -130,11 +130,12 @@ data class NodeFormResult(
  * them) and, after they tap the microphone, the recording for its transcript.
  *
  * The privacy and AI usage chosen by hand belong to the draft (A.245): they
- * are saved with it ([saveDraft], at once: [saveChoice]) and stand in the
- * form again when it is opened again ([takeSettings]). Discard draft and Send
- * end both. What was not chosen is the form's own start: the account's
- * defaults, the thread's or the entry's settings, as they are then. Without
- * craft mode the form shows its selectors only for such a draft
+ * are saved with it ([saveDraft], at once: [saveChoice]; while a recording's
+ * text is still to come, with the recording's draft: [RecordingSettings]) and
+ * stand in the form again when it is opened again ([takeSettings]). Discard
+ * draft and Send end both. What was not chosen is the form's own start: the
+ * account's defaults, the thread's or the entry's settings, as they are then.
+ * Without craft mode the form shows its selectors only for such a draft
  * ([showsSelectors]).
  */
 class NodeFormModel(
@@ -196,6 +197,9 @@ class NodeFormModel(
         app.api, config.edit?.nodeId, if (config.isEdit) null else config.parentId,
         config.edit?.initialContent, scope, debounceMs, intervalMs,
     )
+
+    /** The dictation, or the recovered recording, whose text is still to come. */
+    private val recordingSettings = RecordingSettings(app.api, scope, intervalMs)
 
     private val _state: MutableStateFlow<State>
     val state: StateFlow<State>
@@ -279,6 +283,7 @@ class NodeFormModel(
     val dictation: DictationController? = if (config.isEdit) null else makeDictation?.invoke()?.also { d ->
         d.callbacks = DictationController.Callbacks(
             started = ::dictationStarted,
+            session = recordingSettings::named,
             transcript = ::dictationTranscript,
             finished = ::dictationFinished,
             failed = { message, refused ->
@@ -395,8 +400,10 @@ class NodeFormModel(
         val sid = draft?.sessionId
         if (sid != null && draft.hasStoredChunks) {
             takeSettings(draft.privacyLevel, draft.aiUsage)
-            // Its row takes no typed text: a choice waits for the transcript.
+            // Its row takes no typed text: until the transcript is here a choice goes to the recording alone.
             draftText = null
+            recordingSettings.begin(sid)
+            if (chosenHere) saveChoice()
             recoverAudio(sid)
         } else if (chosenHere) {
             // Chosen here before the draft arrived: saved with its text now.
@@ -484,10 +491,11 @@ class NodeFormModel(
     }
 
     /**
-     * A choice counts at once: it is saved with the draft's text, also when no letter follows it. While there is
-     * no draft (nothing typed, or a recording not yet written down), the first text saved takes it along.
+     * A choice counts at once: it is saved with the draft's text, also when no letter follows it, and with a
+     * recording whose text is still to come. While there is neither, the first text saved takes it along.
      */
     private fun saveChoice() {
+        recordingSettings.save(privacy.takeIf { privacyChosen }, aiUsage.takeIf { aiUsageChosen })
         saveDraft(draftText ?: return)
         scope.launch { drafts.flush() }
     }
@@ -942,6 +950,8 @@ class NodeFormModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 409: another device is recording it. What is chosen here from now on is not for it.
+                if ((e as? ApiError)?.status == 409) recordingSettings.end()
                 return
             }
             val outcome = Poller.run(
@@ -951,6 +961,7 @@ class NodeFormModel(
                 onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
             )
             if (outcome is Poller.Outcome.Finished && outcome.value.content.isNotEmpty()) {
+                recordingSettings.end()
                 saveDraft(outcome.value.content)
                 _state.update { it.copy(hasDraft = true) }
             }
@@ -991,6 +1002,7 @@ class NodeFormModel(
 
     fun dictationStarted() {
         preDictationContent = content
+        recordingSettings.begin()
         _state.update { it.copy(isRecording = true) }
     }
 
@@ -1003,6 +1015,7 @@ class NodeFormModel(
         _state.update { it.copy(isRecording = false, loading = false) }
         dictationTranscript(transcript)
         streamingSessionId = sessionId
+        recordingSettings.end()
         saveDraft()
         _state.update { it.copy(hasDraft = true) }
     }
@@ -1027,7 +1040,10 @@ class NodeFormModel(
         val d = dictation ?: return
         val recording = d.state == DictationController.State.RECORDING
         d.leave()
-        if (recording) content = preDictationContent
+        if (recording) {
+            content = preDictationContent
+            recordingSettings.leave()
+        }
     }
 
     /** Sign-out: the dictation stops; a recording is left with its last segment kept (review 4, finding 4). */

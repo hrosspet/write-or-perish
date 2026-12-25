@@ -197,7 +197,8 @@ the emulator"). The list for the first device run (the iPhone's list in
   their choices sent as shown (check the entry's settings on the web
   afterwards); type, then choose Private and None, close the form and open it
   again (the text and both choices are there; Discard draft brings the
-  defaults back); Write New Entry from the Log's plus with Agentic Reply and
+  defaults back); choose None while dictating, then Stop (the text comes, None
+  stays); Write New Entry from the Log's plus with Agentic Reply and
   Auto-generate; LLM Response with a model picked in the picker.
 - Without craft mode: the Log's plus opens Write New Entry with no privacy,
   AI usage, Agentic Reply or Auto-generate controls (the first two show for a
