@@ -50,7 +50,8 @@ from backend.tests.test_storage_ids_and_route_scope import (  # noqa: E402
 from backend.utils import realtime_speech as rs  # noqa: E402
 
 SETTING_KEYS = [k for k in vars(Config)
-                if k.startswith(("TTS_", "REALTIME_", "ELEVENLABS_"))]
+                if k.startswith(("TTS_", "REALTIME_", "ELEVENLABS_",
+                                 "AZURE_"))]
 
 
 class FakeTranscriptions:
@@ -552,6 +553,18 @@ def test_the_default_settings_boot():
     ({"TTS_ELEVENLABS_VOICE": "../models"}, "TTS_ELEVENLABS_VOICE"),
     ({"TTS_ELEVENLABS_USD_PER_1K_CHARS": -1}, "USD_PER_1K_CHARS"),
     ({"TTS_ENGINE": "elevenlabs"}, "ELEVENLABS_API_KEY"),
+    # A.238
+    ({"TTS_AZURE_VOICE": "Ava"}, "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICE": "en-US-Ava:DragonHDLatestNeural"},
+     "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICE": "en-US-AvaNeural'><x/>"}, "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICES": "cs-CZ-VlastaNeural"}, "TTS_AZURE_VOICES"),
+    ({"TTS_AZURE_VOICES": "sk=cs-CZ-VlastaNeural"}, "TTS_AZURE_VOICES"),
+    ({"AZURE_SPEECH_REGION": "example.org/"}, "AZURE_SPEECH_REGION"),
+    ({"TTS_AZURE_USD_PER_1M_CHARS": -1}, "USD_PER_1M_CHARS"),
+    ({"TTS_ENGINE": "azure"}, "AZURE_SPEECH_KEY"),
+    ({"TTS_ENGINE": "azure", "AZURE_SPEECH_KEY": "a1\nb2"},
+     "AZURE_SPEECH_KEY"),
     ({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": "sk_1\nsk_2"},
      "ELEVENLABS_API_KEY"),
     ({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": "sk_1 # mine"},

@@ -44,7 +44,8 @@ _encryption._DEK_SWEEPER_ON = False
 # reads the bucket with a developer's key.
 _PROVIDER_KEY_PREFIXES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                           "OPENAI_API_KEY", "COMMUNITY_ARCHIVE_API_KEY",
-                          "PREFILL_BUNDLE_KEY_B64", "ELEVENLABS_API_KEY")
+                          "PREFILL_BUNDLE_KEY_B64", "ELEVENLABS_API_KEY",
+                          "AZURE_SPEECH_KEY")
 # Variables that send a request somewhere else than the host it names:
 # the SDKs' base URLs and the proxies the HTTP clients read.
 _REROUTING_VARIABLES = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL") + tuple(

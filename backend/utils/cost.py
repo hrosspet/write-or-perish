@@ -215,6 +215,17 @@ def calculate_elevenlabs_speech_cost_microdollars(model_id, chars,
     return round(chars * usd / 1000 * 1_000_000)
 
 
+def calculate_azure_speech_cost_microdollars(model_id, chars):
+    """The cost of one Azure Speech request (A.238): its billed characters
+    (utils/azure_speech.ssml) times the price per million
+    (AZURE_SPEECH_PRICING, or TTS_AZURE_USD_PER_1M_CHARS). Raises KeyError
+    for a model with no price row, as above."""
+    row = current_app.config["AZURE_SPEECH_PRICING"][model_id]
+    usd = (current_app.config.get("TTS_AZURE_USD_PER_1M_CHARS")
+           or row["usd_per_1m_chars"])
+    return round(chars * usd)
+
+
 def calculate_realtime_speech_cost_microdollars(model_id, usage):
     """The cost of one Realtime speech response from the tokens it
     reported (REALTIME_SPEECH_PRICING). Raises KeyError for a model with

@@ -928,12 +928,12 @@ on **2027-01-06**. From then on every spoken reply, profile and saved
 reference, the streamed voice reply and the announcement and refusal clips
 fail unless production runs another engine. `TTS_ENGINE` chooses the engine
 for all of them; speech stays OpenAI's for everyone with the first two. The
-third, `elevenlabs`, sends the texts to another company: read "Switching to
-ElevenLabs" below first.
+third, `elevenlabs`, and the fourth, `azure`, send the texts to another
+company: read "Switching to ElevenLabs" or "Switching to Azure" below first.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`). `elevenlabs`: ElevenLabs (`backend/utils/elevenlabs_speech.py`, settings in [SPEECH-ELEVENLABS.md](SPEECH-ELEVENLABS.md)) |
+| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`). `elevenlabs`: ElevenLabs (`backend/utils/elevenlabs_speech.py`, settings in [SPEECH-ELEVENLABS.md](SPEECH-ELEVENLABS.md)). `azure`: Microsoft's Azure Speech (`backend/utils/azure_speech.py`, settings in [SPEECH-AZURE.md](SPEECH-AZURE.md)) |
 | `TTS_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1` has one too (about 3.4 times the price) |
 | `TTS_REALTIME_VOICE` | `alloy` | One of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar |
 | `TTS_READ_CHECK_EDGE` | on | `false` turns off the transcription of each part's first and last 6 s |
@@ -1026,9 +1026,67 @@ the provider's terms for this use are settled.
    `HTTP 429` at the end, after five waits: the plan allows too few requests
    at the same time.
 
+### Switching to Azure (A.238)
+
+What it does and what nobody has tried yet: [SPEECH-AZURE.md](SPEECH-AZURE.md).
+**The engine has never spoken with the real service**, so step 2 comes before
+any server. **Not in production before people have been told** who gets the
+texts (the privacy page, and the sentences in the web and phone apps that name
+OpenAI for reading aloud).
+
+1. In the Azure portal: a "Speech" resource in Germany West Central, tier S0
+   (the free tier F0 is enough for step 2, but only the paid tier's sound may
+   be used commercially). Take one of its two keys.
+2. Listen first. A few invented sentences with this engine and without the
+   app, from the repository's root, with the backend's Python:
+
+   ```bash
+   read -rs AZURE_SPEECH_KEY && export AZURE_SPEECH_KEY
+   python - <<'PY'
+   import os, wave
+   from backend.utils import azure_speech as az
+   speaker = az.Speaker(os.environ["AZURE_SPEECH_KEY"], "germanywestcentral",
+                        "en-US-AvaMultilingualNeural")
+   for n, text in enumerate((
+           "I hear you. You wrote it down in Loore, and that was enough.",
+           "Rozumím ti. Zapsala sis to v Loore a na dnešek to stačilo.",
+           "Rozumiem ti. Zapísala si si to v Loore a na dnešok to stačilo.")):
+       reading = speaker.speak(text)
+       with wave.open(f"azure-{n}.wav", "wb") as f:
+           f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000)
+           f.writeframes(reading.pcm)
+       print(n, round(reading.first_audio_s, 2), round(reading.total_s, 2))
+   PY
+   ```
+
+   Listen to the beginning of each file, and to how "Loore" is said.
+3. In the server's environment file, for the web server and the workers, on
+   staging first:
+
+   ```bash
+   TTS_ENGINE=azure
+   AZURE_SPEECH_KEY=...
+   # optional, these are the defaults:
+   AZURE_SPEECH_REGION=germanywestcentral
+   TTS_AZURE_VOICE=en-US-AvaMultilingualNeural
+   ```
+
+4. Restart the web and worker services (or deploy). A wrong name or a missing
+   key stops the app at its start and names the setting.
+5. Check: make one spoken reply and one long reading in the language of most
+   entries. The worker's log shows `Azure speech <request id>: N chars, S s of
+   audio, first audio ...` per part; the admin's spending shows an amount for
+   Azure.
+6. When speech fails, `Azure speech failed after ...` in the log carries the
+   status. `wrong_key_or_region (HTTP 401)`: the key belongs to another
+   region. `bad_request (HTTP 400)`: the voice's name, or a sign the service
+   does not take. `too_many_requests (HTTP 429)` after five waits: the service
+   is full for this voice in this region, or the free tier's 20 requests a
+   minute. `wrong_length` or `silence`: the sound was refused by Loore.
+
 ### Switching back
 
-From ElevenLabs: set `TTS_ENGINE` to one of the two others and restart. From
+From ElevenLabs or Azure: set `TTS_ENGINE` to another engine and restart. From
 the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE` (or set
 `speech`) and restart the web and worker services. Audio made with the realtime engine stays and
 plays; a run retried after switching back makes its parts again with the

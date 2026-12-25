@@ -121,22 +121,64 @@ def validate_digest_settings(config):
             f"DIGEST_MAX_PROMPT_TOKENS={tokens!r} must be at least 1.")
 
 
+def _validate_speech_key(config, engine, name):
+    """The key of the engine that is switched on is there and can be one.
+    No key has a space, a line break or a sign outside ASCII in it, and the
+    error of a request with a line break in its key quotes the key. The
+    sentences here never do."""
+    if not config.get(name):
+        raise RuntimeError(f"TTS_ENGINE={engine} needs {name}.")
+    if not re.fullmatch(r"[!-~]+", config[name]):
+        raise RuntimeError(
+            f"{name} holds a space, a line break or a sign that no key has.")
+
+
+def _validate_azure_speech(config, engine):
+    """validate_tts_settings for TTS_ENGINE=azure (A.238)."""
+    from backend.utils import azure_speech
+    voice = config.get("TTS_AZURE_VOICE")
+    if not azure_speech.is_voice(voice):
+        raise RuntimeError(
+            f"TTS_AZURE_VOICE={voice!r} is not the name of a standard voice "
+            f"(as en-US-AvaMultilingualNeural).")
+    try:
+        azure_speech.parse_voices(config.get("TTS_AZURE_VOICES"))
+    except ValueError as e:
+        raise RuntimeError(
+            f"TTS_AZURE_VOICES: {str(e)!r} is not a language and a voice "
+            f"that speaks it (as cs=cs-CZ-AntoninNeural).") from None
+    region = config.get("AZURE_SPEECH_REGION")
+    if not azure_speech.is_region(region):
+        raise RuntimeError(
+            f"AZURE_SPEECH_REGION={region!r} is not the name of a region "
+            f"(as germanywestcentral).")
+    if azure_speech.MODEL not in (config.get("AZURE_SPEECH_PRICING") or {}):
+        raise RuntimeError(
+            f"AZURE_SPEECH_PRICING has no row for {azure_speech.MODEL}.")
+    if (config.get("TTS_AZURE_USD_PER_1M_CHARS") or 0) < 0:
+        raise RuntimeError("TTS_AZURE_USD_PER_1M_CHARS must be 0 or more.")
+    if engine == "azure":
+        _validate_speech_key(config, engine, "AZURE_SPEECH_KEY")
+
+
 def validate_tts_settings(config):
     """Refuse to boot on a speech setting that would fail every spoken
     reply or record it as free (#848): an unknown TTS_ENGINE, a
     TTS_REALTIME_VOICE the Realtime API does not offer, or a
     TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row; for
     ElevenLabs (A.237) an unknown model, a voice that is no id, and, once
-    it is the engine, a missing key. Checked with every engine, so a typo
-    shows before production is switched. As with LLM_NAME, a red deploy
-    instead of silent failures."""
+    it is the engine, a missing key; for Azure (A.238) the same of its
+    voices, region and key. Checked with every engine, so a typo shows
+    before production is switched. As with LLM_NAME, a red deploy instead
+    of silent failures."""
     from backend.utils.elevenlabs_speech import MODELS as ELEVENLABS_MODELS
     from backend.utils.realtime_speech import REALTIME_VOICES
     engine = config.get("TTS_ENGINE") or "speech"
-    if engine not in ("speech", "realtime", "elevenlabs"):
+    if engine not in ("speech", "realtime", "elevenlabs", "azure"):
         raise RuntimeError(
-            f"TTS_ENGINE={engine!r} is not 'speech', 'realtime' or "
-            f"'elevenlabs'.")
+            f"TTS_ENGINE={engine!r} is not 'speech', 'realtime', "
+            f"'elevenlabs' or 'azure'.")
+    _validate_azure_speech(config, engine)
     model = config.get("TTS_ELEVENLABS_MODEL")
     prices = config.get("ELEVENLABS_SPEECH_PRICING") or {}
     if model not in ELEVENLABS_MODELS or model not in prices:
@@ -151,17 +193,8 @@ def validate_tts_settings(config):
     if (config.get("TTS_ELEVENLABS_USD_PER_1K_CHARS") or 0) < 0:
         raise RuntimeError(
             "TTS_ELEVENLABS_USD_PER_1K_CHARS must be 0 or more.")
-    if engine == "elevenlabs" and not config.get("ELEVENLABS_API_KEY"):
-        raise RuntimeError(
-            "TTS_ENGINE=elevenlabs needs ELEVENLABS_API_KEY.")
-    # No key has a space, a line break or a sign outside ASCII in it, and
-    # the error of a request with a line break in its key quotes the key.
-    # The sentence here never does.
-    if engine == "elevenlabs" and not re.fullmatch(
-            r"[!-~]+", config["ELEVENLABS_API_KEY"]):
-        raise RuntimeError(
-            "ELEVENLABS_API_KEY holds a space, a line break or a sign that "
-            "no key has.")
+    if engine == "elevenlabs":
+        _validate_speech_key(config, engine, "ELEVENLABS_API_KEY")
     voice = config.get("TTS_REALTIME_VOICE")
     if voice not in REALTIME_VOICES:
         raise RuntimeError(
