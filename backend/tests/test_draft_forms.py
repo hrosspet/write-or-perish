@@ -386,6 +386,19 @@ def test_somebody_elses_draft_is_out_of_reach(app, client):
     assert _texts() == ["Mara's."]
 
 
+def test_a_text_kept_for_one_account_is_not_saved_in_another(client, ines):
+    # Without a connection when it was written; by now somebody else is
+    # signed in in that browser.
+    it = Form(client, "it")
+    got = client.post("/drafts/", json={
+        "content": "Mine.", "form_key": "it", "revision": 1,
+        "user_id": ines.id + 1})
+    assert got.status_code == 403
+    assert _texts() == []
+    it.save("Mine.", user_id=ines.id)
+    assert _texts() == ["Mine."]
+
+
 def test_a_draft_of_another_place_is_out_of_reach(client, ines):
     there = Form(client, "k", parent_id=_entry(ines).id)
     there.save("A reply.")
@@ -590,9 +603,11 @@ def _recording(user, text="Said aloud.", status="completed", **fields):
     return draft
 
 
-def test_a_dictated_text_goes_into_its_recordings_draft(client, ines):
+@pytest.mark.parametrize("answered", [True, False])  # the save before it
+def test_a_dictated_text_goes_into_its_recordings_draft(
+        client, ines, answered):
     it = Form(client, "it")
-    typed = it.save("Typed before.")
+    typed = it.save("Typed before.", answered)
     recording = _recording(ines)
     assert it.save("Typed before.\n\nSaid aloud.", session_id="s1") \
         == recording.id != typed
@@ -666,6 +681,30 @@ def test_a_recording_never_goes_with_another_text(client, ines, text, status):
     it.save("Said aloud. And typed on.")
     assert it.delete()
     assert _texts() == [text]
+
+
+def test_a_dictated_text_discarded_before_its_first_save(client, ines):
+    it = Form(client, "it")
+    it.save("Typed before.")
+    _recording(ines)
+    it.revision += 1
+    assert it.delete(session_id="s1")
+    assert _texts() == []
+
+
+@pytest.mark.parametrize("status,kept", [
+    ("completed", "Said aloud. Changed."),      # by another form
+    ("recording", "Said aloud.")])              # still to be turned into text
+def test_a_discarded_text_leaves_a_recording_it_is_not_the_text_of(
+        client, ines, status, kept):
+    recording = _recording(ines, status=status)
+    if status == "completed":
+        Form(client, "other").save(kept, session_id="s1")
+    it = Form(client, "it")
+    it.save("Typed.")
+    assert it.delete(session_id="s1")
+    assert _texts() == [kept]
+    assert recording.session_id == "s1"
 
 
 def test_a_recordings_draft_another_form_goes_on_in(client, ines):

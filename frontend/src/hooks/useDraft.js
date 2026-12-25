@@ -31,6 +31,7 @@ const utcDate = (timestamp) =>
  * @param {Object} options - Draft options
  * @param {number} options.nodeId - Node ID if editing an existing node
  * @param {number} options.parentId - Parent node ID if creating a new child node
+ * @param {number} options.userId - The account the form is opened in
  * @param {number} options.debounceDelay - Debounce delay for typing (default: 1000)
  * @param {string} options.baseContent - Editing: the entry's text the form was
  *   opened on, sent with each autosave (#799). The server marks a draft whose
@@ -49,6 +50,7 @@ export function useDraft(options = {}) {
   const {
     nodeId = null,
     parentId = null,
+    userId = null,
     debounceDelay = 1000,
     baseContent = null,
     chosenRef = null,
@@ -79,7 +81,7 @@ export function useDraft(options = {}) {
   }));
   // This form's text and what it knows of its draft. When it opens it can take
   // over what a closed form left, and when it is closed the next one can do so.
-  const [own] = useState(() => newWriting(place, form));
+  const [own] = useState(() => newWriting(place, userId, form));
   const writingRef = useRef(own);
   const debounceTimerRef = useRef(null);
   // The recording whose text is still to come into the form ({ sessionId,
@@ -271,6 +273,9 @@ export function useDraft(options = {}) {
   const deleteDraft = useCallback((sent) => {
     if (!sent && isTaken()) return Promise.resolve();
     const { revision, shown } = sent || present();
+    // The recording it is the text of goes too. One that was sent is part of
+    // the entry already.
+    const session_id = (!sent && sessionRef?.current) || null;
     const writing = writingRef.current;
     // Nothing was written here since the last deletion, or at all, and no
     // draft was taken over.
@@ -289,7 +294,7 @@ export function useDraft(options = {}) {
         // DELETE, it would bring the draft back. A failed save does not skip
         // the DELETE.
         if (writing.request) await writing.request;
-        await api.delete(`/drafts/?${buildParams({ revision, shown })}`);
+        await api.delete(`/drafts/?${buildParams({ revision, shown, ...(session_id && { session_id }) })}`);
       } catch (err) {
         if (err.response?.status !== 404) {
           console.error('Error deleting draft:', err);
@@ -302,7 +307,7 @@ export function useDraft(options = {}) {
     })();
     putUnderWay(place, request);
     return request;
-  }, [buildParams, place, present, isTaken]);
+  }, [buildParams, place, present, isTaken, sessionRef]);
 
   // An older draft on offer beside the form's text: only that one goes.
   const discardOlder = useCallback(async (older) => {
@@ -324,6 +329,7 @@ export function useDraft(options = {}) {
     saveDraftNow,
     saveChosen,
     beginRecording,
+    saveForIt,
     nameRecording,
     endRecording,
     recordingFailed,

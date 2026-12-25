@@ -16,8 +16,10 @@ const AGAIN_MS = 3000;
 // which goes from a form that was closed to the next one at the place. `form`
 // has it now. It says what else a save carries (`more()`) and hears of the
 // saves (`onSaving(is)`, `onSaved(draft)`).
-export const newWriting = (place, form) => ({
+export const newWriting = (place, user, form) => ({
   place,
+  // Whose it is: somebody else can sign in while it waits.
+  user,
   form,
   // When its form was closed; 0 while it is open.
   closed: 0,
@@ -63,6 +65,7 @@ export function settle(writing) {
 const bodyOf = (writing) => ({
   content: writing.text,
   ...(writing.kept || writing.form.more()),
+  ...(writing.user && { user_id: writing.user }),
   form_key: writing.key,
   revision: writing.revision,
   ...(writing.version && { continues: writing.version }),
@@ -118,7 +121,7 @@ export function leave(writing) {
 export function enter(own, form) {
   const base = form.more().base_content;
   const left = [...unsaved]
-    .filter((one) => one.closed && one.place === own.place)
+    .filter((one) => one.closed && one.place === own.place && one.user === own.user)
     .sort((a, b) => b.closed - a.closed);
   const writing = left.find(({ kept }) => kept.base_content === base) || own;
   writing.form = form;

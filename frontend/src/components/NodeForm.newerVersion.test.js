@@ -66,7 +66,7 @@ const renderEdit = (props = {}) => {
 };
 
 // Which form saves, and which change of its text (docs/DRAFTS.md).
-const NAMED = { form_key: expect.any(String), revision: 1 };
+const NAMED = { form_key: expect.any(String), revision: 1, user_id: 1 };
 // What each deletion takes: the form's own draft up to a change of its text,
 // and the drafts it showed.
 const deletions = () => mockDelete.mock.calls.map(([url]) => {

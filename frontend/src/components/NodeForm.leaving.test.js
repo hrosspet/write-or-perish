@@ -6,14 +6,15 @@ import React from 'react';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import NodeForm from './NodeForm';
-import { drafts, leftDraft, refuse, server, startServer } from '../draftServerHarness';
+import { api, drafts, leftDraft, refuse, server, startServer } from '../draftServerHarness';
 
 jest.mock('../api', () => ({
   __esModule: true, default: require('../draftServerHarness').api,
 }));
+const mockSignedIn = { id: 1 };
 jest.mock('../contexts/UserContext', () => ({
   useUser: () => ({ user: {
-    id: 1, username: 'ines', craft_mode: true,
+    id: mockSignedIn.id, username: 'ines', craft_mode: true,
     default_privacy_level: 'private', default_ai_usage: 'chat',
   } }),
 }));
@@ -32,6 +33,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   localStorage.clear();
   startServer();
+  mockSignedIn.id = 1;
   outlived = [];
   takes = true;
   jest.spyOn(global, 'Blob').mockImplementation((parts, { type }) => ({ body: parts.join(''), type }));
@@ -230,6 +232,25 @@ test('two forms at one place: each has its text, and the one closed last is gone
   await settle();
   expect([box().value, older().value].sort())
     .toEqual(['In the first form.', 'In the second form.']);
+});
+
+test('somebody else is signed in by then: they do not get the text, and it says whose it is', async () => {
+  const form = await openForm();
+  connection(false);
+  write('Mine.');
+  await form.close();
+  mockSignedIn.id = 2;
+  await openForm();
+  expect(box()).toHaveValue('');
+  const saves = [];
+  jest.spyOn(api, 'post').mockImplementation((url, body) => {
+    saves.push(body);
+    return refuse(403);
+  });
+  await pass(60000);
+  expect(saves).toMatchObject([{ content: 'Mine.', user_id: 1 }]);
+  window.dispatchEvent(new Event('pagehide'));
+  expect(outlived).toMatchObject([{ content: 'Mine.', user_id: 1 }]);
 });
 
 test('a form at another place has nothing to do with it', async () => {
