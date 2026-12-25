@@ -232,6 +232,9 @@ def open_without_subscription(method, path):
     from backend.utils.cohort import open_without_subscription as cohort_open
     if cohort_open(method, path):
         return True
+    from backend.utils.introduction_jobs import open_page
+    if open_page(path):
+        return True
     return any(path == p or path.startswith(p + "/") for p in _OPEN_PREFIXES)
 
 

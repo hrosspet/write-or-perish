@@ -27,7 +27,9 @@ doing themselves"):
   metadata only, never content, so nothing is ever decrypted, and every
   statement is scoped to the one user: other users' rows are changed only
   where a foreign key to a deleted row requires it (a reply's
-  ``linked_node_id``, a draft's ``parent_id``), and then only that column.
+  ``linked_node_id``, a draft's ``parent_id``), and then only that column;
+  and what others were shown of the user in an introduction goes
+  (``introduction_requests.forget_account``).
   Before it deletes the stored X connection, it revokes the connection's
   tokens at X; a failed call is logged and never stops the purge.
 * ``count_user_data`` is the dry run: the same counts, nothing changed.
@@ -78,9 +80,11 @@ from sqlalchemy import and_, case, false, func, or_, select, true
 
 from backend.extensions import db
 from backend.models import (
-    HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
+    HIDDEN_ROW_TABLES, APICostLog, ArtifactView, DeletedIntention, Draft,
+    ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, FirstMessageDraft, IntentionsRun, LetterDraft, NewsRender,
+    FeedRender, FirstMessageDraft, IntentionsRun, Introduction,
+    IntroductionCard, IntroductionSearch, LetterDraft, NewsRender,
     Node,
     NodeContextArtifact,
     NodeEmbedding,
@@ -1154,6 +1158,16 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # Introductions (INTRODUCTIONS_V1): the people shown to the account
+    # with the messages and pages made for them, its searches and its
+    # card. Where the account was shown to others: introduction_requests.
+    # forget_account. The pool itself (public_person) is nobody's account.
+    (Introduction, "introduction"),
+    (IntroductionSearch, "introduction_search"),
+    (IntroductionCard, "introduction_card"),
+    # The inferred intentions the person deleted on their Intentions page
+    # (utils/deleted_intentions).
+    (DeletedIntention, "deleted_intention"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1239,6 +1253,9 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(Node, col.in_(deleted_ids), plan.not_owned(U))
     for model, key in _USER_TABLES:
         c[key] = _count(model, scope.rows(model))
+    from backend.utils.introduction_requests import of_account
+    c["introduction.other_user_id"] = _count(
+        Introduction, of_account(U, scope.requested_at))
     # Circles: the audiences and notes of the user's nodes, and the rows
     # of Circles this scope deletes (circles.user_rows_filters).
     from backend.utils import circles as cz
@@ -1527,6 +1544,12 @@ def _purge_round(user, plan, counts, heartbeat):
             UserRecentContext.profile_id.in_(chunk),
             scope.other_rows(UserRecentContext)).update(
             {UserRecentContext.profile_id: None}, synchronize_session=False)
+    # Its introductions, those of others with the account in them, and
+    # everybody's copies of both. Commits (also what is above).
+    from backend.utils.introduction_requests import forget_account
+    for key, n in forget_account(U, scope.requested_at,
+                                 scope.rows(Introduction)).items():
+        counts[key] += n
     for model, key in _USER_TABLES:
         if model is ExternalAccount:
             continue

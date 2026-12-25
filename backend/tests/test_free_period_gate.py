@@ -58,7 +58,10 @@ EXPECTED_OPEN = NO_SUBSCRIPTION_OPEN | {
     ("GET", "/api/export/profile-progress"),
     ("GET", "/api/voice/refusal/<code>.mp3"),
 }
-EXPECTED_OPEN_PREFIXES = OPEN_PREFIXES + ("/api/cohort/", "/api/invitation/")
+EXPECTED_OPEN_PREFIXES = OPEN_PREFIXES + (
+    "/api/cohort/", "/api/invitation/",
+    # Public, whoever reads it: the page of a person somebody wrote to.
+    "/api/introductions/page/")
 
 
 def _affected(k):

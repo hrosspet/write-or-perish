@@ -45,6 +45,26 @@ const SETTINGS = [
   ['Craft mode', 'craft_mode'],
 ];
 
+describe('Looking for people (Introductions)', () => {
+  const NAME = 'Look for people whose intentions meet mine';
+
+  test('has its switch only where Introductions is available', () => {
+    const { unmount } = renderPage({ introductions_available: false });
+    expect(screen.queryByRole('switch', { name: NAME })).toBeNull();
+    unmount();
+    renderPage({ introductions_available: true, intention_matching: true });
+    expect(screen.getByRole('switch', { name: NAME })).toBeChecked();
+  });
+
+  test('saves like the others', () => {
+    mockPut.mockReturnValue(new Promise(() => {}));
+    renderPage({ introductions_available: true, intention_matching: true });
+    fireEvent.click(screen.getByRole('switch', { name: NAME }));
+    expect(mockPut).toHaveBeenCalledWith('/dashboard/user', { intention_matching: false });
+    expect(screen.getByRole('switch', { name: NAME })).toBeDisabled();
+  });
+});
+
 describe.each(SETTINGS)('%s', (name, field) => {
   test('is a switch showing its state', () => {
     renderPage({ [field]: false });

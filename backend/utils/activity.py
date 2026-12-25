@@ -39,7 +39,10 @@ UNINFORMATIVE_PREFIXES = ("/api/dashboard", "/api/notifications", "/api/ready",
                           # Text pages' signals, sent from wherever the
                           # person is (utils/letter_tracking).
                           "/api/cohort/reflection/tracking",
-                          "/api/cohort/reflection/signals")
+                          "/api/cohort/reflection/signals",
+                          # The page of a person somebody wrote to
+                          # (introductions): its link is never recorded.
+                          "/api/introductions/page/")
 # The letter page's events, sent as the page goes (a beacon can arrive
 # after the person moved on): /api/invitation/<code>/events.
 _UNINFORMATIVE_PATH = re.compile(r"^/api/invitation/[^/]+/events/?$")

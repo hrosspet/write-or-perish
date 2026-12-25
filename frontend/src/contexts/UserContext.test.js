@@ -9,7 +9,9 @@ jest.mock('../api', () => ({
 }));
 
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import {
+  act, render, screen, waitFor,
+} from '@testing-library/react';
 import { UserProvider, useUser } from './UserContext';
 
 function Username() {
@@ -33,6 +35,26 @@ test('the app load asks for the user without the profile', async () => {
   await waitFor(() => expect(screen.getByText('seowriter')).toBeInTheDocument());
   expect(mockGet).toHaveBeenCalledTimes(1);
   expect(mockGet).toHaveBeenCalledWith('/dashboard', { params: { profile: 0 } });
+});
+
+// docs/INTRODUCTIONS.md: the page of somebody a user wrote to asks for its
+// letter alone, whoever opens it.
+test('on the letter of an introduction no account is read and no time zone is stored', async () => {
+  mockGet.mockResolvedValue({ data: { user: { id: 5, username: 'seowriter', timezone: 'Etc/Elsewhere' } } });
+  const Loading = () => <i>{useUser().loading ? 'loading' : 'ready'}</i>;
+  window.history.pushState({}, '', '/introduction/abc');
+  const { unmount } = render(<UserProvider><Username /><Loading /></UserProvider>);
+  await act(async () => {});
+  expect(screen.getByText('nobody')).toBeInTheDocument();
+  expect(screen.getByText('ready')).toBeInTheDocument();
+  expect(mockGet).not.toHaveBeenCalled();
+  expect(mockPatch).not.toHaveBeenCalled();
+  unmount();
+  // The person's own page is another matter.
+  window.history.pushState({}, '', '/introductions');
+  render(<UserProvider><Username /></UserProvider>);
+  await waitFor(() => expect(screen.getByText('seowriter')).toBeInTheDocument());
+  window.history.pushState({}, '', '/');
 });
 
 // Payments (#438): the server says the account is not let in. The user is

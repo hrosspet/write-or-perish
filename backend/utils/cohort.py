@@ -1162,6 +1162,8 @@ ACCOUNT_COLUMNS = {
     # Connect, signed in, as for a token (api_token above).
     "clipper_connect_code.user_id": OWN,
     "cohort.owner_user_id": OWN,
+    # An inferred intention the person deleted on their page.
+    "deleted_intention.user_id": OWN,
     "discount_code.created_by_id": OWN,
     "discount_code_attempt.user_id": OWN,
     "discount_redemption.user_id": OWN,
@@ -1173,6 +1175,10 @@ ACCOUNT_COLUMNS = {
     "external_item.user_id": OWN,
     "external_item_embedding.user_id": OWN,
     "feed_pick.user_id": OWN,
+    # Introductions (INTRODUCTIONS_V1): only the person asks for them.
+    "introduction.user_id": OWN,
+    "introduction_card.user_id": OWN,
+    "introduction_search.user_id": OWN,
     "invite.inviter_id": OWN,
     "node.pinned_by": OWN,
     "poll.created_by": OWN,
@@ -1220,6 +1226,9 @@ ACCOUNT_COLUMNS = {
     # fill it (A.202, utils/prefill_offer): codes, counts and times; what
     # a Yes brought in is the node columns above.
     "prefill_offer.user_id": RECORD,
+    # Shown to somebody else in an introduction, for what they published
+    # (share_draft above).
+    "introduction.other_user_id": RECORD,
     "referral.friend_id": RECORD,
     # An uninvited person's first question (utils/signup_reflection):
     # ids and times; its thread is the node columns above.

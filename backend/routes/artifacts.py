@@ -15,6 +15,7 @@ from flask_login import login_required, current_user
 
 from backend.extensions import db
 from backend.models import NodeContextArtifact, UserArtifact
+from backend.utils.deleted_intentions import theirs_again
 from backend.utils.privacy import chat_at_most, shown_ai_usage, x_api_account
 from backend.utils.timefmt import iso_utc
 from backend.utils.request_size import LONG_TEXT_MAX_BODY_BYTES, body_limit
@@ -262,6 +263,7 @@ def update_artifact(kind):
     )
     artifact.set_content(content)
     db.session.add(artifact)
+    theirs_again(artifact)
     db.session.commit()
 
     # A kind made again after a delete counts from v1 (#603).
@@ -343,6 +345,7 @@ def patch_artifact(kind):
         )
         db.session.add(artifact)
     artifact.set_content(content)
+    theirs_again(artifact)
     db.session.commit()
 
     version_count = UserArtifact.version_count(current_user.id, kind)
@@ -466,6 +469,7 @@ def revert_artifact(kind, version_id):
     new.title = old.title
     new.description = old.description
     db.session.add(new)
+    theirs_again(new)
     db.session.commit()
 
     version_count = UserArtifact.version_count(current_user.id, kind)

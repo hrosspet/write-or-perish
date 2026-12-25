@@ -328,8 +328,8 @@ def reference_title_lines(content: str, user_id: int, named: bool = True
     A reference the user cannot read is the export's inaccessible line
     (resolve_ext_quotes).
 
-    Only an uploaded document is decrypted, as its title and author are
-    inside its text (utils/document_reference); every other source has
+    Only an uploaded document or an introduction is decrypted, as its
+    title and author are inside its text (utils/document_reference); every other source has
     them in columns. A marker inside a title or author comes back held
     (hold_quotes), so no later quote pass resolves it.
 
@@ -343,7 +343,7 @@ def reference_title_lines(content: str, user_id: int, named: bool = True
         return content, [], []
 
     from backend.extensions import db
-    from backend.models import BYLINE_SOURCES, SOURCE_DOCUMENT, ExternalItem
+    from backend.models import BYLINE_SOURCES, HEADED_SOURCES, ExternalItem
     from backend.utils import document_reference
 
     items = {}
@@ -359,7 +359,7 @@ def reference_title_lines(content: str, user_id: int, named: bool = True
         if item is None:
             return f"[Quoted reference inaccessible: item {item_id}]"
         named_ids.append(item_id)
-        if item.source == SOURCE_DOCUMENT:
+        if item.source in HEADED_SOURCES:
             title, author, _body = document_reference.split(
                 item.get_content() or "")
         else:

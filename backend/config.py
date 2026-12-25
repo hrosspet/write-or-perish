@@ -241,6 +241,28 @@ class Config:
     SENTINEL_SITE = (os.environ.get("SENTINEL_SITE")
                      or "https://monitor.sentinel-team.org").rstrip("/")
 
+    # --- Introductions (docs/INTRODUCTIONS.md) ---
+    # The intention market's first side: at most three people from the
+    # Community Archive whose life meets the user's (utils/
+    # introductions.py). Dark, default off. Off: every /api/introductions
+    # route answers 404, no task does anything and no payload names it.
+    # On, it is for admins, for the user ids in INTRODUCTIONS_USER_IDS
+    # (comma-separated) and, with INTRODUCTIONS_FOR_ALL, for everyone.
+    INTRODUCTIONS_V1 = os.environ.get(
+        "INTRODUCTIONS_V1", "false").lower() in ("1", "true", "yes")
+    INTRODUCTIONS_FOR_ALL = os.environ.get(
+        "INTRODUCTIONS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    INTRODUCTIONS_USER_IDS = {
+        int(x) for x in
+        os.environ.get("INTRODUCTIONS_USER_IDS", "").replace(
+            " ", "").split(",")
+        if x
+    }
+    # Days from one finished search to the next (none for admins; 0: no
+    # wait for anyone).
+    INTRODUCTIONS_DAYS_BETWEEN = max(
+        0.0, float_from_env("INTRODUCTIONS_DAYS_BETWEEN", 7.0))
+
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.
     ANTHROPIC_SPEND_LIMIT_USD = float(

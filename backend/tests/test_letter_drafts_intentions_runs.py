@@ -447,6 +447,87 @@ def test_an_in_place_edit_of_their_list_while_the_merge_is_out_is_kept(
     assert UserArtifact.version_count(user.id, "intentions") == 1
 
 
+# ── What the person deleted (Introductions) ─────────────────────────────
+
+def _deleted(user, name, first="A sentence.", **kw):
+    from backend.models import DeletedIntention
+    row = DeletedIntention(user_id=user.id, **kw)
+    row.set_entry({"name": name, "first": first, "block": f"## {name}",
+                   "line": 1, "after": ""})
+    _db.session.add(row)
+    _db.session.commit()
+    return row
+
+
+def _merge_of(run_id, stubs):
+    """The merge's messages, once the windows are read."""
+    iw = _iw()
+    assert iw.render(run_id, 0) == "sent"
+    iw.poll()
+    [merge] = [s for s in stubs["submitted"]
+               if s["custom_id"].startswith("intm-")]
+    return [m["content"][0]["text"] for m in merge["messages"]]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_run_does_not_infer_again_what_the_person_deleted(
+        app, stubs, tweets, on):
+    """The merge gets the names and first sentences of the deleted ones a
+    model may read and that are not on the list again; the windows' steps
+    do not. A model that writes one all the same: it is not saved. With
+    Introductions off nothing of it happens, to the byte."""
+    from backend.utils.deleted_intentions import paragraph
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_del")
+    app.config.update(INTRODUCTIONS_V1=on, INTRODUCTIONS_USER_IDS={user.id})
+    _version(user, V2, "user", 0, datetime(2024, 3, 15))
+    _deleted(user, "Teach strangers the water", "Teaching keeps coming.")
+    _deleted(user, "Kept from AI", ai_usage="none")
+    _deleted(user, "write a BOOK")          # on the list again (V2)
+    iw = _iw()
+    run = iw.start_run(user)
+    texts = _merge_of(run.id, stubs)
+    plain = iw.merge_template("mixed", own=True)
+    if on:
+        assert texts[-2] == ("Deleted by the person\n\n"
+                             "- Teach strangers the water: Teaching keeps "
+                             "coming.")
+        at = plain.index(iw.OWN_LISTS_BEFORE)
+        assert iw.merge_template("mixed", own=True, deleted=True) == (
+            plain[:at] + paragraph() + "\n\n" + plain[at:])
+        assert paragraph() in texts[-1]
+    else:
+        assert texts[-2].startswith("Their own list")
+        assert paragraph() not in texts[-1]
+        assert texts[-1].startswith(plain.split("{n_windows}")[0])
+    everything = "\n".join(texts + _window_texts(stubs))
+    assert "Kept from AI" not in everything
+    assert "Teach strangers" not in "\n".join(_window_texts(stubs))
+    _merge_done(stubs)
+    iw.poll()
+    assert iw.run_of(run.id).state == "done"
+    saved = UserArtifact.latest_for(user.id, "intentions").get_content()
+    if on:
+        assert saved == MERGED.split("## Teach")[0].rstrip("\n")
+    else:
+        assert saved == MERGED
+
+
+def test_the_name_alone_is_dropped_also_when_no_model_may_be_told(
+        app, stubs, tweets):
+    tweets.rows = _Tweets(40).rows
+    user = _account("wren_none")
+    app.config.update(INTRODUCTIONS_V1=True, INTRODUCTIONS_USER_IDS={user.id})
+    _deleted(user, "Teach  strangers the WATER", ai_usage="none")
+    iw = _iw()
+    run = iw.start_run(user)
+    assert "strangers" not in "\n".join(_merge_of(run.id, stubs)[:-1])
+    _merge_done(stubs)
+    iw.poll()
+    assert "Teach strangers" not in UserArtifact.latest_for(
+        user.id, "intentions").get_content()
+
+
 # ── One run at a time, cancel, the beat ─────────────────────────────────
 
 def test_one_run_at_a_time_and_the_admins_cancel(app, stubs, tweets):

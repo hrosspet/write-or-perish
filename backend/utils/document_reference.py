@@ -8,13 +8,16 @@ as a header, and nothing in plaintext columns:
 
     the document's text ...
 
+An introduction somebody thinks about in an entry (source "introduction",
+utils/introduction_notes) is kept in the same form.
+
 Responses to someone who may read the content (the owner, or the viewer
 of a quote) get display fields read back from the decrypted text; they
 are never written to a column.
 """
 import re
 
-from backend.models import SOURCE_DOCUMENT
+from backend.models import HEADED_SOURCES
 
 _TITLE_RE = re.compile(r"# ([^\n]+)(?:\n+|\Z)")
 _BYLINE_RE = re.compile(r"\*By ([^\n*]+)\*(?:\n+|\Z)")
@@ -66,7 +69,7 @@ def split(content):
 def display(item, content):
     """(title, author_handle, body) to show for a reference whose
     decrypted text is `content`: the columns for every other source, the
-    header for a document."""
-    if item.source == SOURCE_DOCUMENT:
+    header for a document or an introduction."""
+    if item.source in HEADED_SOURCES:
         return split(content)
     return item.title, item.author_handle, content

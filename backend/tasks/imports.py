@@ -23,6 +23,8 @@ from sqlalchemy.exc import IntegrityError
 from celery.utils.log import get_task_logger
 
 from backend.celery_app import celery, flask_app
+# snapshot_dir_for: used below, and imported from here by other modules.
+from backend.utils.community_archive import snapshot_dir_for
 from backend.utils.heavy_slot import HeavyTask
 
 logger = get_task_logger(__name__)
@@ -211,17 +213,6 @@ def analyze_own_community_archive_impl(update_state, user_id, task_id=None):
     return result
 
 
-def snapshot_dir_for(config):
-    """Where the Community Archive parquet snapshot lives: configured dir, or
-    ``<data>/community-archive`` next to the audio/import stashes."""
-    import pathlib
-    configured = config.get("COMMUNITY_ARCHIVE_SNAPSHOT_DIR")
-    if configured:
-        return pathlib.Path(configured)
-    from backend.utils.twitter_archive import STASH_ROOT
-    return STASH_ROOT.parent / "community-archive"
-
-
 @celery.task(base=HeavyTask,
              name="backend.tasks.imports.refresh_community_archive_snapshot")
 def refresh_community_archive_snapshot(first_copy=False):
@@ -240,18 +231,33 @@ def refresh_community_archive_snapshot(first_copy=False):
     With COMMUNITY_ARCHIVE_API_KEY set and the export stale (or absent),
     it then caches the current day window from API v1 for Glean
     (ca_feed.refresh_v1_day_for_read, #688): once per window, the runs
-    after that find it cached and send no request."""
+    after that find it cached and send no request.
+
+    When a new export is there, the pool of public people drops the facts
+    whose post it no longer holds (introduction_jobs.after_new_export;
+    nothing while INTRODUCTIONS_V1 is off)."""
+    with flask_app.app_context():
+        return refresh_community_archive_impl(
+            snapshot_dir_for(flask_app.config), first_copy)
+
+
+def refresh_community_archive_impl(snapshot_dir, first_copy=False):
+    """The refresh task's work. Runs inside an app context; testable
+    without Celery."""
     from backend.utils.ca_feed import (
         fetch_first_snapshot, refresh_snapshot_for_read,
         refresh_v1_day_for_read,
     )
-    with flask_app.app_context():
-        snapshot_dir = snapshot_dir_for(flask_app.config)
-        if first_copy:
-            export_id = fetch_first_snapshot(snapshot_dir, log=logger)
-        else:
-            export_id = refresh_snapshot_for_read(snapshot_dir, log=logger)
-        v1_day = refresh_v1_day_for_read(snapshot_dir, log=logger)
+    from backend.utils.community_archive import snapshot_export_id
+    from backend.utils.introduction_jobs import after_new_export
+    before = snapshot_export_id(snapshot_dir)
+    if first_copy:
+        export_id = fetch_first_snapshot(snapshot_dir, log=logger)
+    else:
+        export_id = refresh_snapshot_for_read(snapshot_dir, log=logger)
+    v1_day = refresh_v1_day_for_read(snapshot_dir, log=logger)
+    if snapshot_export_id(snapshot_dir) != before:
+        after_new_export()
     return {"export_id": export_id, "api_v1_day": v1_day}
 
 

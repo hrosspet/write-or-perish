@@ -611,15 +611,18 @@ def prompt_versions(variant):
             .hexdigest()[:12] for kind, name in files.items()}
 
 
-def merge_template(variant, own=False):
-    """The merge prompt of the variant; with ``own``, the paragraph about
-    the person's own lists before its job line (OWN_LISTS_BEFORE)."""
+def merge_template(variant, own=False, deleted=False):
+    """The merge prompt of the variant; before its job line
+    (OWN_LISTS_BEFORE) the paragraph about the person's own lists, with
+    ``own``, and the one about what they deleted, with ``deleted``."""
+    from backend.utils.deleted_intentions import paragraph
     text = prompt_text(PROMPT_FILES[variant]["merge"])
-    if not own:
+    more = ([prompt_text(OWN_LISTS_FILE).strip()] if own else []) + (
+        [paragraph()] if deleted else [])
+    if not more:
         return text
     at = text.index(OWN_LISTS_BEFORE)
-    return (text[:at] + prompt_text(OWN_LISTS_FILE).strip() + "\n\n"
-            + text[at:])
+    return text[:at] + "".join(p + "\n\n" for p in more) + text[at:]
 
 
 def window_prompt(template, chunk):
@@ -731,12 +734,14 @@ def own_lists(user):
     return out
 
 
-def merge_messages(windows, lists, template, own=()):
+def merge_messages(windows, lists, template, own=(), deleted=None):
     """The merge's input: one message per window, oldest first (its label,
     a blank line, its list, or what stands for a window not read), with
     each of the person's own lists (``own``, oldest first) after every
-    window that ends by the day it was saved; then the merge prompt with
-    the number of windows and the writing's first and last day.
+    window that ends by the day it was saved; then the intentions they
+    deleted (``deleted``, deleted_intentions.message), if any; then the
+    merge prompt with the number of windows and the writing's first and
+    last day.
     ``lists``: {custom_id: the window's text}."""
     def ends(w):
         return _dt(w.get("last")) or _dt(w.get("cutoff"))
@@ -760,6 +765,8 @@ def merge_messages(windows, lists, template, own=()):
         else:
             body = (lists.get(w.get("custom_id")) or "").strip()
         add(f"{window_label(w)}\n\n{body}")
+    if deleted:
+        add(deleted)
     start = _day(windows[0].get("first") or windows[0].get("after"))
     end = _day(windows[-1].get("last") or windows[-1].get("cutoff"))
     add(template.replace("{n_windows}", str(len(windows)))
@@ -1982,8 +1989,9 @@ def _send_merge(run, step, user, windows, lists, keys):
     """The merge as one request through the Batch API on the merge model
     (resolved again now, ``merge_model_now``), with the person's own lists
     as they are now (``own_lists``; what they are is recorded,
-    intentions_versions.own_base, for the save), after its input is
-    counted against the model's limit (nothing is cut to make it fit).
+    intentions_versions.own_base, for the save) and the inferred ones they
+    deleted, after its input is counted against the model's limit (nothing
+    is cut to make it fit).
 
     The merge goes to the account's own provider, which the profile's
     provider check allows always, or, for an unused prepared account, to
@@ -2001,6 +2009,7 @@ def _send_merge(run, step, user, windows, lists, keys):
     from backend.tasks import profile_windows as pw
     from backend.tasks.intentions import token_limits
     from backend.utils import soft_limit
+    from backend.utils.deleted_intentions import message as deleted_message
     from backend.utils.intentions_versions import own_base
     from backend.utils.llm_batch import (
         RESPONSES_ENDPOINT, anthropic_batch_submit_one, openai_batch_key,
@@ -2021,8 +2030,11 @@ def _send_merge(run, step, user, windows, lists, keys):
         return _fail(run, refused)
     base = own_base(user)
     own = own_lists(user)
-    messages = merge_messages(windows, lists,
-                              merge_template(_variant(step), bool(own)), own)
+    deleted = deleted_message(user)
+    messages = merge_messages(
+        windows, lists,
+        merge_template(_variant(step), bool(own), bool(deleted)), own,
+        deleted)
     limit, max_tokens = token_limits(model_id)
     tokens = _merge_tokens(model_id, messages, keys)
     if tokens > limit:

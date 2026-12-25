@@ -20,8 +20,8 @@ is what failed and where: the exception's type and its stack frames.
 - ``scrub_sentry_event`` and ``scrub_sentry_breadcrumb`` do the same for
   what reaches Sentry: exception messages are replaced, log messages lose
   the text of the exceptions they quote and any database values, and
-  email addresses are masked (#666). Artifact names in addresses are
-  replaced too (``mask_artifact_names``).
+  email addresses are masked (#666). Artifact names and introduction
+  pages' tokens in addresses are replaced too (``mask_addresses``).
 """
 
 import logging
@@ -302,6 +302,23 @@ def mask_artifact_names(text):
     return _ARTIFACT_NAME_IN_PATH.sub(r"\1" + ARTIFACT_NAME_REMOVED, text)
 
 
+# The page a user made for a person they wrote to (introductions) opens
+# for whoever has its address: /introduction/<token> in the app,
+# /api/introductions/page/<token>[/answer] in the API.
+INTRODUCTION_TOKEN_REMOVED = ":token"
+_INTRODUCTION_TOKEN_IN_PATH = re.compile(
+    r"(/introduction/|/introductions/page/)[^/\s?#\"'<>()\[\]{},;]+")
+
+
+def mask_addresses(text):
+    """*text* without what an address in it must not tell: an artifact's
+    name (mask_artifact_names) and the token of an introduction's page."""
+    if isinstance(text, str) and "/introduction" in text:
+        text = _INTRODUCTION_TOKEN_IN_PATH.sub(
+            r"\1" + INTRODUCTION_TOKEN_REMOVED, text)
+    return mask_artifact_names(text)
+
+
 def _texts_of(exc):
     """The ways *exc*'s text can appear in a message, longest first."""
     texts = set()
@@ -323,7 +340,8 @@ def _texts_of(exc):
 def scrub_text(text, exceptions=()):
     """*text* with each of *exceptions*' text replaced by its type name,
     then without database values (strip_database_values), email
-    addresses (mask_emails) and artifact names (mask_artifact_names)."""
+    addresses (mask_emails), and artifact names and the tokens of
+    introduction pages in addresses (mask_addresses)."""
     if not isinstance(text, str) or not text:
         return text
     for exc in exceptions:
@@ -331,7 +349,7 @@ def scrub_text(text, exceptions=()):
         for exc_text in _texts_of(exc):
             if exc_text in text:
                 text = text.replace(exc_text, name)
-    return mask_artifact_names(mask_emails(strip_database_values(text)))
+    return mask_addresses(mask_emails(strip_database_values(text)))
 
 
 def _exceptions_for(hint):

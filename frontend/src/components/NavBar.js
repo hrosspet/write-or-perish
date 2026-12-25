@@ -11,6 +11,8 @@ import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import { freePeriodNotStarted } from "../utils/freePeriod";
+import { forgetUnsaved } from "../hooks/useAutosave";
+import { INTRODUCTIONS_PATH, TEXT as INTRODUCTIONS_TEXT } from "../utils/introductions";
 import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
@@ -437,6 +439,21 @@ function NavBar() {
                     <Link to="/import" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Import data
                     </Link>
+                    {/* Introductions (INTRODUCTIONS_V1), only for an
+                        account that has it. */}
+                    {user.introductions_available && (
+                      <Link
+                        to={INTRODUCTIONS_PATH}
+                        onClick={() => setOverflowOpen(false)}
+                        aria-current={currentPath === INTRODUCTIONS_PATH ? "page" : undefined}
+                        style={{
+                          ...dropdownItemStyle,
+                          color: currentPath === INTRODUCTIONS_PATH ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      >
+                        {INTRODUCTIONS_TEXT.menu}
+                      </Link>
+                    )}
 
                     {/* Bottom section */}
                     <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
@@ -608,7 +625,7 @@ function NavBar() {
 
                 <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
                 <a href={`${backendUrl}/auth/logout`} style={dropdownItemStyle}
-                  onClick={forgetCohortOnSignOut}>
+                  onClick={() => { forgetCohortOnSignOut(); forgetUnsaved(); }}>
                   Logout
                 </a>
               </div>

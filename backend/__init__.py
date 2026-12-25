@@ -21,7 +21,7 @@ else:
 from backend.config import Config
 from backend.extensions import db
 from backend.utils.error_privacy import (
-    install_traceback_scrubbing, mask_artifact_names, scrub_sentry_breadcrumb,
+    install_traceback_scrubbing, mask_addresses, scrub_sentry_breadcrumb,
     scrub_sentry_event,
 )
 from flask_migrate import Migrate
@@ -457,8 +457,9 @@ SENTRY_PRIVACY_OPTIONS = {
 
 def _without_query(url):
     """*url* without its query and fragment, and without the artifact
-    name an artifact address carries (mask_artifact_names)."""
-    return mask_artifact_names(url.split("?", 1)[0].split("#", 1)[0])
+    name an artifact address carries or the token of an introduction's
+    page (mask_addresses)."""
+    return mask_addresses(url.split("?", 1)[0].split("#", 1)[0])
 
 
 def _drop_query_strings(event):
@@ -468,11 +469,11 @@ def _drop_query_strings(event):
     query of the page that made the call, and outgoing-HTTP breadcrumbs
     keep each call's query in `http.query`. All are removed; the paths
     stay, so the route is still identifiable, except the name of an
-    artifact, which an artifact address carries in its path
-    (mask_artifact_names). (Access-log lines, which hold whole request
+    artifact, which an artifact address carries in its path, and the
+    token of an introduction's page (mask_addresses). (Access-log lines, which hold whole request
     lines, are kept out by ignore_logger in create_app.)"""
     if isinstance(event.get("transaction"), str):
-        event["transaction"] = mask_artifact_names(event["transaction"])
+        event["transaction"] = mask_addresses(event["transaction"])
     request_info = event.get("request")
     if isinstance(request_info, dict):
         request_info.pop("query_string", None)
@@ -686,7 +687,8 @@ def create_app():
         # First letters' letter page needs no account (COHORT_V1): its
         # routes, its preview cards included.
         from backend.utils.cohort import open_without_approval
-        if open_without_approval(request.path):
+        from backend.utils.introduction_jobs import open_page
+        if open_without_approval(request.path) or open_page(request.path):
             return
 
         # Payments on (#697): an account the admin blocked, or one held as
@@ -919,6 +921,17 @@ def create_app():
     # Its reading record (routes/letter_tracking, also 404 while off).
     from backend.routes.letter_tracking import letter_tracking_bp
     app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # Introductions (INTRODUCTIONS_V1; every route answers 404 while it is
+    # off): the user's page, and the page of the person written to.
+    from backend.routes.introductions import (
+        introduction_page_bp, introductions_bp)
+    app.register_blueprint(introductions_bp, url_prefix="/api/introductions")
+    app.register_blueprint(introduction_page_bp,
+                           url_prefix="/api/introductions/page")
+    # The same switch: the Intentions page's buttons (this is mine, delete,
+    # publish).
+    from backend.routes.intentions import intentions_bp
+    app.register_blueprint(intentions_bp, url_prefix="/api/intentions")
     # The free period that starts per person, in a dialog (#849; 404 while
     # COHORT_V1 is off, its only source so far).
     from backend.routes.free_period import free_period_bp
@@ -1058,6 +1071,8 @@ def create_app():
     app.cli.add_command(news_sentinel_login_command)
     app.cli.add_command(news_sentinel_logout_command)
     app.cli.add_command(news_sentinel_fetch_command)
+    from backend.introductions_cli import introductions_pool_group
+    app.cli.add_command(introductions_pool_group)
     from backend.dependency_check_cli import dependency_check_command
     app.cli.add_command(dependency_check_command)
     from backend.review_account_cli import review_account_command
