@@ -49,7 +49,8 @@ from backend.tests.test_storage_ids_and_route_scope import (  # noqa: E402
     _load_tts_tasks)
 from backend.utils import realtime_speech as rs  # noqa: E402
 
-SETTING_KEYS = [k for k in vars(Config) if k.startswith(("TTS_", "REALTIME_"))]
+SETTING_KEYS = [k for k in vars(Config)
+                if k.startswith(("TTS_", "REALTIME_", "ELEVENLABS_"))]
 
 
 class FakeTranscriptions:
@@ -297,7 +298,7 @@ def _no_engine(*a, **k):
 
 @pytest.mark.parametrize("engine,model", [
     ("speech", None), ("realtime", "gpt-realtime-2.1-mini"),
-    ("realtime", "gpt-realtime-2.1")])
+    ("realtime", "gpt-realtime-2.1"), ("elevenlabs", None)])
 def test_complete_audio_is_served_whatever_the_engine(
         app, tts, alice, engine, model):
     """Peter, 2026-12-08: old audio is not made again because the model
@@ -388,6 +389,65 @@ def test_a_half_finished_run_is_made_again_whole_after_the_engine_changed(
     rows = TTSChunk.query.filter_by(node_id=node.id).all()
     assert len(rows) == len(parts)
     assert all(r.status == "completed" for r in rows)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None,
+                    reason="parts are real MP3s")
+@pytest.mark.parametrize("what", [
+    "entry set to None", "entry deleted", "account set to None",
+    "entry gone", "profile set to None", "all content on hold"])
+def test_a_reading_stops_when_its_owner_says_so_meanwhile(
+        app, tts, alice, what):
+    """A long text takes minutes. What is decided meanwhile counts from
+    the next part on: after the first part nothing more is sent."""
+    from datetime import datetime
+    from backend.models import UserDataPurgeHidden
+    profile = "profile" in what
+    if profile:
+        row = UserProfile(user_id=alice.id, generated_by="user",
+                          tokens_used=0, ai_usage="chat")
+        row.set_content(LONG_TEXT)
+        _db.session.add(row)
+        _db.session.commit()
+    else:
+        row = _node(alice, LONG_TEXT)
+    cls, row_id, user_id = type(row), row.id, alice.id
+
+    class Meanwhile(FakeEngine):
+        def synthesize(self, *a, **k):
+            segment = super().synthesize(*a, **k)
+            if what == "entry deleted":
+                _db.session.get(cls, row_id).deleted_at = datetime.utcnow()
+            elif what == "entry gone":
+                TTSChunk.query.filter_by(node_id=row_id).delete()
+                _db.session.execute(_db.delete(Node.__table__).where(
+                    Node.__table__.c.id == row_id))
+            elif what == "account set to None":
+                _db.session.get(User, user_id).default_ai_usage = "none"
+            elif what == "all content on hold":
+                _db.session.add(UserDataPurgeHidden(
+                    job_id=1, kind="node", row_id=row_id))
+            else:
+                _db.session.get(cls, row_id).ai_usage = "none"
+            _db.session.commit()
+            return segment
+
+    engine = Meanwhile("speech")
+    tts.open_speech_engine = engine
+    job = (tts.generate_tts_audio_for_profile if profile
+           else tts.generate_tts_audio)
+    if what == "entry gone":
+        # The part just made has no entry to belong to any more.
+        with pytest.raises(Exception):
+            job(MagicMock(), row_id, str(app.audio_root))
+    else:
+        assert job(MagicMock(), row_id, str(app.audio_root), user_id)[
+            "status"] == "refused"
+        _db.session.expire_all()
+        kept = _db.session.get(cls, row_id)
+        assert kept.tts_task_status == "failed"
+        assert kept.audio_tts_url is None
+    assert len(engine.calls) == 1
 
 
 def test_the_speech_engine_digest_is_the_one_made_before_848(app, tts):
@@ -486,6 +546,16 @@ def test_the_default_settings_boot():
     ({"TTS_REALTIME_VOICE": "nova"}, "TTS_REALTIME_VOICE"),
     ({"TTS_REALTIME_MODEL": "gpt-realtime-9"}, "TTS_REALTIME_MODEL"),
     ({"TTS_READ_CHECK_RETRIES": -1}, "TTS_READ_CHECK_RETRIES"),
+    # A.237: checked with every engine; the key once it is the engine.
+    ({"TTS_ELEVENLABS_MODEL": "eleven_v3"}, "TTS_ELEVENLABS_MODEL"),
+    ({"TTS_ELEVENLABS_VOICE": "Brian Two"}, "TTS_ELEVENLABS_VOICE"),
+    ({"TTS_ELEVENLABS_VOICE": "../models"}, "TTS_ELEVENLABS_VOICE"),
+    ({"TTS_ELEVENLABS_USD_PER_1K_CHARS": -1}, "USD_PER_1K_CHARS"),
+    ({"TTS_ENGINE": "elevenlabs"}, "ELEVENLABS_API_KEY"),
+    ({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": "sk_1\nsk_2"},
+     "ELEVENLABS_API_KEY"),
+    ({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": "sk_1 # mine"},
+     "ELEVENLABS_API_KEY"),
 ])
 def test_a_wrong_setting_refuses_to_boot(over, named):
     from backend import validate_tts_settings

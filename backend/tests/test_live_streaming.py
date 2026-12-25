@@ -479,7 +479,8 @@ def test_voice_chunks_are_billed_as_they_are_made(voice):
         tts_chunk_digest(text, end) for text, end in _FakeAudio.spoken]
 
 
-@pytest.mark.parametrize("after_first", ["tts_fails", "node_deleted"])
+@pytest.mark.parametrize("after_first", [
+    "tts_fails", "node_deleted", "ai_usage_none", "account_none"])
 def test_a_voice_chunk_stays_billed_when_the_node_never_finishes(
         live, tmp_path, after_first):
     """#526: the cost used to be logged when the node finished, so a
@@ -498,7 +499,12 @@ def test_a_voice_chunk_stays_billed_when_the_node_never_finishes(
             segment = super().synthesize(text, path, section_end, mark)
             if after_first == "node_deleted":
                 _fresh(node.id).deleted_at = datetime.utcnow()
-                _db.session.commit()
+            elif after_first == "ai_usage_none":
+                _fresh(node.id).ai_usage = "none"
+            elif after_first == "account_none":
+                _db.session.get(type(alice), alice.id).default_ai_usage = (
+                    "none")
+            _db.session.commit()
             return segment
 
     _FakeAudio.spoken = []

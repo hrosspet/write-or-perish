@@ -926,12 +926,14 @@ nothing in the app drops them.
 OpenAI shuts off `gpt-4o-mini-tts`, and every model of `/v1/audio/speech`,
 on **2027-01-06**. From then on every spoken reply, profile and saved
 reference, the streamed voice reply and the announcement and refusal clips
-fail unless production runs the realtime engine. `TTS_ENGINE` chooses the
-engine for all of them; speech stays OpenAI's for everyone with either.
+fail unless production runs another engine. `TTS_ENGINE` chooses the engine
+for all of them; speech stays OpenAI's for everyone with the first two. The
+third, `elevenlabs`, sends the texts to another company: read "Switching to
+ElevenLabs" below first.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`) |
+| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`). `elevenlabs`: ElevenLabs (`backend/utils/elevenlabs_speech.py`, settings in [SPEECH-ELEVENLABS.md](SPEECH-ELEVENLABS.md)) |
 | `TTS_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1` has one too (about 3.4 times the price) |
 | `TTS_REALTIME_VOICE` | `alloy` | One of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar |
 | `TTS_READ_CHECK_EDGE` | on | `false` turns off the transcription of each part's first and last 6 s |
@@ -992,10 +994,43 @@ the switch makes all of its parts again with the new engine (one audio,
 one voice). The four announcement and refusal clips are made once more
 with the new voice on their next request.
 
+### Switching to ElevenLabs (A.237)
+
+What it does and what was measured: [SPEECH-ELEVENLABS.md](SPEECH-ELEVENLABS.md).
+On staging or locally the steps below are enough. **Not in production before
+people have been told** who gets the texts (the privacy page, and the
+sentences in the web and phone apps that name OpenAI for reading aloud) and
+the provider's terms for this use are settled.
+
+1. In the ElevenLabs account: switch off "Improve the models for everyone"
+   (Terms and privacy, Data use); make a key with the permissions
+   `text_to_speech` and `speech_history_write` and nothing else, with a limit
+   of credits.
+2. In the server's environment file, for the web server and the workers:
+
+   ```bash
+   TTS_ENGINE=elevenlabs
+   ELEVENLABS_API_KEY=...
+   # optional, these are the defaults (the voice is Brian):
+   TTS_ELEVENLABS_MODEL=eleven_v4_turbo
+   TTS_ELEVENLABS_VOICE=nPczCjzI2devNBz1zQrb
+   ```
+
+3. Restart the web and worker services (or deploy).
+4. Check: make one spoken reply. The worker's log shows
+   `ElevenLabs speech <request id>: N chars, S s of audio, first ...` per part.
+   Then look into the account's history: it must be empty again. An error "the key may not
+   delete from the history" means that the key lacks the second permission.
+5. When speech fails: `ElevenLabsSpeechFailed` in the log carries their code
+   (`quota_exceeded`: no credits left; `invalid_api_key`; `voice_not_found`).
+   `HTTP 429` at the end, after five waits: the plan allows too few requests
+   at the same time.
+
 ### Switching back
 
-Before 2027-01-06 only: remove `TTS_ENGINE` (or set `speech`) and restart
-the web and worker services. Audio made with the realtime engine stays and
+From ElevenLabs: set `TTS_ENGINE` to one of the two others and restart. From
+the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE` (or set
+`speech`) and restart the web and worker services. Audio made with the realtime engine stays and
 plays; a run retried after switching back makes its parts again with the
 Speech API engine. After 2027-01-06 the Speech API engine fails every
 call; switch the realtime model or voice instead.

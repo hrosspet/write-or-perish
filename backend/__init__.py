@@ -125,14 +125,43 @@ def validate_tts_settings(config):
     """Refuse to boot on a speech setting that would fail every spoken
     reply or record it as free (#848): an unknown TTS_ENGINE, a
     TTS_REALTIME_VOICE the Realtime API does not offer, or a
-    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row. Checked with
-    either engine, so a typo shows before production is switched. As
-    with LLM_NAME, a red deploy instead of silent failures."""
+    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row; for
+    ElevenLabs (A.237) an unknown model, a voice that is no id, and, once
+    it is the engine, a missing key. Checked with every engine, so a typo
+    shows before production is switched. As with LLM_NAME, a red deploy
+    instead of silent failures."""
+    from backend.utils.elevenlabs_speech import MODELS as ELEVENLABS_MODELS
     from backend.utils.realtime_speech import REALTIME_VOICES
     engine = config.get("TTS_ENGINE") or "speech"
-    if engine not in ("speech", "realtime"):
+    if engine not in ("speech", "realtime", "elevenlabs"):
         raise RuntimeError(
-            f"TTS_ENGINE={engine!r} is not 'speech' or 'realtime'.")
+            f"TTS_ENGINE={engine!r} is not 'speech', 'realtime' or "
+            f"'elevenlabs'.")
+    model = config.get("TTS_ELEVENLABS_MODEL")
+    prices = config.get("ELEVENLABS_SPEECH_PRICING") or {}
+    if model not in ELEVENLABS_MODELS or model not in prices:
+        raise RuntimeError(
+            f"TTS_ELEVENLABS_MODEL={model!r} is not one of: "
+            f"{', '.join(m for m in ELEVENLABS_MODELS if m in prices)}.")
+    voice = config.get("TTS_ELEVENLABS_VOICE") or ""
+    if not (voice.isascii() and voice.isalnum()):
+        raise RuntimeError(
+            f"TTS_ELEVENLABS_VOICE={voice!r} is not a voice id (letters "
+            f"and digits, from the voice's page at ElevenLabs).")
+    if (config.get("TTS_ELEVENLABS_USD_PER_1K_CHARS") or 0) < 0:
+        raise RuntimeError(
+            "TTS_ELEVENLABS_USD_PER_1K_CHARS must be 0 or more.")
+    if engine == "elevenlabs" and not config.get("ELEVENLABS_API_KEY"):
+        raise RuntimeError(
+            "TTS_ENGINE=elevenlabs needs ELEVENLABS_API_KEY.")
+    # No key has a space, a line break or a sign outside ASCII in it, and
+    # the error of a request with a line break in its key quotes the key.
+    # The sentence here never does.
+    if engine == "elevenlabs" and not re.fullmatch(
+            r"[!-~]+", config["ELEVENLABS_API_KEY"]):
+        raise RuntimeError(
+            "ELEVENLABS_API_KEY holds a space, a line break or a sign that "
+            "no key has.")
     voice = config.get("TTS_REALTIME_VOICE")
     if voice not in REALTIME_VOICES:
         raise RuntimeError(

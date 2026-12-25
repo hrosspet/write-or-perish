@@ -13,7 +13,7 @@ made once with the reply's TTS model and voice and kept on disk:
 ``<AUDIO_STORAGE_PATH>/shared/announcements/<variant>-<key>.mp3`` with a
 ``.json`` holding its duration. *key* hashes the TTS model, the voice and
 the text, so a change of any of them makes a new clip on the next request
-(the old file stays, unused): switching TTS_ENGINE to the realtime engine
+(the old file stays, unused): switching TTS_ENGINE to another engine
 makes each clip once more (#848). The text is no one's content, so the
 file is not encrypted. Making a clip is billed to the user whose request
 made it.
@@ -99,8 +99,8 @@ def _synthesize(text, path, user_id):
     records the cost, billed to *user_id*. Raises when there is no TTS
     key or the speech fails."""
     from backend.tasks.tts import open_speech_engine
-    from backend.utils.api_keys import get_openai_chat_key
-    api_key = get_openai_chat_key(current_app.config)
+    from backend.utils.api_keys import get_speech_key
+    api_key = get_speech_key(current_app.config)
     if not api_key:
         raise RuntimeError("no TTS key")
     engine = open_speech_engine(api_key, user_id)

@@ -63,16 +63,23 @@ def _anthropic_filter(config):
                APICostLog.model_id.like("claude%"))
 
 
+# ElevenLabs' models (speech, A.237); their ids begin with it.
+_ELEVENLABS_IDS = "eleven\\_%"
+
+
 def get_month_spend_microdollars(config, provider=None, now=None):
     """Month-to-date spend in microdollars, optionally filtered by provider
-    ("anthropic" / "openai")."""
+    ("anthropic" / "openai" / "elevenlabs")."""
     q = db.session.query(
         func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
     ).filter(APICostLog.created_at >= month_start(now))
     if provider == "anthropic":
         q = q.filter(_anthropic_filter(config))
     elif provider == "openai":
-        q = q.filter(~_anthropic_filter(config))
+        q = q.filter(~_anthropic_filter(config),
+                     ~APICostLog.model_id.like(_ELEVENLABS_IDS, escape="\\"))
+    elif provider == "elevenlabs":
+        q = q.filter(APICostLog.model_id.like(_ELEVENLABS_IDS, escape="\\"))
     return int(q.scalar() or 0)
 
 

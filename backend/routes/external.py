@@ -44,7 +44,7 @@ from backend.utils.timefmt import iso_utc
 from backend.utils.web_clip import SOURCE_WEB_CLIP, classify_clip
 from backend.utils.news_glean import loore_read_fields
 from backend.utils.spend import require_spend_headroom
-from backend.utils.api_keys import get_openai_chat_key
+from backend.utils.api_keys import get_speech_key
 from backend.utils.audio_storage import clear_tts_artifacts
 from backend.utils.privacy import speech_allowed, speech_refused_message
 from backend.utils.external_content import x_exchange_code
@@ -406,7 +406,7 @@ def generate_item_tts(item_id):
     if not speech_allowed(item, current_user):
         return jsonify({"error": speech_refused_message(
             item, current_user)}), 403
-    if not get_openai_chat_key(current_app.config):
+    if not get_speech_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 
     from backend.tasks.tts import generate_tts_audio_for_item
