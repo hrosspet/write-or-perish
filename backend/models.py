@@ -1654,9 +1654,9 @@ class Draft(db.Model):
     # Workflow label: 'Reflect', 'Orient', etc. Set on init for recovery UI.
     label = db.Column(db.String(20), nullable=True)
     # The settings for when this draft becomes a node. A recording's: the ones
-    # it was started with. A typed draft's (A.245): each only once the person
-    # chose it by hand in the form, else NULL; read them through
-    # utils/draft_settings.
+    # it was started with, or chosen since. A typed draft's (A.245): each only
+    # once the person chose it by hand in the form, else NULL; read them
+    # through utils/draft_settings.
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
     # A recording for whose text another AI usage was chosen since it began

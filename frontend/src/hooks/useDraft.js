@@ -182,8 +182,10 @@ export function useDraft(options = {}) {
         { ...chosenRef?.current });
     } catch (err) {
       failed = err;
-      // 404: the recording is an entry already, or was discarded.
-      recording.unsaved = err.response?.status !== 404;
+      // Refused (404: the recording is an entry already, or was discarded):
+      // the choice stays in the form and goes with the text.
+      const status = err.response?.status;
+      recording.unsaved = !status || status >= 500;
     }
     recording.saving = false;
     if (!failed) saveForRecording();
