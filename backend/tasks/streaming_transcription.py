@@ -18,7 +18,7 @@ text ends with a note saying so.
 """
 from celery import Task
 from celery.utils.log import get_task_logger
-from openai import OpenAI
+from openai import APITimeoutError, OpenAI
 import math
 import pathlib
 import os
@@ -37,7 +37,9 @@ from backend.utils.audio_processing import (
     CHUNK_DURATION_SEC, compress_audio_if_needed, decode_timeout_seconds,
     decoded_audio_seconds, split_audio_for_transcription,
 )
-from backend.utils import recording_limits, recording_pieces
+from backend.utils import (
+    recording_finish, recording_limits, recording_pieces,
+)
 from backend.utils.audio_storage import (
     claim_and_queue_chunks, move_session_audio_to_node, storage_path,
 )
@@ -80,6 +82,9 @@ FINALIZE_POLL_SECS = 0.25
 # hours later) is not lost when the worker restarts.
 FINALIZE_LOOK_SECS = 20
 FINALIZE_AGAIN_SECS = 2
+# INTRODUCED HEURISTIC: how long after a run that raised the next one starts
+# (a database that restarts is back by then).
+FINALIZE_RETRY_SECS = 10
 
 # Toast text when a Voice recording finishes after the user hit the monthly
 # spend cap (#341): the entry is saved, the reply is skipped.
@@ -200,6 +205,12 @@ _LATER = "later"
 # last follow-up, the parts still left are kept without their text
 # (recording_limits.UNREADABLE).
 MAX_FOLLOW_UP_RUNS = 3
+# INTRODUCED HEURISTIC (A.249): the provider did not answer in time
+# (recording_limits.request_timeout; its library asked three times). The parts
+# without an answer are sent again after these pauses, in seconds, with no
+# process waiting meanwhile; after the last one they are kept without their
+# text. That takes 25 to 40 minutes; one process waited 30 for it before.
+UNANSWERED_PAUSES = (60, 120, 240, 480)
 # The most parts (sub-batches, one per resume) one batch is worked on in:
 # its chunks (recording_limits.BATCH_CHUNKS), when every chunk began a
 # resume. Parts past it go to the follow-up run.
@@ -337,6 +348,17 @@ def _queue_follow_up(session_id, chunk_indices, follow_up):
     return task.id
 
 
+def _ask_again_later(session_id, chunk_indices, follow_up, unanswered):
+    """Another run for parts the provider did not answer, after the pause
+    number *unanswered* (UNANSWERED_PAUSES); its task id."""
+    task = transcribe_chunk_batch.apply_async(
+        kwargs={"session_id": session_id,
+                "chunk_indices": list(chunk_indices),
+                "follow_up": follow_up, "unanswered": unanswered + 1},
+        countdown=UNANSWERED_PAUSES[unanswered])
+    return task.id
+
+
 def queue_batches(session_id, stored_chunks):
     """Queue *stored_chunks* (rows read as 'stored', in index order) for
     transcription in batches of at most recording_limits.BATCH_CHUNKS,
@@ -361,15 +383,17 @@ def _note_measured(chunk_records, seconds):
     db.session.commit()
 
 
-def _transcribe_files(client, files):
-    """The provider's text for *files* ([(path, name)]), joined."""
+def _transcribe_files(client, files, seconds):
+    """The provider's text for *files* ([(path, name)], *seconds* of audio in
+    all), joined."""
     texts = []
     for path, name in files:
         with open(path, "rb") as audio_file:
             resp = client.audio.transcriptions.create(
                 model="gpt-4o-transcribe",
                 file=(name, audio_file),
-                response_format="text"
+                response_format="text",
+                timeout=recording_limits.request_timeout(seconds)
             )
         if hasattr(resp, "text"):
             texts.append(resp.text)
@@ -552,7 +576,8 @@ def transcribe_chunk(self, node_id: int, chunk_index: int, chunk_path: str):
 
                 _note_measured([chunk_record], plan.seconds)
                 # Transcribe the chunk
-                transcript = _transcribe_files(client, plan.files)
+                transcript = _transcribe_files(client, plan.files,
+                                               plan.seconds)
 
             finally:
                 plan.cleanup()
@@ -895,7 +920,8 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
 
                 _note_measured([chunk_record], plan.seconds)
                 # Transcribe the chunk
-                transcript = _transcribe_files(client, plan.files)
+                transcript = _transcribe_files(client, plan.files,
+                                               plan.seconds)
 
             finally:
                 plan.cleanup()
@@ -1078,7 +1104,7 @@ class BatchTranscriptionTask(Task):
 
 @celery.task(base=BatchTranscriptionTask, bind=True)
 def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
-                           follow_up: int = 0):
+                           follow_up: int = 0, unanswered: int = 0):
     """
     Transcribe a batch of audio chunks by merging them and sending to
     OpenAI's gpt-4o-transcribe.
@@ -1086,6 +1112,8 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
     *follow_up*: 0 for the batch's first run; a run whose local audio
     budget runs out leaves the parts it did not reach to run follow_up + 1,
     up to MAX_FOLLOW_UP_RUNS.
+    *unanswered*: how often the provider did not answer before this run
+    (UNANSWERED_PAUSES).
 
     Instead of transcribing each 15s chunk individually, this task:
     1. Decrypts all chunk files in the batch
@@ -1291,8 +1319,10 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             # call is left out.
             untranscribed = {}
             # Chunks of the parts left for a follow-up run of this task
-            # (TASK_AUDIO_BUDGET_SECONDS): kept as they are, still waiting.
+            # (TASK_AUDIO_BUDGET_SECONDS, UNANSWERED_PAUSES): kept as they
+            # are, still waiting.
             later = []
+            no_answer = False
             budget = _LocalBudget()
             transcribed_before = recording_limits.transcribed_seconds(
                 session_id=session_id)
@@ -1352,6 +1382,24 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                 budget.parts_done += 1
 
                 try:
+                    if reason in (None, recording_limits.TOO_LONG):
+                        _note_measured(
+                            NodeTranscriptChunk.query.filter(
+                                NodeTranscriptChunk.session_id == session_id,
+                                NodeTranscriptChunk.chunk_index.in_(
+                                    sub_indices),
+                            ).all(), plan.seconds)
+                    if reason is None:
+                        batch_duration_sec += plan.seconds
+                        try:
+                            sub_text = _transcribe_files(
+                                client, plan.files, plan.seconds)
+                        except APITimeoutError:
+                            if unanswered >= len(UNANSWERED_PAUSES):
+                                raise
+                            # Counted once, when there is an answer.
+                            batch_duration_sec -= plan.seconds
+                            no_answer, reason = True, _LATER
                     if reason == _LATER:
                         # Its chunk files stay for the follow-up run.
                         later.extend(sub_indices)
@@ -1360,22 +1408,12 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                             os.unlink(merged_path)
                         except OSError:
                             pass
-                        continue
-                    if reason in (None, recording_limits.TOO_LONG):
-                        _note_measured(
-                            NodeTranscriptChunk.query.filter(
-                                NodeTranscriptChunk.session_id == session_id,
-                                NodeTranscriptChunk.chunk_index.in_(
-                                    sub_indices),
-                            ).all(), plan.seconds)
-                    if reason:
+                    elif reason:
                         untranscribed.update(
                             {idx: reason for idx in sub_indices})
-                        continue
-                    batch_duration_sec += plan.seconds
-                    sub_text = _transcribe_files(client, plan.files)
-                    part_texts[sub_indices[0]] = (
-                        (sub_text or "").strip(), plan.seconds)
+                    else:
+                        part_texts[sub_indices[0]] = (
+                            (sub_text or "").strip(), plan.seconds)
                 finally:
                     plan.cleanup()
                     if processed_path != merge_input_path:
@@ -1386,7 +1424,8 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
 
             # After the last follow-up run, the parts still left are kept
             # without their text.
-            if later and follow_up >= MAX_FOLLOW_UP_RUNS:
+            if (later and not no_answer
+                    and follow_up >= MAX_FOLLOW_UP_RUNS):
                 logger.warning(
                     f"Session {session_id}: parts {later} not reached in "
                     f"{follow_up + 1} runs; kept without their text")
@@ -1480,8 +1519,15 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             # The parts this run left: a follow-up run of the task takes
             # them (their chunks stay 'processing').
             if later:
-                follow_up_id = _queue_follow_up(session_id, later,
-                                                follow_up + 1)
+                if no_answer:
+                    logger.warning(
+                        f"Session {session_id}: no answer from the provider "
+                        f"for chunks {later}; asked again later")
+                    follow_up_id = _ask_again_later(
+                        session_id, later, follow_up, unanswered)
+                else:
+                    follow_up_id = _queue_follow_up(session_id, later,
+                                                    follow_up + 1)
                 NodeTranscriptChunk.query.filter(
                     NodeTranscriptChunk.session_id == session_id,
                     NodeTranscriptChunk.chunk_index.in_(later),
@@ -1590,16 +1636,19 @@ class DraftFinalizationTask(Task):
     """Custom task class with error handling for draft finalization."""
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
-        """Called when task fails."""
+        """Called when task fails: another run follows, or the recording is
+        given back to the person (recording_finish.next_run). If this fails
+        too, finish_lost_recordings does it."""
         session_id = kwargs.get('session_id') or (args[0] if args else None)
+        logger.error(f"Draft streaming finalization failed for session {session_id}: {exc}")
 
         if session_id:
             with flask_app.app_context():
                 draft = Draft.query.filter_by(session_id=session_id).first()
-                if draft:
-                    draft.streaming_status = 'failed'
-                    db.session.commit()
-                    logger.error(f"Draft streaming finalization failed for session {session_id}: {exc}")
+                job = recording_finish.next_run(draft.id) if draft else None
+                if job is not None:
+                    finalize_draft_streaming.apply_async(
+                        kwargs=job, countdown=FINALIZE_RETRY_SECS)
 
 
 @celery.task(base=DraftFinalizationTask, bind=True)
@@ -1639,332 +1688,358 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         carried: what the run before this one found out and did (None for
             the first): the wait's state, the pre-warmed prompt, the timing.
     """
+    with flask_app.app_context(), \
+            recording_finish.only_run(session_id) as only_run:
+        if not only_run:
+            logger.info(f"Session {session_id}: another run finishes it")
+            return {'session_id': session_id, 'status': 'another_run'}
+        return _finalize_run(self, session_id, total_chunks, label, user_id,
+                             parent_id, model, client, entry, carried)
+
+
+def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
+                  model, client, entry, carried):
+    """One run of finalize_draft_streaming, in its app context."""
     if carried is None:
         logger.info(f"Finalizing draft streaming for session {session_id}, {total_chunks} chunks")
     # #371: where a voice turn's wait goes; marked under the reply node
     # once it exists (_start_server_side_llm_chain).
     timing = (carried or {}).get("timing") or {"finalize_start": time.time()}
 
-    with flask_app.app_context():
-        draft = Draft.query.filter_by(session_id=session_id).first()
-        if not draft:
-            if carried is not None:
-                return _finalize_without_draft(session_id)
-            raise ValueError(f"Draft not found for session {session_id}")
-        # Read now: the draft may be discarded while the chunks transcribe.
-        recording_started = draft.created_at
-
-        # #187: pre-warm the Anthropic prompt cache while the trailing
-        # chunks transcribe. Fresh Voice threads only (for an ongoing
-        # thread the prior turn's cache is usually still warm). The
-        # system node is created early — here instead of in the chain
-        # start — so the warm renders against real pinned artifacts and
-        # the cached bytes (#192) are exactly what generation reuses.
-        # A capped user gets no reply (_start_server_side_llm_chain skips
-        # it), so warming the cache for it would be a paid write for nothing.
-        # Nor for a recording that gets no reply because AI usage keeps it
-        # (or its thread) away from AI: the warm would send it to a model.
-        # Nor on a model that is not a chat model (read only, deprecated):
-        # a chat turn never runs on it (a read-only one is refused, a
-        # deprecated one replaced), so the transcript would go to a model
-        # that writes no reply, possibly at another provider. A read never
-        # uses the warm (it goes through the Batch API).
-        from backend.utils.spend import user_is_capped
-        from backend.utils.llm_nodes import is_chat_model
-        from backend.utils.prompt_cache import new_prewarm_token
-        cache_split_offset = (carried or {}).get("cache_split_offset")
-        # The reply waits for the warm sent here to finish before its
-        # first model call (prompt_cache.wait_for_prewarm); None = no warm
-        # was sent, and the reply starts without waiting.
-        prewarm_token = (carried or {}).get("prewarm_token")
-        if (carried is None and user_id and model and label == 'Voice'
-                and is_chat_model(model)
-                and not user_is_capped(user_id)
-                and _ai_replies_allowed(user_id, parent_id)
-                and _voice_reply_refusal(user_id, parent_id, draft) is None
-                and _voice_approval_skip(user_id, parent_id) is None
-                and not _voice_thread_too_long(user_id, parent_id, model)):
-            try:
-                model_cfg = flask_app.config["SUPPORTED_MODELS"].get(model)
-                is_anthropic = bool(
-                    model_cfg and model_cfg["provider"] == "anthropic")
-                from backend.tasks.llm_completion import (
-                    prewarm_anthropic_cache,
-                )
-                if is_anthropic and parent_id is None:
-                    # Fresh thread: warm [system][transcript-so-far] as two
-                    # blocks; generation reads both and prefills only the
-                    # trailing batch (the cache_split_offset two-block split).
-                    transcript_so_far = draft.get_content() or ""
-                    if len(transcript_so_far) >= 500:
-                        parent_id = _create_system_node_early(
-                            user_id, label.lower(), draft, entry=entry)
-                        cache_split_offset = len(transcript_so_far)
-                        prewarm_token = new_prewarm_token()
-                        prewarm_anthropic_cache.delay(
-                            parent_id, user_id, model, transcript_so_far,
-                            (draft.created_at
-                             or datetime.utcnow()).isoformat(),
-                            done_token=prewarm_token,
-                        )
-                elif is_anthropic and parent_id is not None:
-                    # Ongoing thread + long recording: the prior turn's cache
-                    # has lapsed during this >5-min recording, so the prefix is
-                    # cold at generation. Warm the SYSTEM block only — the
-                    # prior conversation sits between system and the transcript
-                    # so the two-block transcript warm doesn't transfer (full
-                    # solution: #224). No cache_split_offset (no transcript
-                    # warm); generation reads system at 0.1x, prefills the rest.
-                    recording_secs = (
-                        datetime.utcnow()
-                        - (draft.created_at or datetime.utcnow())
-                    ).total_seconds()
-                    if recording_secs > PREWARM_ONGOING_MIN_SECONDS:
-                        sys_node = _find_thread_system_node(parent_id)
-                        if sys_node is not None:
-                            prewarm_token = new_prewarm_token()
-                            prewarm_anthropic_cache.delay(
-                                sys_node.id, user_id, model,
-                                done_token=prewarm_token)
-            except Exception:
-                logger.warning(
-                    "Cache pre-warm setup failed; continuing without it",
-                    exc_info=True)
-                cache_split_offset = None
-                prewarm_token = None
-
-        # Wait for the chunks: the ones still stored are queued (< 20, so
-        # they didn't hit the batch threshold during recording, and late
-        # ones), the ones being transcribed are waited for.
-        wait = Wait((carried or {}).get("wait"), time.time())
-        end, own_from = bounds(draft, total_chunks)
-        draft_id = draft.id
-        looking_since = time.monotonic()
-        last_counts = None
-        while True:
-            if db.session.query(Draft.id).filter_by(
-                    id=draft_id).first() is None:
-                # Discarded, or saved as an entry.
-                return _finalize_without_draft(session_id)
-            look = wait.look(session_id, end, own_from, time.time())
-            if look.counts != last_counts:
-                last_counts = look.counts
-                logger.info(
-                    f"Session {session_id}: %d completed, %d failed, %d "
-                    f"stored, %d in progress, {len(look.missing)} not here, "
-                    f"of {total_chunks}" % look.counts)
-            if look.complete:
-                outcome = _close_recording(draft_id, look.counts)
-                if outcome == _CLOSED:
-                    break
-                if outcome == _GONE:
-                    return _finalize_without_draft(session_id)
-            elif look.stored:
-                _transcribe_stored(session_id)
-            elif look.stuck:
-                _queue_lost_again(session_id, wait)
-            if time.monotonic() - looking_since >= FINALIZE_LOOK_SECS:
-                self.apply_async(kwargs={
-                    "session_id": session_id, "total_chunks": total_chunks,
-                    "label": label, "user_id": user_id,
-                    "parent_id": parent_id, "model": model,
-                    "client": client, "entry": entry,
-                    "carried": {
-                        "wait": wait.carry(), "timing": timing,
-                        "cache_split_offset": cache_split_offset,
-                        "prewarm_token": prewarm_token,
-                    },
-                }, countdown=FINALIZE_AGAIN_SECS)
-                return {'session_id': session_id, 'status': 'waiting'}
-            time.sleep(FINALIZE_POLL_SECS)
-
-            # Refresh the session to get updated data
-            db.session.expire_all()
-
-        timing["transcribed"] = time.time()
-        if look.missing or look.gaps:
-            logger.warning(
-                f"Session {session_id}: chunks {look.missing} never came"
-                + (f", {look.gaps} missing before them" if look.gaps else ""))
-
-        # The recording is closed, by this run (_close_recording): its
-        # chunks stay as they are now.
-        draft = Draft.query.filter_by(session_id=session_id).first()
-        if not draft:
+    draft = Draft.query.filter_by(session_id=session_id).first()
+    if not draft:
+        if carried is not None:
             return _finalize_without_draft(session_id)
+        raise ValueError(f"Draft not found for session {session_id}")
+    if draft.streaming_status != "finalizing":
+        # Another run finished it, or it is an interrupted recording
+        # again.
+        return _finalize_without_draft(session_id)
+    if draft.streaming_finish is None:
+        # Stopped before this was kept.
+        recording_finish.asked(draft, label=label, parent_id=parent_id,
+                               model=model, client=client, entry=entry)
+    recording_finish.run_began(draft)
+    db.session.commit()
+    # Read now: the draft may be discarded while the chunks transcribe.
+    recording_started = draft.created_at
 
-        # Get final chunk status
-        chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(
-            NodeTranscriptChunk.chunk_index
-        ).all()
+    # #187: pre-warm the Anthropic prompt cache while the trailing
+    # chunks transcribe. Fresh Voice threads only (for an ongoing
+    # thread the prior turn's cache is usually still warm). The
+    # system node is created early — here instead of in the chain
+    # start — so the warm renders against real pinned artifacts and
+    # the cached bytes (#192) are exactly what generation reuses.
+    # A capped user gets no reply (_start_server_side_llm_chain skips
+    # it), so warming the cache for it would be a paid write for nothing.
+    # Nor for a recording that gets no reply because AI usage keeps it
+    # (or its thread) away from AI: the warm would send it to a model.
+    # Nor on a model that is not a chat model (read only, deprecated):
+    # a chat turn never runs on it (a read-only one is refused, a
+    # deprecated one replaced), so the transcript would go to a model
+    # that writes no reply, possibly at another provider. A read never
+    # uses the warm (it goes through the Batch API).
+    from backend.utils.spend import user_is_capped
+    from backend.utils.llm_nodes import is_chat_model
+    from backend.utils.prompt_cache import new_prewarm_token
+    cache_split_offset = (carried or {}).get("cache_split_offset")
+    # The reply waits for the warm sent here to finish before its
+    # first model call (prompt_cache.wait_for_prewarm); None = no warm
+    # was sent, and the reply starts without waiting.
+    prewarm_token = (carried or {}).get("prewarm_token")
+    if (carried is None and user_id and model and label == 'Voice'
+            and is_chat_model(model)
+            and not user_is_capped(user_id)
+            and _ai_replies_allowed(user_id, parent_id)
+            and _voice_reply_refusal(user_id, parent_id, draft) is None
+            and _voice_approval_skip(user_id, parent_id) is None
+            and not _voice_thread_too_long(user_id, parent_id, model)):
+        try:
+            model_cfg = flask_app.config["SUPPORTED_MODELS"].get(model)
+            is_anthropic = bool(
+                model_cfg and model_cfg["provider"] == "anthropic")
+            from backend.tasks.llm_completion import (
+                prewarm_anthropic_cache,
+            )
+            if is_anthropic and parent_id is None:
+                # Fresh thread: warm [system][transcript-so-far] as two
+                # blocks; generation reads both and prefills only the
+                # trailing batch (the cache_split_offset two-block split).
+                transcript_so_far = draft.get_content() or ""
+                if len(transcript_so_far) >= 500:
+                    parent_id = _create_system_node_early(
+                        user_id, label.lower(), draft, entry=entry)
+                    cache_split_offset = len(transcript_so_far)
+                    prewarm_token = new_prewarm_token()
+                    recording_finish.note(
+                        draft, cache_split_offset=cache_split_offset,
+                        prewarm_token=prewarm_token)
+                    db.session.commit()
+                    prewarm_anthropic_cache.delay(
+                        parent_id, user_id, model, transcript_so_far,
+                        (draft.created_at
+                         or datetime.utcnow()).isoformat(),
+                        done_token=prewarm_token,
+                    )
+            elif is_anthropic and parent_id is not None:
+                # Ongoing thread + long recording: the prior turn's cache
+                # has lapsed during this >5-min recording, so the prefix is
+                # cold at generation. Warm the SYSTEM block only — the
+                # prior conversation sits between system and the transcript
+                # so the two-block transcript warm doesn't transfer (full
+                # solution: #224). No cache_split_offset (no transcript
+                # warm); generation reads system at 0.1x, prefills the rest.
+                recording_secs = (
+                    datetime.utcnow()
+                    - (draft.created_at or datetime.utcnow())
+                ).total_seconds()
+                if recording_secs > PREWARM_ONGOING_MIN_SECONDS:
+                    sys_node = _find_thread_system_node(parent_id)
+                    if sys_node is not None:
+                        prewarm_token = new_prewarm_token()
+                        recording_finish.note(
+                            draft, prewarm_token=prewarm_token)
+                        db.session.commit()
+                        prewarm_anthropic_cache.delay(
+                            sys_node.id, user_id, model,
+                            done_token=prewarm_token)
+        except Exception:
+            logger.warning(
+                "Cache pre-warm setup failed; continuing without it",
+                exc_info=True)
+            cache_split_offset = None
+            prewarm_token = None
 
-        done_at = [c.completed_at for c in chunks if c.completed_at]
-        if done_at:
-            # When the last chunk was actually done (the loop polls).
-            timing["last_chunk_done"] = max(done_at).replace(
-                tzinfo=timezone.utc).timestamp()
-        if recording_started:
-            timing["recording_secs"] = round(
-                timing["finalize_start"]
-                - recording_started.replace(tzinfo=timezone.utc).timestamp(),
-                1)
-        timing["chunks"] = total_chunks
+    # Wait for the chunks: the ones still stored are queued (< 20, so
+    # they didn't hit the batch threshold during recording, and late
+    # ones), the ones being transcribed are waited for.
+    wait = Wait((carried or {}).get("wait"), time.time())
+    end, own_from = bounds(draft, total_chunks)
+    draft_id = draft.id
+    looking_since = time.monotonic()
+    last_counts = None
+    while True:
+        if db.session.query(Draft.id).filter_by(
+                id=draft_id, streaming_status="finalizing",
+        ).first() is None:
+            # Discarded, or saved as an entry.
+            return _finalize_without_draft(session_id)
+        look = wait.look(session_id, end, own_from, time.time())
+        if look.counts != last_counts:
+            last_counts = look.counts
+            logger.info(
+                f"Session {session_id}: %d completed, %d failed, %d "
+                f"stored, %d in progress, {len(look.missing)} not here, "
+                f"of {total_chunks}" % look.counts)
+        if look.complete:
+            outcome = _close_recording(draft_id, look.counts)
+            if outcome == _CLOSED:
+                break
+            if outcome == _GONE:
+                return _finalize_without_draft(session_id)
+        elif look.stored:
+            _transcribe_stored(session_id)
+        elif look.stuck:
+            _queue_lost_again(session_id, wait)
+        if time.monotonic() - looking_since >= FINALIZE_LOOK_SECS:
+            recording_finish.run_ended(draft)
+            db.session.commit()
+            task.apply_async(kwargs={
+                "session_id": session_id, "total_chunks": total_chunks,
+                "label": label, "user_id": user_id,
+                "parent_id": parent_id, "model": model,
+                "client": client, "entry": entry,
+                "carried": {
+                    "wait": wait.carry(), "timing": timing,
+                    "cache_split_offset": cache_split_offset,
+                    "prewarm_token": prewarm_token,
+                },
+            }, countdown=FINALIZE_AGAIN_SECS)
+            return {'session_id': session_id, 'status': 'waiting'}
+        time.sleep(FINALIZE_POLL_SECS)
 
-        completed_chunks = [c for c in chunks if c.status == 'completed']
-        failed_chunks = [c for c in chunks if c.status == 'failed']
+        # Refresh the session to get updated data
+        db.session.expire_all()
 
-        # Final content assembly from completed chunks
-        full_transcript = recording_pieces.text_of(completed_chunks)
-        # Chunks kept without their text (a recording longer than the
-        # limit; utils/recording_limits) did not fail: their audio is kept,
-        # and a note at the end of the text says why.
-        untranscribed = [c for c in failed_chunks
-                         if recording_limits.untranscribed_code(c.error)]
-        if untranscribed:
-            failed_chunks = [c for c in failed_chunks
-                             if c not in untranscribed]
-        untranscribed_note = recording_limits.untranscribed_note(
-            untranscribed, bool(full_transcript.strip()))
+    timing["transcribed"] = time.time()
+    if look.missing or look.gaps:
+        logger.warning(
+            f"Session {session_id}: chunks {look.missing} never came"
+            + (f", {look.gaps} missing before them" if look.gaps else ""))
 
-        # Title only standalone top-level voice notes. Voice-workflow turns
-        # (label='Voice') are conversation messages, not journal notes — never
-        # title them (also stops the title leaking onto the node via the
-        # frontend POST /voice fallback when the server-side chain is skipped).
-        title_label = label or "Voice note"
-        # Chunks kept without their text because the entry may not be read
-        # by AI (#665) get a note that says so, not "failed".
-        failed_note = None
+    # The recording is closed, by this run (_close_recording): its
+    # chunks stay as they are now.
+    # Get final chunk status
+    chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(
+        NodeTranscriptChunk.chunk_index
+    ).all()
+
+    done_at = [c.completed_at for c in chunks if c.completed_at]
+    if done_at:
+        # When the last chunk was actually done (the loop polls).
+        timing["last_chunk_done"] = max(done_at).replace(
+            tzinfo=timezone.utc).timestamp()
+    if recording_started:
+        timing["recording_secs"] = round(
+            timing["finalize_start"]
+            - recording_started.replace(tzinfo=timezone.utc).timestamp(),
+            1)
+    timing["chunks"] = total_chunks
+
+    completed_chunks = [c for c in chunks if c.status == 'completed']
+    failed_chunks = [c for c in chunks if c.status == 'failed']
+
+    # Final content assembly from completed chunks
+    full_transcript = recording_pieces.text_of(completed_chunks)
+    # Chunks kept without their text (a recording longer than the
+    # limit; utils/recording_limits) did not fail: their audio is kept,
+    # and a note at the end of the text says why.
+    untranscribed = [c for c in failed_chunks
+                     if recording_limits.untranscribed_code(c.error)]
+    if untranscribed:
+        failed_chunks = [c for c in failed_chunks
+                         if c not in untranscribed]
+    untranscribed_note = recording_limits.untranscribed_note(
+        untranscribed, bool(full_transcript.strip()))
+
+    # Title only standalone top-level voice notes. Voice-workflow turns
+    # (label='Voice') are conversation messages, not journal notes — never
+    # title them (also stops the title leaking onto the node via the
+    # frontend POST /voice fallback when the server-side chain is skipped).
+    title_label = label or "Voice note"
+    # Chunks kept without their text because the entry may not be read
+    # by AI (#665) get a note that says so, not "failed".
+    failed_note = None
+    if failed_chunks:
+        failed_note = (
+            not_transcribed_note(failed_chunks,
+                                 bool(full_transcript.strip()))
+            or recording_limits.NOTE_FAILED)
+    # A part of the recording that is not at the server at all.
+    missing_note = (recording_limits.NOTE_MISSING
+                    if chunks and (look.missing or look.gaps) else None)
+    if draft.parent_id is None and label != 'Voice':
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if failed_chunks:
-            failed_note = (
-                not_transcribed_note(failed_chunks,
-                                     bool(full_transcript.strip()))
-                or recording_limits.NOTE_FAILED)
-        # A part of the recording that is not at the server at all.
-        missing_note = (recording_limits.NOTE_MISSING
-                        if chunks and (look.missing or look.gaps) else None)
-        if draft.parent_id is None and label != 'Voice':
-            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            if failed_chunks:
-                final_content = (
-                    f"# {timestamp} {title_label}\n\n"
-                    f"{failed_note}\n\n"
-                    f"{full_transcript}"
-                )
-            else:
-                final_content = f"# {timestamp} {title_label}\n\n{full_transcript}"
+            final_content = (
+                f"# {timestamp} {title_label}\n\n"
+                f"{failed_note}\n\n"
+                f"{full_transcript}"
+            )
         else:
-            if failed_chunks:
-                final_content = (
-                    f"{failed_note}\n\n"
-                    f"{full_transcript}"
-                )
-            else:
-                final_content = full_transcript
-
-        # Refresh draft and update content (but don't mark completed yet
-        # if we're about to start a server-side LLM chain — we need to set
-        # llm_node_id in the same commit so the SSE all_complete event
-        # includes it).
-        if (user_id and model and label == 'Voice'
-                and chunks and not full_transcript.strip()
-                and not failed_chunks and not untranscribed):
-            # Empty text from chunks that completed (#513): the entry says so.
-            final_content = "*Note: No words were transcribed*"
-        for note in (untranscribed_note, missing_note):
-            final_content = recording_limits.with_note(final_content, note)
-        db.session.refresh(draft)
-        draft.set_content(final_content)
-        draft.streaming_completed_chunks = len(completed_chunks)
-
-        should_chain = (user_id and model and full_transcript.strip()
-                        and label == 'Voice')
-        # #513: a Voice recording with no transcribed text gets no reply.
-        # The web/iPhone fallback would otherwise send the failure note (or
-        # nothing) to the model.
-        no_text = (user_id and model and label == 'Voice'
-                   and not full_transcript.strip())
-
-        if no_text and not chunks:
-            # No audio was stored at all (started, then stopped at once):
-            # nothing to keep, no entry, no reply. The draft goes with its
-            # warning (SSE deletes the row) and its empty folder.
-            draft.streaming_status = 'completed'
-            draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_WORDS
-            db.session.commit()
-            shutil.rmtree(
-                storage_path(pathlib.Path(os.environ.get(
-                    "AUDIO_STORAGE_PATH", "data/audio")).resolve(),
-                    "drafts", user_id, session_id),
-                ignore_errors=True)
-        elif no_text:
-            # Keep the recording (note + audio) as an entry, with no reply.
-            # Chunks still pending when the wait ran out count as failed
-            # (above), as do chunks past the length limit; empty text gets
-            # its own note.
-            if failed_chunks or untranscribed:
-                skip_message = VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED
-            else:
-                skip_message = VOICE_REPLY_SKIPPED_NO_WORDS
-            try:
-                _start_server_side_llm_chain(
-                    draft, session_id, final_content,
-                    user_id, parent_id, model, label,
-                    entry=entry,
-                    skip_message=skip_message,
-                )
-            except Exception as e:
-                logger.error(
-                    f"Saving untranscribed recording failed for session "
-                    f"{session_id}: {e}", exc_info=True
-                )
-                db.session.rollback()
-                draft = Draft.query.filter_by(session_id=session_id).first()
-                draft.streaming_status = 'completed'
-                db.session.commit()
-        elif should_chain:
-            try:
-                # Audio kept without its text, or never received: the
-                # entry's notes say so (after the transcript, so a
-                # pre-warmed prefix still holds).
-                transcript = full_transcript
-                for note in (untranscribed_note, failed_note, missing_note):
-                    transcript = recording_limits.with_note(transcript, note)
-                _start_server_side_llm_chain(
-                    draft, session_id, transcript,
-                    user_id, parent_id, model, label,
-                    cache_split_offset=cache_split_offset,
-                    prewarm_token=prewarm_token,
-                    timing=timing,
-                    client=client,
-                    entry=entry,
-                )
-            except Exception as e:
-                logger.error(
-                    f"Server-side LLM chain failed for session "
-                    f"{session_id}: {e}", exc_info=True
-                )
-                # Non-fatal: mark completed without llm_node_id;
-                # frontend can still trigger LLM the old way
-                db.session.rollback()
-                draft = Draft.query.filter_by(session_id=session_id).first()
-                draft.streaming_status = 'completed'
-                db.session.commit()
+            final_content = f"# {timestamp} {title_label}\n\n{full_transcript}"
+    else:
+        if failed_chunks:
+            final_content = (
+                f"{failed_note}\n\n"
+                f"{full_transcript}"
+            )
         else:
-            draft.streaming_status = 'completed'
-            db.session.commit()
+            final_content = full_transcript
 
-        logger.info(
-            f"Draft streaming finalized for session {session_id}: "
-            f"{len(completed_chunks)} chunks, {len(full_transcript)} characters"
-        )
+    # Refresh draft and update content (but don't mark completed yet
+    # if we're about to start a server-side LLM chain — we need to set
+    # llm_node_id in the same commit so the SSE all_complete event
+    # includes it).
+    if (user_id and model and label == 'Voice'
+            and chunks and not full_transcript.strip()
+            and not failed_chunks and not untranscribed):
+        # Empty text from chunks that completed (#513): the entry says so.
+        final_content = "*Note: No words were transcribed*"
+    for note in (untranscribed_note, missing_note):
+        final_content = recording_limits.with_note(final_content, note)
+    # From here to the commit that ends the recording the draft's row is
+    # locked, so no other run and no form makes an entry of it too.
+    draft = recording_pieces.locked_draft(draft_id)
+    if draft is None or draft.streaming_status != "finalizing":
+        db.session.rollback()
+        return _finalize_without_draft(session_id)
+    draft.set_content(final_content)
+    draft.streaming_completed_chunks = len(completed_chunks)
 
-        return {
-            'session_id': session_id,
-            'status': 'completed',
-            'completed_chunks': len(completed_chunks),
-            'failed_chunks': len(failed_chunks),
-            'transcript_length': len(full_transcript)
-        }
+    should_chain = (user_id and model and full_transcript.strip()
+                    and label == 'Voice')
+    # #513: a Voice recording with no transcribed text gets no reply.
+    # The web/iPhone fallback would otherwise send the failure note (or
+    # nothing) to the model.
+    no_text = (user_id and model and label == 'Voice'
+               and not full_transcript.strip())
+
+    if no_text and not chunks:
+        # No audio was stored at all (started, then stopped at once):
+        # nothing to keep, no entry, no reply. The draft goes with its
+        # warning (SSE deletes the row) and its empty folder.
+        draft.streaming_status = 'completed'
+        draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_WORDS
+        db.session.commit()
+        shutil.rmtree(
+            storage_path(pathlib.Path(os.environ.get(
+                "AUDIO_STORAGE_PATH", "data/audio")).resolve(),
+                "drafts", user_id, session_id),
+            ignore_errors=True)
+    elif no_text:
+        # Keep the recording (note + audio) as an entry, with no reply.
+        # Chunks still pending when the wait ran out count as failed
+        # (above), as do chunks past the length limit; empty text gets
+        # its own note.
+        if failed_chunks or untranscribed:
+            skip_message = VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED
+        else:
+            skip_message = VOICE_REPLY_SKIPPED_NO_WORDS
+        try:
+            _start_server_side_llm_chain(
+                draft, session_id, final_content,
+                user_id, parent_id, model, label,
+                entry=entry,
+                skip_message=skip_message,
+            )
+        except Exception as e:
+            logger.error(
+                f"Saving untranscribed recording failed for session "
+                f"{session_id}: {e}", exc_info=True
+            )
+            _complete_without_entry(draft_id, final_content)
+    elif should_chain:
+        try:
+            # Audio kept without its text, or never received: the
+            # entry's notes say so (after the transcript, so a
+            # pre-warmed prefix still holds).
+            transcript = full_transcript
+            for note in (untranscribed_note, failed_note, missing_note):
+                transcript = recording_limits.with_note(transcript, note)
+            _start_server_side_llm_chain(
+                draft, session_id, transcript,
+                user_id, parent_id, model, label,
+                cache_split_offset=cache_split_offset,
+                prewarm_token=prewarm_token,
+                timing=timing,
+                client=client,
+                entry=entry,
+            )
+        except Exception as e:
+            logger.error(
+                f"Server-side LLM chain failed for session "
+                f"{session_id}: {e}", exc_info=True
+            )
+            # Non-fatal: mark completed without llm_node_id;
+            # frontend can still trigger LLM the old way
+            _complete_without_entry(draft_id, final_content)
+    else:
+        draft.streaming_status = 'completed'
+        db.session.commit()
+
+    logger.info(
+        f"Draft streaming finalized for session {session_id}: "
+        f"{len(completed_chunks)} chunks, {len(full_transcript)} characters"
+    )
+
+    return {
+        'session_id': session_id,
+        'status': 'completed',
+        'completed_chunks': len(completed_chunks),
+        'failed_chunks': len(failed_chunks),
+        'transcript_length': len(full_transcript)
+    }
 
 
 # What _close_recording found.
@@ -1975,6 +2050,24 @@ _GONE = "draft_deleted"
 # entry (it closes it, routes/drafts._close_for_saving) is left alone. A save
 # takes seconds and deletes the draft; one still there after this failed.
 SAVE_TAKES = timedelta(minutes=2)
+
+
+@celery.task
+def finish_lost_recordings():
+    """Beat (every minute): send another run of finalize_draft_streaming for
+    each stopped recording whose run was lost (utils/recording_finish). One
+    query when there is none."""
+    sent = 0
+    with flask_app.app_context():
+        for draft_id in recording_finish.without_a_run():
+            job = recording_finish.next_run(draft_id)
+            if job is None:
+                continue
+            logger.warning(f"Session {job['session_id']}: nobody finishes "
+                           "it, another run is sent")
+            finalize_draft_streaming.delay(**job)
+            sent += 1
+    return {"sent": sent}
 
 
 def _close_recording(draft_id, counts):
@@ -1989,7 +2082,9 @@ def _close_recording(draft_id, counts):
     if draft is None:
         db.session.rollback()
         return _GONE
+    # Closed, but not by a lost run of this task: a form is saving it.
     if (draft.streaming_closed_at is not None
+            and "closed" not in draft.streaming_finish
             and datetime.utcnow() - draft.streaming_closed_at < SAVE_TAKES):
         db.session.rollback()
         return _NOT_YET
@@ -1998,8 +2093,20 @@ def _close_recording(draft_id, counts):
         db.session.rollback()
         return _NOT_YET
     recording_pieces.close(draft)
+    recording_finish.note(draft, closed=True)
     db.session.commit()
     return _CLOSED
+
+
+def _complete_without_entry(draft_id, content):
+    """The entry could not be made: the draft keeps the recording, and the
+    app that waits for it makes the entry itself."""
+    db.session.rollback()
+    draft = recording_pieces.locked_draft(draft_id)
+    if draft is not None and draft.streaming_status == "finalizing":
+        draft.set_content(content)
+        draft.streaming_status = 'completed'
+    db.session.commit()
 
 
 def _finalize_without_draft(session_id):
@@ -2063,7 +2170,9 @@ def _stamp_glean_entry(system_node, user_id, entry):
 
 def _create_system_node_early(user_id, prompt_key, draft, entry=None):
     """Create the thread's system node at finalize START (#187) so the
-    cache pre-warm renders against real pinned artifacts. Returns its id.
+    cache pre-warm renders against real pinned artifacts. Returns its id,
+    which is also kept with the draft: a run that follows a lost one
+    continues this thread.
 
     Mirrors the fresh-thread branch of _start_server_side_llm_chain,
     which then simply receives this node as parent_id.
@@ -2087,6 +2196,7 @@ def _create_system_node_early(user_id, prompt_key, draft, entry=None):
         system_node.id, user_id, prompt_record=prompt_record,
     )
     _stamp_glean_entry(system_node, user_id, entry)
+    recording_finish.note(draft, parent_id=system_node.id)
     db.session.commit()
     return system_node.id
 
@@ -2115,12 +2225,14 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     Mirrors the logic in voice.py POST handler:
     1. If no parent_id → create system node (with workflow prompt)
     2. Create user node with transcript
-    3. Move streaming audio to user node (without deleting draft)
-    4. Create LLM placeholder node (enqueue=False), stamped with the
+    3. Create LLM placeholder node (enqueue=False), stamped with the
        *client* the finalize request came from
-    5. Set draft.llm_node_id AND draft.streaming_status='completed'
-       in one commit so the SSE all_complete event includes llm_node_id
-    6. Enqueue generate_llm_response — it dispatches TTS per node at each
+    4. In the same commit move the streaming audio to the user node
+       (without deleting draft) and set draft.llm_node_id AND
+       draft.streaming_status='completed': the SSE all_complete event
+       includes llm_node_id, and a run that is lost here leaves either
+       nothing or everything
+    5. Enqueue generate_llm_response — it dispatches TTS per node at each
        node's own finalization (interim steps included), so interim audio
        is playable while the continuation call is still generating.
        *prewarm_token* names the cache pre-warm finalize sent; the reply
@@ -2212,21 +2324,24 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     _split_parts = split_node_into_chain(user_node)
     tip_node = _split_parts[-1] if _split_parts else user_node
 
-    # Move streaming audio and transcript-chunk rows to the user node.
-    # Unlike attach_streaming_audio_to_node this does NOT delete the draft
-    # (we still need it for the SSE all_complete event).
-    audio_storage_root = pathlib.Path(
-        os.environ.get("AUDIO_STORAGE_PATH", "data/audio")
-    ).resolve()
-    move_session_audio_to_node(
-        draft, user_node, logger, root=audio_storage_root)
-    user_node.streaming_transcription = True
+    def move_audio():
+        # Move streaming audio and transcript-chunk rows to the user node.
+        # Unlike attach_streaming_audio_to_node this does NOT delete the
+        # draft (we still need it for the SSE all_complete event). Right
+        # before the commit: moved files don't come back with a rollback.
+        audio_storage_root = pathlib.Path(
+            os.environ.get("AUDIO_STORAGE_PATH", "data/audio")
+        ).resolve()
+        move_session_audio_to_node(
+            draft, user_node, logger, root=audio_storage_root)
+        user_node.streaming_transcription = True
 
     if refused is not None:
         logger.info(
             "Voice recording saved without a reply: AI usage keeps it away "
             "from AI (session_id=%s user_id=%s node=%s)",
             session_id, user_id, user_node.id)
+        move_audio()
         _skip_voice_reply(
             draft, user_node,
             skip_message or VOICE_REPLY_SKIPPED_AI_USAGE)
@@ -2268,10 +2383,21 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     from backend.utils.thread_size import (
         ThreadTooLong,
     )
+
+    def end_recording(llm_node):
+        # Mark TTS as pending now so the frontend's POST /tts endpoint
+        # detects the in-progress server-side flow and skips duplicate
+        # enqueue (generate_llm_response dispatches the actual TTS task
+        # when this node finalizes).
+        llm_node.tts_task_status = 'pending'
+        draft.llm_node_id = llm_node.id
+        draft.streaming_status = 'completed'
+        move_audio()
+
     try:
         llm_node, _ = create_llm_placeholder(
             tip_node.id, model, user_id, enqueue=False,
-            ai_usage=ai_usage, client=client,
+            ai_usage=ai_usage, client=client, before_commit=end_recording,
         )
     except (UserExportValidationError, ParentDeletedError,
             SpendCapExceeded, AIUsageRefused, ReadOnlyModelRefused,
@@ -2293,20 +2419,9 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             "(session_id=%s user_id=%s)",
             message, session_id, user_id,
         )
+        move_audio()
         _skip_voice_reply(draft, user_node, message)
         return
-
-    # Mark TTS as pending now so the frontend's POST /tts endpoint
-    # detects the in-progress server-side flow and skips duplicate
-    # enqueue (generate_llm_response dispatches the actual TTS task
-    # when this node finalizes).
-    llm_node.tts_task_status = 'pending'
-
-    # CRITICAL: set llm_node_id AND streaming_status in one commit so
-    # the SSE all_complete event includes the llm_node_id.
-    draft.llm_node_id = llm_node.id
-    draft.streaming_status = 'completed'
-    db.session.commit()
 
     if timing:
         # #371: the finalize task's marks, under the reply node.

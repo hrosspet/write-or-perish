@@ -56,6 +56,8 @@ TASK_QUEUES = {
     "backend.tasks.streaming_transcription.transcribe_draft_chunk": _I,
     "backend.tasks.streaming_transcription.transcribe_chunk_batch": _I,
     "backend.tasks.streaming_transcription.finalize_draft_streaming": _I,
+    # Beat (every minute): sends the one above again where it was lost.
+    "backend.tasks.streaming_transcription.finish_lost_recordings": _I,
     "backend.tasks.voice_todo_merge.apply_voice_todo": _I,
 
     # Text to speech: a reply, a profile or a saved reference the user

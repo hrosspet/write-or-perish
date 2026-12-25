@@ -621,6 +621,10 @@ class TestDictationFinalize:
                             raising=False)
         _recording(tasks.user, "s-fin", "none", [0, 1], tasks.root)
 
+        # As the Stop's route leaves it.
+        Draft.query.filter_by(session_id="s-fin").update(
+            {"streaming_status": "finalizing"})
+        _db.session.commit()
         tasks.st.finalize_draft_streaming(MagicMock(), "s-fin", 2)
 
         delay.assert_not_called()

@@ -15,7 +15,7 @@ import pathlib
 import os
 from datetime import datetime
 from typing import NamedTuple
-from backend.utils import recording_pieces
+from backend.utils import recording_finish, recording_pieces
 from backend.utils.audio_storage import (
     is_storage_id, move_session_audio_to_node, storage_path,
 )
@@ -1927,6 +1927,8 @@ def finalize_streaming(session_id):
         db.session.rollback()
         return jsonify({"error": "Invalid total_chunks"}), 400
     draft.streaming_status = "finalizing"
+    recording_finish.asked(draft, label=label, parent_id=parent_id,
+                           model=model, client=request_client(), entry=entry)
     draft.streaming_end_index = total_chunks
     # The whole recording's chunks: what the devices before this one left,
     # and this one's own.
@@ -1938,31 +1940,37 @@ def finalize_streaming(session_id):
     # Queue finalization task
     from backend.tasks.streaming_transcription import finalize_draft_streaming
 
-    task = finalize_draft_streaming.delay(
-        session_id=session_id,
-        total_chunks=all_chunks,
-        label=label,
-        user_id=current_user.id,
-        parent_id=parent_id,
-        model=model,
-        # The reply placeholder is made in the task, outside this
-        # request: hand it the app the user is talking from.
-        client=request_client(),
-        entry=entry,
-    )
+    try:
+        task_id = finalize_draft_streaming.delay(
+            session_id=session_id,
+            total_chunks=all_chunks,
+            label=label,
+            user_id=current_user.id,
+            parent_id=parent_id,
+            model=model,
+            # The reply placeholder is made in the task, outside this
+            # request: hand it the app the user is talking from.
+            client=request_client(),
+            entry=entry,
+        ).id
+    except Exception as e:  # noqa: BLE001 - finish_lost_recordings sends it
+        current_app.logger.error(
+            f"Streaming session {session_id}: the finalize task was not "
+            f"queued: {type(e).__name__}")
+        task_id = None
 
     # Log chunk status at time of finalize request
     existing_chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).all()
     chunk_summary = [(c.chunk_index, c.status) for c in existing_chunks]
     current_app.logger.info(
         f"Finalizing streaming session {session_id}, "
-        f"total_chunks: {total_chunks}, task: {task.id}, "
+        f"total_chunks: {total_chunks}, task: {task_id}, "
         f"existing_chunks_in_db: {chunk_summary}"
     )
 
     return jsonify({
         "message": "Finalization started",
-        "task_id": task.id,
+        "task_id": task_id,
         "draft_id": draft_id,
         "total_chunks": total_chunks
     }), 202

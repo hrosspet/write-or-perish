@@ -1,0 +1,362 @@
+"""A Stop is always followed by its entry, also when the task that makes it
+is lost (A.249): its message goes with a restart of the workers, its process
+is killed, or it raises. Another run follows, and there is one entry and one
+reply, whatever the first one had done. When no run gets through, the person
+has the recording back among the interrupted ones.
+"""
+import shutil
+from datetime import timedelta
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.extensions import db
+from backend.models import Draft, Node, NodeTranscriptChunk
+from backend.tests.fake_redis import install
+from backend.tests.recording_world import Device, WorkerKilled, World
+from backend.tests.test_no_replies_for_none import (  # noqa: F401
+    _user, _voice_draft, st,
+)
+from backend.utils import (
+    recording_finish, recording_limits, recording_pieces, run_locks,
+)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def redis(monkeypatch):
+    return install(monkeypatch)
+
+
+@pytest.fixture
+def stopped(world, redis):
+    """A dictation of three pieces, after its Stop."""
+    device = Device(world, "phone")
+    device.start()
+    device.say("one", "two", "three")
+    session = device.rec.session
+    assert device.stop().status_code == 202
+    return session
+
+
+def _look(world):
+    """The look that is taken every minute."""
+    world.tasks.finish_lost_recordings()
+
+
+def _minutes(world, redis, minutes):
+    """Time goes by, with a look each minute."""
+    for _ in range(minutes):
+        world.pass_time(minutes=1)
+        redis.advance(60)
+        _look(world)
+
+
+def _names(world):
+    return [task.name for task, _kwargs, _id in world.queue]
+
+
+def _kill(world, monkeypatch, where, module=None):
+    """The next task's process is killed when it comes to *where* (of
+    streaming_transcription, or *module*): nothing after it happens, and its
+    key stays until it runs out."""
+    def killed(*_args, **_kwargs):
+        raise WorkerKilled()
+    with monkeypatch.context() as m:
+        m.setattr(module or world.tasks, where, killed)
+        m.setattr(run_locks.RunLock, "release", lambda self: None)
+        with pytest.raises(WorkerKilled):
+            world.work()
+
+
+def _finished(world, session):
+    world.work_off()
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert draft.text.endswith("one two three")
+
+
+def test_a_message_lost_with_the_workers_restart(world, redis, stopped):
+    world.lose_task()
+    _minutes(world, redis, 1)
+    assert world.queue == []
+    _minutes(world, redis, 2)
+    assert _names(world) == ["finalize_draft_streaming"]
+    _finished(world, stopped)
+    assert world.heard == ["one", "two", "three"]
+
+
+def test_the_queue_does_not_take_the_stop(world, redis, monkeypatch):
+    device = Device(world, "phone")
+    device.start()
+    device.say("one", "two", "three")
+    session = device.rec.session
+    device.send()
+
+    def down(**_kwargs):
+        raise ConnectionRefusedError("no broker")
+    with monkeypatch.context() as m:
+        m.setattr(world.tasks.finalize_draft_streaming, "delay", down)
+        assert device.stop().status_code == 202
+    _minutes(world, redis, 3)
+    _finished(world, session)
+
+
+@pytest.mark.parametrize("where, module", [
+    ("_transcribe_stored", None),       # at its first look
+    ("_close_recording", None),         # everything is transcribed
+    ("text_of", recording_pieces),      # closed, and not an entry yet
+])
+def test_a_process_that_is_killed(world, redis, stopped, monkeypatch, where,
+                                  module):
+    if where != "_transcribe_stored":
+        world.work_off(most=2)      # the first look, and the transcription
+        assert _names(world) == ["finalize_draft_streaming"]
+    _kill(world, monkeypatch, where, module)
+    _minutes(world, redis, 3)
+    _finished(world, stopped)
+    assert world.heard == ["one", "two", "three"]
+
+
+def test_a_run_that_lives_is_the_only_one(world, redis, stopped, monkeypatch):
+    # The first one takes ten minutes, and says each time that it lives.
+    seen = {}
+
+    def slow(_session_id):
+        for _ in range(10):
+            world.pass_time(minutes=1)
+            redis.advance(60)
+            for lock in locks:
+                lock.beat()
+            _look(world)
+        # A message of the same recording that comes meanwhile.
+        seen["second"] = world.tasks.finalize_draft_streaming(
+            MagicMock(), stopped, 3)
+    locks = []
+    acquire = run_locks.RunLock.acquire
+
+    def acquired(self):
+        taken = acquire(self)
+        if taken:
+            locks.append(self)
+        return taken
+    monkeypatch.setattr(run_locks.RunLock, "acquire", acquired)
+    with monkeypatch.context() as m:
+        m.setattr(world.tasks, "_transcribe_stored", slow)
+        world.work()
+    assert seen["second"]["status"] == "another_run"
+    assert _names(world) == ["finalize_draft_streaming"]   # its own next run
+
+
+def test_two_messages_of_one_recording_become_one(world, redis, stopped):
+    task, kwargs, task_id = world.queue[0]
+    world.queue += [(task, dict(kwargs), task_id)] * 3
+    _finished(world, stopped)
+    assert world.heard == ["one", "two", "three"]
+    assert world.queue == []
+
+
+def test_no_run_gets_through_and_the_person_has_it_back(
+        world, redis, stopped, monkeypatch):
+    for _ in range(3):
+        _kill(world, monkeypatch, "_transcribe_stored")
+        _minutes(world, redis, 3)
+    assert world.queue == []
+    assert [d["session_id"] for d in world.interrupted()] == [stopped]
+
+    # On another device, and with a server that works again.
+    laptop = Device(world, "laptop")
+    assert laptop.claim(stopped).status_code == 200
+    laptop.say("four")
+    assert laptop.stop().status_code == 202
+    world.work_off()
+    assert world.draft(stopped).text.endswith("one two three\n\nfour")
+    assert world.heard == ["one", "two", "three", "four"]
+
+
+def test_a_run_that_raises_is_followed_soon(world, redis, stopped, monkeypatch):
+    def refuses(*_args):
+        raise ConnectionError("the database restarts")
+    with monkeypatch.context() as m:
+        m.setattr(world.tasks, "_transcribe_stored", refuses)
+        world.work()
+        assert _names(world) == ["finalize_draft_streaming"]
+        world.work()
+    _finished(world, stopped)
+
+
+def test_three_that_raise_and_the_person_has_it_back_at_once(
+        world, redis, stopped, monkeypatch):
+    def refuses(*_args):
+        raise RuntimeError("always")
+    monkeypatch.setattr(world.tasks, "_transcribe_stored", refuses)
+    world.work_off()
+    assert len(world.failed_tasks) == 3
+    assert [d["session_id"] for d in world.interrupted()] == [stopped]
+
+
+def test_a_missing_piece_is_waited_for_from_the_stop_on(world, redis):
+    # An installed app that gave up sending its last piece.
+    phone = Device(world, "phone", knows=False)
+    phone.start()
+    phone.say("one", "two", "three")
+    session = phone.rec.session
+    phone.send_one(), phone.send_one()
+    assert phone.finalize().status_code == 202
+    world.lose_task()
+    _minutes(world, redis, 9)
+    world.work_off()
+    assert world.draft(session).streaming_status == "finalizing"
+    _minutes(world, redis, 1)
+    world.work_off()
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert draft.text.endswith(f"one two\n\n{recording_limits.NOTE_MISSING}")
+
+
+def test_a_run_is_no_edit_of_the_draft(world, redis, stopped):
+    world.lose_task()
+    before = world.draft(stopped).updated_at
+    _minutes(world, redis, 3)
+    world.pass_time(minutes=-3)
+    assert world.draft(stopped).updated_at == before
+
+
+def test_a_recording_stopped_before_this_was_kept_stays(world, redis, stopped):
+    world.lose_task()
+    with world.app.app_context():
+        Draft.query.update({Draft.streaming_finish_at: None})
+        db.session.commit()
+    _minutes(world, redis, 10)
+    assert world.queue == []
+
+
+# ── A Voice turn: one thread, one entry, one reply ───────────────────────
+
+WORDS = " ".join(["spoken words"] * 60)  # enough to warm the cache for
+
+
+def _voice_turn(st, tmp_path):      # noqa: F811
+    user = _user()
+    draft = _voice_draft(user, "sess-lost", "chat", text=WORDS)
+    draft.set_content(WORDS)
+    draft.streaming_total_chunks = 1
+    recording_finish.asked(draft, label="Voice", parent_id=None,
+                           model="claude-test", client="ios", entry=None)
+    db.session.commit()
+    folder = tmp_path / "drafts" / str(user.id) / "sess-lost"
+    folder.mkdir(parents=True)
+    (folder / "chunk_0000.webm").write_bytes(b"audio")
+    return user, draft.id
+
+
+def _run(st, user, **more):     # noqa: F811
+    kwargs = {"session_id": "sess-lost", "total_chunks": 1, "label": "Voice",
+              "user_id": user.id, "model": "claude-test", "client": "ios"}
+    return st.finalize_draft_streaming(MagicMock(), **{**kwargs, **more})
+
+
+def _long_ago(draft_id):
+    draft = Draft.query.get(draft_id)
+    for name in ("streaming_finish_at", "streaming_closed_at"):
+        at = getattr(draft, name)
+        if at is not None:
+            setattr(draft, name, at - timedelta(minutes=3))
+    db.session.commit()
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_killed_at_any_commit_there_is_one_thread_one_entry_one_reply(
+        st, tmp_path, monkeypatch, before):     # noqa: F811
+    commits = 1
+    while True:
+        db.drop_all()
+        db.create_all()
+        st._fake_llm.reset_mock()
+        shutil.rmtree(tmp_path / "drafts", ignore_errors=True)
+        shutil.rmtree(tmp_path / "nodes", ignore_errors=True)
+        user, draft_id = _voice_turn(st, tmp_path)
+
+        real, count = db.session.commit, [0]
+
+        def commit():
+            count[0] += 1
+            if count[0] == commits and before:
+                raise WorkerKilled()
+            real()
+            if count[0] == commits:
+                raise WorkerKilled()
+        with monkeypatch.context() as m:
+            m.setattr(db.session, "commit", commit)
+            try:
+                _run(st, user)
+                killed = False
+            except WorkerKilled:
+                killed = True
+        db.session.rollback()
+        db.session.expire_all()
+        _long_ago(draft_id)
+        lost = recording_finish.without_a_run()
+        assert lost == [draft_id] or \
+            Draft.query.get(draft_id).streaming_status == "completed"
+        for lost_id in lost:
+            _run(st, user, **recording_finish.next_run(lost_id))
+
+        draft = Draft.query.get(draft_id)
+        assert draft.streaming_status == "completed"
+        root, entry, reply = Node.query.order_by(Node.id).all()
+        assert [n.parent_id for n in (root, entry, reply)] == \
+            [None, root.id, entry.id]
+        assert entry.get_content() == WORDS
+        assert draft.llm_node_id == reply.id and reply.node_type == "llm"
+        assert reply.tts_task_status == "pending"
+        assert NodeTranscriptChunk.query.one().node_id == entry.id
+        # The audio lies with the entry; killed between the move and the
+        # commit, it can't.
+        folder = tmp_path / "nodes" / str(user.id) / str(entry.id)
+        assert [p.name for p in folder.iterdir()] == ["chunk_0000.webm"]
+        assert st._fake_llm.prewarm_anthropic_cache.delay.call_count <= 1
+        assert st._fake_llm.generate_llm_response.si.call_count <= 1
+        if not killed:
+            break
+        commits += 1
+    # The run's own, the thread's root, the warm's, the closing, the entry's.
+    assert commits >= 5
+
+
+def test_a_reply_waits_for_the_warm_the_lost_run_sent(st, tmp_path):  # noqa: F811
+    user, draft_id = _voice_turn(st, tmp_path)
+    warm = st._fake_llm.prewarm_anthropic_cache.delay
+    warm.side_effect = WorkerKilled()
+    with pytest.raises(WorkerKilled):
+        _run(st, user)
+    db.session.rollback()
+    _long_ago(draft_id)
+    _run(st, user, **recording_finish.next_run(draft_id))
+    sent = st._fake_llm.generate_llm_response.si.call_args.kwargs
+    assert sent["prewarm_token"] == warm.call_args.kwargs["done_token"]
+    assert sent["cache_split_offset"] == len(WORDS)
+    warm.assert_called_once()
+
+
+def test_the_entry_can_t_be_made_and_the_text_stays(st, tmp_path, monkeypatch):  # noqa: F811
+    from backend.utils import llm_nodes
+    user, draft_id = _voice_turn(st, tmp_path)
+    draft = Draft.query.get(draft_id)
+    draft.set_content("the first words")    # what was there while it was spoken
+    db.session.commit()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("no")
+    monkeypatch.setattr(llm_nodes, "create_llm_placeholder", boom)
+    _run(st, user)
+    draft = Draft.query.get(draft_id)
+    assert draft.streaming_status == "completed" and draft.llm_node_id is None
+    assert draft.get_content() == WORDS
+    # The app makes the entry itself; its audio is still where it looks.
+    folder = tmp_path / "drafts" / str(user.id) / "sess-lost"
+    assert [p.name for p in folder.iterdir()] == ["chunk_0000.webm"]

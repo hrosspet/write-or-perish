@@ -1,0 +1,118 @@
+"""The provider does not answer a transcription request (A.249): the request
+ends when it has taken four times what its audio needs, the parts without an
+answer are sent again later, and no worker process waits meanwhile."""
+import pytest
+
+from backend.models import APICostLog
+from backend.tests.recording_world import Device, World
+from backend.utils import recording_limits
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+def _speak(world, count):
+    """A device with a recording of *count* pieces, sent."""
+    device = Device(world, "phone")
+    device.start()
+    device.say(*(f"w{n}" for n in range(count)))
+    device.send()
+    return device, device.rec.session
+
+
+def _words(count):
+    return " ".join(f"w{n}" for n in range(count))
+
+
+def _counted(world):
+    with world.app.app_context():
+        return sum(row.audio_duration_seconds for row in APICostLog.query)
+
+
+def _minutes(world, minutes):
+    """Time goes by: each task runs in the minute it is due (a stopped
+    recording is looked at once a minute)."""
+    due = {}
+    for minute in range(minutes):
+        for task in list(world.queue):
+            pause = world.pauses[task[2]] // 60
+            if due.setdefault(task[2], minute + pause) <= minute:
+                world.work(world.queue.index(task))
+        world.pass_time(minutes=1)
+
+
+def test_a_request_has_four_times_as_long_as_its_audio_needs(world):
+    _speak(world, 20)
+    world.work()
+    assert world.timeouts == [105]
+    assert recording_limits.request_timeout(300).connect == 5
+
+
+def test_words_of_a_running_recording_are_asked_for_again(world):
+    _device, session = _speak(world, 20)
+    world.silent = 1
+    _minutes(world, 1)
+    assert set(world.rows(session).values()) == {"processing"}
+    assert _counted(world) == 0
+    _minutes(world, 2)
+    assert world.draft(session).text == _words(20)
+    assert _counted(world) == 300
+
+
+def test_a_stop_waits_as_long_as_the_provider_is_asked(world):
+    # No answer for a quarter of an hour from the Stop on: longer than the
+    # wait for a batch whose worker is gone.
+    device, session = _speak(world, 3)
+    world.silent = 4
+    assert device.stop().status_code == 202
+    _minutes(world, 16)
+    assert world.draft(session).streaming_status == "finalizing"
+    _minutes(world, 4)
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert draft.text.endswith(_words(3))
+    assert "*Note" not in draft.text
+    assert len(world.timeouts) == 5     # nobody else asked meanwhile
+    assert _counted(world) == 45
+
+
+def test_no_answer_at_all_ends_with_a_word_about_it(world):
+    device, session = _speak(world, 3)
+    world.silent = 100
+    device.stop()
+    _minutes(world, 25)
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert recording_limits.NOTE_FAILED in draft.text
+    assert len(world.timeouts) == 5
+    assert world.folder(session) == ["w0", "w1", "w2"]
+
+
+def test_the_parts_answered_before_keep_their_text(world, monkeypatch):
+    # A recording continued elsewhere has two streams, so its batch has two
+    # parts; the second one gets no answer.
+    device, session = _speak(world, 2)
+    device.release(session)
+    other = Device(world, "tablet")
+    assert other.claim(session).status_code == 200
+    other.say("x0", "x1")
+    other.stop()
+    real, asked = world._transcribe, []
+
+    def second_is_silent(**kwargs):
+        asked.append(1)
+        world.silent = 1 if len(asked) == 2 else 0
+        return real(**kwargs)
+    monkeypatch.setattr(
+        world.tasks.OpenAI.return_value.audio.transcriptions, "create",
+        second_is_silent)
+    _minutes(world, 2)
+    assert world.draft(session).text == "w0 w1"
+    _minutes(world, 4)
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert draft.text.endswith("w0 w1\n\nx0 x1")
+    assert world.heard == ["w0", "w1", "x0", "x1"]
+    assert _counted(world) == 60

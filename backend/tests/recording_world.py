@@ -32,6 +32,8 @@ sys.modules.setdefault("celery.utils.log", MagicMock())
 sys.modules.setdefault("celery.result", MagicMock())
 sys.modules.setdefault("ffmpeg", MagicMock())
 
+import httpx  # noqa: E402
+import openai  # noqa: E402
 from flask import Flask  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 
@@ -117,6 +119,7 @@ class _Task:
     def apply_async(self, kwargs=None, countdown=0, **_more):
         task_id = f"task-{len(self.world.sent_tasks) + 1}"
         self.world.sent_tasks.append(self.name)
+        self.world.pauses[task_id] = countdown
         self.world.queue.append((self, dict(kwargs or {}), task_id))
         return SimpleNamespace(id=task_id)
 
@@ -140,8 +143,11 @@ class World:
         self.root.mkdir()
         self.queue = []         # tasks waiting: (task, kwargs, id)
         self.sent_tasks = []
+        self.pauses = {}        # by task id: the seconds before it may run
         self.failed_tasks = []
         self.heard = []         # words sent to the provider, in order
+        self.silent = 0         # requests the provider will not answer
+        self.timeouts = []      # how long each request may take, in seconds
         self.streams = 0
         self.piece_seconds = 15.0   # how long a piece is, once measured
         self.between = None     # called while an upload's file is encrypted
@@ -253,7 +259,13 @@ class World:
         with open(path, "rb") as f:
             return self.piece_seconds * len(words_in(f.read()))
 
-    def _transcribe(self, model=None, file=None, response_format=None):
+    def _transcribe(self, model=None, file=None, response_format=None,
+                    timeout=None):
+        self.timeouts.append(timeout.read)
+        if self.silent:
+            self.silent -= 1
+            raise openai.APITimeoutError(
+                request=httpx.Request("POST", "https://provider.example"))
         words = words_in(file[1].read())
         self.heard += words
         return SimpleNamespace(text=" ".join(words))
@@ -310,6 +322,14 @@ class World:
                     if values:
                         db.session.execute(table.update().where(
                             table.c.id == row.id).values(**values))
+            for draft in Draft.query.filter(
+                    Draft.streaming_finish_at.isnot(None)):
+                Draft.query.filter_by(id=draft.id).update({
+                    Draft.updated_at: Draft.updated_at,
+                    Draft.streaming_finish: {
+                        **draft.streaming_finish,
+                        "stopped_at": draft.streaming_finish["stopped_at"]
+                        - gone.total_seconds()}})
             db.session.commit()
         for _task, kwargs, _id in self.queue:
             wait = (kwargs.get("carried") or {}).get("wait")

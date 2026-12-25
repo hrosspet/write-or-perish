@@ -2010,6 +2010,13 @@ def _recording(st, session_id, indices, label=None, parent=None):
     return draft, folder
 
 
+def _stopped(session_id):
+    """What the Stop's route does to the draft before the finalize runs."""
+    Draft.query.filter_by(session_id=session_id).update(
+        {"streaming_status": "finalizing"})
+    _db.session.commit()
+
+
 def _batch(st, session_id, indices, follow_up=0):
     if follow_up:
         st.transcribe_chunk_batch(MagicMock(), session_id, list(indices),
@@ -2066,6 +2073,7 @@ class TestUsageLimitMidRecording:
         _recording(st, "sess-voice", range(20, 40))
         _batch(st, "sess-voice", range(20, 40))
 
+        _stopped("sess-voice")
         st.finalize_draft_streaming(
             MagicMock(), "sess-voice", 40, label="Voice",
             user_id=st._user.id, parent_id=None, model="gpt-5")
@@ -2091,6 +2099,7 @@ class TestUsageLimitMidRecording:
         _batch(st, "sess-ok", range(0, 20))
         _batch(st, "sess-ok", range(20, 40))
 
+        _stopped("sess-ok")
         st.finalize_draft_streaming(MagicMock(), "sess-ok", 40)
 
         assert set(_statuses("sess-ok").values()) == {"completed"}
@@ -2124,6 +2133,7 @@ class TestLengthLimit:
         assert limits.untranscribed_code(kept.error) == limits.TOO_LONG
         assert st._provider.call_count == 2
 
+        _stopped("sess-long")
         st.finalize_draft_streaming(MagicMock(), "sess-long", 41)
         content = Draft.query.filter_by(session_id="sess-long").one() \
             .get_content()
@@ -2221,6 +2231,7 @@ class TestDecodedLength:
         kept = NodeTranscriptChunk.query.filter_by(session_id="sess-x").all()
         assert {limits.untranscribed_code(c.error) for c in kept} \
             == {limits.INVALID}
+        _stopped("sess-x")
         st.finalize_draft_streaming(MagicMock(), "sess-x", 2)
         assert Draft.query.filter_by(session_id="sess-x").one() \
             .get_content().endswith(limits.NOTE_INVALID)
@@ -2272,6 +2283,7 @@ class TestDecodedLength:
             == {limits.UNREADABLE}
         assert any(p.name.startswith("batch_") for p in folder.iterdir())
 
+        _stopped("sess-u")
         st.finalize_draft_streaming(MagicMock(), "sess-u", 20)
         content = Draft.query.filter_by(session_id="sess-u").one() \
             .get_content()

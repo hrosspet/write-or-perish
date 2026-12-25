@@ -1097,7 +1097,7 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
                            placeholder_text="[LLM response generation pending...]",
                            enqueue=True, source_mode=None, meta=None,
                            client=None, read_live=True,
-                           read_model_checked=False):
+                           read_model_checked=False, before_commit=None):
     """Create an LLM placeholder node, optionally enqueue generation task.
 
     Returns (llm_node, task_id) -- task_id is None if enqueue=False, and
@@ -1124,6 +1124,9 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     default, or the person's own pick), so a pick of the other provider
     by an account that keeps to one provider runs as picked; from any
     other route such a model is not a pick (glean.crosses_without_pick).
+
+    *before_commit* is called with the node (which has its id) right before
+    the commit that creates it, for what must be stored with it.
 
     *client* ('ios' / 'web', utils/client_platform) is the app the user
     is talking from. It defaults to the current request's; a caller with
@@ -1345,6 +1348,9 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     if meta:
         llm_node.tool_calls_meta = json.dumps(meta)
     db.session.add(llm_node)
+    if before_commit is not None:
+        db.session.flush()
+        before_commit(llm_node)
     db.session.commit()
 
     task_id = None

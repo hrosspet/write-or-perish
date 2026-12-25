@@ -95,6 +95,7 @@ A recording's audio counts at least STREAMING_CHUNK_SECONDS a chunk.
 import os
 from datetime import datetime, timedelta
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -107,6 +108,18 @@ STREAMING_CHUNK_SECONDS = 15
 # holds at most this many parts (a part per resume), the bound the task
 # keeps (MAX_PARTS_PER_BATCH in tasks/streaming_transcription).
 BATCH_CHUNKS = 20
+
+
+def request_timeout(seconds):
+    """How long the provider has to turn *seconds* of audio into text.
+
+    INTRODUCED HEURISTIC (A.249): half a minute and a quarter of the audio's
+    length, four times what it needs. Measured (#371): 16 s of audio in 2 s,
+    40 s in 4 s, 84 s in 6 s, four minutes in 16 s. The provider's library
+    waits ten minutes, and does that three times: half an hour of a process
+    for a request nobody answers."""
+    return httpx.Timeout(30 + seconds / 4, connect=5.0)
+
 
 # The rate the byte limits allow for: 192 kbps, 1.5 times the web app's
 # (Chrome's default MediaRecorder target is 128 kbps, measured at 16.2 KB a

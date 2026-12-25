@@ -1704,6 +1704,12 @@ class Draft(db.Model):
     # together, or it was taken by a form or saved. What still comes gets a
     # recording of its own (utils/recording_pieces, #752, #987).
     streaming_closed_at = db.Column(db.DateTime, nullable=True)
+    # What the writer's Stop asked for (label, thread, model, app), for the
+    # task that finishes the recording, and how many of its runs began and
+    # never ended; and when that task last showed itself. When it is lost,
+    # another run follows (utils/recording_finish). NULL before the Stop.
+    streaming_finish = db.Column(db.JSON, nullable=True)
+    streaming_finish_at = db.Column(db.DateTime, nullable=True)
 
     # An edit draft (node_id): the entry's text the form was opened on, as
     # the form sends it with each autosave; encrypted like content. When it
