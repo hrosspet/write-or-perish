@@ -304,6 +304,13 @@ class _Now:
         return [(self.versions.saved_from(i), i) for i in ids]
 
 
+def saves_that_count(user):
+    """What the user saved and did not go back past, oldest first, each
+    save as (the version it was saved from, the save)."""
+    now = _Now(user)
+    return now.with_origin(now.saves)
+
+
 def changed_since(user, version_id):
     """What the user saved after the version ``version_id``, on a text that
     contains it, oldest first: each save as (the version it was saved from,

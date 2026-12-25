@@ -247,7 +247,7 @@ SWIMS = PARAGRAPH.replace("Walks by the river every day.",
 def test_what_an_edit_changed_is_its_sentences_not_its_paragraphs():
     assert changed_sentences(PARAGRAPH, STOPPED) == (
         ["I stopped nursing."], ["Works as a night nurse."])
-    assert only_changes(PARAGRAPH, SWIMS) == _lines(
+    assert only_changes(PARAGRAPH, SWIMS, {"I swim in the river."}) == _lines(
         "### SURFACE MAP", "I swim in the river.", "", REMOVED_BY_USER,
         "Walks by the river every day.", "An old quarrel.")
 
@@ -278,7 +278,7 @@ def test_moving_and_spacing_are_no_changes():
         "- Plays the cello.",
         "Plays  the cello.\n\nWorks as a night nurse.")
     assert changed_sentences(PARAGRAPH, moved) == ([], [])
-    assert only_changes(PARAGRAPH, moved) is None
+    assert only_changes(PARAGRAPH, moved, set()) is None
 
 
 def test_headings_and_the_dates_above_a_profile_are_no_sentences():
@@ -287,11 +287,16 @@ def test_headings_and_the_dates_above_a_profile_are_no_sentences():
     assert changed_sentences("### OLD\nTea.", "### NEW\nTea.") == ([], [])
 
 
-def test_what_a_later_edit_removed_again_is_no_change_any_more():
+def test_what_a_later_edit_took_back_is_no_change_any_more():
+    """They removed the second sentence again later, and wrote one they had
+    removed here again."""
     twice = STOPPED.replace("Has a cat.", "Has two cats.")
-    assert only_changes(PARAGRAPH, twice, {"Has two cats."}) == _lines(
+    stands = {"I stopped nursing.", "Has a cat."}
+    assert only_changes(PARAGRAPH, twice, stands) == _lines(
         "### SURFACE MAP", "I stopped nursing.", "", REMOVED_BY_USER,
-        "Works as a night nurse.", "Has a cat.")
+        "Works as a night nurse.")
+    assert only_changes(PARAGRAPH, twice, stands, only_removed=True) == \
+        _lines(REMOVED_BY_USER, "Works as a night nurse.")
 
 
 @pytest.mark.parametrize("line, sentences", [

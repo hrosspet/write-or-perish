@@ -336,13 +336,16 @@ def without_sentences(text, gone):
     return _without(lines, empty) if changed else text
 
 
-def only_changes(before, after, gone=()):
+def only_changes(before, after, stands, only_removed=False):
     """What the user changed from ``before`` to ``after`` and nothing else,
-    as a text: the sentences they wrote, without those in ``gone``, each
-    under the heading it stands under, then the sentences they removed.
-    None when there are none."""
+    as a text: the sentences they wrote, each under the heading it stands
+    under, then the sentences they removed (``only_removed``: these alone).
+    ``stands``: the sentences that are theirs now; one they wrote here and
+    removed later is left out, and one they removed here and wrote again
+    later. None when nothing is left."""
     written, removed = changed_sentences(before, after)
-    left = set(written).difference(gone)
+    left = set() if only_removed else stands.intersection(written)
+    removed = [key for key in removed if key not in stands]
     out, heading = [], None
     for line in (after or "").splitlines():
         if line.lstrip().startswith("#"):

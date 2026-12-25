@@ -122,6 +122,11 @@ STORIES = {
          edit("river", "rewrite"), edit("clinic", "rewrite", of=2),
          edit("garden", "rewrite"), edit("river", "again"), REST,
          writing_from(60), REST],
+    # They delete a sentence of theirs, and write it again word for word in
+    # an old form. The rebuild merges the old form's edit before the other.
+    "a deleted sentence written again in an old form":
+        [edit("river"), edit(change="drop"), edit("river", "again", of=2),
+         edit("clinic", of=1), writing_from(60), REST],
     # A merge put their sentence in other words, and they deleted it. Then
     # they edit an older text, and the first edit is merged again, in the
     # words it had: that merge has to say what was deleted since.

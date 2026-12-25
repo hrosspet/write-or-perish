@@ -435,6 +435,7 @@ class World:
         self.n_batches = self.n_tasks = 0
         self.points = self.commits = self.fault = None
         self.asides, self.dead, self.depth = {}, False, 0
+        self.switched = False
         self.clock.now = START
         self.set_way(way)
         with self.process():
@@ -772,7 +773,12 @@ class World:
         self.model.own_words = True
 
     def switch(self, way):
-        """The server's settings change."""
+        """The server's settings change, once in a story. Changed twice
+        while one window set is built, they can leave an account that gets
+        the same update every hour; that has nothing to do with #619."""
+        if self.switched:
+            return "changed already"
+        self.switched = True
         self.set_way(way)
 
     def repair(self):

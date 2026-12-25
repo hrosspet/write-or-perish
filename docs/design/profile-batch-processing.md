@@ -458,10 +458,11 @@ read whole, an older one without the lines a newer one changed (#421, option
 (c)); one with none of its changes left is recorded without a request. The
 profile a merge starts from is read without the sentences the user removed or
 replaced in edits it does not contain, and without those of an edit they went
-back past (`exports._as_left`). So are a chain's versions from before such a
-merge when the chain is integrated: a later version that lacks a sentence does
-not tell that the user took it out. Only the same words count as the same
-sentence: one that stands there in other words may stay.
+back past (`exports._as_left`). Their last word on a sentence counts: one they
+wrote again after that stays. A chain's versions from before such a merge are
+read the same way when the chain is integrated: a later version that lacks a
+sentence does not tell that the user took it out. Only the same words count as
+the same sentence: one that stands there in other words may stay.
 
 **Edits that never saw each other.** When the user edited a text that lacked
 an earlier edit, each of the two texts still has what they corrected in the
