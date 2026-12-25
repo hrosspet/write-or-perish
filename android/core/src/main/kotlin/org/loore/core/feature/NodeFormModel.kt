@@ -287,7 +287,12 @@ class NodeFormModel(
             transcript = ::dictationTranscript,
             finished = ::dictationFinished,
             failed = { message, refused ->
-                if (message == null && !refused) _state.update { it.copy(isRecording = false) } else dictationFailed(message, refused)
+                if (message == null && !refused) {
+                    recordingSettings.leave()
+                    _state.update { it.copy(isRecording = false) }
+                } else {
+                    dictationFailed(message, refused)
+                }
             },
         )
     }
@@ -636,6 +641,7 @@ class NodeFormModel(
         scope.launch { if (older != null) drafts.deleteOwn(older.id) else drafts.delete() }
         _state.update { it.copy(hasDraft = false, content = if (config.isEdit) it.base else "") }
         draftText = null
+        if (!isRecording) recordingSettings.leave()
         forgetSettings()
     }
 
@@ -937,6 +943,7 @@ class NodeFormModel(
             drafts.delete()
         }
         draftText = null
+        recordingSettings.leave()
         _state.update { it.copy(hasDraft = false, olderDraft = null) }
     }
 
@@ -951,7 +958,7 @@ class NodeFormModel(
                 throw e
             } catch (e: Exception) {
                 // 409: another device is recording it. What is chosen here from now on is not for it.
-                if ((e as? ApiError)?.status == 409) recordingSettings.end()
+                if ((e as? ApiError)?.status == 409) recordingSettings.leave()
                 return
             }
             val outcome = Poller.run(
@@ -960,11 +967,14 @@ class NodeFormModel(
                 isTerminal = { it.streamingStatus == StreamingStatus.COMPLETED || it.streamingStatus == StreamingStatus.FAILED },
                 onUpdate = { status -> if (status.content.isNotEmpty()) _state.update { it.copy(content = status.content) } },
             )
-            if (outcome is Poller.Outcome.Finished && outcome.value.content.isNotEmpty()) {
-                recordingSettings.end()
-                saveDraft(outcome.value.content)
-                _state.update { it.copy(hasDraft = true) }
+            if (outcome !is Poller.Outcome.Finished) return
+            if (outcome.value.content.isEmpty()) {
+                recordingSettings.leave()
+                return
             }
+            recordingSettings.end()
+            saveDraft(outcome.value.content)
+            _state.update { it.copy(hasDraft = true) }
         } finally {
             _state.update { it.copy(isRecoveringAudio = false) }
         }
@@ -1021,6 +1031,7 @@ class NodeFormModel(
     }
 
     fun dictationFailed(message: String?, spendCapped: Boolean) {
+        recordingSettings.leave()
         _state.update {
             it.copy(isRecording = false, loading = false, error = if (spendCapped) it.error else message ?: "Streaming transcription failed")
         }
@@ -1040,10 +1051,7 @@ class NodeFormModel(
         val d = dictation ?: return
         val recording = d.state == DictationController.State.RECORDING
         d.leave()
-        if (recording) {
-            content = preDictationContent
-            recordingSettings.leave()
-        }
+        if (recording) content = preDictationContent
     }
 
     /** Sign-out: the dictation stops; a recording is left with its last segment kept (review 4, finding 4). */

@@ -19,14 +19,19 @@ import org.loore.core.net.ApiRequest
  * text is in it, is saved at once with the recording's own draft (A.245): the
  * form has no text to save yet, and that draft is what is taken up once the
  * form was left. One request at a time, with everything chosen so far; one
- * without an answer, or with a 5xx, goes again after [intervalMs]. Once the
- * text is in the form its own draft takes the choices ([NodeFormModel]).
+ * without an answer, or with a 5xx, goes again after [intervalMs], also when
+ * the form has let go of the recording by then or was closed ([scope] is the
+ * session's). Once the text is in the form its own draft takes the choices
+ * ([NodeFormModel]).
  */
 internal class RecordingSettings(private val api: ApiClient, private val scope: CoroutineScope, private val intervalMs: Long) {
     private class Recording(var sessionId: String?) {
         /** What the recording's draft has not taken yet. */
         var unsaved: JsonObject? = null
         var sending = false
+
+        /** Its text is in the form. */
+        var hasText = false
     }
 
     private var recording: Recording? = null
@@ -45,6 +50,8 @@ internal class RecordingSettings(private val api: ApiClient, private val scope: 
     /** What was chosen by hand so far (null: not chosen). */
     fun save(privacy: PrivacyLevel?, aiUsage: AIUsage?) {
         val r = recording ?: return
+        // The text's own draft takes it. An earlier choice still on its way to the recording must not arrive last there.
+        if (r.hasText && r.unsaved == null) return
         r.unsaved = buildJsonObject {
             privacy?.let { put("privacy_level", it.raw) }
             aiUsage?.let { put("ai_usage", it.raw) }
@@ -54,11 +61,13 @@ internal class RecordingSettings(private val api: ApiClient, private val scope: 
 
     /** The text is in the form. */
     fun end() {
-        recording?.unsaved = null
-        recording = null
+        recording?.hasText = true
     }
 
-    /** The form has left the recording behind: what was chosen until now still goes to it, later choices do not. */
+    /**
+     * The form is through with the recording (left behind, failed, another device's, discarded, sent): what was
+     * chosen until now still goes to it, later choices are for the next text.
+     */
     fun leave() {
         recording = null
     }

@@ -22,6 +22,8 @@ import org.loore.core.audio.DictationController
 import org.loore.core.audio.FakeDictationPlatform
 import org.loore.core.audio.FakePermissions
 import org.loore.core.audio.FakeStreams
+import org.loore.core.audio.RecordingDevice
+import org.loore.core.audio.UploadOutcome
 import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.net.Poller
@@ -691,6 +693,75 @@ class DraftSettingsTest : StubbedAppTest() {
         assertTrue("$told", told.all { it == null to "none" })
     }
 
+    /**
+     * It failed, nothing was said, or another device goes on with it: what is chosen from now on is for the next
+     * text. What was chosen before still goes to it.
+     */
+    @Test
+    fun aRecordingThatFailedTakesNoLaterChoice() = test {
+        val endings = listOf<Pair<String, suspend (NodeFormModel) -> Unit>>(
+            "failed" to { recorder.onFatal!!("The recording could not be saved.") },
+            "elsewhere" to { recorder.onFatal!!(RecordingDevice.TAKEN_OVER_MESSAGE) },
+            "nothing said" to { model ->
+                recorder.outcome = UploadOutcome(produced = 0, stored = 0, failed = emptyList())
+                model.dictationPressed(FakePermissions())
+            },
+        )
+        for ((name, end) in endings) {
+            backend.seen.clear()
+            val model = dictating(newEntry, intervalMs = 30)
+            model.record()
+            instead[SETTINGS] = { noAnswer() }
+            model.choosePrivacy(PrivacyLevel.PRIVATE)
+            assertTrue(name, eventually { told.isNotEmpty() })
+            end(model)
+            assertTrue(name, eventually { !model.isRecording })
+            model.chooseAIUsage(AIUsage.TRAIN)
+            delay(100)
+            val sofar = told.size
+            instead[SETTINGS] = { json(200, "{}") }
+            delay(200)
+            assertTrue("$name: ${told.size} after $sofar", told.size - sofar in 1..2)
+            assertTrue("$name: $told", told.all { it == "private" to null })
+            leave(model)
+        }
+    }
+
+    /** The text came before a choice had reached the recording: it still does, and is not the last there when another follows. */
+    @Test
+    fun aChoiceStillOnItsWayWhenTheTextArrivesReachesTheRecording() = test {
+        val model = dictating(newEntry, intervalMs = 30)
+        model.record()
+        instead[SETTINGS] = { noAnswer() }
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        assertTrue(eventually { told.isNotEmpty() })
+        instead["GET /api/drafts/streaming/s1/status"] = { json(200, """{"streaming_status":"completed","content":"Said aloud."}""") }
+        model.dictationPressed(FakePermissions())
+        assertTrue(eventually { model.content == "Said aloud." })
+        model.chooseAIUsage(AIUsage.OFF)
+        instead[SETTINGS] = { json(200, "{}") }
+        assertTrue(eventually { told.last() == "private" to "none" })
+        delay(100)
+        val sofar = told.size
+        model.chooseAIUsage(AIUsage.CHAT)
+        delay(100)
+        assertEquals("both arrived: now the text's own draft takes the choices", sofar, told.size)
+        assertEquals("chat", saves.last().str("ai_usage"))
+        leave(model)
+    }
+
+    /** While it still records, "Discard draft" takes the typed text only: what is chosen next is for what is being said. */
+    @Test
+    fun discardDraftWhileItRecordsKeepsTheRecordingsChoices() = test {
+        val model = dictating(newEntry)
+        model.type("Typed first.")
+        model.record()
+        model.discardDraft()
+        model.chooseAIUsage(AIUsage.OFF)
+        assertTrue(eventually { told == listOf(null to "none") })
+        leave(model)
+    }
+
     /** Text typed before the dictation has a draft of its own: both take the choice. */
     @Test
     fun withTextTypedBeforeBothDraftsTakeTheChoice() = test {
@@ -746,6 +817,40 @@ class DraftSettingsTest : StubbedAppTest() {
         delay(100)
         assertTrue("$told", told.isEmpty())
         leave(model)
+    }
+
+    /** A recording left behind whose text does not come, or whose draft was discarded or sent: as after a failure. */
+    @Test
+    fun aRecordingWithoutItsTextTakesNoLaterChoice() = test {
+        instead["GET /api/drafts/"] = {
+            json(200, draft(Row(5, "", "private"), """"session_id":"s1","has_stored_chunks":true"""))
+        }
+        instead["POST /api/drafts/streaming/s1/transcribe-remaining"] = { json(202, "{}") }
+        instead["POST /api/drafts/streaming/s1/save-as-node"] = { json(201, """{"id":20}""") }
+        instead[SETTINGS] = { json(200, "{}") }
+        val endings = listOf<Pair<String, suspend (NodeFormModel) -> Unit>>(
+            """{"streaming_status":"failed","content":""}""" to { },
+            """{"streaming_status":"recording","content":""}""" to { it.discardDraft() },
+            "" to { model ->
+                model.type("Another text.")
+                model.submit()
+                assertNull(model.error)
+            },
+        )
+        for ((status, end) in endings) {
+            backend.seen.clear()
+            instead["GET /api/drafts/streaming/s1/status"] = { if (status.isEmpty()) noAnswer() else json(200, status) }
+            val model = form(newEntry)
+            val start = launch { model.start() }
+            assertTrue(eventually { calls.contains("GET /api/drafts/streaming/s1/status") })
+            if ("recording" !in status) start.join()
+            end(model)
+            model.chooseAIUsage(AIUsage.OFF)
+            delay(100)
+            assertTrue("$status: $told", told.isEmpty())
+            start.cancel()
+            leave(model)
+        }
     }
 
     /** While a recording runs, a choice is saved with the text typed before it, and at its end with the transcript. */
