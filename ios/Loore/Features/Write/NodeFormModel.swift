@@ -109,6 +109,8 @@ struct PickedAudioFile: Equatable {
 final class NodeFormModel {
     let config: NodeFormConfig
     @ObservationIgnored private let app: AppState
+    /// The sign-in the form was opened in.
+    @ObservationIgnored private let signIn: Int
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var onSuccess: (NodeFormResult) -> Void = { _ in }
 
@@ -249,6 +251,7 @@ final class NodeFormModel {
          saveDelay: TimeInterval = 1, saveInterval: TimeInterval = 3) {
         self.config = config
         self.app = app
+        signIn = app.signIns
         self.defaults = defaults
         drafts = DraftAutosaver(api: app.api, nodeId: config.edit?.nodeId,
                                 parentId: config.isEdit ? nil : config.parentId,
@@ -851,7 +854,7 @@ final class NodeFormModel {
         do {
             if let result = try await send(regenerateTts: regenerateTts, applyToReplies: applyToReplies) {
                 loading = false
-                if !config.isEdit { app.markHasOwnEntries() }
+                if !config.isEdit { app.markHasOwnEntries(signIn: signIn) }
                 onSuccess(result)
             }
         } catch {
@@ -1186,7 +1189,7 @@ final class NodeFormModel {
             // An uploaded entry's reply (#342): the entry opens waiting for it,
             // as a typed or recorded one; or the server says why it was skipped.
             for warning in status.warnings { app.toasts.show(warning, duration: 10) }
-            app.markHasOwnEntries()
+            app.markHasOwnEntries(signIn: signIn)
             onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, awaitLLM: status.llmNodeId, tipId: status.tipId,
                                      privacy: privacy))
         } else if case .finished(let status) = outcome {

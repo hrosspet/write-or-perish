@@ -49,6 +49,10 @@ struct RootView: View {
                 app.keepShareSignIn()
             }
         }
+        // The first request after a return can fail because the connection isn't back yet.
+        .onChange(of: NetworkStatus.shared.isOnline) { _, online in
+            if online, scenePhase == .active { Task { await app.refreshOnReturn() } }
+        }
     }
 
     @ViewBuilder private var content: some View {

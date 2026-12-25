@@ -273,8 +273,9 @@ struct WaitlistView: View {
         resent = false
         Task {
             do {
-                let state: EmailState = try await app.api.post(APIPath.email, json: ["email": .string(address)])
-                app.applyEmailState(state)
+                let _: EmailState = try await app.forThisSignIn({
+                    try await app.api.post(APIPath.email, json: ["email": .string(address)])
+                }, take: app.applyEmailState)
                 editing = false
                 resent = isResend
             } catch let apiError as APIError {

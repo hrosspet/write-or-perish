@@ -227,19 +227,111 @@ describe('made more open on another device', () => {
 });
 
 describe('reading the account again', () => {
-  test('once in 30 seconds', async () => {
+  const says = async (name) => {
+    await act(async () => { window.dispatchEvent(new Event(name)); });
+    await settle();
+  };
+  // The answers come when the test says so, each with the account as it was
+  // when it was asked for.
+  const held = () => {
+    const answers = [];
+    mockServer.answer = (found) => new Promise((resolve) => { answers.push(() => resolve(found)); });
+    return async (which) => {
+      await act(async () => answers[which]());
+      await settle();
+    };
+  };
+  // Account's save on this page, answered before an older reading.
+  const savedHere = (defaults) => {
+    changedElsewhere(defaults);
+    act(() => here.setUser({ ...here.user, ...defaults }));
+  };
+
+  test('at every return to the page', async () => {
     await open(account('public', 'chat'));
     expect(mockServer.reads).toBe(1);
-    await wait(29);
-    await comesBack();
-    expect(mockServer.reads).toBe(1);
-    await wait(2);
-    await comesBack();
     await comesBack();
     expect(mockServer.reads).toBe(2);
-    await wait(31);
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await says('focus');
     expect(mockServer.reads).toBe(3);
+    await says('online');
+    expect(mockServer.reads).toBe(4);
+  });
+
+  test('changed a few seconds after the page was opened here', async () => {
+    await open(account('public', 'chat'));
+    changedElsewhere(account('private', 'none'));
+    await wait(20);
+    await comesBack();
+    expect(shown()).toEqual(['private', 'none']);
+  });
+
+  test('at openings of a form once in 30 seconds', async () => {
+    const opens = async () => {
+      page.rerender(show(null));
+      page.rerender(show({}));
+      await settle();
+    };
+    await open(account('public', 'chat'));
+    await wait(29);
+    await opens();
+    expect(mockServer.reads).toBe(1);
+    await wait(2);
+    await opens();
+    await opens();
+    expect(mockServer.reads).toBe(2);
+  });
+
+  test.each([
+    ['the connection is back', () => says('online')],
+    ['the next form opens', () => page.rerender(show({}))],
+  ])('a failed one does not count: %s', async (_, next) => {
+    await open(account('public', 'chat'), null);
+    await wait(3600);
+    changedElsewhere(account('private', 'none'));
+    mockServer.answer = () => Promise.reject(new Error('Network Error'));
+    await comesBack();
+    expect(here.user).toMatchObject(account('public', 'chat'));
+    mockServer.answer = (found) => Promise.resolve(found);
+    await wait(2);
+    await next();
+    await settle();
+    expect(here.user).toMatchObject(account('private', 'none'));
+  });
+
+  test('a form that opens while an answer is on its way asks for no other', async () => {
+    await open(account('public', 'chat'), null);
+    await wait(31);
+    const arrives = held();
+    changedElsewhere(account('private', 'none'));
+    await comesBack();
+    page.rerender(show({}));
+    await settle();
+    expect(mockServer.reads).toBe(2);
+    await arrives(0);
+    expect(shown()).toEqual(['private', 'none']);
+  });
+
+  test('a question that hangs does not hold up the next return', async () => {
+    await open(account('public', 'chat'));
+    held();
+    await comesBack();
+    mockServer.answer = (found) => Promise.resolve(found);
+    changedElsewhere(account('private', 'none'));
+    await comesBack();
+    expect(shown()).toEqual(['private', 'none']);
+  });
+
+  test('only the answer to the newest question counts', async () => {
+    await open(account('private', 'none'));
+    const arrives = held();
+    changedElsewhere(account('public', 'chat'));
+    await comesBack();
+    changedElsewhere(account('private', 'none'));
+    await comesBack();
+    await arrives(1);
+    await arrives(0);
+    expect(shown()).toEqual(['private', 'none']);
   });
 
   test('when a form for a new entry opens', async () => {
@@ -273,18 +365,39 @@ describe('reading the account again', () => {
     expect(here.user.username).toBe('ines');
   });
 
-  test('an answer older than a change made here is dropped', async () => {
+  test('an answer older than a change made here is dropped, and the account read once more', async () => {
     await open(account('public', 'chat'));
-    let answers;
-    const old = { data: { user: { ...mockServer.account } } };
-    mockServer.answer = () => new Promise((resolve) => { answers = () => resolve(old); });
-    await wait(31);
+    const arrives = held();
     await comesBack();
-    // Account's save, answered before the older reading.
-    act(() => here.setUser({ ...here.user, ...account('private', 'none') }));
-    await act(async () => answers());
-    await settle();
+    savedHere(account('private', 'chat'));
+    changedElsewhere(account('private', 'none'));
+    await arrives(0);
+    expect(shown()).toEqual(['private', 'chat']);
+    expect(mockServer.reads).toBe(3);
+    await arrives(1);
     expect(shown()).toEqual(['private', 'none']);
+  });
+
+  test('also when it was changed here and back', async () => {
+    await open(account('private', 'none'));
+    const arrives = held();
+    changedElsewhere(account('public', 'chat'));
+    await comesBack();
+    savedHere(account('public', 'chat'));
+    savedHere(account('private', 'none'));
+    await arrives(0);
+    expect(shown()).toEqual(['private', 'none']);
+  });
+
+  test('the whole user, read again after a refusal, brings no older default back', async () => {
+    await open(account('public', 'chat'));
+    const arrives = held();
+    changedElsewhere({ approved: true });
+    await act(async () => { window.dispatchEvent(new CustomEvent('loore:no-subscription')); });
+    savedHere(account('private', 'none'));
+    await arrives(0);
+    expect(shown()).toEqual(['private', 'none']);
+    expect(here.user.approved).toBe(true);
   });
 
   test('takes only the two defaults, and nothing when they are the same', async () => {

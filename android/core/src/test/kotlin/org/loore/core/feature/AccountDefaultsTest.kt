@@ -1,8 +1,11 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +17,8 @@ import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.state.AppState
 import org.loore.core.state.Phase
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -23,25 +28,39 @@ import java.util.concurrent.TimeUnit
  * them depends on what is in it.
  */
 class AccountDefaultsTest : StubbedAppTest() {
-    private var now = 1_000_000L
+    @Volatile private var now = 1_000_000L
     private val here = AppState(backend.client, backend.auth, prefs, scope, deviceZone = { "UTC" }, clock = { now })
         .apply { skipUpdates = true }
 
     /** The account as the server has it. */
-    private var account = mapOf("default_privacy_level" to "public", "default_ai_usage" to "chat")
-    private var more = ""
-    private var connected = true
+    @Volatile private var account = defaults("public", "chat")
+    @Volatile private var id = 5
+    @Volatile private var more = ""
+    @Volatile private var connected = true
     private var beforeTheAnswer: () -> Unit = {}
+
+    /** Holds the next answers back, the one asked for first with the first of these. */
+    private val held = ConcurrentLinkedQueue<CountDownLatch>()
     private val reads: Int get() = backend.seen.count { it.path == "/api/dashboard/" }
 
     private fun stub() = backend.stub { r: Seen ->
         when (r.path) {
-            "/api/dashboard/" -> {
+            "/api/dashboard/", "/api/dashboard/user" -> {
                 val fields = account.entries.joinToString(",") { (key, value) -> "\"$key\":\"$value\"" }
+                val user = """{"user":{"id":$id,"username":"ines","approved":true,"terms_up_to_date":true,$fields$more}}"""
                 beforeTheAnswer()
-                json(200, """{"user":{"id":5,"username":"ines","approved":true,"terms_up_to_date":true,$fields$more}}""").apply {
+                held.poll()?.await(5, TimeUnit.SECONDS)
+                json(200, user).apply {
                     if (!connected) socketPolicy = SocketPolicy.DISCONNECT_AFTER_REQUEST
                 }
+            }
+            "/api/account/data" -> {
+                held.poll()?.await(5, TimeUnit.SECONDS)
+                json(200, """{"status":"scheduled","purge_at":"2027-01-12T10:00:00Z"}""")
+            }
+            "/api/terms/accept" -> {
+                held.poll()?.await(5, TimeUnit.SECONDS)
+                json(200, "{}")
             }
             "/api/textmode/start" -> json(202, """{"conversation_id":1,"user_node_id":2,"llm_node_id":3}""")
             else -> json(404, """{"error":"No draft"}""")
@@ -64,11 +83,12 @@ class AccountDefaultsTest : StubbedAppTest() {
 
     /** The account's defaults are changed on another device, and the app comes back to the front here. */
     private suspend fun changedElsewhere(privacy: String, ai: String) {
-        account = mapOf("default_privacy_level" to privacy, "default_ai_usage" to ai)
-        now += 31_000
+        account = defaults(privacy, ai)
         here.refreshOnReturn()
         settle()
     }
+
+    private fun defaults(privacy: String, ai: String) = mapOf("default_privacy_level" to privacy, "default_ai_usage" to ai)
 
     /** The form's own watch of the account runs on this thread, after what is queued now. */
     private suspend fun settle() = repeat(5) { yield() }
@@ -178,22 +198,165 @@ class AccountDefaultsTest : StubbedAppTest() {
     // Reading the account.
 
     @Test
-    fun itIsReadOnceIn30Seconds() = test {
+    fun openingsReadItOnceIn30Seconds() = test {
         open(PrivacyLevel.PUBLIC, AIUsage.CHAT)
         here.refreshAccountDefaults()
         here.refreshAccountDefaults()
-        here.refreshOnReturn()
         assertEquals(1, reads)
         now += 29_000
-        here.refreshOnReturn()
+        here.refreshAccountDefaults()
         assertEquals(1, reads)
         now += 1_000
-        here.refreshOnReturn()
         here.refreshAccountDefaults()
         assertEquals(2, reads)
         now -= 3_600_000
         here.refreshAccountDefaults()
         assertEquals("a clock set back doesn't hold it up", 3, reads)
+    }
+
+    /** Also when it was changed on the other device a few seconds after the app was opened here. */
+    @Test
+    fun everyReturnReadsIt() = test {
+        stub()
+        here.loadUser()
+        now += 20_000
+        changedElsewhere("private", "none")
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+        changedElsewhere("private", "chat")
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.CHAT, here.defaults)
+        assertEquals(3, reads)
+    }
+
+    private val AppState.defaults get() = user.value!!.run { defaultPrivacyLevel to defaultAIUsage }
+
+    /** A question that is with the server, which says what holds now; the answer waits. */
+    private inner class Asked(val answer: CountDownLatch, val job: Job) {
+        suspend fun arrives() {
+            answer.countDown()
+            job.join()
+            settle()
+        }
+    }
+
+    private suspend fun asks(ask: suspend () -> Unit = { here.refreshOnReturn() }): Asked {
+        val answer = CountDownLatch(1).also(held::add)
+        val job = scope.launch { ask() }
+        assertTrue(eventually { held.isEmpty() })
+        return Asked(answer, job)
+    }
+
+    @Test
+    fun aFormThatOpensWhileAnAnswerIsOnItsWayAsksForNoOther() = test {
+        open(PrivacyLevel.PUBLIC, AIUsage.CHAT)
+        account = defaults("private", "none")
+        val answer = asks()
+        here.refreshAccountDefaults()
+        assertEquals(1, reads)
+        answer.arrives()
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+    }
+
+    /** The first answer hangs: the next return asks all the same, and what the first one says after that is older. */
+    @Test
+    fun onlyTheNewestAnswerCounts() = test {
+        for (payments in listOf("", PAYING)) {
+            more = payments
+            account = defaults("private", "none")
+            stub()
+            here.loadUser()
+            account = defaults("public", "chat")
+            val old = asks()
+            changedElsewhere("private", "none")
+            old.arrives()
+            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+        }
+    }
+
+    /** Saved in Account here while the older answer was on its way: the save stands, and the account is read once more. */
+    @Test
+    fun anAnswerOlderThanAChangeMadeHereIsDropped() = test {
+        for (payments in listOf("", PAYING)) {
+            more = payments
+            account = defaults("public", "chat")
+            stub()
+            here.loadUser()
+            val old = asks()
+            here.replaceUser(here.user.value!!.copy(defaultPrivacyLevel = PrivacyLevel.PRIVATE))
+            account = defaults("private", "none")
+            val before = reads
+            old.arrives()
+            assertEquals(before + 1, reads)
+            assertEquals("the other one was set elsewhere", PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+        }
+    }
+
+    @Test
+    fun alsoWhenItWasChangedHereAndBack() = test {
+        account = defaults("private", "none")
+        stub()
+        here.loadUser()
+        val strict = here.user.value!!
+        account = defaults("public", "chat")
+        val old = asks()
+        here.replaceUser(strict.copy(defaultPrivacyLevel = PrivacyLevel.PUBLIC))
+        here.replaceUser(strict.copy())
+        account = defaults("private", "none")
+        val before = reads
+        old.arrives()
+        assertEquals(before + 1, reads)
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+    }
+
+    /** The readings that take the whole user whenever they come bring no older default back either. */
+    @Test
+    fun theWholeUserBringsNoOlderDefaultBack() = test {
+        for (ask in listOf<suspend () -> Unit>({ here.loadUser() }, { here.reloadUser() })) {
+            more = ""
+            account = defaults("public", "chat")
+            stub()
+            here.loadUser()
+            more = PAYING
+            val old = asks(ask)
+            here.replaceUser(here.user.value!!.copy(defaultPrivacyLevel = PrivacyLevel.PRIVATE, defaultAIUsage = AIUsage.OFF))
+            old.arrives()
+            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+            assertTrue("the rest is taken", here.user.value!!.paymentsEnabled)
+        }
+    }
+
+    /** Signed out while it was on its way; and then somebody else, or the same person, signed in. */
+    @Test
+    fun anAnswerCountsOnlyForTheSignInThatAskedForIt() = test {
+        val questions = mapOf<String, suspend () -> Unit>(
+            "return" to { here.refreshOnReturn() },
+            "form" to { here.refreshAccountDefaults() },
+            "load" to { here.loadUser() },
+            "reload" to { here.reloadUser() },
+            "save" to { here.updateUser(buildJsonObject { put("craft_mode", true) }) },
+        )
+        for (payments in listOf("", PAYING)) for ((what, question) in questions) for (next in listOf(null, 9, 5)) {
+            id = 5
+            more = payments
+            account = defaults("public", "chat")
+            stub()
+            here.loadUser()
+            now += 31_000
+            account = defaults("public", "train")
+            val old = asks(question)
+            here.signOutLocally()
+            if (next != null) {
+                id = next
+                account = defaults("private", "none")
+                here.signInCompleted()
+            }
+            val signedIn = here.user.value
+            val read = reads
+            assertEquals(next, signedIn?.id)
+            old.arrives()
+            assertEquals("$what, then $next", signedIn, here.user.value)
+            assertEquals("$what, then $next", if (next == null) Phase.SignedOut else Phase.SignedIn, here.phase.value)
+            assertEquals("$what, then $next", read, reads)
+        }
     }
 
     @Test
@@ -215,9 +378,25 @@ class AccountDefaultsTest : StubbedAppTest() {
         assertEquals(before, here.user.value)
         assertEquals(Phase.SignedIn, here.phase.value)
         assertEquals(PrivacyLevel.PUBLIC to AIUsage.CHAT, model.shown)
-        val tried = reads
-        here.refreshAccountDefaults()
-        assertEquals("a failed one counts too", tried, reads)
+    }
+
+    /** The first request after a return can fail because the connection isn't back yet. */
+    @Test
+    fun aFailedOneDoesNotCount() = test {
+        for (next in listOf<suspend () -> Unit>({ here.refreshOnReturn() }, { here.refreshAccountDefaults() })) {
+            account = defaults("public", "chat")
+            val model = open(PrivacyLevel.PUBLIC, AIUsage.CHAT)
+            here.loadUser()
+            now += 3_600_000
+            connected = false
+            changedElsewhere("private", "none")
+            assertEquals(PrivacyLevel.PUBLIC to AIUsage.CHAT, model.shown)
+            connected = true
+            now += 2_000
+            next()
+            settle()
+            assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
+        }
     }
 
     @Test
@@ -227,16 +406,6 @@ class AccountDefaultsTest : StubbedAppTest() {
         more = ""","craft_mode":false,"plan":"free""""
         changedElsewhere("private", "chat")
         assertEquals(before.copy(defaultPrivacyLevel = PrivacyLevel.PRIVATE), here.user.value)
-    }
-
-    /** Saved in Account here while the older answer was on its way: the save stands. */
-    @Test
-    fun anAnswerOlderThanAChangeMadeHereIsDropped() = test {
-        open(PrivacyLevel.PUBLIC, AIUsage.CHAT)
-        val saved = here.user.value!!.copy(defaultPrivacyLevel = PrivacyLevel.PRIVATE)
-        beforeTheAnswer = { here.useForTesting(saved) }
-        changedElsewhere("public", "train")
-        assertEquals(saved, here.user.value)
     }
 
     /** Send doesn't wait for the answer: the entry goes with what the form shows. */
@@ -254,24 +423,53 @@ class AccountDefaultsTest : StubbedAppTest() {
         assertEquals("the next one starts with the new ones", PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
     }
 
-    /** With payments on the return reads the whole user, at once where something bought on the web is waited for. */
+    /** So do the answers about a part of the account; and the next sign-in doesn't wait for the last one's. */
+    @Test
+    fun anAnswerAboutAPartCountsOnlyForTheSignInThatAskedForIt() = test {
+        val questions = mapOf<String, suspend () -> Unit>(
+            "deletion" to { here.refreshDataDeletion() },
+            "terms" to { here.acceptTerms() },
+        )
+        for ((what, question) in questions) for (next in listOf(9, 5)) {
+            id = 5
+            stub()
+            here.loadUser()
+            val old = asks(question)
+            here.signOutLocally()
+            id = next
+            here.signInCompleted()
+            val signedIn = here.user.value
+            val read = reads
+            old.arrives()
+            assertEquals("$what, then $next", signedIn, here.user.value)
+            assertEquals("$what, then $next", read, reads)
+        }
+        val old = asks { here.refreshDataDeletion() }
+        here.signOutLocally()
+        here.signInCompleted()
+        here.refreshDataDeletion()
+        assertEquals("scheduled", here.user.value?.dataDeletion?.get("status")?.jsonPrimitive?.content)
+        old.arrives()
+    }
+
+    /** With payments on every return reads the whole user: something bought on the web shows. */
     @Test
     fun withPaymentsOnTheWholeUserIsRead() = test {
+        more = PAYING
         stub()
-        val paying = ""","payments_enabled":true,"subscription":{"state":"active","status":"active","ai_replies":true}"""
-        more = paying
         here.loadUser()
-        assertEquals(1, reads)
-        here.refreshOnReturn()
-        assertEquals(1, reads)
         more = ""","payments_enabled":true,"subscription":{"state":"none","ai_replies":false}"""
         changedElsewhere("private", "none")
         assertEquals(2, reads)
         assertTrue(here.user.value!!.notLetIn)
-        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.user.value!!.run { defaultPrivacyLevel to defaultAIUsage })
-        more = paying
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, here.defaults)
+        more = PAYING
         here.refreshOnReturn()
-        assertEquals("a payment is waited for", 3, reads)
+        assertEquals(3, reads)
         assertFalse(here.user.value!!.notLetIn)
+    }
+
+    private companion object {
+        const val PAYING = ""","payments_enabled":true,"subscription":{"state":"active","status":"active","ai_replies":true}"""
     }
 }

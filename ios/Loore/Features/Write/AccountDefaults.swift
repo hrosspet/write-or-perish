@@ -5,7 +5,8 @@ import Foundation
 /// the front and when a new entry's form opens (A.254; `AppState.refreshAccountDefaults`;
 /// web `utils/accountDefaults.js`).
 enum AccountDefaults {
-    /// The account is read again at most once in this time.
+    /// Openings of a new entry's form or of Voice read the account at most once in this
+    /// time; a return to the app always does.
     static let readEvery: TimeInterval = 30
 
     /// Whether it may be read at `now`, having been read at `last`; a clock set back

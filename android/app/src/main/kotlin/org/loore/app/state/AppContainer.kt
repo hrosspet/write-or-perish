@@ -133,6 +133,10 @@ class AppContainer(context: Context, val options: LaunchOptions, private val pro
         // A Logout while a recording runs asks, and sends its last piece first (#768).
         app.recordingRunning = { audioCenter?.isRecording == true }
         app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
+        // The first request after a return can fail because the connection isn't back yet.
+        scope.launch {
+            app.online.drop(1).collect { if (it && org.loore.app.audio.Alerts.appInFront) launch { app.refreshOnReturn() } }
+        }
         // What changed on another device shows when the app comes back, not only at the next launch: a
         // subscription started or ended on the web (#438), the account's defaults (A.254).
         process.addObserver(object : DefaultLifecycleObserver {

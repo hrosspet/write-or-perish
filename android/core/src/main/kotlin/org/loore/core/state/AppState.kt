@@ -250,14 +250,14 @@ class AppState(
 
     /** `GET /api/dashboard/?profile=0`, the app's "who am I" call. */
     suspend fun loadUser() {
-        accountReadAt = clock()
+        val signIn = signIns
         try {
-            val dashboard = api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
-            didLoad(dashboard.user)
-        } catch (e: ApiError.Unauthorized) {
-            signOutLocally(e.deleted)
+            askForUser()?.let { didLoad(it.whole) }
         } catch (e: ApiError) {
-            if (_phase.value != Phase.SignedIn) {
+            if (signIn != signIns) return
+            if (e is ApiError.Unauthorized) {
+                signOutLocally(e.deleted)
+            } else if (_phase.value != Phase.SignedIn) {
                 _phase.value = Phase.Unreachable(
                     if (e.isOffline) "Couldn't reach Loore. Check your connection."
                     else "Loore didn't answer as expected. Please try again in a moment.",
@@ -358,11 +358,13 @@ class AppState(
      * refusal (No AI, the period not running) for Home to say.
      */
     suspend fun openFirstQuestion(byVoice: Boolean) {
+        val signIn = signIns
         val thread = api.post(
             ApiPath.FREE_PERIOD_REFLECTION,
             buildJsonObject { put("mode", if (byVoice) "voice" else "text") },
             org.loore.core.model.FirstQuestionThread::from,
         )
+        if (signIn != signIns) return
         applyFreePeriod(thread.freePeriod)
         val path = if (byVoice) thread.voicePath else thread.textPath
         val route = path?.let { AppRoute.parse(it, environment) } ?: thread.questionNodeId?.let { AppRoute.Thread(it) }
@@ -385,54 +387,98 @@ class AppState(
         if (freePeriod != null && user != null) _user.value = user.copy(freePeriod = freePeriod) else loadUser()
     }
 
-    /** When the account was last asked for ([refreshAccountDefaults]). */
+    /**
+     * An answer that sets the user or a part of it counts only for the sign-in that asked for it: [take] doesn't get
+     * one that comes after that has ended, also when the same account has signed in again.
+     */
+    suspend fun <T> forThisSignIn(ask: suspend () -> T, take: (T) -> Unit): T {
+        val signIn = signIns
+        return ask().also { if (signIn == signIns) take(it) }
+    }
+
+    /** How often the user was asked for, whether the newest answer is on its way, and when the last one that counted was asked for. */
+    private var usersAsked = 0
+    private var isUserUnderWay = false
     private var accountReadAt: Long? = null
 
+    /** An answer about the user. It [counts] if no newer one was asked for and nothing was changed here meanwhile. */
+    private inner class UserAnswer(val user: CurrentUser, val isNewest: Boolean, val counts: Boolean) {
+        /** For a reading that takes all of it whenever it comes: the account's defaults stay as they are here if it doesn't count. */
+        val whole: CurrentUser
+            get() = _user.value?.takeIf { !counts && it.id == user.id }
+                ?.let { user.copy(defaultPrivacyLevel = it.defaultPrivacyLevel, defaultAIUsage = it.defaultAIUsage) } ?: user
+    }
+
+    /** Null when the sign-in that asked has ended meanwhile. */
+    private suspend fun askForUser(): UserAnswer? {
+        val signIn = signIns
+        val number = ++usersAsked
+        val before = _user.value
+        val at = clock()
+        isUserUnderWay = true
+        val user = try {
+            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from).user
+        } finally {
+            if (number == usersAsked) isUserUnderWay = false
+        }
+        if (signIn != signIns) return null
+        val isNewest = number == usersAsked
+        // Every change makes another object, also one that is taken back.
+        val counts = isNewest && _user.value === before
+        if (counts) accountReadAt = at
+        return UserAnswer(user, isNewest, counts)
+    }
+
     /**
-     * The app is in front again: the account may have changed on another device. With payments on the user is
-     * read again as a whole, at once where a payment or a period made on the web is waited for.
+     * The user as the account has it now; null for an answer that doesn't count. One that was asked for before
+     * something was changed here can be older than that: then it is asked for once more.
+     */
+    private suspend fun readUserAgain(): CurrentUser? {
+        val signIn = signIns
+        while (_phase.value == Phase.SignedIn && _user.value != null && signIn == signIns) {
+            val answer = try {
+                askForUser()
+            } catch (_: ApiError) {
+                null
+            } ?: return null
+            if (!answer.isNewest || answer.user.id != _user.value?.id) return null
+            if (answer.counts) return answer.user
+        }
+        return null
+    }
+
+    /**
+     * The app is in front again, or its connection is back: the account may have changed on another device. It is
+     * always read, also while an earlier request hangs; with payments on the user as a whole.
      */
     suspend fun refreshOnReturn() {
-        val user = _user.value ?: return
-        if (!user.paymentsEnabled) return refreshAccountDefaults()
-        val waits = user.notLetIn || user.aiRepliesPaused || user.paymentFailed || user.freePeriodNotStarted
-        if (waits || AccountDefaults.isDue(accountReadAt, clock())) refreshPayments()
+        if (_user.value?.paymentsEnabled == true) refreshPayments() else readAccountDefaults()
+    }
+
+    /**
+     * A new entry's form or Voice opens: the account's defaults are read again, not while an answer is on its way,
+     * nor within [AccountDefaults.READ_EVERY_MS] of the last reading that succeeded.
+     */
+    suspend fun refreshAccountDefaults() {
+        if (!isUserUnderWay && AccountDefaults.isDue(accountReadAt, clock())) readAccountDefaults()
     }
 
     /**
      * Default privacy and Default AI usage as the account has them now: they may have changed on another device
-     * (A.254). Asked when the app is in front again and when a new entry's form or Voice opens, at most once in
-     * [AccountDefaults.READ_EVERY_MS]; nothing waits for the answer. Only the two are taken from it, so no screen
-     * changes under the person for another reason. A failure changes nothing.
+     * (A.254). Nothing waits for the answer. Only the two are taken from it, so no screen changes under the person
+     * for another reason. A failure changes nothing.
      */
-    suspend fun refreshAccountDefaults() {
-        val asked = _user.value ?: return
-        val now = clock()
-        if (_phase.value != Phase.SignedIn || !AccountDefaults.isDue(accountReadAt, now)) return
-        accountReadAt = now
-        val fresh = try {
-            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from).user
-        } catch (_: ApiError) {
-            return
-        }
-        val user = _user.value ?: return
-        if (_phase.value != Phase.SignedIn || user.id != asked.id || fresh.id != asked.id) return
-        // Changed here meanwhile: the answer can be older than that.
-        if (user.defaultPrivacyLevel != asked.defaultPrivacyLevel || user.defaultAIUsage != asked.defaultAIUsage) return
-        _user.value = user.copy(defaultPrivacyLevel = fresh.defaultPrivacyLevel, defaultAIUsage = fresh.defaultAIUsage)
+    private suspend fun readAccountDefaults() {
+        val fresh = readUserAgain() ?: return
+        _user.value = _user.value?.copy(defaultPrivacyLevel = fresh.defaultPrivacyLevel, defaultAIUsage = fresh.defaultAIUsage)
     }
 
     /** Payments on: read the user again (the app is in front again, or a reply was refused). */
     suspend fun refreshPayments() {
-        if (_phase.value != Phase.SignedIn || _user.value?.paymentsEnabled != true) return
-        accountReadAt = clock()
-        val dashboard = try {
-            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
-        } catch (e: ApiError) {
-            return
-        }
-        replaceUser(dashboard.user)
-        if (!dashboard.user.aiRepliesPaused) subscriptionBannerMessage.value = null
+        if (_user.value?.paymentsEnabled != true) return
+        val fresh = readUserAgain() ?: return
+        replaceUser(fresh)
+        if (!fresh.aiRepliesPaused) subscriptionBannerMessage.value = null
     }
 
     /** `PATCH /api/dashboard/timezone` when the device zone differs (approved users only). */
@@ -591,7 +637,9 @@ class AppState(
      * the not-let-in screen would stay until the next launch).
      */
     suspend fun acceptTerms() {
+        val signIn = signIns
         api.post(ApiPath.TERMS_ACCEPT, buildJsonObject { put("version", TermsText.VERSION) }) { it }
+        if (signIn != signIns) return
         _user.value = _user.value?.copy(termsUpToDate = true)
         fetchUpdatesIfNeeded()
         openLandingIfReady()
@@ -601,11 +649,10 @@ class AppState(
     // Account
 
     /** `PUT /api/dashboard/user` with only the changed fields; replaces the user. */
-    suspend fun updateUser(fields: JsonObject): CurrentUser {
-        val user = api.put(ApiPath.USER, fields) { CurrentUser.from(it.obj("user") ?: throw IllegalArgumentException("missing user")) }
-        replaceUser(user)
-        return user
-    }
+    suspend fun updateUser(fields: JsonObject): CurrentUser = forThisSignIn(
+        { api.put(ApiPath.USER, fields) { CurrentUser.from(it.obj("user") ?: throw IllegalArgumentException("missing user")) } },
+        ::replaceUser,
+    )
 
     /** Craft mode: flips at once, mirrors to the device, then saves to the server; a failed save keeps the local value. */
     suspend fun setCraftMode(on: Boolean) {
@@ -781,6 +828,8 @@ class AppState(
         changelogBeforeTermsFetched = false
         changelogShownBeforeTerms = emptySet()
         timezoneJob?.cancel()
+        // The next sign-in asks for its own.
+        dataDeletionRefresh = null
         gleanWaitingJob?.cancel()
         gleanWaitingJob = null
         _gleanWaiting.value = null
@@ -854,12 +903,13 @@ class AppState(
         val user = _user.value ?: return
         _user.value = user.copy(gleanSource = key)
         scope.launch {
-            val answer = try {
-                api.put(ApiPath.USER, buildJsonObject { put("glean_source", key) }) { CurrentUser.from(it.obj("user") ?: throw IllegalArgumentException("missing user")) }
-            } catch (e: ApiError) {
-                return@launch
+            try {
+                forThisSignIn(
+                    { api.put(ApiPath.USER, buildJsonObject { put("glean_source", key) }) { CurrentUser.from(it.obj("user") ?: throw IllegalArgumentException("missing user")) } },
+                ) { answer -> if (_user.value?.gleanSource == key) replaceUser(answer) }
+            } catch (_: ApiError) {
+                // The choice stays until the user loads again.
             }
-            if (_user.value?.gleanSource == key) replaceUser(answer)
         }
     }
 
@@ -914,14 +964,13 @@ class AppState(
             return
         }
         if (_phase.value != Phase.SignedIn) return
-        val account = _user.value?.id ?: return
         val read = scope.async {
-            val status = try {
-                api.get(ApiPath.ACCOUNT_DATA) { it }
+            try {
+                forThisSignIn({ api.get(ApiPath.ACCOUNT_DATA) { it } }, ::applyDataDeletion)
             } catch (e: ApiError) {
-                return@async
+                // The state stays.
             }
-            if (_phase.value == Phase.SignedIn && _user.value?.id == account) applyDataDeletion(status)
+            Unit
         }
         dataDeletionRefresh = read
         try {
@@ -946,13 +995,12 @@ class AppState(
      */
     suspend fun reloadUser() {
         if (_phase.value != Phase.SignedIn) return
-        val account = _user.value?.id ?: return
-        val dashboard = try {
-            api.get(ApiPath.DASHBOARD, listOf("profile" to "0"), read = DashboardResponse::from)
+        val answer = try {
+            askForUser()
         } catch (e: ApiError) {
-            return
-        }
-        if (_phase.value == Phase.SignedIn && dashboard.user.id == account) replaceUser(dashboard.user)
+            null
+        } ?: return
+        if (_phase.value == Phase.SignedIn && answer.user.id == _user.value?.id) replaceUser(answer.whole)
     }
 
     /** [reloadUser] without waiting for it. */

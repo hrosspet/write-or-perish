@@ -32,13 +32,12 @@ object ContentDeletion {
      * its words ([failureText]).
      */
     suspend fun restore(app: AppState) {
-        val status = try {
-            app.api.post(ApiPath.ACCOUNT_DATA_RESTORE) { it }
+        try {
+            app.forThisSignIn({ app.api.post(ApiPath.ACCOUNT_DATA_RESTORE) { it } }, app::applyDataDeletion)
         } catch (e: ApiError) {
             if (e !is ApiError.Unauthorized) app.refreshDataDeletion()
             throw e
         }
-        app.applyDataDeletion(status)
         app.reloadUser()
         app.contentChanged()
     }
@@ -232,13 +231,13 @@ class DeleteContentModel(private val app: AppState, private val now: () -> Insta
         try {
             val request = ApiRequest.json("DELETE", ApiPath.ACCOUNT_DATA, buildJsonObject { put("confirm", typed) })
             val status = try {
-                app.api.send(request) { it }
+                app.forThisSignIn({ app.api.send(request) { it } }, app::applyDataDeletion)
             } catch (e: ApiError.Decoding) {
                 // Accepted (a 2xx) with an answer the app cannot read: the content is hidden; read the state.
                 null
             }
             // The server's answer is applied whenever it arrives (the request runs in the session's scope).
-            if (status != null) app.applyDataDeletion(status) else app.refreshDataDeletion()
+            if (status == null) app.refreshDataDeletion()
             val purgeAt = DataDeletionStatus.from(app.user.value?.dataDeletion)?.purgeAt
             val message = if (wasAgain && purgeAt != null) {
                 AccountModel.Message(

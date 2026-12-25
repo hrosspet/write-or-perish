@@ -849,9 +849,8 @@ class NodeFormModel(
 
         _state.update { it.copy(dialog = null, loading = true, error = null, newerVersion = false) }
         try {
-            val result = send(regenerateTts, applyToReplies)
+            val result = app.forThisSignIn({ send(regenerateTts, applyToReplies) }) { if (!config.isEdit) app.markHasOwnEntries() }
             _state.update { it.copy(loading = false) }
-            if (!config.isEdit) app.markHasOwnEntries()
             onSuccess(result)
         } catch (e: CancellationException) {
             _state.update { it.copy(loading = false) }

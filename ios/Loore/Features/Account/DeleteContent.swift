@@ -17,15 +17,14 @@ enum ContentDeletion {
     /// has; the error is passed on for its words (`failureText`).
     @MainActor
     static func restore(_ app: AppState) async throws {
-        let status: DataDeletionStatus
         do {
-            status = try await app.api.post(APIPath.accountDataRestore)
+            let _: DataDeletionStatus = try await app.forThisSignIn({ try await app.api.post(APIPath.accountDataRestore) },
+                                                                    take: app.applyDataDeletion)
         } catch {
             if case APIError.unauthorized = error { throw error }
             await app.refreshDataDeletion()
             throw error
         }
-        app.applyDataDeletion(status)
         await app.reloadUser()
         app.contentChanged()
     }
@@ -239,9 +238,9 @@ final class DeleteContentModel {
         error = nil
         defer { busy = false }
         do {
-            let status: DataDeletionStatus = try await app.api.send(
-                .json(.delete, APIPath.accountData, .object(["confirm": .string(typed.jsTrimmed)])))
-            app.applyDataDeletion(status)
+            let status: DataDeletionStatus = try await self.app.forThisSignIn({
+                try await self.app.api.send(.json(.delete, APIPath.accountData, .object(["confirm": .string(typed.jsTrimmed)])))
+            }, take: self.app.applyDataDeletion)
             message = wasAgain && status.purgeAt != nil
                 ? Message(kind: .success, text: "What you wrote since is deleted too. You can restore all of it until "
                     + "\(AccountDeletion.formatDate(status.purgeAt)).")

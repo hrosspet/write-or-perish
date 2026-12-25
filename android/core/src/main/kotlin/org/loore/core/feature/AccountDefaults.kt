@@ -22,7 +22,7 @@ data class AccountDefaults(val privacy: PrivacyLevel, val aiUsage: AIUsage) {
     )
 
     companion object {
-        /** The account is read again at most once in this time. */
+        /** Openings of a new entry's form or of Voice read the account at most once in this time; a return to the app always does. */
         const val READ_EVERY_MS = 30_000L
 
         /** Whether it may be read at [now], having been read at [last]; a clock set back doesn't hold it up. */

@@ -9,11 +9,17 @@ final class AccountDefaultsTests: StubbedAppTestCase {
     /// The account as the server has it.
     private final class Server: @unchecked Sendable {
         var privacy = "public", aiUsage = "chat", more = "", connected = true
-        var beforeTheAnswer: () -> Void = {}
-        var held: DispatchSemaphore?
+        var id = 5
+        /// Hold the next answers back, the one asked for first with the first of these.
+        var held: [DispatchSemaphore] = []
+        func holding(_ response: StubResponse) -> StubResponse {
+            var response = response
+            if !held.isEmpty { response.held = held.removeFirst() }
+            return response
+        }
         var user: String {
             """
-            {"id":5,"username":"ines","approved":true,"terms_up_to_date":true,
+            {"id":\(id),"username":"ines","approved":true,"terms_up_to_date":true,
              "default_privacy_level":"\(privacy)","default_ai_usage":"\(aiUsage)"\(more)}
             """
         }
@@ -30,13 +36,14 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         let server = server
         StubURLProtocol.install { request in
             switch request.url?.path(percentEncoded: true) {
-            case "/api/dashboard/":
+            case "/api/dashboard/", "/api/dashboard/user":
                 let answer = #"{"user":\#(server.user)}"#
-                server.beforeTheAnswer()
                 guard server.connected else { return StubResponse(status: 200, failWith: URLError(.notConnectedToInternet)) }
-                var response = StubResponse.json(200, answer)
-                response.held = server.held
-                return response
+                return server.holding(.json(200, answer))
+            case "/api/account/data":
+                return server.holding(.json(200, #"{"status":"scheduled","purge_at":"2027-01-12T10:00:00Z"}"#))
+            case "/api/terms/accept":
+                return server.holding(.json(200, "{}"))
             case "/api/textmode/start":
                 return .json(202, #"{"conversation_id":1,"user_node_id":2,"llm_node_id":3}"#)
             default:
@@ -63,7 +70,6 @@ final class AccountDefaultsTests: StubbedAppTestCase {
     private func changedElsewhere(_ privacy: String, _ aiUsage: String, _ model: NodeFormModel? = nil) async {
         server.privacy = privacy
         server.aiUsage = aiUsage
-        now += 31
         await app.refreshOnReturn()
         model?.followAccountDefaults()
     }
@@ -174,22 +180,181 @@ final class AccountDefaultsTests: StubbedAppTestCase {
 
     // MARK: Reading the account
 
-    func testItIsReadOnceIn30Seconds() async throws {
+    func testOpeningsReadItOnceIn30Seconds() async throws {
         try signIn("public", "chat")
         await app.refreshAccountDefaults()
         await app.refreshAccountDefaults()
-        await app.refreshOnReturn()
         XCTAssertEqual(reads, 1)
         now += 29
-        await app.refreshOnReturn()
+        await app.refreshAccountDefaults()
         XCTAssertEqual(reads, 1)
         now += 1
-        await app.refreshOnReturn()
         await app.refreshAccountDefaults()
         XCTAssertEqual(reads, 2)
         now -= 3600
         await app.refreshAccountDefaults()
         XCTAssertEqual(reads, 3, "a clock set back doesn't hold it up")
+    }
+
+    private var defaultsHere: [String?] { [app.user?.defaultPrivacyLevel.rawString, app.user?.defaultAIUsage.rawString] }
+
+    /// Also when it was changed on the other device a few seconds after the app was opened here.
+    func testEveryReturnReadsIt() async throws {
+        try signIn("public", "chat")
+        await app.loadUser()
+        now += 20
+        await changedElsewhere("private", "none")
+        XCTAssertEqual(defaultsHere, ["private", "none"])
+        await changedElsewhere("private", "chat")
+        XCTAssertEqual(defaultsHere, ["private", "chat"])
+        XCTAssertEqual(reads, 3)
+    }
+
+    /// A question that is with the server, which says what holds now; the answer waits.
+    private struct Asked {
+        let answer = DispatchSemaphore(value: 0)
+        var task = Task {}
+        @MainActor func arrives() async {
+            answer.signal()
+            await task.value
+        }
+    }
+
+    private func asks(_ ask: @escaping @MainActor () async -> Void) async throws -> Asked {
+        var asked = Asked()
+        server.held = [asked.answer]
+        asked.task = Task { await ask() }
+        for _ in 0..<300 where !server.held.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(server.held.isEmpty)
+        return asked
+    }
+
+    private let paying = #","payments_enabled":true,"subscription":{"state":"active","status":"active","ai_replies":true}"#
+
+    /// Signed in here with these, as the server has them.
+    private func load(_ privacy: String, _ aiUsage: String, more: String = "") async throws {
+        server.more = more
+        try signIn(privacy, aiUsage)
+        await app.loadUser()
+        XCTAssertEqual(defaultsHere, [privacy, aiUsage])
+    }
+
+    private func onTheServer(_ privacy: String, _ aiUsage: String) {
+        server.privacy = privacy
+        server.aiUsage = aiUsage
+    }
+
+    /// Account's save here, answered before an older reading.
+    private func savedHere(_ privacy: PrivacyLevel, _ aiUsage: AIUsage) throws {
+        var user = try XCTUnwrap(app.user)
+        user.defaultPrivacyLevel = privacy
+        user.defaultAIUsage = aiUsage
+        app.replaceUser(user)
+    }
+
+    func testAFormThatOpensWhileAnAnswerIsOnItsWayAsksForNoOther() async throws {
+        try await load("public", "chat")
+        now += 31
+        onTheServer("private", "none")
+        let app = app!
+        let answer = try await asks { await app.refreshOnReturn() }
+        await app.refreshAccountDefaults()
+        XCTAssertEqual(reads, 2)
+        await answer.arrives()
+        XCTAssertEqual(defaultsHere, ["private", "none"])
+    }
+
+    /// The first answer hangs: the next return asks all the same, and what the first one says
+    /// after that is older.
+    func testOnlyTheNewestAnswerCounts() async throws {
+        let app = app!
+        for payments in ["", paying] {
+            try await load("private", "none", more: payments)
+            onTheServer("public", "chat")
+            let old = try await asks { await app.refreshOnReturn() }
+            await changedElsewhere("private", "none")
+            await old.arrives()
+            XCTAssertEqual(defaultsHere, ["private", "none"])
+        }
+    }
+
+    /// Saved in Account here while the older answer was on its way: the save stands, and the
+    /// account is read once more.
+    func testAnAnswerOlderThanAChangeMadeHereIsDropped() async throws {
+        let app = app!
+        for payments in ["", paying] {
+            try await load("public", "chat", more: payments)
+            let old = try await asks { await app.refreshOnReturn() }
+            try savedHere(.private, .chat)
+            onTheServer("private", "none")
+            await old.arrives()
+            XCTAssertEqual(reads, 3)
+            XCTAssertEqual(defaultsHere, ["private", "none"], "the other one was set elsewhere")
+        }
+    }
+
+    func testAlsoWhenItWasChangedHereAndBack() async throws {
+        let app = app!
+        try await load("private", "none")
+        onTheServer("public", "chat")
+        let old = try await asks { await app.refreshOnReturn() }
+        try savedHere(.public, .chat)
+        try savedHere(.private, .off)
+        onTheServer("private", "none")
+        await old.arrives()
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(defaultsHere, ["private", "none"])
+    }
+
+    /// The readings that take the whole user whenever they come bring no older default back either.
+    func testTheWholeUserBringsNoOlderDefaultBack() async throws {
+        let app = app!
+        let questions: [@MainActor () async -> Void] = [{ await app.loadUser() }, { await app.reloadUser() }]
+        for question in questions {
+            try await load("public", "chat")
+            server.more = paying
+            let old = try await asks(question)
+            try savedHere(.private, .off)
+            await old.arrives()
+            XCTAssertEqual(defaultsHere, ["private", "none"])
+            XCTAssertEqual(app.user?.paymentsEnabled, true, "the rest is taken")
+        }
+    }
+
+    /// Signed out while it was on its way; and then somebody else, or the same person, signed in.
+    func testAnAnswerCountsOnlyForTheSignInThatAskedForIt() async throws {
+        let app = app!
+        let questions: [(String, @MainActor () async -> Void)] = [
+            ("return", { await app.refreshOnReturn() }),
+            ("form", { await app.refreshAccountDefaults() }),
+            ("load", { await app.loadUser() }),
+            ("reload", { await app.reloadUser() }),
+            ("save", { _ = try? await app.updateUser(["craft_mode": .bool(true)]) }),
+        ]
+        for payments in ["", paying] {
+            for (what, question) in questions {
+                for next in [nil, 9, 5] {
+                    server.id = 5
+                    try await load("public", "chat", more: payments)
+                    now += 31
+                    onTheServer("public", "train")
+                    let old = try await asks(question)
+                    await app.signOutLocally()
+                    if let next {
+                        server.id = next
+                        onTheServer("private", "none")
+                        await app.signInCompleted()
+                    }
+                    XCTAssertEqual(app.user?.id, next)
+                    let read = reads
+                    await old.arrives()
+                    XCTAssertEqual(app.user?.id, next, "\(what), then \(next ?? 0)")
+                    XCTAssertEqual(defaultsHere, next == nil ? [nil, nil] : ["private", "none"], "\(what), then \(next ?? 0)")
+                    XCTAssertEqual(app.phase, next == nil ? .signedOut : .signedIn, "\(what), then \(next ?? 0)")
+                    XCTAssertEqual(reads, read, "\(what), then \(next ?? 0)")
+                }
+            }
+        }
     }
 
     func testTheStartOfTheAppCountsAsAReading() async throws {
@@ -207,10 +372,23 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         XCTAssertEqual(app.phase, .signedIn)
         XCTAssertEqual(app.user?.username, "ines")
         XCTAssertEqual(shown(model), ["public", "chat"])
-        let tried = reads
-        XCTAssertGreaterThan(tried, 0)
-        await app.refreshAccountDefaults()
-        XCTAssertEqual(reads, tried, "a failed one counts too")
+        XCTAssertEqual(reads, 1)
+    }
+
+    /// The first request after a return can fail because the connection isn't back yet.
+    func testAFailedOneDoesNotCount() async throws {
+        for isReturn in [true, false] {
+            let model = try open("public", "chat")
+            await app.loadUser()
+            now += 3600
+            server.connected = false
+            await changedElsewhere("private", "none", model)
+            XCTAssertEqual(shown(model), ["public", "chat"])
+            server.connected = true
+            now += 2
+            if isReturn { await app.refreshOnReturn() } else { await app.refreshAccountDefaults() }
+            XCTAssertEqual(defaultsHere, ["private", "none"])
+        }
     }
 
     func testOnlyTheTwoAreTaken() async throws {
@@ -223,26 +401,11 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         XCTAssertNil(app.user?.craftMode)
     }
 
-    /// Saved in Account here while the older answer was on its way: the save stands.
-    func testAnAnswerOlderThanAChangeMadeHereIsDropped() async throws {
-        try signIn("public", "chat")
-        server.privacy = "private"
-        server.aiUsage = "none"
-        let saved = try decode(CurrentUser.self, server.user)
-        let app = app!
-        server.beforeTheAnswer = {
-            DispatchQueue.main.sync { MainActor.assumeIsolated { app.useForTesting(api: app.api, user: saved) } }
-        }
-        await changedElsewhere("public", "train")
-        XCTAssertEqual(app.user?.defaultPrivacyLevel, .private)
-        XCTAssertEqual(app.user?.defaultAIUsage, .off)
-    }
-
     /// Send doesn't wait for the answer: the entry goes with what the form shows.
     func testSendBeforeTheAnswerTakesWhatTheFormShows() async throws {
         let model = try open("public", "chat", text: "The river was high.", craftMode: false)
         let answered = DispatchSemaphore(value: 0)
-        server.held = answered
+        server.held = [answered]
         let reading = Task { await changedElsewhere("private", "none", model) }
         while reads == 0 { try await Task.sleep(for: .milliseconds(10)) }
         await model.submit()
@@ -254,15 +417,40 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         XCTAssertEqual(app.user?.defaultPrivacyLevel, .private)
     }
 
-    /// With payments on the return reads the whole user, at once where something bought on
-    /// the web is waited for.
+    /// So do the answers about a part of the account; and the next sign-in doesn't wait for the
+    /// last one's.
+    func testAnAnswerAboutAPartCountsOnlyForTheSignInThatAskedForIt() async throws {
+        let app = app!
+        let questions: [(String, @MainActor () async -> Void)] = [
+            ("deletion", { await app.refreshDataDeletion() }),
+            ("terms", { try? await app.acceptTerms() }),
+        ]
+        for (what, question) in questions {
+            for next in [9, 5] {
+                server.id = 5
+                try await load("public", "chat")
+                let old = try await asks(question)
+                await app.signOutLocally()
+                server.id = next
+                await app.signInCompleted()
+                let read = reads
+                await old.arrives()
+                XCTAssertEqual(app.user?.id, next)
+                XCTAssertNil(app.user?.dataDeletion, "\(what), then \(next)")
+                XCTAssertEqual(reads, read, "\(what), then \(next)")
+            }
+        }
+        let old = try await asks { await app.refreshDataDeletion() }
+        await app.signOutLocally()
+        await app.signInCompleted()
+        await app.refreshDataDeletion()
+        XCTAssertEqual(app.user?.dataDeletion?.status, "scheduled")
+        await old.arrives()
+    }
+
+    /// With payments on every return reads the whole user: something bought on the web shows.
     func testWithPaymentsOnTheWholeUserIsRead() async throws {
-        let paying = #","payments_enabled":true,"subscription":{"state":"active","status":"active","ai_replies":true}"#
-        server.more = paying
-        try signIn("public", "chat")
-        await app.loadUser()
-        await app.refreshOnReturn()
-        XCTAssertEqual(reads, 1)
+        try await load("public", "chat", more: paying)
         server.more = #","payments_enabled":true,"subscription":{"state":"none","ai_replies":false}"#
         await changedElsewhere("private", "none")
         XCTAssertEqual(reads, 2)
@@ -270,7 +458,7 @@ final class AccountDefaultsTests: StubbedAppTestCase {
         XCTAssertEqual(app.user?.defaultAIUsage, .off)
         server.more = paying
         await app.refreshOnReturn()
-        XCTAssertEqual(reads, 3, "a payment is waited for")
+        XCTAssertEqual(reads, 3)
         XCTAssertEqual(app.user?.notLetIn, false)
     }
 }

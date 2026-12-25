@@ -2056,12 +2056,15 @@ For an account that signed up without an invitation (`free_period.source` "signu
 
 ## The account's defaults are read again (2026-12-25, A.254)
 
-- Default privacy and Default AI usage can be set on another device. `AppState.refreshAccountDefaults` reads them again
-  when the app is in front again (`refreshOnReturn`), when a new entry's form opens and when Voice opens without a
-  thread; at most once in 30 seconds (`AccountDefaults.readEvery`), in the background. Only the two are taken from the
-  answer. A failure changes nothing. The same on the web and Android.
-- With payments on the return reads the whole user, as before, now under the same 30 seconds; at once where a payment or
-  the free period's start on the web is waited for.
+- Default privacy and Default AI usage can be set on another device. `AppState.refreshOnReturn` reads them again
+  whenever the app is in front again or its connection is back; `refreshAccountDefaults` when a new entry's form opens and
+  when Voice opens without a thread, at most once in 30 seconds (`AccountDefaults.readEvery`) after the last reading that
+  succeeded. Nothing waits for it. Only the two are taken from the answer. A failure changes nothing. The same on the web
+  and Android.
+- With payments on every return reads the whole user, as before.
+- Only the answer to the newest request counts, and only if nothing of the user was changed here since it was asked for;
+  otherwise the account is read once more (`askForUser`, `readUserAgain`).
+- An answer that sets the user or a part of it counts only for the sign-in that asked for it (`forThisSignIn`).
 - An open form follows them where nothing was picked (`followAccountDefaults`). A form that holds text, a recording or an
   audio file takes only what is stricter (`AccountDefaults.followed`); where it then differs from the account's default, the
   form without craft mode shows its two selectors until "Discard draft" or Send.
