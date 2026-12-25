@@ -477,6 +477,51 @@ copy of `media/2026-10-22/` by 2026-11-19, whenever you made it.
 
 ---
 
+## Deleting a column or a table
+
+A deploy writes its migration from the difference between
+`backend/models.py` and the database. It adds what the models have more. It
+never deletes what the database has more: a table, a column, the indexes on
+it, or the length of a text (`backend/utils/migrations_keep_data.py`). The
+deploy goes on and names in one line what it kept.
+
+**After a release was taken back** (Revert and Merge on GitHub) that line
+names what the release had added. There is nothing to do. The older code
+runs without it, and when the release comes back, everything is still there.
+Meanwhile deleting an account, or all of its content, reaches these rows
+too, by their foreign keys (`backend/utils/kept_rows.py`): the rows that name
+the account or hang on one of its entries. It doesn't reach a table that
+points at neither (the line says so), or a kept column of a row that outlives
+the account, such as an invite.
+
+**After a column or a table was removed on purpose** it stays as well, with
+everything in it, until somebody deletes it. If it holds people's data, that
+is a part of removing the feature:
+
+1. Merge the removal and wait for its deploy. Its line names what was kept.
+2. On the server, in the repository, with the names from that line:
+
+   ```bash
+   MAY_DELETE="user.description old_table" bash deploy.sh
+   ```
+
+   This one deploy deletes these and nothing else. It stops the site for a
+   moment, as every migration does. What it deleted comes back only from a
+   backup.
+
+**When a deploy ends with a line about a column** ("every row must have a
+value in it", "would change from ... to ..."), nothing was changed and the
+version before keeps running. The next deploys end the same way until one of
+these is done:
+
+- Take the change back (Revert and Merge), and make it so that the older
+  code can run beside it: the column stays in the models as `nullable=True`
+  for one release; a new type gets a new column.
+- Or let it happen, when nothing in the column is needed: the command above,
+  with the column's name.
+
+---
+
 ## Celery queue split
 
 Issue #379. By default one Celery worker (`write-or-perish-celery`, 4

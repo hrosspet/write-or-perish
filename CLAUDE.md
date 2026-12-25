@@ -77,6 +77,8 @@ The project uses **Flask-Migrate + Alembic**. Migrations are auto-generated and 
 
 - **Do NOT write manual migration scripts.** The deploy script (`deploy.sh`) runs `flask db migrate` which auto-detects model changes and generates Alembic migrations automatically.
 - When adding/changing columns in `backend/models.py`, just change the model — the migration will be auto-generated on deploy.
+- A deploy never deletes a table or a column that is gone from the models (`backend/utils/migrations_keep_data.py`), so that a release can be taken back. Deleting one is a step of its own, on the server, with its name: `docs/RUNBOOKS.md`, "Deleting a column or a table". A removed feature that held people's data needs that step.
+- Older code runs on the newer schema after a release was taken back: a new column in a table that has rows is nullable or has a `server_default`, and a new foreign key says what becomes of its row (`ondelete=`).
 - Auto-generated migrations are committed back to git by the deploy script with `[skip ci]` tag.
 - Migration files live in `migrations/versions/`.
 

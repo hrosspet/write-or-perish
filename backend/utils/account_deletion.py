@@ -62,6 +62,7 @@ from backend.models import (
     UserDataPurge, UsernameHistory,
 )
 from backend.utils import user_purge
+from backend.utils.kept_rows import KeptRows
 from backend.utils.user_purge import (
     PURGE_GRACE_DAYS, PurgeIncomplete, active_job, plan_nodes, purge_refusal,
 )
@@ -630,9 +631,10 @@ def count_account_data(user_id):
 def references_to_user(user_id):
     """Rows in any table whose foreign key points at the user row,
     {"table.column": count}. Read from the schema, so a table added later
-    with a user foreign key is counted without a change here."""
+    with a user foreign key is counted without a change here; and from the
+    database, for what the models don't know (utils/kept_rows.py)."""
     user_table = User.__table__
-    out = {}
+    out = KeptRows().count(user_id)
     for table in db.metadata.sorted_tables:
         if table is user_table:
             continue

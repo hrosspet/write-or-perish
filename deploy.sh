@@ -243,9 +243,9 @@ if [ -d "migrations" ]; then
     # The automatic migration never deletes: what the database has and the
     # models of this version don't know stays, with everything in it. After
     # a change was taken back, that is what the change had added.
-    KEPT=$(echo "$MIGRATION_OUTPUT" | sed -n 's/^Kept in the database: //p' | sort | tr '\n' ' ')
+    KEPT=$(echo "$MIGRATION_OUTPUT" | sed -n 's/^Kept in the database: /, /p' | sort | tr -d '\n')
     if [ -n "$KEPT" ]; then
-        warn "Kept with everything in it, though this version does not use it: ${KEPT% }. After going back to an older version there is nothing to do. To delete it on purpose: docs/RUNBOOKS.md, \"Deleting a column or a table\""
+        warn "Kept with everything in it, though this version does not use it: ${KEPT#, }. After going back to an older version there is nothing to do; deleting an account or its content still reaches it. To delete it for good: docs/RUNBOOKS.md, \"Deleting a column or a table\""
     fi
 
     if echo "$MIGRATION_OUTPUT" | grep -q "Generating"; then

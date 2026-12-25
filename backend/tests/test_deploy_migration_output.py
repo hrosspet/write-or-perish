@@ -179,7 +179,7 @@ def test_what_the_migration_kept_is_named_in_one_line_and_the_deploy_goes_on(
     assert result.returncode == 0, printed
     lines = [ln for ln in printed.splitlines() if "Kept with" in ln]
     assert len(lines) == 1
-    assert "this version does not use it: letter user.hidden. " in lines[0]
+    assert "this version does not use it: letter, user.hidden. " in lines[0]
     assert "docs/RUNBOOKS.md" in lines[0]
     assert "No model changes detected" in printed
     assert "services stopped" not in printed

@@ -14,7 +14,7 @@ from backend.utils.migrations_keep_data import options
 
 def _account(metadata, *columns):
     return sa.Table(
-        "account", metadata, sa.Column("id", sa.Integer, primary_key=True),
+        "user", metadata, sa.Column("id", sa.Integer, primary_key=True),
         sa.Column("name", sa.String(64)), *columns)
 
 
@@ -35,7 +35,7 @@ def _newer():
     that points at it, one with a default, an index on a new column."""
     models = sa.MetaData()
     sa.Table("letter", models, sa.Column("id", sa.Integer, primary_key=True),
-             sa.Column("account_id", sa.ForeignKey("account.id"),
+             sa.Column("account_id", sa.ForeignKey("user.id"),
                        nullable=False),
              sa.Column("content", sa.Text, nullable=False),
              sa.Index("ix_letter_account_id", "account_id"))
@@ -62,8 +62,31 @@ def test_what_a_release_added_stays_after_it_is_taken_back(
     # deploy.sh prints these names.
     assert sorted(capsys.readouterr().out.splitlines()) == [
         f"Kept in the database: {name}" for name in (
-            "account.hidden", "account.letter_id", "account.send_key",
-            "letter")]
+            "letter", "user.hidden", "user.letter_id", "user.send_key")]
+
+
+def test_a_kept_table_no_deletion_reaches_is_named_as_that(
+        monkeypatch, capsys):
+    """utils/kept_rows.py finds a person's rows by what they point at."""
+    monkeypatch.delenv("MAY_DELETE", raising=False)
+    before = sa.MetaData()
+    for name, *columns in (
+            ("user",), ("node",),
+            ("errand", sa.Column("who", sa.ForeignKey("user.id"))),
+            ("mark", sa.Column("node_id", sa.ForeignKey("node.id"))),
+            ("sign_in", sa.Column("user_id", sa.Integer)),
+            ("version", sa.Column("number", sa.Integer))):
+        sa.Table(name, before,
+                 sa.Column("id", sa.Integer, primary_key=True), *columns)
+    after = sa.MetaData()
+    for name in ("user", "node"):
+        sa.Table(name, after, sa.Column("id", sa.Integer, primary_key=True))
+    assert "drop_" not in _migration(before, after)
+    assert sorted(capsys.readouterr().out.splitlines()) == [
+        "Kept in the database: errand", "Kept in the database: mark",
+        "Kept in the database: sign_in",
+        "Kept in the database: version (names no account and no entry: "
+        "no deletion reaches it)"]
 
 
 def test_when_the_change_comes_back_there_is_nothing_to_do(monkeypatch):
@@ -74,17 +97,17 @@ def test_when_the_change_comes_back_there_is_nothing_to_do(monkeypatch):
 def test_what_the_models_add_is_added_as_before(monkeypatch, capsys):
     monkeypatch.delenv("MAY_DELETE", raising=False)
     models = _older()
-    models.tables["account"].append_column(sa.Column("motto", sa.Text))
+    models.tables["user"].append_column(sa.Column("motto", sa.Text))
     text = _migration(_newer(), models)
     assert "add_column(sa.Column('motto'" in text
     assert "drop_" not in text
-    assert "account.hidden" in capsys.readouterr().out
+    assert "user.hidden" in capsys.readouterr().out
 
 
 def test_an_index_on_a_known_column_goes_as_before(monkeypatch, capsys):
     monkeypatch.delenv("MAY_DELETE", raising=False)
     before = _older()
-    sa.Index("ix_account_name", before.tables["account"].c.name)
+    sa.Index("ix_account_name", before.tables["user"].c.name)
     text = _migration(before, _older())
     assert "drop_index" in text and "ix_account_name" in text
     assert "drop_column" not in text
@@ -93,17 +116,17 @@ def test_an_index_on_a_known_column_goes_as_before(monkeypatch, capsys):
 
 def test_the_word_deletes_what_it_names_and_nothing_else(
         monkeypatch, capsys):
-    monkeypatch.setenv("MAY_DELETE", "account.send_key account.other")
+    monkeypatch.setenv("MAY_DELETE", "user.send_key user.other")
     text = _migration(_newer(), _older())
     assert "drop_column('send_key')" in text
     assert "uq_account_name_send_key" in text
     assert "drop_table" not in text
     assert "hidden" not in text and "letter_id" not in text
-    assert "account.send_key" not in capsys.readouterr().out
+    assert "user.send_key" not in capsys.readouterr().out
 
 
 def test_the_word_deletes_a_table(monkeypatch):
-    monkeypatch.setenv("MAY_DELETE", "letter account.letter_id")
+    monkeypatch.setenv("MAY_DELETE", "letter user.letter_id")
     text = _migration(_newer(), _older())
     assert "drop_table('letter')" in text
     assert "drop_column('letter_id')" in text
@@ -117,9 +140,9 @@ def test_a_column_that_would_block_every_new_row_ends_the_migration(
     monkeypatch.delenv("MAY_DELETE", raising=False)
     before = sa.MetaData()
     _account(before, sa.Column("kind", sa.String(8), nullable=False))
-    with pytest.raises(RuntimeError, match=r"^Refused: account\.kind "):
+    with pytest.raises(RuntimeError, match=r"^Refused: user\.kind "):
         _migration(before, _older())
-    monkeypatch.setenv("MAY_DELETE", "account.kind")
+    monkeypatch.setenv("MAY_DELETE", "user.kind")
     assert "drop_column('kind')" in _migration(before, _older())
 
 
@@ -154,14 +177,14 @@ def test_a_column_is_never_made_narrower(monkeypatch, capsys, old, new,
     _account(before, sa.Column("held", old))
     _account(after, sa.Column("held", new))
     if change == "refused":
-        with pytest.raises(RuntimeError, match=r"^Refused: account\.held "):
+        with pytest.raises(RuntimeError, match=r"^Refused: user\.held "):
             _migration(before, after)
     else:
         assert ("alter_column" in _migration(before, after)) == (
             change == "made")
-    assert ("account.held" in capsys.readouterr().out) == (change == "kept")
+    assert ("user.held" in capsys.readouterr().out) == (change == "kept")
     # The word lets every one of them through.
-    monkeypatch.setenv("MAY_DELETE", "account.held")
+    monkeypatch.setenv("MAY_DELETE", "user.held")
     assert "alter_column('held'" in _migration(before, after)
 
 

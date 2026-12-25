@@ -9,8 +9,10 @@ migration would delete them with everything people wrote in them since.
 So what the database has and the models don't know stays as it is: a
 table, a column, and the indexes and constraints on such a column. An
 older version of the code runs on it: a column that a release adds to a
-table with rows in it can be empty or has a default. A column the models
-want shorter keeps its length. Everything else is compared as before.
+table with rows in it can be empty or has a default. Deleting an account
+or its content reaches what was kept (utils/kept_rows.py). A column the
+models want shorter keeps its length. Everything else is compared as
+before.
 
 Two changes end ``flask db migrate``, and with it the deploy, before
 anything is stopped or changed:
@@ -83,7 +85,14 @@ def options(metadata):
         if not in_database or counterpart is not None:
             return True
         if kind == "table":
-            return _word_given(name) or _keep(name)
+            if _word_given(name):
+                return True
+            owners = {key.target_fullname.split(".")[0]
+                      for key in item.foreign_keys}
+            if owners & {"user", "node"} or "user_id" in item.columns:
+                return _keep(name)
+            return _keep(f"{name} (names no account and no entry: "
+                         f"no deletion reaches it)")
         table = item.table.name
         if kind == "column":
             column = f"{table}.{name}"

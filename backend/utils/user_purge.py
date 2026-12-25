@@ -30,6 +30,8 @@ doing themselves"):
   ``linked_node_id``, a draft's ``parent_id``), and then only that column.
   Before it deletes the stored X connection, it revokes the connection's
   tokens at X; a failed call is logged and never stops the purge.
+  What the database has and the models don't know (a change was taken
+  back, a deploy never deletes) is reached too: utils/kept_rows.py.
 * ``count_user_data`` is the dry run: the same counts, nothing changed.
 
 The account itself stays (login, username, settings, plan). Cost rows
@@ -95,6 +97,7 @@ from backend.utils import tool_record
 from backend.utils.hidden_rows import (
     hidden_ids, including_hidden_rows, item_read_at,
 )
+from backend.utils.kept_rows import KeptRows
 
 logger = logging.getLogger(__name__)
 
@@ -324,6 +327,11 @@ class Scope(NamedTuple):
             return or_(model.user_id != self.user_id, dated.is_(None),
                        dated > self.requested_at)
         return model.user_id != self.user_id
+
+    @property
+    def before(self):
+        """None, or the request a purge of content goes back from."""
+        return None if self.everything else self.requested_at
 
     def read_before(self, item):
         """Whether a batch item of the user's read its input before the
@@ -1239,6 +1247,7 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(Node, col.in_(deleted_ids), plan.not_owned(U))
     for model, key in _USER_TABLES:
         c[key] = _count(model, scope.rows(model))
+    c.update(KeptRows().count(U, scope.before, owned_ids))
 
     user = db.session.get(User, U)
     from backend.utils.cohort import reflection_texts_count
@@ -1430,7 +1439,10 @@ def _purge_round(user, plan, counts, heartbeat):
     scope = plan.scope
     owned_ids = plan.owned_select(U)
 
-    # 1. Rows of the user's that point at nodes, so the nodes can go.
+    # 1. Rows of the user's that point at nodes, so the nodes can go. What
+    # the models don't know goes first: it may point at any of the rest.
+    kept = KeptRows()
+    counts.update(kept.delete_of_account(U, scope.before))
     # Sessions are read before the drafts that name them are deleted.
     sessions = _session_ids(U, plan)
     for chunk in _chunks(sessions):
@@ -1461,6 +1473,7 @@ def _purge_round(user, plan, counts, heartbeat):
     for chunk in _chunks(plan.deleted):
         counts["files"] += _delete_files(_node_dirs(plan, chunk))
         _delete_node_rows_dependents(chunk, counts)
+        counts.update(kept.delete_on_entries(chunk))
         _clear_references_to(chunk, plan, counts)
         counts["node"] += _delete(Node, Node.id.in_(chunk))
         db.session.commit()
@@ -1472,6 +1485,8 @@ def _purge_round(user, plan, counts, heartbeat):
     for chunk in _chunks(sorted(plan.keep)):
         counts["files"] += _delete_files(_node_dirs(plan, chunk))
         _delete_node_rows_dependents(chunk, counts)
+        counts.update(kept.delete_on_entries(chunk))
+        kept.empty_words("node", chunk)
         tombstoned += _tombstone(chunk, now)
         db.session.commit()
         _beat(heartbeat)
@@ -1611,27 +1626,10 @@ def _purge_user_content(user_id, dry_run, heartbeat, scope):
     # Says which tweets are entries (own_tweets.record_full_read): not
     # after they are gone.
     user.own_tweets_read = None
-    _clear_dropped_description(user_id)
+    KeptRows().empty_words("user", [user_id])
     db.session.commit()
     _drop_public_pages(user)
     return dict(counts)
-
-
-def _clear_dropped_description(user_id):
-    """Fallback for #538. The short profile description left the model and
-    the deploy's auto-generated migration drops its column, with the
-    stored text. Should the column still exist (the migration missed it),
-    the purge clears the user's description here, as it did before, so a
-    purge never leaves one behind. Raw SQL: the model no longer maps the
-    column. Remove once prod's ``user`` table is confirmed to have no
-    ``description`` column (PR #539, "After the deploy")."""
-    from sqlalchemy import inspect, text
-    conn = db.session.connection()
-    if any(c["name"] == "description"
-           for c in inspect(conn).get_columns("user")):
-        conn.execute(text(
-            'UPDATE "user" SET description = \'\' WHERE id = :id'),
-            {"id": user_id})
 
 
 # ── Jobs: schedule, cancel, claim, run ──────────────────────────────────
@@ -1800,6 +1798,11 @@ def hide_writing(user, job, now):
             kind = model.__tablename__
             _record(J, kind, model, model.user_id == U,
                     ~model.id.in_(hidden_ids(kind, J)))
+        # For the version that knows these again: it hides and deletes
+        # what the request recorded.
+        for table in KeptRows().of_people():
+            _record(J, table.name, table.c, table.c.user_id == U,
+                    ~table.c.id.in_(hidden_ids(table.name, J)))
         recorded = {p for (p,) in db.session.query(
             UserDataPurgeHidden.path).filter(
             UserDataPurgeHidden.job_id == J,
