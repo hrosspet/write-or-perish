@@ -13,7 +13,9 @@ import pytest
 from backend.extensions import db
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.tests.fake_redis import install
-from backend.tests.recording_world import Device, WorkerKilled, World
+from backend.tests.recording_world import (
+    Device, Form, WorkerKilled, World,
+)
 from backend.tests.test_no_replies_for_none import (  # noqa: F401
     _user, _voice_draft, st,
 )
@@ -158,6 +160,19 @@ def test_two_messages_of_one_recording_become_one(world, redis, stopped):
     _finished(world, stopped)
     assert world.heard == ["one", "two", "three"]
     assert world.queue == []
+
+
+def test_a_message_that_comes_after_the_text_was_sent(world, redis, stopped):
+    # The first message stood in the queue so long that another one was sent.
+    task, kwargs, task_id = world.queue[0]
+    _finished(world, stopped)
+    form = Form(world)
+    form.open()
+    assert form.send().status_code == 201
+    assert stopped not in world.drafts()
+    world.queue.append((task, dict(kwargs), task_id))
+    assert world.work()["status"] == "draft_deleted"
+    assert world.queue == [] and world.failed_tasks == []
 
 
 def test_no_run_gets_through_and_the_person_has_it_back(

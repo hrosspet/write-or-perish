@@ -1762,13 +1762,9 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
     timing = (carried or {}).get("timing") or {"finalize_start": time.time()}
 
     draft = Draft.query.filter_by(session_id=session_id).first()
-    if not draft:
-        if carried is not None:
-            return _finalize_without_draft(session_id)
-        raise ValueError(f"Draft not found for session {session_id}")
-    if draft.streaming_status != "finalizing":
-        # Another run finished it, or it is an interrupted recording
-        # again.
+    if draft is None or draft.streaming_status != "finalizing":
+        # Another run finished it (its text may be an entry by now), it was
+        # discarded, or it is an interrupted recording again.
         return _finalize_without_draft(session_id)
     if draft.streaming_finish is None:
         # Stopped before this was kept.
