@@ -506,6 +506,20 @@ def test_an_edit_on_the_entrys_present_text_is_offered_too(client, ines):
         "An entry, on the web.", True)
 
 
+def test_an_edit_that_goes_on_after_the_entry_was_changed_elsewhere(
+        client, ines):
+    # It is still written on the text before, however new its last save is.
+    entry = _entry(ines)
+    it = Form(client, "it", node_id=entry.id, base_content="An entry.")
+    it.save("An entry. Longer.")
+    entry.set_content("An entry, changed.")
+    _db.session.commit()
+    it.save("An entry. Longer still.")
+    got = Form(client, "later", node_id=entry.id).open()
+    assert (got["content"], got["older_than_entry"]) == (
+        "An entry. Longer still.", True)
+
+
 def test_an_edit_form_that_goes_on_after_its_first_text_was_saved(
         client, ines):
     # Save on a slow line, more typed meanwhile: what was sent is the
