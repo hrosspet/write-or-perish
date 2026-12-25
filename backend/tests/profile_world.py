@@ -1238,6 +1238,8 @@ def a_story(world, seed, way, length):
         "units": rng.choice((6_000, 40_000, 100_000, 200_000, 400_000))})]
     if rng.random() < 0.8:
         story.append(("rest", {}))
+    if rng.random() < 0.2:
+        story.append(("own_words", {}))
     try:
         for step in list(story):
             world.do(*step)
