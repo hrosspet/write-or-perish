@@ -345,8 +345,8 @@ def _write(path, data):
 
 
 def _recording(user, session_id, chunk_indices, root):
-    # A recording the AI may transcribe (#665).
-    draft = Draft(user_id=user.id, session_id=session_id,
+    # A Voice recording the AI may transcribe (#665).
+    draft = Draft(user_id=user.id, session_id=session_id, label="Voice",
                   streaming_status="recording", ai_usage="chat",
                   streaming_mime_type="audio/webm")
     draft.set_content("")
