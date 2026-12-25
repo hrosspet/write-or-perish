@@ -678,6 +678,41 @@ class ChangedAfterSendTest : DraftFormsTest() {
         assertTrue(eventually { content.endsWith(text) && !isRecording })
     }
 
+    /** What was typed in the one isn't saved yet when the dictation of the other comes in: the text is still the recording's. */
+    @Test
+    fun aDictationAfterATextThatIsNotSavedKeepsItsRecording() = test {
+        server.instead["POST /api/drafts/"] = { server.noAnswer() }
+        val inFront = dictating(newEntry).also { it.start() }
+        val behind = open(textMode)
+        behind.type(SENT)
+        assertEquals(SENT, inFront.content)
+        inFront.record()
+        server.instead.remove("POST /api/drafts/")
+        inFront.stop("Said aloud.")
+        val whole = inFront.content
+        assertTrue(whole, whole.startsWith(SENT))
+        assertEquals(whole to "s1", behind.content to behind.streamingSessionId)
+        inFront.drafts.flush()
+        becomes(listOf(whole to "s1")) { server.drafts.map { it.content to it.session } }
+    }
+
+    /** What was typed before a dictation stays with the form that dictates. */
+    @Test
+    fun discardedInOneFormItStaysInTheOneThatDictates() = test {
+        server.instead["POST /api/drafts/"] = { server.noAnswer() }
+        val behind = dictating(textMode).also { it.start() }
+        val inFront = open(newEntry)
+        behind.type(SENT)
+        assertEquals(SENT, inFront.content)
+        behind.record()
+        inFront.discardDraft()
+        assertEquals("" to SENT, inFront.content to behind.content)
+        inFront.close()
+        behind.close()
+        server.instead.remove("POST /api/drafts/")
+        assertEquals(SENT, open(newEntry).content)
+    }
+
     /** While one of them dictates it follows nobody, and what was chosen in the other one then stays there. */
     @Test
     fun aFormThatMissedAChoiceDoesNotTakeItAway() = test {

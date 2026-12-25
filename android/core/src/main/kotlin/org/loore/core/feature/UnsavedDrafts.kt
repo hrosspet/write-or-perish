@@ -240,6 +240,9 @@ class UnsavedDrafts(
             its !== writing && its in unsaved && its.isLike(writing) && its.settings == writing.settings && it.isIdle
         }?.drafts ?: return
         val its = other.writing
+        // A recording whose text comes in with this change, or was let go of, is known to this form only.
+        its.sessionId = writing.sessionId
+        its.note = writing.note
         other.goOnWith(writing)
         form.goOnWith(its)
     }
