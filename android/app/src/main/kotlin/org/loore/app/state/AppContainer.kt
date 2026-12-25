@@ -26,6 +26,7 @@ import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 import org.loore.core.state.PrefKey
 import org.loore.core.state.ThemeManager
+import org.loore.core.voice.LocalNotice
 import java.io.File
 
 /**
@@ -129,6 +130,9 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         // A Logout while a recording runs asks, and sends its last piece first (#768).
         app.recordingRunning = { audioCenter?.isRecording == true }
         app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
+        // A sign-in that ends by itself during a recording is said, also with the screen off (A.249).
+        app.alertSignedOut = { audioCenter?.alertSignedOut() }
+        app.withdrawSignedOut = { audioCenter?.withdraw(LocalNotice.SIGNED_OUT) }
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

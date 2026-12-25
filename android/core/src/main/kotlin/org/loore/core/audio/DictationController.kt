@@ -151,6 +151,7 @@ class DictationController(
         val statusPoll: Double = 2.0,
         val statusGiveUp: Double = 15.0 * 60,
         val longRecording: Double = 59.0 * 60,
+        val untranscribed: Double = RecordingLimits.TRANSCRIBED_SECONDS,
         val stream: SseClient.Options = STREAM_OPTIONS,
     )
 
@@ -194,8 +195,8 @@ class DictationController(
     private var copyBroken = false
     private var warned = false
 
-    /** Codes already said for this recording's audio kept without its text (`RecordingLimits`): once each. */
-    private val untranscribedNoticed = mutableSetOf<String>()
+    /** This recording's end of the text was said ([sayTextEnded]). */
+    private var textEndedSaid = false
     private var interruptionToast: Int? = null
 
     /** The current hold left the microphone running (a lost headset microphone, #423). */
@@ -234,7 +235,7 @@ class DictationController(
         _snapshot.update { it.copy(hasRecording = false, elapsed = 0.0) }
         discardCopy()
         warned = false
-        untranscribedNoticed.clear()
+        textEndedSaid = false
         flowJob = scope.launch { begin(gen, parentId, privacy, aiUsage, permissions) }
     }
 
@@ -367,7 +368,7 @@ class DictationController(
                     when (val e = TranscriptionStreamEvent.from(event)) {
                         is TranscriptionStreamEvent.ContentUpdate -> callbacks.transcript(e.content)
                         // Audio kept without its text (past the length one recording may have
-                        // transcribed): the recording goes on; said once, no error sound.
+                        // transcribed): the recording goes on; said once.
                         is TranscriptionStreamEvent.ChunkError -> noticeUntranscribed(e.code)
                         is TranscriptionStreamEvent.AllComplete -> {
                             val content = e.content
@@ -387,11 +388,22 @@ class DictationController(
         }
     }
 
-    /** A `chunk_error` that keeps the chunk's audio without its text: a toast once per code; nothing for a failure. */
+    /** A `chunk_error` that keeps the chunk's audio without its text says it, if this phone has not; nothing for a failure. */
     fun noticeUntranscribed(code: String?) {
-        val message = RecordingLimits.untranscribedMessage(code) ?: return
-        if (code == null || !untranscribedNoticed.add(code)) return
-        app.toasts.show(message, 10.0)
+        if (code == RecordingLimits.TOO_LONG_CODE) sayTextEnded()
+    }
+
+    /**
+     * From here on the recording is kept as audio, without its text: said
+     * once, with the chime and a notification (A.249; Voice says the same).
+     */
+    private fun sayTextEnded() {
+        if (textEndedSaid) return
+        textEndedSaid = true
+        warned = true
+        platform.playLongRecordingWarning()
+        app.toasts.show(RecordingLimits.TOO_LONG_MESSAGE, 10.0)
+        platform.postNotice(LocalNotice.TEXT_ENDED)
     }
 
     private fun startTicker(gen: Int) {
@@ -400,7 +412,9 @@ class DictationController(
             while (currentCoroutineContext().isActive && gen == generation && state == State.RECORDING) {
                 val now = recorder?.elapsed ?: 0.0
                 _snapshot.update { it.copy(elapsed = now) }
-                if (!warned && now >= timings.longRecording) {
+                if (now >= timings.untranscribed) {
+                    sayTextEnded()
+                } else if (!warned && now >= timings.longRecording) {
                     warned = true
                     platform.playLongRecordingWarning()
                     app.toasts.show(RecordingLimits.LONG_RECORDING_WARNING, 10.0)
@@ -492,7 +506,11 @@ class DictationController(
         }
     }
 
-    /** After finalize (never before, #320): `/status` every 2 s until completed, at most 15 minutes. */
+    /**
+     * After finalize (never before, #320): `/status` every 2 s until completed,
+     * at most 15 minutes. How it ends otherwise is said, with the sound: the
+     * person may have put the phone away (A.249).
+     */
     private suspend fun pollUntilDone(sid: String, gen: Int) {
         val deadline = System.nanoTime() + (timings.statusGiveUp * 1e9).toLong()
         while (gen == generation && state == State.FINALIZING && System.nanoTime() < deadline &&
@@ -513,11 +531,21 @@ class DictationController(
                     return
                 }
                 StreamingStatus.FAILED -> {
+                    platform.playErrorSound()
                     fail(TRANSCRIPTION_FAILED_MESSAGE)
+                    return
+                }
+                StreamingStatus.RECORDING -> {
+                    platform.playErrorSound()
+                    fail(VoiceTurnController.GIVEN_BACK_MESSAGE)
                     return
                 }
                 else -> Unit
             }
+        }
+        if (gen == generation && state == State.FINALIZING) {
+            platform.playErrorSound()
+            fail(VoiceTurnController.TRANSCRIPTION_SLOW_MESSAGE)
         }
     }
 

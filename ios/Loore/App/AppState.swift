@@ -699,6 +699,7 @@ final class AppState {
     /// deletion grace period, and the restore question shows instead.
     func signInCompleted(landing: String? = nil) async {
         signIns += 1
+        audio.signInBegan()
         if AccountDeletion.isRestoreLanding(landing) {
             pendingLandingPath = nil
             phase = .restoreOffer
@@ -760,6 +761,8 @@ final class AppState {
     func signOut() async {
         let account = user?.id
         let signIn = signIns
+        loggingOut = true
+        defer { loggingOut = false }
         // A running recording's last piece goes while the session works (#768).
         await audio.leaveRecordingBeforeSignOut()
         // The share sheet's token ends first, while the session still works.
@@ -779,6 +782,10 @@ final class AppState {
     /// sign-out that waited sees whether it is still about the same one.
     @ObservationIgnored private var signIns = 0
 
+    /// A Logout is under way: the person knows, and has agreed that the unsent
+    /// audio goes, so a sign-in that ends meanwhile says nothing (A.249).
+    @ObservationIgnored private var loggingOut = false
+
     /// Sign out everywhere (A.153) was answered: the server ended every sign-in
     /// of the account, this phone's too, and the share sheet's tokens with them.
     /// The app forgets its session as a Logout does and shows the sign-in
@@ -796,13 +803,24 @@ final class AppState {
     /// Forget everything local without calling the server: the server refused
     /// the sign-in (a 401), or the person left the restore question. Recorded
     /// audio not yet on the server stays on the phone and is sent when the same
-    /// account signs in again (#763). When the 401 said the account is
-    /// deleted (`deleted`), it stays only while the account can be restored
-    /// (#777).
+    /// account signs in again (#763), which is said (A.249). When the 401 said
+    /// the account is deleted (`deleted`), it stays only while the account can
+    /// be restored (#777).
     func signOutLocally(deleted: DeletedAccount? = nil) async {
+        let signIn = signIns
+        let recording = audio.isRecording
+        let sending = audio.recordingInProgress
+        let unsent = phase == .signedIn && !loggingOut && signOutDeletesUnsentAudio
         shareSignIn.forget()
         await auth.clearLocalSession()
+        guard signIn == signIns, !audio.saysRecordingKept else {
+            // A second 401 of the same moment: the first one's sign-out is done,
+            // and what it said stays on the screen.
+            if let deleted { audio.uploader.accountDeleted(deleted) }
+            return
+        }
         resetSessionState(unsentAudio: deleted.map(AudioCenter.UnsentAudio.keepUntilDeleted) ?? .keep)
+        if unsent { audio.sayRecordingKept(stopped: recording, alert: recording || sending) }
     }
 
     /// Whether Logout would delete recorded audio of this account that has not

@@ -293,6 +293,12 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         }
     }
 
+    /** The sign-in ended by itself while a recording ran or was being sent (A.249, `AppState.signOutLocally`). */
+    fun alertSignedOut() {
+        sounds.playError()
+        notify(LocalNotice.SIGNED_OUT, null)
+    }
+
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
     fun signedOut() {
         controller?.tearDown()

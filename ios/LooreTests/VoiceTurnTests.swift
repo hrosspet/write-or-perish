@@ -1708,8 +1708,9 @@ final class VoiceTurnTests: XCTestCase {
 
     // #736: Voice does not read the transcription stream, so it says the
     // two-hour message itself once its recording holds two hours of audio
-    // (backend MAX_TRANSCRIBED_SECONDS). Once per recording; the recording goes
-    // on; not a failure (web: no sound), so no sound and no notification.
+    // (backend MAX_TRANSCRIBED_SECONDS). Once per recording, with the chime and
+    // a notification (A.249); the recording goes on; not a failure, so no error
+    // sound.
     func testPastTwoHoursOfAudioVoiceSaysTheRestIsNotTurnedIntoText() async throws {
         XCTAssertEqual(VoiceTurnController.Timings().untranscribed, 2 * 60 * 60)
         XCTAssertEqual(RecordingLimits.transcribedSeconds, 2 * 60 * 60)
@@ -1728,18 +1729,26 @@ final class VoiceTurnTests: XCTestCase {
                        RecordingLimits.tooLongMessage, "the words dictation and the web say")
         XCTAssertEqual(turn.state, .recording)
         XCTAssertEqual(errorSounds, 0)
-        XCTAssertEqual(notices.notified, [])
+        XCTAssertEqual(audio.events.filter { $0 == "sound.59" }.count, 1, "one chime")
+        XCTAssertEqual(notices.notified, [.textEnded])
+        XCTAssertEqual("\(LocalNotice.textEnded.title). \(LocalNotice.textEnded.body)", RecordingLimits.tooLongMessage)
         XCTAssertEqual(notices.toasts, [])
     }
 
     // A recording continued past two hours (its earlier chunks count) says it
-    // at once.
+    // at once, and only it: not the 59-minute warning too (A.249).
     func testAContinuedRecordingPastTwoHoursSaysItAtOnce() async throws {
         turn.timings.untranscribed = 60
+        turn.timings.longRecording = 30
         let draft = try decode(InterruptedDraft.self,
-            #"{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":4,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}"#)
-        turn.resumeInterrupted(draft)  // 4 chunks of 15 s, then 3 s here
+            #"{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":9,"recorded_seconds":60,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}"#)
+        turn.resumeInterrupted(draft)  // a minute in nine short chunks, then 3 s here
         await wait("said") { notices.lasting == [RecordingLimits.tooLongMessage] }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(turn.elapsed, 63, "the length the server measured, not 15 s a chunk")
+        XCTAssertEqual(audio.events.filter { $0 == "sound.59" }.count, 1)
+        XCTAssertEqual(notices.toasts, [])
+        XCTAssertEqual(notices.notified, [.textEnded])
     }
 
     // Each recording of the conversation says it when it gets there.
@@ -1940,6 +1949,15 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(notices.toasts, ["Transcription is taking too long. Your recording is saved; try again in a moment."])
         XCTAssertEqual(errorSounds, 1)
         await wait("deactivated after the sound") { deactivatedAfterTheSound() }
+    }
+
+    // The server could not finish it and offers it as an unfinished one (A.249).
+    func testARecordingTheServerGaveBackSounds() async throws {
+        backend.statuses = [try status("finalizing"), try status("recording")]
+        await recordAndStop()
+        await wait("idle") { turn.state == .idle }
+        XCTAssertEqual(notices.toasts, ["Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it."])
+        XCTAssertEqual(errorSounds, 1)
     }
 
     func testReplyThatCannotStartWithAMessageSounds() async throws {
