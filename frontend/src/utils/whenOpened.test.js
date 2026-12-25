@@ -10,17 +10,17 @@ test('a page is fetched when it is shown, with a line until it is there', async 
   const load = jest.fn(comes);
   const Page = whenOpened(load);
   expect(load).not.toHaveBeenCalled();
-  render(<Page name="Ines" />);
+  render(<Page name="Anna" />);
   expect(screen.getByText('Loading…')).toBeInTheDocument();
-  expect(await screen.findByText('Hello Ines')).toBeInTheDocument();
+  expect(await screen.findByText('Hello Anna')).toBeInTheDocument();
   expect(screen.queryByText('Loading…')).toBeNull();
 });
 
 test('nothing stands in the place of a part of a page until it is there', async () => {
   const Part = whenShown(comes);
-  const { container } = render(<Part name="Ines" />);
+  const { container } = render(<Part name="Anna" />);
   expect(container).toBeEmptyDOMElement();
-  expect(await screen.findByText('Hello Ines')).toBeInTheDocument();
+  expect(await screen.findByText('Hello Anna')).toBeInTheDocument();
 });
 
 test.each([
