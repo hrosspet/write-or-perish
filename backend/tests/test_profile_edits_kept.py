@@ -339,6 +339,28 @@ def test_a_window_sets_final_names_every_edit_it_stands_for(world):
         assert world.profile().merged_profile_id is None
 
 
+@pytest.mark.parametrize("repaired", [False, True])
+def test_the_edits_that_count_are_looked_up_once(
+        world, monkeypatch, repaired):
+    """Not once more for every edit: with many the merge took minutes."""
+    from backend.utils import profile_edits
+    pw.tell(world, 1, "chain", FINISHED + [edit("river")] * 6)
+    if repaired:
+        assert world.do("repair") is None    # the rows are without lists now
+    lookups, contained = [], profile_edits.Versions.contained
+
+    def counted(self, *version_ids, **more):
+        lookups.append(version_ids)
+        return contained(self, *version_ids, **more)
+    monkeypatch.setattr(profile_edits.Versions, "contained", counted)
+    with world.process():
+        in_use = world.profile().id
+        saves = [save for _before, save in profile_edits.saves_that_count(
+            world.user(), range(1, in_use + 1))]
+    assert saves == list(range(in_use - 5, in_use + 1))
+    assert len(lookups) <= 3
+
+
 def test_an_edit_is_not_merged_into_a_window(world):
     """A set stopped after its first window, and small builds are made one
     after the other now. Merged into the window, the edit was missing in the

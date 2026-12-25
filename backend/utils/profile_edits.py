@@ -279,19 +279,21 @@ def edited(user, version_id):
 class _Now:
     """The user's versions, and of their saves those that count now:
     ``saves``, every one that the profile in use contains or that waits
-    there, oldest first."""
+    there, oldest first. ``tells``: whether the profile in use shows what
+    the user went back past (not one from before #619)."""
 
     def __init__(self, user):
         self.versions = Versions(user.id)
         self.row = _in_use(user.id)
         self.saves = [] if self.row is None else self.versions.saves(
             [self.row.id, *self.versions.waiting(user, self.row)])
+        self.tells = (self.row is not None
+                      and self.row.waiting_profile_ids is not None)
 
     def undone(self, version_id):
         """The saves the version contains though the user went back since to
-        a version from before them. (Of a profile in use from before #619
-        nobody can tell.)"""
-        if self.row is None or self.row.waiting_profile_ids is None:
+        a version from before them."""
+        if not self.tells:
             return []
         return [i for i in self.versions.saves([version_id])
                 if i not in self.saves]
@@ -312,9 +314,10 @@ def saves_that_count(user, version_ids):
     among what waits there and in the versions ``version_ids``, oldest
     first, each save as (the version it was saved from, the save)."""
     now = _Now(user)
-    read = [i for v in version_ids for i in now.versions.saves([v])
-            if i not in now.undone(v)]
-    return now.with_origin(now.versions.in_order([*now.saves, *read]))
+    ids = now.saves     # all else that they contain is undone then
+    if not now.tells:
+        ids = now.versions.in_order([*ids, *now.versions.saves(version_ids)])
+    return now.with_origin(ids)
 
 
 def changed_since(user, version_id):
