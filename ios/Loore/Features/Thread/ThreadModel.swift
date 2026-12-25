@@ -37,8 +37,14 @@ final class ThreadModel {
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
     private(set) var node: NodeDetail? {
-        didSet { if oldValue == nil, let node { isLong = node.ancestors.count > ThreadRows.mostAbove } }
+        didSet {
+            changes += 1
+            if oldValue == nil, let node { isLong = node.ancestors.count > ThreadRows.mostAbove }
+        }
     }
+    /// Raised by everything this page changes or saves in its thread: an edit, a tick, a pin, a
+    /// deleted reply, a decision, a finished reply. See `latestEntry`.
+    @ObservationIgnored private var changes = 0
     /// Many entries above the open one when the page was opened: how the page is laid out
     /// (`ThreadRows`). It stays so while the page is open.
     @ObservationIgnored private(set) var isLong = false
@@ -141,7 +147,9 @@ final class ThreadModel {
             // What the call wrote shows where it lives.
             ToolApprovalsModel.signalApproved(item, signals: app?.signals)
         }
-        approvals.onPendingChanged = { [weak app] _ in
+        checklistEdits.onSaved = { [weak self] in self?.changes += 1 }
+        approvals.onPendingChanged = { [weak self, weak app] _ in
+            self?.changes += 1
             // A Voice conversation in this thread may be waiting for this decision
             // (its Record, the lock screen's too, comes back when nothing waits).
             app?.audio.toolApprovalsDecidedElsewhere()
@@ -546,15 +554,8 @@ final class ThreadModel {
         guard let app else { return }
         loading = node == nil
         do {
-            // Opened from another node: fetched before the page opened (NodePrefetch),
-            // or still on its way after a slow answer (the same request, not a second).
-            let fetched: NodeDetail
-            switch node == nil ? NodePrefetch.shared.take(nodeId) : nil {
-            case .arrived(let detail)?: fetched = detail
-            case .inFlight(let request)?: fetched = try await request.value
-            case nil: fetched = try await app.api.nodeDetail(nodeId)
-            }
-            node = fetched
+            guard let fetched = try await latestEntry(app) else { return }
+            show(fetched)
             pageError = nil
             loading = false
             approvals.update(fetched.pendingApprovals, autoOpen: !firstLoadDone)
@@ -598,6 +599,38 @@ final class ThreadModel {
         await load()
         quotesVersion += 1
         refreshQuotesIfNeeded(force: true)
+    }
+
+    /// The entry as the server has it. An answer that was asked for before something was changed
+    /// or saved on this page can hold the entry as it was before that. It isn't shown: the page
+    /// waits for its saves and asks once more. Nil: that failed, and the page stays as it is.
+    private func latestEntry(_ app: AppState) async throws -> NodeDetail? {
+        var dropped = false
+        while true {
+            let asked = changes
+            let fetched: NodeDetail
+            do {
+                // Opened from another node: fetched before the page opened (NodePrefetch),
+                // or still on its way after a slow answer (the same request, not a second).
+                switch node == nil ? NodePrefetch.shared.take(nodeId) : nil {
+                case .arrived(let detail)?: fetched = detail
+                case .inFlight(let request)?: fetched = try await request.value
+                case nil: fetched = try await app.api.nodeDetail(nodeId)
+                }
+            } catch _ where dropped {
+                return nil
+            }
+            guard node != nil, changes != asked || checklistEdits.isSaving else { return fetched }
+            dropped = true
+            await checklistEdits.settled()
+        }
+    }
+
+    /// Puts the server's answer on the page, which is no change made here.
+    private func show(_ fetched: NodeDetail) {
+        let own = changes
+        node = fetched
+        changes = own
     }
 
     private func refreshQuotesIfNeeded(force: Bool = false) {
@@ -811,11 +844,10 @@ final class ThreadModel {
     /// the answer only when it is completed (web NodeDetail, #435 rework).
     private func reloadFinishedGleaning() {
         guard let app else { return }
-        let id = nodeId
         Task { [weak self] in
-            guard let fresh = try? await app.api.nodeDetail(id) else { return }
-            guard let self, self.nodeId == id, fresh.llmTaskStatus == .completed else { return }
-            self.node = fresh
+            guard let self, let fresh = try? await self.latestEntry(app),
+                  fresh.llmTaskStatus == .completed else { return }
+            self.show(fresh)
             self.refreshQuotesIfNeeded()
         }
     }
@@ -1317,8 +1349,9 @@ final class ThreadModel {
         "There's a newer version of this entry, so your change wasn't saved. Go back and open it again before continuing."
 
     /// Ticks and the row "+" in the focal entry: shown at once, saved one after
-    /// the other, each only over the text the screen shows (#795).
-    @ObservationIgnored private let checklistEdits = ContentEditQueue()
+    /// the other, each only over the text the screen shows (#795). The proposal card under the
+    /// entry saves the same text and uses it too.
+    @ObservationIgnored let checklistEdits = ContentEditQueue()
 
     func applyContentEdit(_ edit: @escaping (String) -> String, failure: @escaping (String) -> String) {
         guard let app else { return }
@@ -1421,6 +1454,7 @@ final class ThreadModel {
     func editSaved(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
         guard let app, let node else { return }
         let wasFocal = editTarget?.id == node.id
+        changes += 1
         showEditForm = false
         editTarget = nil
         if result.descendantsUpdated > 0 {
@@ -1565,6 +1599,7 @@ final class ThreadModel {
                     URLQueryItem(name: "delete_descendants", value: withDescendants ? "true" : "false"),
                     URLQueryItem(name: "delete_orphaned_prompt", value: includePrompt ? "true" : "false"),
                 ])
+                changes += 1
                 let n = answer.scheduled ?? 1
                 app.toasts.show("Deleted \(n) node\(n == 1 ? "" : "s")")
                 app.signals.post(.logChanged)

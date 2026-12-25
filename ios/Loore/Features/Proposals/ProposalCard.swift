@@ -21,6 +21,9 @@ struct ProposalCard: View {
     /// The reply's text as the screen holds it now (the `content` this card was
     /// made with can be older while a save is out, #795). Nil: `content`.
     var currentContent: (() -> String?)?
+    /// The page's own saves of the same text: the card's go in one order with them.
+    /// Nil: the card's own.
+    var pageEdits: ContentEditQueue?
     /// Keeps the page's `tool_calls_meta` in step after an accept.
     var onApplied: (String, [String: JSONValue]) -> Void = { _, _ in }
 
@@ -342,7 +345,7 @@ struct ProposalCard: View {
         let api = app.api
         let id = nodeId
         let shown = content
-        edits.apply(edit, to: ContentEditQueue.Target(
+        (pageEdits ?? edits).apply(edit, to: ContentEditQueue.Target(
             onScreen: currentContent ?? { shown },
             show: onContentChange,
             save: { text, base in

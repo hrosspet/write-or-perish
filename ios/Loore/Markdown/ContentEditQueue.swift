@@ -46,6 +46,8 @@ final class ContentEditQueue {
     private var shown: String?
     /// The last save; the next one waits for it.
     private var chain: Task<Void, Never>?
+    /// After each save the server took.
+    var onSaved: () -> Void = {}
 
     /// Shows `edit` applied to the screen's text and queues its save.
     /// `failure` makes the toast of a failure other than the refusal from the
@@ -69,7 +71,7 @@ final class ContentEditQueue {
         }
     }
 
-    /// Resolves once every queued save has finished (tests).
+    /// Resolves once every queued save has finished.
     func settled() async {
         await chain?.value
     }
@@ -90,6 +92,7 @@ final class ContentEditQueue {
             try await entry.target.save(content, base)
             self.base = content
             drop(entry)
+            onSaved()
         } catch {
             if Self.isContentChanged(error) {
                 pending.removeAll()

@@ -2264,6 +2264,22 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
 - Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
 - Tests: `SendOnceTests`, `SendOnceSharedTests`.
 
+## An older answer on an entry's page (2026-12-25, A.252)
+
+The entry's page no longer goes back to the state before an edit when an older answer arrives late.
+
+- The page asks for its entry whenever it is shown again. `ThreadModel.changes` counts what the page changes or saves:
+  an edit (of a reply too), a tick or "+", a pin, a deleted reply, an accepted proposal, a decision on a waiting change,
+  new speech, a finished reply.
+- An answer asked for before the last of them, or one that arrives while a tick is being saved
+  (`ContentEditQueue.isSaving`), can hold the entry as it was before. It isn't shown: the page waits for its saves and
+  asks once more (`latestEntry`). When that fails the page stays as it is.
+- The proposal card on the page saves its ticks through the page's `ContentEditQueue`, as on Android, so the page knows
+  of them, and they go in one order with the ticks in the entry's text. On the Voice page the card keeps its own.
+- Not covered: the marks on quoted items, which a request of their own brings (`resolve-quotes`).
+- Tests: `LateAnswerTests` (8), with the answer held back. And one in `SignOutUnsentAudioTests`: the recording log goes
+  when the server ends the sign-in and when the account is deleted.
+
 ## "Revert to this version" asks first (2026-12-23, #893)
 
 As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
