@@ -555,6 +555,14 @@ describe('a dictation', () => {
     expect(mockServer.forRecording).toEqual([]);
   });
 
+  test.each([['ended', true, 0], ['may still go on', false, 1]])('nor after an error, when the recording %s', async (_how, sessionEnded, sent) => {
+    await openForm();
+    await record();
+    await act(async () => { mockMic.onError(Object.assign(new Error('No.'), { sessionEnded })); });
+    await choose(aiUsage, 'none');
+    expect(mockServer.forRecording).toHaveLength(sent);
+  });
+
   test('once it is discarded, the typed draft below it comes with its own', async () => {
     mockServer.drafts['under null'] = leftBehind;
     await openForm();
