@@ -1,0 +1,437 @@
+// A.245: the privacy level and AI usage a person chose by hand belong to the
+// draft. They are saved with it and stand in the pickers again when the form
+// is opened again; a setting nobody chose follows the form's own start. The
+// real form and draft hook with a small stand-in for the server, which keeps
+// one draft per place and answers as routes/drafts.py does.
+import React from 'react';
+import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import NodeForm, { AUDIO_NEEDS_AI_ACCOUNT, ENTRY_WILL_BE_PUBLIC } from './NodeForm';
+
+let mockUser;
+jest.mock('../contexts/UserContext', () => ({
+  useUser: () => ({ user: mockUser }),
+}));
+jest.mock('../contexts/ToastContext', () => ({
+  useToast: () => ({ addToast: jest.fn() }),
+}));
+let mockMic;
+jest.mock('./StreamingMicButton', () => ({
+  __esModule: true,
+  default: (props) => { mockMic = props; return null; },
+}));
+
+// The stand-in: drafts by place, the entry replied to, what was sent.
+let mockServer;
+const mockAnswer = (data) => Promise.resolve({ data });
+const mockPlace = (url) => {
+  const query = new URLSearchParams(url.split('?')[1]);
+  return query.get('node_id') ? `edit ${query.get('node_id')}` : `under ${query.get('parent_id')}`;
+};
+jest.mock('../api', () => ({
+  __esModule: true,
+  default: {
+    get: (url) => {
+      if (url.startsWith('/drafts/?')) {
+        const row = mockServer.drafts[mockPlace(url)];
+        const answer = () => (row
+          ? { data: { updated_at: '2026-12-25T01:00:00', ...row } } : null);
+        return mockServer.draftAnswer(answer());
+      }
+      if (url.endsWith('/status')) return mockAnswer(mockServer.status);
+      return mockServer.parent
+        ? mockAnswer(mockServer.parent) : Promise.reject(new Error('no parent'));
+    },
+    post: (url, body) => {
+      if (url.endsWith('/transcribe-remaining')) return mockAnswer({});
+      if (url !== '/drafts/') {
+        mockServer.sent.push(body);
+        return mockAnswer({ id: 90 });
+      }
+      const place = body.node_id ? `edit ${body.node_id}` : `under ${body.parent_id}`;
+      mockServer.saves.push(body);
+      const row = mockServer.drafts[place] || { id: 5, privacy_level: null, ai_usage: null };
+      mockServer.drafts[place] = {
+        ...row,
+        content: body.content,
+        ...('privacy_level' in body && { privacy_level: body.privacy_level }),
+        ...('ai_usage' in body && { ai_usage: body.ai_usage }),
+      };
+      return mockServer.saveAnswer({ data: { id: row.id, updated_at: '2026-12-25T01:00:00' } });
+    },
+    put: (url, body) => {
+      mockServer.sent.push(body);
+      return mockAnswer({ node: {} });
+    },
+    delete: (url) => {
+      if (url.startsWith('/drafts/?')) delete mockServer.drafts[mockPlace(url)];
+      return mockAnswer({});
+    },
+  },
+}));
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  localStorage.clear();
+  mockUser = {
+    id: 1, username: 'u', craft_mode: true,
+    default_privacy_level: 'public', default_ai_usage: 'chat',
+  };
+  mockServer = {
+    drafts: {}, parent: null, sent: [], saves: [],
+    draftAnswer: (found) => (found ? Promise.resolve(found)
+      : Promise.reject({ response: { status: 404 } })),
+    saveAnswer: (answer) => Promise.resolve(answer),
+  };
+});
+afterEach(() => {
+  cleanup();
+  jest.useRealTimers();
+});
+
+const settle = () => act(async () => { await Promise.resolve(); });
+const openForm = async (props) => {
+  render(<MemoryRouter><NodeForm onSuccess={jest.fn()} {...props} /></MemoryRouter>);
+  await settle();
+  await settle();
+};
+const leave = () => cleanup();
+const box = () => screen.getByRole('textbox');
+const write = (value) => fireEvent.change(box(), { target: { value } });
+const autosave = () => act(async () => { jest.advanceTimersByTime(1000); });
+const [privacy, aiUsage] = ['private', 'none'].map((own) => () => screen.getAllByRole('combobox')
+  .find((select) => [...select.options].some((option) => option.value === own)));
+const choose = async (picker, value) => {
+  fireEvent.change(picker(), { target: { value } });
+  await settle();
+};
+const pickers = () => [privacy().value, aiUsage().value];
+const draft = () => mockServer.drafts['under null'];
+const send = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
+
+describe('a new entry', () => {
+  test('opened again keeps the privacy and AI usage chosen for it', async () => {
+    await openForm();
+    expect(pickers()).toEqual(['public', 'chat']);
+    write('A first line.');
+    await choose(privacy, 'private');
+    await choose(aiUsage, 'none');
+    await autosave();
+    leave();
+
+    await openForm();
+    expect(box()).toHaveValue('A first line.');
+    expect(pickers()).toEqual(['private', 'none']);
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      content: 'A first line.', privacy_level: 'private', ai_usage: 'none',
+    })]);
+  });
+
+  test('a setting nobody chose follows the default, also a changed one', async () => {
+    await openForm();
+    write('A first line.');
+    await autosave();
+    await choose(aiUsage, 'none');
+    leave();
+    expect(draft()).toMatchObject({ privacy_level: null, ai_usage: 'none' });
+
+    mockUser = { ...mockUser, default_privacy_level: 'private', default_ai_usage: 'train' };
+    await openForm();
+    expect(pickers()).toEqual(['private', 'none']);
+  });
+
+  test('a choice after the last letter counts at once', async () => {
+    await openForm();
+    write('A first line.');
+    await autosave();
+    await choose(privacy, 'private');
+    leave(); // no autosave in between
+    await openForm();
+    expect(pickers()).toEqual(['private', 'chat']);
+  });
+
+  test('a choice made while a save is on its way is saved after it', async () => {
+    let arrives;
+    mockServer.saveAnswer = (answer) => new Promise((resolve) => { arrives = () => resolve(answer); });
+    await openForm();
+    write('A first line.');
+    await autosave();
+    await choose(privacy, 'private');
+    await choose(aiUsage, 'none');
+    leave();
+    mockServer.saveAnswer = (answer) => Promise.resolve(answer);
+    arrives();
+    await settle();
+    await settle();
+    expect(draft()).toEqual({
+      id: 5, content: 'A first line.', privacy_level: 'private', ai_usage: 'none',
+    });
+  });
+
+  test('a choice before the first letter is saved with it, without text nothing is', async () => {
+    await openForm();
+    await choose(aiUsage, 'none');
+    await act(async () => { jest.advanceTimersByTime(9000); });
+    expect(mockServer.saves).toEqual([]);
+    write('A');
+    await autosave();
+    expect(draft()).toMatchObject({ content: 'A', privacy_level: null, ai_usage: 'none' });
+  });
+
+  test('a choice over an emptied box goes with the text the draft still has', async () => {
+    await openForm();
+    write('A first line.');
+    await autosave();
+    write('');
+    await choose(aiUsage, 'none');
+    expect(draft()).toMatchObject({ content: 'A first line.', ai_usage: 'none' });
+  });
+
+  test('a choice made before the draft came in wins and is saved with it', async () => {
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: 'private', ai_usage: 'chat',
+    };
+    let arrives;
+    mockServer.draftAnswer = (found) => new Promise((resolve) => { arrives = () => resolve(found); });
+    await openForm();
+    await choose(aiUsage, 'none');
+    expect(mockServer.saves).toEqual([]);
+    await act(async () => { arrives(); });
+    expect(box()).toHaveValue('From another day.');
+    expect(pickers()).toEqual(['private', 'none']);
+    expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'none' });
+  });
+
+  test('a draft that brings no choice saves nothing when it is opened', async () => {
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: null, ai_usage: 'none',
+    };
+    await openForm();
+    expect(pickers()).toEqual(['public', 'none']);
+    await act(async () => { jest.advanceTimersByTime(9000); });
+    expect(mockServer.saves).toEqual([]);
+  });
+
+  test('the draft\'s choice goes along with later text', async () => {
+    // Another device may have deleted the row meanwhile: the new one has it.
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: 'private', ai_usage: 'none',
+    };
+    await openForm();
+    mockServer.drafts = {};
+    write('From another day, and on.');
+    await autosave();
+    expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'none' });
+  });
+
+  test('"Discard draft" forgets the choice', async () => {
+    await openForm();
+    write('A first line.');
+    await choose(privacy, 'private');
+    await choose(aiUsage, 'none');
+    await act(async () => { fireEvent.click(screen.getByText('Discard draft')); });
+    expect(mockServer.drafts).toEqual({});
+    expect(pickers()).toEqual(['public', 'chat']);
+    // A choice now does not bring the discarded text back.
+    await choose(privacy, 'public');
+    expect(mockServer.drafts).toEqual({});
+    write('Another text.');
+    await autosave();
+    expect(draft()).toMatchObject({ privacy_level: 'public', ai_usage: null });
+  });
+
+  test('Send forgets the choice', async () => {
+    await openForm();
+    write('A first line.');
+    await choose(privacy, 'private');
+    await choose(aiUsage, 'none');
+    await send();
+    expect(mockServer.sent).toHaveLength(1);
+    expect(mockServer.drafts).toEqual({});
+    // The form may stay on the page.
+    expect(box()).toHaveValue('');
+    expect(pickers()).toEqual(['public', 'chat']);
+    await choose(aiUsage, 'train');
+    expect(mockServer.drafts).toEqual({});
+  });
+
+  test('a Send that is refused keeps it', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await openForm({ onSubmitOverride: () => Promise.reject(new Error('refused')) });
+    write('A first line.');
+    await choose(aiUsage, 'none');
+    await send();
+    expect(pickers()).toEqual(['public', 'none']);
+    expect(draft()).toMatchObject({ ai_usage: 'none' });
+    console.error.mockRestore();
+  });
+
+  test('an account at None: None stands, whatever the draft was begun with', async () => {
+    // The server answers the None that stands (test_draft_settings.py).
+    mockUser = { ...mockUser, default_ai_usage: 'none' };
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: 'private', ai_usage: 'none',
+    };
+    await openForm();
+    expect(pickers()).toEqual(['private', 'none']);
+    expect(mockMic.disabledReason).toBe(AUDIO_NEEDS_AI_ACCOUNT);
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      privacy_level: 'private', ai_usage: 'none',
+    })]);
+  });
+
+  test('the simplified form shows the pickers for a draft that brings a setting', async () => {
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: null, ai_usage: 'none',
+    };
+    await openForm({ hidePowerFeatures: true });
+    // What will be used is there to see, and to change: without AI there
+    // is no recording.
+    expect(pickers()).toEqual(['public', 'none']);
+    expect(mockMic).toMatchObject({ aiUsage: 'none', disabled: true });
+    expect(mockMic.disabledReason).not.toBe(AUDIO_NEEDS_AI_ACCOUNT);
+    await choose(aiUsage, 'chat');
+    expect(mockMic).toMatchObject({ aiUsage: 'chat', disabled: false });
+    expect(draft()).toMatchObject({ ai_usage: 'chat' });
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      privacy_level: 'public', ai_usage: 'chat',
+    })]);
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  test('the simplified form stays without them for a draft that brings none', async () => {
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: null, ai_usage: null,
+    };
+    await openForm({ hidePowerFeatures: true });
+    expect(box()).toHaveValue('From another day.');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByText(ENTRY_WILL_BE_PUBLIC)).toBeInTheDocument();
+  });
+});
+
+describe('a reply', () => {
+  const parent = (fields) => ({
+    id: 7, privacy_level: 'private', ai_usage: 'train', reply_ai_usage: 'train',
+    node_type: 'user', user: { id: 1 }, ...fields,
+  });
+
+  test('opened again keeps its choice over the thread\'s settings', async () => {
+    mockServer.parent = parent();
+    await openForm({ parentId: 7, parentPrivacyLevel: 'private' });
+    expect(pickers()).toEqual(['private', 'train']);
+    write('My reply.');
+    await choose(privacy, 'public');
+    await choose(aiUsage, 'none');
+    leave();
+    await openForm({ parentId: 7, parentPrivacyLevel: 'private' });
+    expect(pickers()).toEqual(['public', 'none']);
+    // "Discard draft" goes back to the thread's settings.
+    await act(async () => { fireEvent.click(screen.getByText('Discard draft')); });
+    expect(pickers()).toEqual(['private', 'train']);
+  });
+
+  test('below someone else\'s public entry it stays public', async () => {
+    mockServer.parent = parent({ privacy_level: 'public', user: { id: 2 } });
+    mockServer.drafts['under 7'] = {
+      id: 5, content: 'My reply.', privacy_level: 'private', ai_usage: 'none',
+    };
+    localStorage.setItem('loore_public_reply_ack', 'true');
+    await openForm({ parentId: 7, parentPrivacyLevel: 'public' });
+    expect(screen.getByText('Public — inherited from the thread.')).toBeInTheDocument();
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      privacy_level: 'public', ai_usage: 'none',
+    })]);
+  });
+});
+
+describe('an edit', () => {
+  const entry = {
+    editMode: true, nodeId: 7, initialContent: 'The entry.',
+    initialPrivacyLevel: 'public', initialAiUsage: 'train',
+  };
+
+  test('opened again keeps its choice', async () => {
+    await openForm(entry);
+    write('The entry, changed.');
+    await choose(privacy, 'private');
+    await choose(aiUsage, 'none');
+    leave();
+    await openForm(entry);
+    expect(box()).toHaveValue('The entry, changed.');
+    expect(pickers()).toEqual(['private', 'none']);
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      privacy_level: 'private', ai_usage: 'none',
+    })]);
+  });
+
+  test('without a change of the text there is no draft, and nothing is kept', async () => {
+    await openForm(entry);
+    await choose(aiUsage, 'none');
+    await act(async () => { jest.advanceTimersByTime(9000); });
+    expect(mockServer.saves).toEqual([]);
+    write('The entry, changed.');
+    await autosave();
+    expect(mockServer.drafts['edit 7']).toMatchObject({ privacy_level: null, ai_usage: 'none' });
+  });
+
+  test('an edit of an older version is offered, its settings are not taken over', async () => {
+    mockServer.drafts['edit 7'] = {
+      id: 5, content: 'My older edit.', older_than_entry: true,
+      privacy_level: 'private', ai_usage: 'none',
+    };
+    await openForm(entry);
+    expect(screen.getByLabelText('Your unsaved edit')).toHaveValue('My older edit.');
+    expect(pickers()).toEqual(['public', 'train']);
+    await choose(aiUsage, 'chat');
+    expect(mockServer.saves).toEqual([]);
+  });
+});
+
+describe('a dictation', () => {
+  test('its text is saved with the choice', async () => {
+    await openForm();
+    await choose(privacy, 'private');
+    await act(async () => { mockMic.onComplete({ content: 'Said aloud.', sessionId: 's' }); });
+    await autosave();
+    expect(draft()).toMatchObject({
+      content: 'Said aloud.', privacy_level: 'private', ai_usage: null,
+    });
+  });
+
+  const leftBehind = {
+    id: 5, content: '', session_id: 's', has_stored_chunks: true,
+    privacy_level: 'private', ai_usage: null,
+  };
+
+  test('one left behind brings its settings when it is recovered', async () => {
+    mockServer.drafts['under null'] = leftBehind;
+    mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
+    await openForm();
+    expect(pickers()).toEqual(['public', 'chat']);
+    await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(box()).toHaveValue('Said aloud.');
+    expect(pickers()).toEqual(['private', 'chat']);
+  });
+
+  test('once it is discarded, the typed draft below it comes with its own', async () => {
+    mockServer.drafts['under null'] = leftBehind;
+    await openForm();
+    mockServer.drafts['under null'] = {
+      id: 4, content: 'Typed before.', privacy_level: null, ai_usage: 'none',
+    };
+    await act(async () => { fireEvent.click(screen.getByText('Discard')); });
+    expect(box()).toHaveValue('Typed before.');
+    expect(pickers()).toEqual(['public', 'none']);
+    await choose(privacy, 'private');
+    expect(draft()).toMatchObject({
+      content: 'Typed before.', privacy_level: 'private', ai_usage: 'none',
+    });
+  });
+});

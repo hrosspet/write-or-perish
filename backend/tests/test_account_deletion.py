@@ -1141,6 +1141,7 @@ def test_other_users_data_is_untouched(app, world, stubs):
     for row in before["drafts"]:
         if row["id"] == world.DB1.id:
             row["parent_id"] = None
+            row["privacy_level"] = None  # chosen for that thread (A.245)
     for row in before["shares"]:
         if row["id"] == world.SB.id:
             row["source_node_id"] = None

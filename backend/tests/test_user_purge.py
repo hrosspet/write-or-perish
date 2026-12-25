@@ -278,6 +278,7 @@ def world(app, stubs):
     _add(Draft(user_id=a.id, parent_id=w.A1.id, content="draft",
                session_id="sess-a", llm_node_id=w.L1.id))
     w.DB1 = _add(Draft(user_id=b.id, parent_id=w.A2.id, content="bob draft",
+                       privacy_level="public", ai_usage="none",
                        updated_at=T0))
     w.DB2 = _add(Draft(user_id=b.id, parent_id=w.A1.id, content="bob draft 2"))
     _add(ShareDraft(user_id=a.id, content="share", source_node_id=w.A2.id,
@@ -592,6 +593,9 @@ def test_other_users_data_is_untouched(world, stubs):
     for row in before["drafts"]:
         if row["id"] == world.DB1.id:
             row["parent_id"] = None
+            # Chosen for a reply in alice's thread, which is gone; the
+            # stricter choice stays (utils/draft_settings).
+            row["privacy_level"] = None
     for row in before["shares"]:
         if row["id"] == world.SB.id:
             row["source_node_id"] = None

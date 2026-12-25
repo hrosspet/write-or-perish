@@ -27,6 +27,11 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: draft-settings -->
+## 2026-12-25 — A draft comes back with its settings
+
+Leave a text on the web before you send it and open it again later: the privacy level and the AI usage you chose for it come back with the text. This works for new entries, replies and edits.
+
 <!-- id: send-once -->
 ## 2026-12-24 — Send is safe to press again
 
