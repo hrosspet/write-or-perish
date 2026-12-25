@@ -879,6 +879,36 @@ def test_the_entry_and_who_reads_the_copy(two):
     assert quote(two.daniel) is None
 
 
+def test_send_pressed_again_is_the_same_entry(two, monkeypatch):
+    """The page asks for the reference at every press of Send and puts it
+    under the text. It is the same one each time, so after a lost answer
+    the second press finds the entry of the first (docs/SEND-ONCE.md):
+    one entry, one reply, and Daniel is asked nothing."""
+    from unittest.mock import MagicMock
+    from backend.tests.module_stubs import stub_module
+    llm = MagicMock()
+    llm.generate_llm_response.delay.return_value = MagicMock(id="task")
+    stub_module(monkeypatch, "backend.tasks.llm_completion", llm)
+
+    def press():
+        made = two.call("ines", "POST", "/think", status=201)
+        res = _client(two.app, two.ines).post("/api/textmode/start", json={
+            "content": f"What would I say?\n\n{{quote_ext:{made['id']}}}",
+            "privacy_level": "private", "ai_usage": "chat",
+            "model": "claude-opus-5.5", "send_key": "one-press"})
+        assert res.status_code == 202, res.get_json()
+        return res.get_json()
+
+    first = press()
+    nodes = Node.query.count()
+    assert first["llm_node_id"] and press() == first
+    assert Node.query.count() == nodes
+    assert llm.generate_llm_response.delay.call_count == 1
+    assert _item().user_id == two.ines.id
+    assert Introduction.query.one().state == "new"
+    assert two.notices("daniel") == []
+
+
 def test_a_marker_in_somebodys_intention_stays_text(two, monkeypatch):
     monkeypatch.setattr(jobs.matching.publishing.Piece, "digest", "same")
     content = two.row.get_json("content")

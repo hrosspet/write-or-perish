@@ -1,5 +1,6 @@
 """Send pressed again after a lost answer (#1008), where the entry is read
-by other people: Circles (docs/SEND-ONCE.md).
+by other people: Circles (docs/SEND-ONCE.md). An entry about an
+introduction is in test_introduction_requests.
 
 - The key finds only the person's own entries.
 - The same words sent once to a circle and once kept to oneself are two
