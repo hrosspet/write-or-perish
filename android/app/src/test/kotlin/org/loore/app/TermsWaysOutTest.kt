@@ -3,12 +3,20 @@ package org.loore.app
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,9 +24,11 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,6 +48,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.gates.TermsScreen
@@ -57,6 +68,7 @@ import org.loore.core.state.Gates
 import org.loore.core.state.InMemoryPrefs
 import org.loore.core.state.Phase
 import org.loore.core.state.RecordingHooks
+import org.loore.core.state.RootScreen
 import org.loore.core.state.SignOutQuestion
 import org.robolectric.Shadows.shadowOf
 import java.util.Collections
@@ -65,8 +77,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * What a person can do on the Terms screen without accepting (A.250; Terms
- * §13): export their data, sign out, delete their account. The answers come
- * from inside the client; nothing reaches a server.
+ * §13): export their data, sign out, delete their account; and what follows
+ * "I Agree". The answers come from inside the client; nothing reaches a server.
  */
 @RunWith(AndroidJUnit4::class)
 class TermsWaysOutTest {
@@ -76,6 +88,7 @@ class TermsWaysOutTest {
     /** Each request and what it carried. */
     private val asked: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val exported = CountDownLatch(1)
+    private val readAgain = CountDownLatch(1)
 
     @Volatile
     private var exportStatus = 200
@@ -88,6 +101,10 @@ class TermsWaysOutTest {
             "/api/export/threads" -> {
                 exported.await(10, TimeUnit.SECONDS)
                 exportStatus to "A walk by the river."
+            }
+            "/api/dashboard/" -> {
+                readAgain.await(10, TimeUnit.SECONDS)
+                200 to """{"user":${person(terms = true, more = OFFERED)}}"""
             }
             "/api/account/delete" -> 202 to """{"status":"confirm_email","expires_in":3600}"""
             else -> 200 to "{}"
@@ -109,22 +126,27 @@ class TermsWaysOutTest {
     @After
     fun close() {
         exported.countDown()
+        readAgain.countDown()
         models?.close()
     }
 
-    /** Ana, whose accepted Terms are an older version. [waiting]: not approved, so the waiting page lies under the Terms. */
-    private fun show(waiting: Boolean = false, hooks: RecordingHooks? = null): AppState {
+    private fun person(terms: Boolean = false, waiting: Boolean = false, more: String = "") =
+        """{"id":5,"username":"ana","email":"ana@example.test","approved":${!waiting},"terms_up_to_date":$terms,$more
+           "account_deletion":{"grace_days":30,"username_reserve_days":365,"confirm_by_email":true,"link_expires_in":3600}}"""
+
+    /**
+     * Ana, whose accepted Terms are an older version. [waiting]: not approved, so the waiting page lies under the
+     * Terms. [more]: further fields of the account. [behind]: what lies under the Terms, which go as in the app's
+     * root screen once they are not needed.
+     */
+    private fun show(
+        waiting: Boolean = false, hooks: RecordingHooks? = null, more: String = "",
+        behind: @Composable (AppState) -> Unit = { if (waiting) WaitlistScreen(it) },
+    ): AppState {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val api = ApiClient(AppEnvironment.PRODUCTION, baseClient = client, originOverride = "http://127.0.0.1:9")
         val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
-            useForTesting(
-                CurrentUser.from(
-                    LooreJson.parseObject(
-                        """{"id":5,"username":"ana","email":"ana@example.test","approved":${!waiting},"terms_up_to_date":false,
-                           "account_deletion":{"grace_days":30,"username_reserve_days":365,"confirm_by_email":true,"link_expires_in":3600}}""",
-                    ),
-                ),
-            )
+            useForTesting(CurrentUser.from(LooreJson.parseObject(person(waiting = waiting, more = more))))
             recordingHooks = hooks
         }
         assertTrue("the Terms cover the app", Gates.needsTerms(app.phase.value, app.user.value))
@@ -132,9 +154,11 @@ class TermsWaysOutTest {
         compose.setContent {
             LooreTheme(ThemeChoice.DARK) {
                 CompositionLocalProvider(LocalSessionModels provides kept) {
-                    Box {
-                        if (waiting) WaitlistScreen(app)
-                        TermsScreen(app, onLink = {})
+                    val phase by app.phase.collectAsState()
+                    val user by app.user.collectAsState()
+                    Box(Modifier.fillMaxSize()) {
+                        behind(app)
+                        if (Gates.needsTerms(phase, user)) TermsScreen(app, onLink = {})
                     }
                 }
             }
@@ -238,15 +262,37 @@ class TermsWaysOutTest {
     /** A waiting account can't export (the server refuses it); its waiting page, with a delete block of its own, lies under the Terms. */
     @Test
     fun aWaitingAccountSignsOutOrDeletesItself() {
-        val app = show(waiting = true)
-        // A tap goes to the Terms, not to the page behind them.
-        compose.onNodeWithText("Logout").performScrollTo().performClick()
-        assertEquals(Phase.SignedIn, app.phase.value)
+        show(waiting = true)
         compose.onNodeWithTag("terms.export").assertDoesNotExist()
         compose.onNodeWithTag("terms.signOut").assertExists()
         compose.onAllNodesWithTag("deleteAccount.open").assertCountEquals(2).onLast().performScrollTo().performClick()
         askForTheDeletion()
         compose.onAllNodesWithTag("deleteAccount.linkSent").assertCountEquals(2)
+    }
+
+    /** The card takes every touch by itself; around it the screen behind must not get any either. */
+    @Test
+    fun aTapBesideTheCardDoesNotReachThePageBehind() {
+        var behind = 0
+        show(behind = { Box(Modifier.fillMaxSize().clickable { behind++ }) })
+        compose.onRoot().performTouchInput { click(Offset(LooreSpacing.sm.toPx() / 2, centerY)) }
+        compose.waitForIdle()
+        assertEquals(0, behind)
+        compose.onNodeWithTag("terms.agree").assertExists()
+    }
+
+    /**
+     * Someone without an invitation is offered the free period only once the Terms are accepted, so the user is read
+     * again (`AppState.acceptTerms`), and the answer comes when this screen has gone.
+     */
+    @Test
+    fun afterIAgreeTheFreePeriodIsOfferedAlthoughTheScreenHasGone() {
+        val app = show(more = NOT_LET_IN)
+        assertEquals(RootScreen.NO_SUBSCRIPTION, Gates.rootScreen(app.phase.value, app.user.value))
+        compose.onNodeWithTag("terms.agree").performScrollTo().performClick()
+        waitFor { "GET /api/dashboard/" in asked && compose.onAllNodesWithTag("terms").fetchSemanticsNodes().isEmpty() }
+        readAgain.countDown()
+        waitFor { Gates.rootScreen(app.phase.value, app.user.value) == RootScreen.FREE_PERIOD_START }
     }
 
     /** Types the username in the open sheet and confirms; the sheet closes once the request is taken. */
@@ -256,5 +302,13 @@ class TermsWaysOutTest {
         waitFor { compose.onAllNodesWithTag("deleteAccount.linkSent").fetchSemanticsNodes().isNotEmpty() }
         waitFor { compose.onAllNodesWithTag("deleteAccount.sheet").fetchSemanticsNodes().isEmpty() }
         assertEquals(listOf("""POST /api/account/delete {"confirm":"ana"}"""), asked.toList())
+    }
+
+    private companion object {
+        /** Payments are on, and the account has neither a subscription nor a free period. */
+        const val NOT_LET_IN = """"payments_enabled":true,"subscription":{"state":"none"},"""
+
+        /** The same account once the Terms are accepted: a free period, not started yet. */
+        const val OFFERED = NOT_LET_IN + """"free_period":{"state":"not_started","days":14,"source":"signup"},"""
     }
 }
