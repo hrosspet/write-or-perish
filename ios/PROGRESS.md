@@ -2087,3 +2087,10 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
   `still_saving`: the server's words, and the key stays.
 - Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
 - Tests: `SendOnceTests`.
+
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
+words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
+Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
+uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
