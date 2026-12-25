@@ -260,6 +260,34 @@ def test_a_merged_line_the_person_deleted_does_not_come_back(world, way):
     assert _in_use(world)[2] == []
 
 
+# Where a rebuild merges the edits one after the other, each on a page.
+@pytest.mark.parametrize("way", ["chain", "chain, batch"])
+def test_back_past_two_edits_the_one_before_them_waits_again(world, way):
+    """They go back past two edits, the second a deletion, and save a page
+    of the rebuild that was made while the deletion waited. The sentence is
+    from the first edit of all, so that one must wait again. The edit in
+    between has its words too, but it was gone back past itself: it isn't
+    enough that the newest edit before the deletion waits again."""
+    from backend.utils.profile_versions import visible_profiles_query
+    pw.tell(world, 1, way, FINISHED + CORRECTED_BEFORE)
+    before = _in_use(world)[0]
+    for step in [edit("clinic"), *CORRECTED_BEFORE[1:],
+                 edit("river", "trim")]:
+        world.do(*step)
+    deletion = _in_use(world)[0]
+    for step in [("rebuild", {}), REST]:
+        world.do(*step)
+    with world.process():
+        versions = [v.id for v in visible_profiles_query(world.user_id)]
+        page = next(i for i, v in enumerate(world.shown(), start=1)
+                    if v.merged_profile_ids
+                    and deletion in v.waiting_profile_ids)
+    world.do("go_back", {"to": versions.index(before)})
+    world.do(*edit("cello", "rewrite", of=page))
+    world.do(*REST)
+    assert "{u1}" in world.text()
+
+
 def test_the_world_notices_a_sentence_that_returns_at_an_old_version(
         world, monkeypatch):
     """The person deleted a sentence and went back past it, all before the
