@@ -38,7 +38,7 @@ struct SpokenText {
 
     /// Whether a paragraph of the recording stands in `box` as it came.
     func isIn(_ box: String) -> Bool {
-        Self.paragraphs(had).contains { !$0.jsTrimmed.isEmpty && box.contains($0) }
+        Self.paragraphs(had).contains { !$0.jsTrimmed.isEmpty && box.range(of: $0, options: .literal) != nil }
     }
 
     /// - Returns: the text for the box when the form doesn't get the recording after all.
@@ -107,8 +107,14 @@ struct SpokenText {
         return after
     }
 
+    /// Found by scalars (`.literal`): a "\r" and the line break after it are one character.
     private static func paragraphs(_ text: String) -> [String] {
-        text.isEmpty ? [] : text.components(separatedBy: gap)
+        var paragraphs: [String] = [], rest = text[...]
+        while let end = rest.range(of: gap, options: .literal) {
+            paragraphs.append(String(rest[..<end.lowerBound]))
+            rest = rest[end.upperBound...]
+        }
+        return text.isEmpty ? [] : paragraphs + [String(rest)]
     }
 
     /// What makes an empty line between `text` and what comes after it.
