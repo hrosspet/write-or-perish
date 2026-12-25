@@ -242,6 +242,18 @@ class ChangedAfterSendTest : DraftFormsTest() {
     }
 
     @Test
+    fun theOlderEditOnOfferGoesWithTheSave() = test {
+        server.left("Another version of the entry.", "edit 7")
+        server.text = "The entry, changed."
+        val form = open(edit)
+        assertEquals("The entry, changed." to "Another version of the entry.", form.content to form.older)
+        form.type("The entry, changed again.")
+        send(form).reaches(form)
+        becomes(emptyList()) { server.texts("edit 7") }
+        assertNull(form.older)
+    }
+
+    @Test
     fun anEditThatStaysGoesOnFromTheSettingsJustSaved() = test {
         val form = open(edit)
         form.choosePrivacy(PrivacyLevel.PUBLIC)
@@ -249,6 +261,9 @@ class ChangedAfterSendTest : DraftFormsTest() {
         val answer = send(form)
         form.type("The entry, longer still.")
         answer.reaches(form)
+        becomes(listOf("The entry, longer still." to "The entry, longer."), "on what it is an edit now") {
+            server.drafts.map { it.content to it.base }
+        }
         form.chooseAIUsage(AIUsage.OFF)
         send(form).reaches(form)
         assertNull(form.error)
@@ -382,6 +397,30 @@ class ChangedAfterSendTest : DraftFormsTest() {
         becomes(listOf(MORE)) { server.texts() }
         aWhile()
         assertEquals(listOf(MORE), server.texts())
+    }
+
+    /** The answer to a save that was on its way when the text was sent: the draft it tells about is gone. */
+    @Test
+    fun aDraftThatIsGoneIsNotGoneOnWith() = test {
+        val through = CountDownLatch(1)
+        server.instead["POST /api/drafts/"] = { r ->
+            server.now(r).also { through.await(10, TimeUnit.SECONDS) }
+        }
+        val form = open(newEntry)
+        form.type(SENT)
+        form.drafts.saveSoon()
+        assertTrue(eventually { server.texts() == listOf(SENT) })
+        val answer = send(form)
+        answer.arrives()
+        assertTrue(eventually { !form.loading })
+        assertEquals("", form.content)
+        through.countDown()
+        becomes(emptyList()) { server.texts() }
+        server.instead.clear()
+        form.type("Something else.")
+        form.drafts.flush()
+        assertNull(backend.seen.last { it.call == "POST /api/drafts/" }.json!!.field("continues"))
+        assertEquals(listOf("Something else."), server.texts())
     }
 
     @Test

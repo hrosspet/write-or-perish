@@ -235,7 +235,7 @@ class LeavingFormsTest : DraftFormsTest() {
         assertTrue(behind.drafts.hasPendingChanges)
         connection(true)
         becomes(listOf("Today. More." to "none")) { server.drafts.map { it.content to it.aiUsage } }
-        assertFalse(behind.drafts.hasPendingChanges)
+        becomes(false) { behind.drafts.hasPendingChanges }
         val again = open(newEntry)
         assertEquals("Today. More." to null, again.content to again.older)
     }

@@ -1101,7 +1101,8 @@ class NodeFormModel(
 
         override fun letGo(sent: Sent) {
             if (JsText.trim(content) != JsText.trim(sent.content)) return
-            ownKeyIsSpent()
+            // The answer to a Send of its own takes the key away, on the phone too.
+            if (!loading) ownKeyIsSpent()
             drafts.delete()
             clear()
         }
