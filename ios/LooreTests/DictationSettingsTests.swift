@@ -110,11 +110,12 @@ final class DictationSettingsTests: XCTestCase {
         XCTAssertEqual(dictation.state, .idle)
         XCTAssertTrue(locked)
 
-        // The next one can start, and a choice now is for its text only.
+        // The next one can start, with Chat. Loore still has the failed one, which stays at None.
+        await app.recordingSettings.arrived()
         let sent = calls.filter { $0.hasSuffix("/settings") }.count
         model.chooseAIUsage(.chat)
         XCTAssertFalse(locked)
-        await model.drafts.flush()
+        await app.recordingSettings.arrived()
         XCTAssertEqual(calls.filter { $0.hasSuffix("/settings") }.count, sent)
     }
 

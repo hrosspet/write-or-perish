@@ -320,7 +320,9 @@ final class NodeFormModel {
             } else {
                 content = draft.content
                 hasDraft = true
-                takeChoice(draft.chosen, with: draft.content)
+                // The first part of a recording's text is not a draft of its own: a choice made
+                // while the rest is turned into text would save it as one.
+                takeChoice(draft.chosen, with: draft.hasStoredChunks ? nil : draft.content)
                 // Typed after an older edit was offered, which is still kept.
                 if config.isEdit, let older = draft.olderDraft, older.content != draft.content {
                     olderDraft = older
@@ -581,11 +583,15 @@ final class NodeFormModel {
     }
 
     /// "Discard draft": the text goes, and with it what was chosen for it. The form shows
-    /// what it starts with again.
+    /// what it starts with again. A recording whose text is still to come goes on, and what was
+    /// chosen stays with it.
     func discardDraft() {
-        drafts.forget()
-        // The text of a recording goes with it. One whose text is still to come goes on.
+        let recordingGoesOn = isRecording || isRecoveringAudio
+        drafts.forget(keepsChoice: recordingGoesOn)
+        preDictationContent = ""
+        // The text of a recording goes with it.
         if !isRecoveringAudio { streamingSessionId = nil }
+        if !recordingGoesOn { drafts.recordingEnds() }
         if let older = olderDraft {
             // Only the text typed here; the older edit stays on offer (#766).
             Task { await drafts.deleteOwn(keeping: older.id) }
@@ -594,6 +600,7 @@ final class NodeFormModel {
         }
         hasDraft = false
         content = config.isEdit ? base : ""
+        if recordingGoesOn { return }
         draftHasSettings = false
         privacy = startsAt.privacy
         aiUsage = startsAt.aiUsage
@@ -1098,14 +1105,15 @@ final class NodeFormModel {
     // MARK: Recovered audio (a draft with stored, untranscribed chunks)
 
     /// `chosen`: the settings it was recorded with, where its text is still to come;
-    /// they come with the text.
+    /// they come with it, also when the text can't be made now: the recording is this form's.
     private func recoverAudio(sessionId: String, chosen: ChosenSettings?) async {
         isRecoveringAudio = true
         streamingSessionId = sessionId
         defer {
             isRecoveringAudio = false
-            drafts.recordingEnds(sessionId)
+            recordingFailed()
         }
+        var isAsked = true
         do {
             _ = try await app.api.post(APIPath.streamingTranscribeRemaining(sessionId), as: EmptyResponse.self)
         } catch APIError.server(status: 409, body: _) {
@@ -1113,12 +1121,13 @@ final class NodeFormModel {
             streamingSessionId = nil
             return
         } catch {
-            return
+            isAsked = false
         }
         // Chosen in the form before: for its text too.
         let chosenHere = drafts.chosen != ChosenSettings() && drafts.chosen != drafts.draft?.chosen
         if let chosen { takeChoice(chosen, with: nil) }
         drafts.recordingStarts(sessionId, unsaved: chosenHere ? drafts.chosen : nil)
+        guard isAsked else { return }
         let outcome = await Poller.run(options: .init(interval: 3, maxDuration: 5 * 60, maxConsecutiveErrors: 1),
             fetch: { [app] in try await app.api.get(APIPath.streamingStatus(sessionId), poll: true,
                                                     as: StreamingSessionStatus.self) },
@@ -1129,7 +1138,9 @@ final class NodeFormModel {
         guard case .finished(let status) = outcome else { return }
         if status.live {
             streamingSessionId = nil
+            drafts.recordingEnds(sessionId)
         } else if !status.content.isEmpty {
+            drafts.recordingEnds(sessionId)
             drafts.save(status.content)
             hasDraft = true
         }
@@ -1173,9 +1184,14 @@ final class NodeFormModel {
     }
 
     func dictationFailed(_ message: String?, spendCapped: Bool) {
-        drafts.recordingEnds()
+        if message == RecordingDevice.takenOverMessage { drafts.recordingEnds() } else { recordingFailed() }
         isRecording = false
         loading = false
         if !spendCapped { error = message ?? "Streaming transcription failed" }
+    }
+
+    /// Nothing happens where the form has the recording's text, or has let go of it.
+    private func recordingFailed() {
+        drafts.recordingFailed(ChosenSettings(privacy: privacy, aiUsage: aiUsage))
     }
 }

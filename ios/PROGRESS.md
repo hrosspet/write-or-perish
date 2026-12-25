@@ -1984,19 +1984,26 @@ ones (`POST /api/drafts/`, `privacy_level` and `ai_usage`); one not chosen is le
   older server), also when the form has let go of the recording by then or was closed: it is the app's
   (`RecordingSettings`, as the web's `recordingSettings.js`), and ends with a sign-out. A recording left behind is offered
   once it is there (`DictationController.Callbacks.left`).
-- A recording that ends for the form (its text is in, it failed, goes on on another device, was left behind or could not
-  be recovered) takes no later choice, which is for the form's text. Only while an earlier one is still on its way there
-  and the recording's text is in the box does a later one follow it, so that the newest arrives last. The form lets go of
-  a recording that another device turns out to be making, as on the web, and of a discarded text's.
+- A recording that ends for the form (its text is in, it goes on on another device, holds nothing, was left behind, sent or
+  discarded) takes no later choice, which is for the form's text. Only while an earlier one is still on its way there and
+  the recording's text is in the box does a later one follow it, so that the newest arrives last.
+- A recording that ended without its text (it failed, or could not be recovered) is still there, and its text may come
+  later. What is chosen in the form from then on may be for another text, so the recording takes a stricter choice and
+  never a more open one (`recordingFailed`, `ChosenSettings.stricter`). A recovered one's settings stand in the form also
+  when its text can't be made then: Send would send it.
+- The first part of a recording's text, shown while the rest is still turned into text, is no draft of its own: a choice
+  made then goes to the recording only.
 - Only starting a recording can be locked: it can always be stopped or resumed and a failed one cleared, also when None is
   chosen while it runs (`StreamingMicButton`). What is said is still turned into text; the entry is None from then on.
 - "Discard draft" and Send forget the choice with the draft (`DraftAutosaver.forget`); after "Discard draft" the form
   shows its start again. From then on the form's saves say null for what is not chosen, so nothing of the discarded draft
-  stays, also where its DELETE did not get through; the same in a form that could not read its draft.
+  stays, also where its DELETE did not get through; the same in a form that could not read its draft. While a recording's
+  text is still to come, "Discard draft" takes only what is typed: the recording goes on with what was chosen.
 - Without craft mode the form shows its two selectors for a draft that brings a setting, until "Discard draft" or Send, so
   the person sees what will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic, the same on the web
   and Android). For any other draft it shows none.
 - A new entry is never sent as Circles: where a draft brings it (a reply's, whose thread is gone), Private stands.
 - A reply form follows its entry's AI usage when that is changed on the page, as it follows its privacy: at once as the
-  page shows it, then as the server names it for a reply (`reply_ai_usage`). One chosen in the form stays.
+  page shows it, then as the server names it for a reply (`reply_ai_usage`). One chosen in the form stays. An edit of the
+  text alone changes nothing there.
 - Tests: `DraftSettingsTests`, `DictationSettingsTests` (the real controller, recorder and upload queue).

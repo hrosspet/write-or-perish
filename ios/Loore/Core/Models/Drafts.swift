@@ -8,6 +8,21 @@ import Foundation
 struct ChosenSettings: Equatable, Sendable {
     var privacy: PrivacyLevel?
     var aiUsage: AIUsage?
+
+    /// These, and where nothing was chosen what was chosen before.
+    func after(_ before: ChosenSettings?) -> ChosenSettings {
+        ChosenSettings(privacy: privacy ?? before?.privacy, aiUsage: aiUsage ?? before?.aiUsage)
+    }
+
+    /// Those of these that are stricter than what a text has, nil for the others.
+    func stricter(than has: ChosenSettings) -> ChosenSettings {
+        func kept<Level>(_ own: Level?, _ has: Level?, _ openness: (Level) -> Int) -> Level? {
+            guard let own, let has else { return own }
+            return openness(own) < openness(has) ? own : nil
+        }
+        return ChosenSettings(privacy: kept(privacy, has.privacy, \.openness),
+                              aiUsage: kept(aiUsage, has.aiUsage, \.openness))
+    }
 }
 
 /// `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
