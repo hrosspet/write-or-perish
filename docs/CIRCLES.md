@@ -12,7 +12,7 @@ Turned off again, every shared entry is closed to its readers at once, and open 
 
 - A **circle** is a named list of people that only its owner sees. An entry is shared with circles, with names for this entry only, or both. Who reads it is worked out from the membership of now, each time it is opened (`privacy.CircleSets`): nothing is copied to a reader.
 - A shared entry is the root of an **audience** (`node.audience_root_id == node.id`). A reply written in its thread points at it for good and is read by the entry's audience and nobody else.
-- What stands **above** a shared entry stays closed, unless the author ticks "Share also the discussion leading up to this node?".
+- What stands **above** a shared entry stays closed, unless the author ticks "Share also the discussion leading up to this node?". An entry that is taken back takes that discussion back with it.
 - Readers never find somebody else's shared entry in their Log, export, search, profile builds or recent context. It is under "Shared with you".
 - **What the pages say about it:** "No other user can read it", never "only you" or "nobody else". What is written here isn't encrypted end to end, so whoever runs the server could decrypt it; a sentence about readers speaks of users. "Only me" stays the name of the choice. The note at the end of a request to a model follows the same rule. When sharing is a second request (a recording, an upload, Text mode), the form says that no other user can read the entry only if Loore itself refused it; without Loore's own answer it asks the author to open the entry and look.
 - Taking back, removing a person, leaving, hiding, deleting an entry and asking for the deletion of an account close at once, by address and for the recording too.

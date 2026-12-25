@@ -1483,12 +1483,15 @@ def join_ai_reply(node, entry):
 
 def leave_audience(node):
     """*node* is no longer "circles". An entry of the author's own stops
-    being shared: its audience rows go. Every pointer stays: it is read
-    for access only while the node is "circles", an entry's pointer at
-    itself is how its author keeps reading the replies written into it,
-    and a reply's pointer is the record of where it came from
-    (thread_source)."""
+    being shared: its audience rows go, and the discussion leading up to
+    it that was shared with it goes back to its author, as when that box
+    is unticked: shared again later, the entry is shared alone, as its
+    form says. Every other pointer stays: it is read for access only
+    while the node is "circles", an entry's pointer at itself is how its
+    author keeps reading the replies written into it, and a reply's
+    pointer is the record of where it came from (thread_source)."""
     if node.audience_root_id is not None and node.audience_root_id == node.id:
+        release_thread_path(node)
         clear_audience(node)
         node.circle_loore_reads = None
     forget_circle_access()

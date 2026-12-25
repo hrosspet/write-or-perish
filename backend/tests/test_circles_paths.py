@@ -137,6 +137,38 @@ def test_take_back_semantics(app):
     assert out2["chidi"]["benR"] == 404
 
 
+def test_an_entry_shared_again_is_shared_alone(app):
+    """The discussion above an entry went along with it. Taken back and
+    shared again without that box, only the entry is read."""
+    anna = _client(app, "anna")
+
+    def write(content, **more):
+        return anna.post("/api/nodes/", json={
+            "content": content, "ai_usage": "chat", **more}).get_json()["id"]
+
+    above = write("ABOVE", privacy_level="private")
+    e = write("ENTRY", parent_id=above, privacy_level="circles",
+              circle_usernames=["ben"], share_path=True)
+    assert _seen(app, "ben", above) == _seen(app, "ben", e) == 200
+    for level in ("private", "public"):
+        assert anna.put(f"/api/nodes/{e}", json={
+            "content": "ENTRY", "privacy_level": level}).status_code == 200
+        assert anna.get(f"/api/nodes/{e}/audience").get_json()[
+            "thread_path"] == {"count": 1, "shared": False}
+        assert anna.put(f"/api/nodes/{e}", json={
+            "content": "ENTRY", "privacy_level": "circles",
+            "circle_usernames": ["chidi"]}).status_code == 200
+        assert _seen(app, "chidi", e) == 200
+        for who in ("ben", "chidi"):
+            assert _seen(app, who, above) == 404, (level, who)
+        assert _seen(app, "anna", above) == 200
+        # Ticked again, it goes along again.
+        anna.put(f"/api/nodes/{e}", json={
+            "content": "ENTRY", "privacy_level": "circles",
+            "circle_usernames": ["chidi"], "share_path": True})
+        assert _seen(app, "chidi", above) == 200
+
+
 def test_glean_prompt_node_shape_under_shared_entry(app):
     """The node read.py's _attach_prompt_node builds (private, read
     prompt), under the author's shared entry, through the ORM."""
