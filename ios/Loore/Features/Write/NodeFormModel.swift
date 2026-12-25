@@ -1254,9 +1254,10 @@ final class NodeFormModel {
             } else {
                 drafts.recordingEnds(recording.sessionId)
             }
+            // Also one without words: "Discard draft" deletes its sound.
+            hasDraft = true
             if !content.jsTrimmed.isEmpty {
                 drafts.save(content)
-                hasDraft = true
                 await drafts.flush()
             }
             // Another one is offered once this one is sent or discarded.

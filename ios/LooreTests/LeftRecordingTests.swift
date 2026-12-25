@@ -263,6 +263,24 @@ final class LeftRecordingTests: StubbedAppTestCase {
         XCTAssertNil(model.offerProblem)
     }
 
+    /// Nothing is written beside it: the server names it once more, as a dictation that ended without a
+    /// text, and it isn't offered to the form that has it. Its sound can be discarded there.
+    func testARecordingWithoutWordsIsNotOfferedAgainAndCanBeDiscarded() async {
+        leftBehind("")
+        status("completed", "")
+        let model = await open()
+        await recover(model)
+        XCTAssertEqual(calls.last, place)
+        XCTAssertEqual(model.streamingSessionId, "s1")
+        XCTAssertNil(model.offer)
+        XCTAssertTrue(model.hasDraft, "\"Discard draft\" is there")
+        model.discardDraft()
+        await wait("deleted") { server[""] == nil }
+        XCTAssertNil(model.offer)
+        XCTAssertNil(model.offerProblem)
+        XCTAssertFalse(model.hasDraft)
+    }
+
     // MARK: Another device holds it
 
     func testARecordingHeldElsewhereIsContinuedHere() async {
