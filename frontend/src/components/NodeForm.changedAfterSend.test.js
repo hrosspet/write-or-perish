@@ -289,14 +289,13 @@ test('Send and "Discard draft" leave the draft that lies under the one shown', a
   expect(next.inside.queryByLabelText('Older draft')).toBeNull();
 });
 
+const dictate = async (form, session, content) => {
+  await act(async () => { form.mic.onRecordingStart(); });
+  await act(async () => { mockMics.last.onSession(session); });
+  leftDraft(content, { session_id: session, form: null });
+  await act(async () => { mockMics.last.onComplete({ sessionId: session, content }); });
+};
 describe('a dictation', () => {
-  const dictate = async (form, session, content) => {
-    await act(async () => { form.mic.onRecordingStart(); });
-    await act(async () => { mockMics.last.onSession(session); });
-    leftDraft(content, { session_id: session, form: null });
-    await act(async () => { mockMics.last.onComplete({ sessionId: session, content }); });
-  };
-
   test('more is typed after Send: it stays, as a typed draft', async () => {
     const form = await openForm();
     await dictate(form, 's1', 'Said aloud.');
@@ -403,5 +402,18 @@ describe('an audio file', () => {
     await pass(2000);
     expect(form.on).toHaveBeenCalledTimes(1);
     expect(drafts()).toEqual(['Typed before.']);
+  });
+
+  test('sent: the text dictated before it stays a draft, with its sound', async () => {
+    const form = await openForm();
+    await dictate(form, 's1', 'Said aloud.');
+    await pass(1000);
+    await pick(form);
+    await form.send();
+    expect(server.entries).toMatchObject([{ audio_file: expect.any(File) }]);
+    await arrives();
+    await pass(2000);
+    expect(form.on).toHaveBeenCalledTimes(1);
+    expect(server.drafts).toMatchObject([{ content: 'Said aloud.', session_id: 's1' }]);
   });
 });

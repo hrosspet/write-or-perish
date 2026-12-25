@@ -18,7 +18,11 @@ jest.mock('../contexts/UserContext', () => ({
   } }),
 }));
 jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
-jest.mock('./StreamingMicButton', () => ({ __esModule: true, default: () => null }));
+const mockMics = {};
+jest.mock('./StreamingMicButton', () => ({
+  __esModule: true,
+  default: (props) => { mockMics.last = props; return null; },
+}));
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -42,7 +46,14 @@ const box = () => document.querySelector('form > textarea');
 const write = (value) => fireEvent.change(box(), { target: { value } });
 const older = () => screen.queryByLabelText('Older draft');
 const notice = () => screen.queryByText(/^Loore couldn't check for an earlier draft here/);
+const press = async (name) => { fireEvent.click(screen.getByRole('button', { name })); await settle(); };
 const unreachable = () => Promise.reject(new Error('Network Error'));
+// The question for the draft is answered when the returned function is called.
+const slowOpening = () => {
+  let answers;
+  server.onOpening = (now) => new Promise((resolve) => { answers = () => resolve(now()); });
+  return async () => { await act(async () => { answers(); }); await settle(); };
+};
 
 const PLACES = [
   ['a new entry', 'new', {}, ''],
@@ -94,14 +105,62 @@ describe.each(PLACES)('%s', (_name, place, props, start) => {
 
 test('typed before the draft is in: the draft is offered below, not put over it', async () => {
   leftDraft('Yesterday.');
-  let answers;
-  server.onOpening = (now) => new Promise((resolve) => { answers = () => resolve(now()); });
+  const draftIsIn = slowOpening();
   await openForm();
   write('Today.');
-  await act(async () => { answers(); });
-  await settle();
+  await draftIsIn();
   expect(box()).toHaveValue('Today.');
   expect(older()).toHaveValue('Yesterday.');
+});
+
+test('Record pressed before the draft is in: the draft is offered, and the dictation is one of its own', async () => {
+  leftDraft('Yesterday.');
+  const draftIsIn = slowOpening();
+  await openForm();
+  await act(async () => { mockMics.last.onRecordingStart(); });
+  await draftIsIn();
+  expect(box()).toHaveValue('');
+  expect(older()).toHaveValue('Yesterday.');
+  await act(async () => { mockMics.last.onSession('s1'); });
+  leftDraft('Said aloud.', { session_id: 's1', form: null });
+  await act(async () => { mockMics.last.onComplete({ sessionId: 's1', content: 'Said aloud.' }); });
+  expect(box()).toHaveValue('Said aloud.');
+  await pass(1000);
+  expect(drafts()).toEqual(['Said aloud.', 'Yesterday.']);
+  await press('Send');
+  expect(server.entries.map(({ content }) => content)).toEqual(['Said aloud.']);
+  expect(drafts()).toEqual(['Yesterday.']);
+});
+
+test('Save pressed before the draft is in: the draft is not the text that was saved', async () => {
+  leftDraft('Yesterday.', { place: 'edit 7' });
+  const draftIsIn = slowOpening();
+  const onSuccess = jest.fn();
+  await openForm({ editMode: true, nodeId: 7, initialContent: 'The entry.', onSuccess });
+  await press('Send');
+  await draftIsIn();
+  expect(box()).toHaveValue('The entry.');
+  expect(older()).toHaveValue('Yesterday.');
+  await act(async () => { server.waiting.shift().arrives(); });
+  await settle();
+  expect(server.edits.map(({ content }) => content)).toEqual(['The entry.']);
+  expect(onSuccess).toHaveBeenCalled();
+  expect(drafts('edit 7')).toEqual(['Yesterday.']);
+});
+
+test('a file chosen before the draft is in, and removed: what is typed then is a draft of its own', async () => {
+  leftDraft('Yesterday.');
+  const draftIsIn = slowOpening();
+  await openForm();
+  fireEvent.change(document.querySelector('input[type=file]'),
+    { target: { files: [new File(['sound'], 'a.mp3', { type: 'audio/mpeg' })] } });
+  await draftIsIn();
+  expect(older()).toHaveValue('Yesterday.');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+  expect(box()).toHaveValue('');
+  write('Today.');
+  await pass(1000);
+  expect(drafts()).toEqual(['Today.', 'Yesterday.']);
 });
 
 test('back online, it asks at once; no draft there: the line goes', async () => {

@@ -33,7 +33,7 @@ jest.mock('../api', () => ({
       if (url === '/drafts/') {
         return Promise.resolve({ data: { id: 2, version: '2-b', updated_at: '2026-12-25T01:00:00Z' } });
       }
-      return new Promise(() => {}); // an entry: its answer takes its time
+      return mockServer.entry();
     },
     delete: (url) => { mockServer.deleted.push(url); return Promise.resolve({ data: {} }); },
   },
@@ -59,6 +59,7 @@ beforeEach(() => {
     } }),
     transcribe: () => Promise.resolve({ data: {} }),
     status: state('recording', 'Said'),
+    entry: () => new Promise(() => {}), // its answer takes its time
   });
 });
 afterEach(() => {
@@ -169,6 +170,19 @@ test('discarded as soon as its text is in, before that is saved: the recording g
   expect(mockServer.deleted).toEqual([expect.stringMatching(/&revision=2&shown=2-b&session_id=s$/)]);
 });
 
+test('recovered while Send waits for its answer: the recording stays with its text', async () => {
+  await openForm();
+  let saved;
+  mockServer.entry = () => new Promise((resolve) => { saved = resolve; });
+  await sent();
+  await recover();
+  await answers(state('completed', 'Said aloud.'));
+  await act(async () => { saved({ data: { id: 5 } }); });
+  await settle();
+  expect(mockServer.deleted).toEqual([expect.not.stringContaining('session_id')]);
+  expect(box()).toHaveValue('Typed before.\n\nSaid aloud.');
+});
+
 test.each([
   ['at once', async () => { mockServer.transcribe = refuse(409); await recover(); }],
   ['later', async () => { await begun(); await answers(state('recording', 'Said', { live: true })); }],
@@ -229,6 +243,7 @@ describe('the form is closed meanwhile: the recording stays at its place with it
     unmount();
     mockServer.posted = [];
     begins({ data: {} });
+    await settle();
     await pass(5000);
     expect(mockServer.status).not.toHaveBeenCalled();
     expect(mockServer.posted).toEqual([['/drafts/streaming/s/settings', { ai_usage: 'none' }]]);

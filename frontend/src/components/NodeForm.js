@@ -467,7 +467,10 @@ const NodeForm = forwardRef(
     useEffect(() => {
       if (!isDraftLoaded || !draft) return;
       const typed = contentRef.current;
-      const typedHere = !!typed.trim() && typed !== (entryText || "");
+      // Something was begun here before the draft was in (#1014): a text, a
+      // recording, a file, or a Send that waits. Both stay.
+      const isBusy = (typed.trim() && typed !== (entryText || "") && typed !== draft.content)
+        || isRecording() || uploadedFile || sendingRef.current;
       if (draft.session_id && draft.has_stored_chunks) {
         // A left-behind recording is offered in the banner (#389); its text
         // comes into the box only if the user chooses Recover.
@@ -478,8 +481,7 @@ const NodeForm = forwardRef(
         // its Save would put the older text over the newer one. The form
         // keeps the entry's text and offers the draft below it.
         if (draft.content !== (entryText || "")) setOlderDraft(draft);
-      } else if (typedHere && typed !== draft.content) {
-        // Something was typed before the draft was in (#1014): both stay.
+      } else if (isBusy) {
         setOlderDraft(draft);
       } else if (draft.content) {
         showDraft(draft);
@@ -983,7 +985,7 @@ const NodeForm = forwardRef(
         }
 
         // Handle streaming transcription completion - draft exists, create node from it
-        if (streamingSessionId) {
+        if (streamingSessionId && !uploadedFile) {
           // Save the streaming draft as a node with any edits the user made.
           // Top-level entries carry the same decisions the typed paths make
           // below: Agentic Reply → textmode system node (like
