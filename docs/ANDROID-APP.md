@@ -304,7 +304,7 @@ Each flow lists: what the iPhone app does, the Swift files, the routes (methods 
 - **Prove the chunk contract first** (the device spike after M1, §9, before anything is built on it), as the iPhone did: a 30–60 s recording against the local backend → `finalize` → the transcript appears, and the server's joined file plays to its full length. If the server refuses the chunks and no writer change fixes it, stop and report.
 - **Pause, interruption, writer failure, watchdog and elapsed time:** the same rules and numbers. On Android the watchdog also restarts capture when `AudioRecord.read` returns `ERROR_DEAD_OBJECT`; an encoder error makes a new encoder and writer (subsession), as a writer failure does on the iPhone.
 - **The user pause keeps `AudioRecord` running** with the samples dropped, as on the iPhone. Android would allow a restart inside the running microphone service, but keeping capture open avoids a resume that fails after a call; the microphone indicator stays on during the pause, as on the iPhone.
-- **Recording log:** the same content in `noBackupFilesDir/recording-logs/`, newest 20 kept, deleted at sign-out. Read from a debug build with `adb shell run-as org.loore.app …`; release builds give no access (on the iPhone the logs too need a build installed from Xcode).
+- **Recording log:** the same content in `noBackupFilesDir/recording-logs/`, newest 20 kept, deleted at every sign-out, also when the server ends the sign-in or the account is deleted. Read from a debug build with `adb shell run-as org.loore.app …`; release builds give no access (on the iPhone the logs too need a build installed from Xcode).
 
 ### 3.12 Uploads, offline, and recovery
 
