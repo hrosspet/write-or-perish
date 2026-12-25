@@ -68,28 +68,30 @@ const bodyOf = (writing) => ({
   ...(writing.version && { continues: writing.version }),
 });
 
+async function post(writing) {
+  const { revision } = writing;
+  writing.form.onSaving(true);
+  try {
+    const { data } = await api.post('/drafts/', bodyOf(writing));
+    writing.version = data.version || writing.version;
+    writing.error = null;
+    // Unless it was changed while this request was on its way.
+    if (writing.revision === revision) settle(writing);
+    writing.form.onSaved(data);
+  } catch (err) {
+    // It stays unsaved and is tried again.
+    console.error('Error saving draft:', err);
+    writing.error = err;
+  }
+}
+
 // Saves the text as it is now. One save at a time: while one is on its way,
 // that one is returned.
 export function save(writing) {
-  if (writing.request) return writing.request;
-  const { revision } = writing;
-  writing.form.onSaving(true);
-  writing.request = (async () => {
-    try {
-      const { data } = await api.post('/drafts/', bodyOf(writing));
-      writing.version = data.version || writing.version;
-      writing.error = null;
-      // Unless it was changed while this request was on its way.
-      if (writing.revision === revision) settle(writing);
-      writing.form.onSaved(data);
-    } catch (err) {
-      // It stays unsaved and is tried again.
-      console.error('Error saving draft:', err);
-      writing.error = err;
-    }
+  writing.request = writing.request || post(writing).then(() => {
     writing.request = null;
     writing.form.onSaving(false);
-  })();
+  });
   return writing.request;
 }
 
@@ -102,7 +104,7 @@ export async function saveNow(writing) {
 // The next form at the place asks for its draft after this.
 const saveClosed = (writing) => putUnderWay(writing.place, saveNow(writing));
 
-// A form is closed.
+// Its form is closed.
 export function leave(writing) {
   writing.closed = moment();
   writing.kept = writing.kept || writing.form.more();
@@ -132,13 +134,13 @@ const refused = ({ error }) => error?.response?.status < 500;
 
 const tryAgain = () => unsaved.forEach((writing) => {
   if (!writing.closed) save(writing);
-  else if (!refused(writing)) saveClosed(writing);
+  else if (!refused(writing)) putUnderWay(writing.place, save(writing));
 });
 
 // The page may go away: what is unsaved goes out in requests that outlive it.
 // They get no answer here, so if the page stays after all, the text is saved
 // as usual.
-const SAVE_URL = `${process.env.REACT_APP_BACKEND_URL || ''}/api/drafts/`;
+const SAVE_URL = `${process.env.REACT_APP_API_URL || '/api'}/drafts/`; // as api.js
 const sendAlong = () => unsaved.forEach((writing) => {
   if (writing.sentAlong === writing.revision) return;
   try {

@@ -632,6 +632,17 @@ def test_unless_it_was_changed_meanwhile_or_is_a_recording_too(client, ines):
                         "Typed before. Said aloud. Said later."]
 
 
+def test_a_late_save_with_a_recording_leaves_what_was_written_after_it(
+        client, ines):
+    _recording(ines)
+    it = Form(client, "it")
+    it.revision = 1
+    it.save("Something else.")
+    it.revision, it.version = 0, None
+    it.save("Said aloud. And typed.", session_id="s1")
+    assert _texts() == ["Said aloud. And typed.", "Something else."]
+
+
 def test_a_text_typed_beside_a_recording_stays_apart(client, ines):
     recording = _recording(ines, status="recording")
     it = Form(client, "it")
@@ -693,6 +704,15 @@ def test_a_recordings_text_rewritten_right_before_send_leaves_no_draft(
     it.save("Said aloud. And typed.", session_id="s1")
     it.revision += 1                            # not saved any more
     _save_as_entry(client, it, "Said it aloud.")
+    assert _texts() == []
+
+
+def test_a_recordings_text_that_was_not_saved_before_send_leaves_no_draft(
+        client, ines):
+    _recording(ines)
+    it = Form(client, "it")
+    it.revision += 1
+    _save_as_entry(client, it, "Typed before.\n\nSaid aloud.")
     assert _texts() == []
 
 

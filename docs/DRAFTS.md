@@ -116,8 +116,9 @@ stay the place, the chosen settings, an edit's `base_content`, `form_key`,
   after its form has closed.
 - **A form opened at the place goes on with it.** It has the text and the settings
   at once, and for the server it is the same form: the same `form_key`, `revision`
-  and `version`. It asks for the draft like every form. The one this text goes on
-  with isn't offered, another one is.
+  and `version`. It asks for the draft like every form. An answer with this
+  `version` is the draft that the text goes on with: it isn't offered, only an
+  `older_draft` under it is. Any other draft is offered below the form.
 - **An edit** goes on with it only while the entry still has the text it was
   written on. Otherwise it is saved first and then offered below the entry's text.
 - **When several forms were closed** at the place, the text of the last one is

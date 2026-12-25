@@ -198,6 +198,40 @@ describe.each(PLACES)('%s', (_name, place, props, start) => {
   });
 });
 
+test('what is chosen in the form that goes on with it counts', async () => {
+  const form = await openForm();
+  connection(false);
+  write('Today.');
+  fireEvent.change(aiUsage(), { target: { value: 'none' } });
+  await form.close();
+  await openForm();
+  fireEvent.change(aiUsage(), { target: { value: 'train' } });
+  await backOnline();
+  await pass(3000);
+  expect(server.drafts).toMatchObject([{ content: 'Today.', ai_usage: 'train' }]);
+});
+
+test('two forms at one place: each has its text, and the one closed last is gone on with', async () => {
+  const first = await openForm();
+  connection(false);
+  write('In the first form.');
+  const second = await openForm();
+  const boxes = document.querySelectorAll('form > textarea');
+  expect([...boxes].map((one) => one.value)).toEqual(['In the first form.', '']);
+  fireEvent.change(boxes[1], { target: { value: 'In the second form.' } });
+  await second.close();
+  await first.close();
+  await openForm();
+  expect(box()).toHaveValue('In the first form.');
+  await backOnline();
+  expect(drafts().sort()).toEqual(['In the first form.', 'In the second form.']);
+  cleanup();
+  await openForm();
+  await settle();
+  expect([box().value, older().value].sort())
+    .toEqual(['In the first form.', 'In the second form.']);
+});
+
 test('a form at another place has nothing to do with it', async () => {
   const form = await openForm({ parentId: 7 });
   connection(false);
@@ -328,6 +362,23 @@ describe('Send, and the form closed while it waits', () => {
     await pass(3000);
     expect(server.drafts).toMatchObject([{ content: 'Today. More.', ai_usage: 'none' }]);
     expect(server.entries).toMatchObject([{ content: 'Today.', ai_usage: 'chat' }]);
+  });
+
+  test('changed there, and it dictates by then: the draft of the changed text stays', async () => {
+    const form = await openForm();
+    write('Today.');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await settle();
+    server.onSaving = unreachable;
+    write('Today. More.');
+    await form.close();
+    await openForm();
+    act(() => { mockMics.last.onRecordingStart(); });
+    server.onSaving = (now) => now();
+    await pass(3000);
+    expect(drafts()).toEqual(['Today. More.']);
+    await arrives();
+    expect(drafts()).toEqual(['Today. More.']);
   });
 
   test('not opened again: nothing of it is saved after the answer', async () => {
