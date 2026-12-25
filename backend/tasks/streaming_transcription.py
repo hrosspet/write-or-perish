@@ -1916,6 +1916,8 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
             _transcribe_stored(session_id, look.ready)
         elif look.stuck:
             _queue_lost_again(session_id, wait)
+            db.session.expire_all()
+            continue    # the next look has them
         if time.monotonic() >= in_place_until:
             run = recording_finish.run_ended(draft)
             db.session.commit()
