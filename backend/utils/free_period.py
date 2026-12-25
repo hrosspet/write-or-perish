@@ -1406,6 +1406,12 @@ _ALWAYS_EXACT = {
     # built (a status, ProfileGenerationWatcher).
     ("GET", "/api/nodes/models"), ("GET", "/api/nodes/default-model"),
     ("GET", "/api/export/profile-progress"),
+    # Glean's sources by name, each with how much is waiting there, for the
+    # person's own menu: with more than one source the thread's page and
+    # Voice ask for it by themselves, so a refusal would open the dialog
+    # over the first reflection with nobody having pressed anything. Counts
+    # only, no model call; the routes that start a glean stay closed.
+    ("GET", "/api/read/sources"),
 }
 # A refused Voice turn said aloud (fixed sentences, the route's own
 # checks).

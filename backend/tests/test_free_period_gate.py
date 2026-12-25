@@ -56,6 +56,7 @@ EXPECTED_OPEN = NO_SUBSCRIPTION_OPEN | {
     ("GET", "/api/nodes/models"),
     ("GET", "/api/nodes/default-model"),
     ("GET", "/api/export/profile-progress"),
+    ("GET", "/api/read/sources"),
     ("GET", "/api/voice/refusal/<code>.mp3"),
 }
 EXPECTED_OPEN_PREFIXES = OPEN_PREFIXES + (
@@ -263,6 +264,43 @@ def test_the_first_reflections_own_calls_are_open(real_app):
     # A new recording without a thread starts a new one: outside.
     assert _gate(real_app, mara, "POST", "/api/drafts/streaming/init",
                  json={"label": "Voice"}) is not None
+
+
+def test_the_glean_menu_is_open_and_a_glean_is_not(real_app, monkeypatch):
+    """Glean's three sources on for everyone, as from the launch: the
+    thread's page and Voice ask by themselves what is waiting in each
+    (GleanSourceGroup.js), so that request is answered; a press on Glean
+    starts one of the routes below, and there the dialog comes."""
+    from backend.models import SentinelLogin
+    for switch in ("GLEAN_FOR_ALL", "NEWS_GLEAN_V1", "NEWS_GLEAN_FOR_ALL",
+                   "WORLD_RISKS_FOR_ALL"):
+        monkeypatch.setitem(real_app.config, switch, True)
+    monkeypatch.setitem(real_app.config, "SENTINEL_SITE",
+                        "https://monitor.example")
+    mara, _root, opening = _held()
+    sign_in = SentinelLogin(site="https://monitor.example")
+    sign_in.set_token("tok")
+    _db.session.add(sign_in)
+    _db.session.commit()
+    c = _client(real_app, mara)
+    me = c.get("/api/dashboard/").get_json()["user"]
+    assert me["free_period"]["state"] == "not_started"
+    assert [s["key"] for s in me["glean_sources"]] == [
+        "people", "news", "world_risks"]
+    r = c.get("/api/read/sources")
+    assert r.status_code == 200, r.get_json()
+    assert [s["key"] for s in r.get_json()["sources"]] == [
+        "people", "news", "world_risks"]
+    before = Node.query.count()
+    for path in ("/api/read/start",
+                 f"/api/read/from-node/{opening.id}",
+                 f"/api/read/news/from-node/{opening.id}",
+                 f"/api/read/world-risks/from-node/{opening.id}",
+                 f"/api/read/{opening.id}/rerun"):
+        r = c.post(path, json={})
+        assert r.status_code == 402, (path, r.status_code)
+        assert r.get_json()["error"] == "free_period_not_started", path
+    assert Node.query.count() == before
 
 
 def test_a_write_after_the_limit_answers_with_its_reason(real_app):
