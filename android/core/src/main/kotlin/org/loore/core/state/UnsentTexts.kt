@@ -161,9 +161,22 @@ class UnsentTexts(private val folder: File, private val scope: CoroutineScope, p
     /** A sign-out the person did not ask for: the texts wait for the same account, a [deleted] one's until its end. */
     fun signedOutBySystem(deleted: DeletedAccount?) {
         synchronized(next) { account = null }
-        val end = deleted?.audioRemovedAt ?: return
+        deleted?.let(::accountDeleted)
+    }
+
+    /**
+     * The phone learned that [deleted]'s account is deleted, at a sign-out or while nobody is signed in: its texts leave
+     * the phone when its audio does ([org.loore.core.audio.ChunkUploader.accountDeleted]).
+     */
+    fun accountDeleted(deleted: DeletedAccount) {
+        val end = deleted.audioRemovedAt ?: return
         synchronized(files) {
+            val isComing = synchronized(next) {
+                if (account == deleted.account) return
+                next.values.any { it.account == deleted.account && it.text != null }
+            }
             val folder = folder(deleted.account)
+            if (isComing) folder.mkdirs()
             if (folder.isDirectory) File(folder, END).writeText("${end.toEpochMilli()}")
         }
         removeEnded()
@@ -175,7 +188,9 @@ class UnsentTexts(private val folder: File, private val scope: CoroutineScope, p
         synchronized(files) {
             folders(null).filter { it.name != "$signedIn" }.forEach { folder ->
                 val end = File(folder, END).takeIf { it.exists() }?.readText()?.toLongOrNull() ?: return@forEach
-                if (end <= now().toEpochMilli()) folder.deleteRecursively()
+                if (end > now().toEpochMilli()) return@forEach
+                synchronized(next) { next.values.removeAll { "${it.account}" == folder.name } }
+                folder.deleteRecursively()
             }
         }
     }

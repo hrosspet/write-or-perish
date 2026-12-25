@@ -678,6 +678,12 @@ class AppState(
         unsentTexts?.signedOutBySystem(deleted)
     }
 
+    /** The phone learned outside a sign-out that an account is deleted: what waits here for it gets the same end. */
+    internal fun accountDeleted(deleted: DeletedAccount) {
+        recordingHooks?.accountDeleted(deleted)
+        unsentTexts?.accountDeleted(deleted)
+    }
+
     /**
      * Raised when a sign-in ends on this phone and when one begins, so a
      * sign-out that waited sees whether it is still about the same one.
@@ -794,7 +800,7 @@ class AppState(
                 // Signed out already, or while a sign-in is under way: what the
                 // answer says about a deleted account still applies (#777).
                 if (_phase.value == Phase.SignedIn) signOutLocally(event.deleted)
-                else event.deleted?.let { recordingHooks?.accountDeleted(it) }
+                else event.deleted?.let(::accountDeleted)
             }
             is ApiEvent.SpendCapped -> {
                 _spendCapped.value = true

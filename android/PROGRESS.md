@@ -1898,7 +1898,9 @@ only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
   is told of a deleted account when the person deletes it here, when the
   server refuses its sign-in and says so, at the restore question
   (`AccountRestoreModel`), and by an answer that names it while nobody is
-  signed in (`AppState.handle`).
+  signed in (`AppState.handle`). What the person wrote and Loore doesn't have
+  (A.246) goes the same way at the same places (`AppState.accountDeleted`,
+  `UnsentTexts.accountDeleted`).
 - Tests: `DeletionSheetsTest`, `AppContainerTest`, `RestoreQuestionTest`,
   `TermsWaysOutTest`, `TermsTextTest`.
 
