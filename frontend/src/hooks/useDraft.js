@@ -194,7 +194,7 @@ export function useDraft(options = {}) {
   // goes on in it.
   const holdDraft = useCallback((loaded) => {
     Object.assign(writingRef.current, {
-      text: loaded.content, version: loaded.version || null, kept: null,
+      text: loaded.content, version: loaded.version || null, id: loaded.id, kept: null,
     });
     if (loaded.updated_at) setLastSaved(utcDate(loaded.updated_at));
   }, []);
@@ -259,32 +259,38 @@ export function useDraft(options = {}) {
     () => !!recordingRef.current && !recordingRef.current.failed, []);
 
   // What the form knows of its draft at this moment: Send and "Discard
-  // draft" delete that, not what is written after.
+  // draft" delete that, not what is written after. `draft_id` is for a server
+  // from before, which reads nothing else.
   const present = useCallback(() => {
-    const { key, revision, version } = writingRef.current;
-    return { form_key: key, revision, shown: version ? [version] : [] };
+    const { key, revision, version, id } = writingRef.current;
+    return {
+      form_key: key, revision,
+      shown: version ? [version] : [], draft_id: id ? [id] : [],
+    };
   }, []);
 
   // The text the form had at `revision` (present(), when Send was pressed)
   // was saved as an entry, or is discarded: its draft goes, and the stored
   // drafts in `shown` unless somebody changed them since. Without `sent`: the
   // text as it is now, if this form still has it. What was written after that
-  // stays, here and there.
-  const deleteDraft = useCallback((sent) => {
+  // stays, here and there. `entryId`: the entry a new text was saved as; the
+  // server then also deletes an earlier state of it that lies there.
+  const deleteDraft = useCallback((sent, entryId) => {
     if (!sent && isTaken()) return Promise.resolve();
-    const { revision, shown } = sent || present();
+    const { revision, shown, draft_id } = sent || present();
     // The recording it is the text of goes too. One that was sent is part of
     // the entry already.
     const session_id = (!sent && sessionRef?.current) || null;
     const writing = writingRef.current;
     // Nothing was written here since the last deletion, or at all, and no
     // draft was taken over.
-    if (revision === writing.deleted && !shown.length) return Promise.resolve();
+    if (revision === writing.deleted && !shown.length && !draft_id.length) return Promise.resolve();
     writing.deleted = revision;
     const unchanged = () => writing.revision === revision;
     if (unchanged()) {
       writing.text = null;
       writing.version = null;
+      writing.id = null;
       settle(writing);
       clearTimeout(debounceTimerRef.current);
     }
@@ -294,7 +300,11 @@ export function useDraft(options = {}) {
         // DELETE, it would bring the draft back. A failed save does not skip
         // the DELETE.
         if (writing.request) await writing.request;
-        await api.delete(`/drafts/?${buildParams({ revision, shown, ...(session_id && { session_id }) })}`);
+        await api.delete(`/drafts/?${buildParams({
+          revision, shown, draft_id,
+          ...(session_id && { session_id }),
+          ...(entryId && { entry_id: entryId }),
+        })}`);
       } catch (err) {
         if (err.response?.status !== 404) {
           console.error('Error deleting draft:', err);
@@ -312,7 +322,9 @@ export function useDraft(options = {}) {
   // An older draft on offer beside the form's text: only that one goes.
   const discardOlder = useCallback(async (older) => {
     try {
-      await api.delete(`/drafts/?${buildParams({ shown: older.version })}`);
+      await api.delete(`/drafts/?${buildParams({
+        ...(older.version && { shown: older.version }), draft_id: older.id,
+      })}`);
     } catch (err) {
       if (err.response?.status !== 404) {
         console.error('Error discarding the older draft:', err);

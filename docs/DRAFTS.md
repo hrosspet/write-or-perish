@@ -33,13 +33,14 @@ two tabs, two devices. Each of them has its own draft.
 | `continues` | The `version` of the draft this form goes on with: the one it took as its text, and after each save the one in the answer. Left out while there is none. |
 | `shown` | The `version` of a draft the person has seen and now sends or discards. May repeat. |
 | `session_id` | The recording whose text the form holds, until the text is sent or discarded. |
+| `entry_id` | After Send of a new entry or a reply: the entry that the text was saved as. |
 | `user_id` | The account the text belongs to. When somebody else is signed in by then: 403, and nothing is saved. |
 
 | Request | What the form adds | What the answer adds |
 |---|---|---|
-| `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`). What this form wrote itself is in neither, nor an edit's draft that says what the entry says, with its settings. |
+| `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`). What this form wrote itself is in neither, nor an edit's draft that changes nothing: it has the entry's settings, and the entry's text or its own `base_content`. |
 | `POST /api/drafts/` | `form_key`, `revision`, `continues`, `session_id`, `user_id` | `version` |
-| `DELETE /api/drafts/` | `form_key`, `revision`, `shown`, `session_id`. Without `revision`: only the drafts in `shown`. | 404: there was nothing to delete. |
+| `DELETE /api/drafts/` | `form_key`, `revision`, `shown`, `session_id`; after a Send also `entry_id`. Without `revision`: only the drafts in `shown`. | 404: there was nothing to delete. |
 | `POST /api/drafts/streaming/<session>/save-as-node` | `form_key`, `revision` | |
 | `DELETE /api/drafts/streaming/<session>/discard` | `form_key`, `revision`, when the form discards the text with its recording | |
 
@@ -55,9 +56,10 @@ draft, the typed draft it was in before goes away.
 
 **A deletion takes** the form's own draft unless it holds a later `revision`,
 that of the recording whose text the form holds, unless another form has written
-there, and each draft in `shown` that is unchanged. For a new entry and a reply
-also a typed draft whose text is the beginning of the deleted one: an earlier
-state of it.
+there, and each draft in `shown` that is unchanged. With `entry_id` also a typed
+draft that is the beginning of that entry's text, an earlier state of it: all of
+it is in the entry. Without `entry_id`, so after a discard always, such a draft
+stays: its words may be nowhere else.
 
 **A recording** that is saved as an entry or discarded takes its draft along. If
 a form has changed that text since, the text stays, as a typed draft.
@@ -81,12 +83,12 @@ a form has changed that text since, the text stays, as a typed draft.
    section).
 4. **Send is pressed.** The form remembers what it sends: text, settings,
    `revision` and `version`.
-5. **The entry is saved.** The draft is deleted with what was remembered, after a
-   save that is still on its way. Then each form that is open at the place is
-   asked whether it holds something else. It does if it was changed after Send
-   was pressed, isn't empty, and its text (without spaces around it), a chosen
-   setting or a chosen file differs from what was sent. It also does while it
-   records or turns a recording into text.
+5. **The entry is saved.** The draft is deleted with what was remembered and the
+   `entry_id`, after a save that is still on its way. Then each form that is open
+   at the place is asked whether it holds something else. It does if it was
+   changed after Send was pressed, isn't empty, and its text (without spaces
+   around it), a chosen setting or a chosen file differs from what was sent. It
+   also does while it records or turns a recording into text.
    - **One does:** it stays open with its text and settings, says in one line
      that what was sent is saved, and saves its text as a draft. The next Send is
      a new entry with a new key ([SEND-ONCE.md](SEND-ONCE.md)). The app doesn't go
@@ -119,8 +121,10 @@ a form has changed that text since, the text stays, as a typed draft.
 
 **An edit** does the same. What was sent is the entry's text now, so the form
 that stays open sends that as `base_content` from then on, and no automatic
-reply is asked for before its own Save. When the edit is done, the older edit that
-was on offer when Save was pressed is deleted too.
+reply is asked for before its own Save. When the edit is done, the edit on offer
+below it is deleted too if it was written on an older version of the entry
+(`older_than_entry`). Another edit on the present text stays, and is offered the
+next time.
 
 **A recording's text** that was sent and changed since is a typed text from then
 on: the form leaves out `session_id`, because the sound belongs to the entry.
@@ -187,6 +191,7 @@ gets.
 | A dictated text waits unsent, and somebody types in a form that was open before | Two drafts, the dictated one with its sound |
 | Typed, then dictated in the same form | One draft, the recording's, with both |
 | Typed, and a recording left there can't be turned into text | Two drafts. The form has the typed text, which can be written on and sent, and the recording is offered again. |
+| The text of the older draft on offer is copied into the form, and one of the two is discarded | The other one stays |
 | "Discard draft" while a dictation runs | The typed text goes. The dictation's text comes, with what was chosen for it. |
 | Closed right after the last letter | It is saved. The next form at the place waits for that. |
 | Closed without a connection, opened again | The form goes on with text and settings, and they are saved when the connection is back |
@@ -204,6 +209,7 @@ gets.
 | The draft could not be asked for | Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile. |
 | An older draft of a new entry or a reply | An older draft from (date), not sent. Copy what you need into the form. |
 | Another edit, on the entry's present text | Another unsaved edit from (date). Copy what you need into the form. |
+| After any of these, where a setting chosen for it is stricter than what the form shows | It was set to Private. / It was set to AI usage None. / It was set to Private and AI usage None. |
 
 An edit written on an older version of the entry says what it said before.
 
@@ -212,10 +218,11 @@ An edit written on an older version of the entry says what it said before.
 - **Without `form_key`** a client has the drafts of the place that have no key,
   as before: a save goes into the newest of them, a deletion takes them all.
   `GET` answers the newest draft of the place, whoever wrote it, and takes its
-  key away (and that of an `older_draft` it offers beside it). So the client goes
-  on in what it was given, and never writes over or deletes a text it wasn't
-  given. The form that wrote the draft goes on in it too, by its `version`, until
-  the client has changed it.
+  key away (and that of an `older_draft` it offers beside it). Any other draft
+  without a key is set apart then, until it is given to such a client again. So
+  the client goes on in what it was given last, and never writes over or deletes
+  another text. The form that wrote the draft goes on in it too, by its `version`,
+  until the client has changed it.
 - **Such a client and a dictated text.** It doesn't say whether its form holds the
   text of a recording or was open beside it, so the server tells that from the
   texts. A save goes into the draft that differs least from it: into a recording's
@@ -223,8 +230,9 @@ An edit written on an older version of the entry says what it said before.
   all of it is. Otherwise the dictated text stays as it is, the client's next
   deletion leaves it, and it is answered at the next opening.
 - **A server from before** ignores the new fields and answers no `version`. The
-  form then goes on as it did. An app that can meet one goes on sending
-  `draft_id` with the deletion of an edit; with `form_key` it isn't read.
+  form then goes on as it did. The deletion names the draft by its `id` too
+  (`draft_id`, may repeat), for such a server: without it that one deletes every
+  draft of the place. The new one doesn't read it beside `form_key`.
 
 ## Not covered
 
@@ -232,6 +240,8 @@ An edit written on an older version of the entry says what it said before.
 - Two clients without `form_key`: one has dictated, the other sends a text it
   typed before that and hasn't changed since. Its deletion takes the dictated
   one too, as before.
+- Two clients without `form_key` that both type at one place: the one's save goes
+  into the draft the other one wrote or was given last, as before.
 - On the web, what isn't saved goes with the page when the connection is gone and
   the person leaves in spite of the browser's question, or when a phone's browser
   ends the page: that one asks nothing. The same for more than 64 KB, which no

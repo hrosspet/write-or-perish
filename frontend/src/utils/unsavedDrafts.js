@@ -34,6 +34,8 @@ export const newWriting = (place, user, form) => ({
   // The stored draft it goes on with, as the server named it when the form
   // took it as its text, or saved it last. Null: none.
   version: null,
+  // Its number, for the deletion: a server from before names no version.
+  id: null,
   // The revision that was deleted last.
   deleted: 0,
   // The save on the wire: a promise that never rejects. Null: none.
@@ -77,6 +79,7 @@ async function post(writing) {
   try {
     const { data } = await api.post('/drafts/', bodyOf(writing));
     writing.version = data.version || writing.version;
+    writing.id = data.id || writing.id;
     writing.error = null;
     // Unless it was changed while this request was on its way.
     if (writing.revision === revision) settle(writing);

@@ -642,6 +642,7 @@ const NodeForm = forwardRef(
       setContent(entryText || "");
       // A recording's text that is still to come goes after that.
       preStreamingContentRef.current = entryText || "";
+      textBesideFileRef.current = "";
       forgetChosen();
     }, [deleteDraft, entryText, forgetKey, forgetChosen]);
 
@@ -697,6 +698,7 @@ const NodeForm = forwardRef(
       letGo: (sent) => {
         if (sent.file || content.trim() !== sent.content.trim()) return;
         deleteDraft();
+        if (!sendingRef.current) sendKeyRef.current = null;
         clear();
       },
     };
@@ -727,7 +729,9 @@ const NodeForm = forwardRef(
         if (onSavedMeanwhile) onSavedMeanwhile(data, sendKey);
         return;
       }
-      if (editMode && olderDraft) discardOlder(olderDraft);
+      // An older edit of the entry's text before goes with the Save; one of
+      // its present text is an edit of its own.
+      if (editMode && olderDraft?.older_than_entry) discardOlder(olderDraft);
       // The key of the press, where the page asks for the reply (askOnce).
       if (sendKey) onSuccess(data, sendKey);
       else onSuccess(data);
@@ -799,8 +803,9 @@ const NodeForm = forwardRef(
       setError("");
       setUploadedFile(file);
       changedRef.current = moment();
-      // Clear text content; "Remove" brings it back
-      textBesideFileRef.current = content;
+      // Clear text content; "Remove" brings it back, also when another file
+      // was chosen before.
+      if (!uploadedFile) textBesideFileRef.current = content;
       setContent("");
     };
 
@@ -917,7 +922,8 @@ const NodeForm = forwardRef(
             revision: sent.revision,
           });
           forgetKey();
-          deleteDraft(sent);
+          const entryId = data?.user_node_id || data?.id;
+          deleteDraft(sent, entryId);
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder (e.g. /textmode/start). Surface the banner.
           if (data && data.spend_capped) {
@@ -931,7 +937,7 @@ const NodeForm = forwardRef(
           if (data && data.llm_error && !replySkippedForLength(data)) {
             addToast(data.llm_error, 10000);
           }
-          succeed(sent, data, { entryId: data?.user_node_id || data?.id });
+          succeed(sent, data, { entryId });
           setLoading(false);
           return;
         }
@@ -955,7 +961,7 @@ const NodeForm = forwardRef(
             send_key: sendKey,
           });
           forgetKey();
-          deleteDraft(sent);
+          deleteDraft(sent, res.data.user_node_id);
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder. Surface the banner; the no-llm_node_id branch
           // below lands the user on their new thread without a placeholder.
@@ -1009,7 +1015,7 @@ const NodeForm = forwardRef(
             revision: sent.revision,
           });
           forgetKey();
-          deleteDraft(sent);
+          deleteDraft(sent, response.data.id);
           if (response.data.spend_capped) {
             notifySpendBlocked(response.data.spend_cap_lifts_on,
               response.data.spend_cap_lifts_with_payment);
@@ -1144,7 +1150,7 @@ const NodeForm = forwardRef(
         // Delete draft after successful save: this form's own. Another
         // device's unsaved edit of the entry stays (#799 review), and the
         // older edit on offer goes when the form closes (succeed).
-        deleteDraft(sent);
+        deleteDraft(sent, editMode ? null : response.data.id);
 
         // Auto-generate path (without Agentic Reply): after creating
         // the plain /nodes/ entry, trigger an LLM response so the user
@@ -1352,6 +1358,7 @@ const NodeForm = forwardRef(
             draft={olderDraft}
             edit={editMode}
             formShowsNewerText={hasDraft}
+            formSettings={{ privacy_level: privacyLevel, ai_usage: aiUsage }}
             onDiscard={handleDiscardOlderDraft}
           />
         )}
