@@ -1888,13 +1888,19 @@ only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
 - The sheets of "Delete my account" and "Delete all my content" stay open
   while their request runs (`rememberDeletionSheetState`), as on the iPhone. A
   swipe down or Back hid them, and a request that failed then said nothing.
+  "Keep my account" and "Keep my content" are off for that time, as in the
+  web's dialogs and on the iPhone.
 - The emailed link's confirmation runs on the session's scope: closing its
   sheet or rotating the phone no longer cuts it off.
 - The clearing of #777 (a deleted account's recordings that never reached
   Loore, once the account can't be restored) runs whenever the app comes to
-  the front, its start included, as on the iPhone (`AppContainer`).
-- Tests: `DeletionSheetsTest`, `AppContainerTest`, `TermsWaysOutTest`,
-  `TermsTextTest`.
+  the front, its start included, as on the iPhone (`AppContainer`). The queue
+  is told of a deleted account when the person deletes it here, when the
+  server refuses its sign-in and says so, at the restore question
+  (`AccountRestoreModel`), and by an answer that names it while nobody is
+  signed in (`AppState.handle`).
+- Tests: `DeletionSheetsTest`, `AppContainerTest`, `RestoreQuestionTest`,
+  `TermsWaysOutTest`, `TermsTextTest`.
 
 ## A link to /pricing opens in the phone's browser (2026-12-22)
 
