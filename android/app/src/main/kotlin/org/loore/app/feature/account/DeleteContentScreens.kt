@@ -130,8 +130,8 @@ private fun SectionText(text: String) =
  * The web's `DeleteWritingDialog` as a sheet (long, with a text field the
  * keyboard must not cover), as "Delete my account" is. The delete choice
  * stays disabled until the username is typed; "Keep my content", a swipe
- * down and Back change nothing (the last two do not close it while the
- * request runs).
+ * down and Back change nothing (none of them closes it while the request
+ * runs).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -173,7 +173,9 @@ private fun DeleteContentSheet(model: DeleteContentModel, onClose: () -> Unit) {
                 Column(Modifier.alpha(if (model.canConfirm) 1f else 0.45f).testTag("deleteContent.confirm")) {
                     ChoiceButton(model.confirmTitle, model.confirmSubtitle, accent = true, enabled = model.canConfirm) { confirm() }
                 }
-                Column(Modifier.testTag("deleteContent.keep")) { ChoiceButton("Keep my content") { onClose() } }
+                Column(Modifier.alpha(if (state.busy) 0.45f else 1f).testTag("deleteContent.keep")) {
+                    ChoiceButton("Keep my content", enabled = !state.busy) { onClose() }
+                }
             }
         }
     }

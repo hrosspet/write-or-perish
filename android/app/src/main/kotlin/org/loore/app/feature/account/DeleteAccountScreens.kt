@@ -126,7 +126,7 @@ private fun Helper(text: String) = Text(text, style = helper(), color = Loore.co
 /**
  * A deletion's sheet stays open while its request runs ([busy]), as on the
  * iPhone: hidden by a swipe down or Back, it would not say when the request
- * failed.
+ * failed. "Keep my account" and "Keep my content" are off for that time.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -184,7 +184,9 @@ private fun DeleteAccountSheet(model: DeleteAccountModel, onClose: () -> Unit) {
                 Column(Modifier.alpha(if (model.canConfirm) 1f else 0.45f).testTag("deleteAccount.confirm")) {
                     ChoiceButton(model.confirmTitle, model.confirmSubtitle, accent = true, enabled = model.canConfirm) { confirm() }
                 }
-                Column(Modifier.testTag("deleteAccount.keep")) { ChoiceButton("Keep my account") { onClose() } }
+                Column(Modifier.alpha(if (state.busy) 0.45f else 1f).testTag("deleteAccount.keep")) {
+                    ChoiceButton("Keep my account", enabled = !state.busy) { onClose() }
+                }
             }
         }
     }
@@ -211,7 +213,9 @@ private fun ConfirmAccountDeletionContent(app: AppState, token: String?, onKeep:
                         session.launch { model.confirm() }
                     }
                 }
-                Column(Modifier.testTag("confirmAccountDeletion.keep")) { ChoiceButton("Keep my account", onClick = onKeep) }
+                Column(Modifier.alpha(if (state.busy) 0.45f else 1f).testTag("confirmAccountDeletion.keep")) {
+                    ChoiceButton("Keep my account", enabled = !state.busy, onClick = onKeep)
+                }
                 model.failureText?.let {
                     Text(it, style = LooreType.sans(14.4f), color = c.error, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().testTag("confirmAccountDeletion.error"))

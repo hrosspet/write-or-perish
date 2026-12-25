@@ -280,7 +280,10 @@ struct DeleteAccountSheet: View {
                         .disabled(!model.canConfirm)
                         .opacity(model.canConfirm ? 1 : 0.45)
                         .accessibilityIdentifier("deleteAccount.confirm")
+                    // Off while the request runs, as a swipe down is: closed, the sheet would not say when it failed.
                     ChoiceButton(title: "Keep my account") { dismiss() }
+                        .disabled(model.busy)
+                        .opacity(model.busy ? 0.45 : 1)
                         .accessibilityIdentifier("deleteAccount.keep")
                 }
                 .padding(.top, 4)
@@ -412,6 +415,7 @@ struct ConfirmAccountDeletionView: View {
                 .disabled(model.busy)
                 .accessibilityIdentifier("confirmAccountDeletion.confirm")
                 PageChoiceButton(title: "Keep my account", action: keep)
+                    .disabled(model.busy)
                     .accessibilityIdentifier("confirmAccountDeletion.keep")
                 if let text = model.failureText {
                     Text(text)

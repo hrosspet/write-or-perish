@@ -7,8 +7,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -141,22 +145,27 @@ class DeletionSheetsTest {
         staysUntilAnswered("deleteContent", CONTENT)
     }
 
-    /** Swiped down and with Back while the request runs, the sheet stays and says that it failed; then it closes. */
+    /** While the request runs neither "Keep …", a swipe down nor Back closes the sheet, and it says that it failed; then it closes. */
     private fun staysUntilAnswered(name: String, request: String) {
         compose.onNodeWithTag("$name.open").performScrollTo().performClick()
         compose.onNodeWithTag("$name.confirmField").performScrollTo().performTextInput("ana")
         compose.onNodeWithTag("$name.confirm").performScrollTo().performClick()
         waitFor { request in asked }
+        keep(name).assertIsNotEnabled()
         swipeAway(name)
         back()
         answered.countDown()
         waitFor { shows("$name.error") }
         compose.waitForIdle()
         compose.onNodeWithTag("$name.error").performScrollTo().assertIsDisplayed().assertTextEquals(REFUSAL)
+        keep(name).assertIsEnabled()
         swipeAway(name)
         waitFor { !shows("$name.sheet") }
         assertEquals("one request", 1, asked.count { it == request })
     }
+
+    /** "Keep my account" or "Keep my content". */
+    private fun keep(name: String) = compose.onNode(hasClickAction() and hasAnyAncestor(hasTestTag("$name.keep")))
 
     private fun swipeAway(name: String) {
         compose.onNodeWithTag("$name.keep").performScrollTo()

@@ -96,15 +96,23 @@ function DeleteWritingDialog({ open, username, graceDays, xConnected, waitingUnt
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) return;
     setTyped("");
     setError(null);
+  }, [open]);
+
+  // While the request runs the dialog stays open: closed, it would not say
+  // when the request failed, and a request that succeeds would act against
+  // a "Keep".
+  const close = busy ? undefined : onClose;
+  useEffect(() => {
+    if (!open || !close) return undefined;
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, close]);
 
   if (!open) return null;
 
@@ -128,7 +136,7 @@ function DeleteWritingDialog({ open, username, graceDays, xConnected, waitingUnt
   };
 
   return (
-    <div onClick={onClose} style={overlayStyle}>
+    <div onClick={close} style={overlayStyle}>
       <div
         onClick={(e) => e.stopPropagation()}
         style={cardStyle}
@@ -208,8 +216,14 @@ function DeleteWritingDialog({ open, username, graceDays, xConnected, waitingUnt
             </div>
           </button>
           <button
-            onClick={onClose}
-            style={{ ...buttonBaseStyle, color: "var(--text-secondary)", cursor: "pointer" }}
+            onClick={close}
+            disabled={busy}
+            style={{
+              ...buttonBaseStyle,
+              color: "var(--text-secondary)",
+              cursor: busy ? "default" : "pointer",
+              opacity: busy ? 0.45 : 1,
+            }}
           >
             Keep my content
           </button>
