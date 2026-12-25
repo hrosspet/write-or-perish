@@ -675,6 +675,13 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertEqual(said(nil, .off), " It was set to AI usage None.")
         XCTAssertEqual(said(.private, .off), " It was set to Private and AI usage None.")
         XCTAssertEqual(said(.public, .chat) + said(nil, nil), "")
+        // A recording's text has the recording's own settings (A.247), whatever was chosen for the draft.
+        let spoken = try XCTUnwrap(try decode(Draft.self, #"""
+        {"id":4,"content":"x","version":"4-a","older_draft":{"id":3,"content":"y","version":"3-b","session_id":"s1",
+         "privacy_level":null,"ai_usage":null,"recorded":{"privacy_level":"private","ai_usage":"chat"}}}
+        """#).olderDraft)
+        XCTAssertEqual(NodeFormModel.olderDraftSettings(spoken, formShows: ChosenSettings(privacy: .public, aiUsage: .chat)),
+                       " It was set to Private.")
         let plain = try decode(Draft.self, #"{"id":4,"content":"x"}"#)
         XCTAssertFalse(plain.olderThanEntry)
         XCTAssertNil(plain.entryUpdatedAt)
