@@ -154,6 +154,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         hasCall = true
         call.isRecording = { isRecordingSound }
         call.willStart = ::makeRoomForCall
+        call.onEntry = app::markHasOwnEntries
         call.didEnd = ::callEnded
         call.openThread = ::openThreadOfCall
         call.signOut = { event -> scope.launch { app.handle(event) } }
@@ -195,7 +196,6 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         player.rest()
         sounds.stopCue()
         refusalVoice.stop()
-        stopFirstQuestion()
         voiceConversationEnded()
     }
 

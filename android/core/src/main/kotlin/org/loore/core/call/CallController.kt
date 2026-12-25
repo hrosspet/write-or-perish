@@ -121,6 +121,9 @@ class CallController(
     var willStart: () -> Unit = {}
     var didEnd: (node: Int?) -> Unit = {}
 
+    /** Something the person said is saved (the web's `onEntry`): Home no longer asks the first question. */
+    var onEntry: () -> Unit = {}
+
     /** The thread takes the place of the call's screen; without a node the screen just goes. */
     var openThread: (node: Int?) -> Unit = {}
 
@@ -325,6 +328,7 @@ class CallController(
 
     private fun show(view: CallPicture) {
         if (now.phase == CallScreenState.Phase.OVER) return
+        if (view.node != null) onEntry()
         val isEnding = view.state == CallPicture.State.ENDING || view.state == CallPicture.State.ENDED
         now = now.copy(
             picture = view, nodeId = view.node ?: now.nodeId,
@@ -334,6 +338,7 @@ class CallController(
     }
 
     private fun ended(outcome: CallOutcome) {
+        if (outcome.node != null) onEntry()
         now = now.copy(phase = CallScreenState.Phase.OVER, over = outcome, nodeId = outcome.node ?: now.nodeId)
         // The words said last are tried on, and stand on the screen meanwhile.
         if (outcome.trying) return

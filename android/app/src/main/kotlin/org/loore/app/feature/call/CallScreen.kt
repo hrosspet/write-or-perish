@@ -107,6 +107,7 @@ import org.loore.core.call.CallScreenState
 import org.loore.core.call.CallScreenState.Phase
 import org.loore.core.call.CallWave
 import org.loore.core.call.CallWords
+import org.loore.core.model.CurrentUser
 import org.loore.core.nav.AppRoute
 import org.loore.core.voice.VoiceScreenModel
 
@@ -167,7 +168,9 @@ fun CallRoute(route: AppRoute.Call, container: AppContainer) {
     }
     // "End" ends a call; the phone's Back does nothing until it is over.
     BackHandler(enabled = state.isLive) { }
-    CallScreen(state, call.wave, VoiceScreenModel.prompt(user?.freePeriod?.question, route.nodeId), actions)
+    // Written, also the first question: in a call Loore doesn't say it.
+    val question = VoiceScreenModel.prompt(user?.freePeriod?.question, route.nodeId, spoken = false) ?: CurrentUser.EVERYDAY_QUESTION
+    CallScreen(state, call.wave, question, actions)
 }
 
 /**

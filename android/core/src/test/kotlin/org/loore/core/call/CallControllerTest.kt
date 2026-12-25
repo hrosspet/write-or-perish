@@ -124,6 +124,7 @@ class CallControllerTest {
     private val said = ArrayList<String>()
     private val call = CallController(time, phone, makeNetwork = { Net(time).also { net = it } }).apply {
         willStart = { said += "other sound stops" }
+        onEntry = { if (said.lastOrNull() != "an entry") said += "an entry" }
         didEnd = { said += "over at $it" }
         openThread = { said += "thread $it" }
         signOut = { said += "sign out" }
@@ -233,6 +234,16 @@ class CallControllerTest {
         assertNull("everything is sent", phone.cards.last())
         assertFalse(net.sockets.single().isOpen)
         assertNull(call.wave)
+    }
+
+    /** Its words are the person's first entry (the web's `onEntry`); a call without a word, above, is none. */
+    @Test
+    fun whatWasSaidIsAnEntry() {
+        goLive()
+        call.end()
+        time.pass(3000.0)
+        net.answer(CallPath.END, """{"entry_id":31}""")
+        assertEquals(listOf("other sound stops", "an entry", "over at 31", "thread 31"), said)
     }
 
     @Test
