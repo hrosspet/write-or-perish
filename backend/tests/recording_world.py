@@ -349,6 +349,21 @@ class World:
                 **{c.name: getattr(row, c.name)
                    for c in StreamingRecording.__table__.columns})
 
+    def allowed(self, session):
+        """What the server says may be done with the recording now."""
+        from backend.utils.recording_pieces import allowed_now
+        with self.app.app_context():
+            return allowed_now(
+                Draft.query.filter_by(session_id=session).first())
+
+    def missing(self, session, total_chunks=0):
+        """The numbers of the announced pieces that are nowhere here."""
+        from backend.utils.recording_finish import announced_and_missing
+        with self.app.app_context():
+            return announced_and_missing(
+                Draft.query.filter_by(session_id=session).first(),
+                total_chunks)
+
     def entry(self, node_id):
         """A plain copy of the entry's row, also of one in the trash; None
         when it is gone."""

@@ -49,14 +49,16 @@ from backend.utils.encryption import decrypt_file_to_temp, encrypt_content
 from backend.utils.cost import calculate_audio_cost_microdollars
 from backend.utils.error_privacy import TRANSCRIPTION_FAILED_TEXT
 from backend.utils.recording_ai_usage import (
-    NOT_TRANSCRIBED_TEXT, draft_may_transcribe, is_not_transcribed_error,
+    NOT_TRANSCRIBED_TEXT, is_not_transcribed_error, kept_from_ai,
     mark_chunks_not_transcribed, node_may_transcribe, not_transcribed_note,
 )
 from backend.utils.recording_device import SessionBusy
 from backend.utils.recording_files import (
     audio_files, header_start, headers, joined_name, parts, piece_name,
 )
-from backend.utils.recording_finish import QUEUED_AGAIN, Look, Wait
+from backend.utils.recording_finish import (
+    QUEUED_AGAIN, Look, Wait, bounds,
+)
 from backend.utils import voice_timing
 
 logger = get_task_logger(__name__)
@@ -833,13 +835,13 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
         if not chunk_record:
             raise ValueError(f"Chunk record not found for session {session_id}, chunk {chunk_index}")
 
-        # No AI means no AI (#665), as in transcribe_chunk_batch.
+        # As in transcribe_chunk_batch.
         draft = Draft.query.filter_by(session_id=session_id).first()
-        if draft is not None and not draft_may_transcribe(draft):
-            mark_chunks_not_transcribed([chunk_record])
+        kept = draft is not None and kept_from_ai(draft, [chunk_record])
+        if kept:
             db.session.commit()
             return {'session_id': session_id, 'chunk_index': chunk_index,
-                    'status': 'not_transcribed'}
+                    'status': kept}
 
         # Update status to processing
         chunk_record.status = 'processing'
@@ -1140,38 +1142,22 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                 'status': 'completed_before',
             }
 
-        # No AI means no AI (#665): the entry this recording becomes may
-        # not let AI read it (a Voice turn whose thread was set to None
-        # while it was recorded, or a session started before the routes
-        # refused one). Asked here, right before the provider call: the
-        # chunks keep their audio files and are marked not transcribed.
-        if not draft_may_transcribe(draft):
-            mark_chunks_not_transcribed(NodeTranscriptChunk.query.filter(
-                NodeTranscriptChunk.session_id == session_id,
-                NodeTranscriptChunk.chunk_index.in_(chunk_indices),
-            ).all())
+        # Asked here, right before the provider call, whatever held when the
+        # batch was queued: AI may not have the audio (#665), or the
+        # recording waits for the person (its entry was set to None or
+        # deleted, or the recording discarded, meanwhile).
+        kept = kept_from_ai(draft, NodeTranscriptChunk.query.filter(
+            NodeTranscriptChunk.session_id == session_id,
+            NodeTranscriptChunk.chunk_index.in_(chunk_indices),
+        ).all())
+        if kept:
             db.session.commit()
             logger.info(f"Session {session_id}: chunks {chunk_indices} not "
-                        f"transcribed, AI usage is None")
+                        f"transcribed: {kept}")
             return {
                 'session_id': session_id,
                 'chunk_indices': chunk_indices,
-                'status': 'not_transcribed',
-            }
-
-        # Queued before the recording began to wait for the person (a later
-        # piece came after they had discarded the first one,
-        # recording_pieces.follow_first): its chunks wait with it.
-        if recording_pieces.is_held(draft):
-            NodeTranscriptChunk.query.filter(
-                NodeTranscriptChunk.session_id == session_id,
-                NodeTranscriptChunk.chunk_index.in_(chunk_indices),
-            ).update({"status": "stored"}, synchronize_session=False)
-            db.session.commit()
-            return {
-                'session_id': session_id,
-                'chunk_indices': chunk_indices,
-                'status': 'held',
+                'status': kept,
             }
 
         # Family-only mime drives the on-disk extension. Defensive None
@@ -1751,11 +1737,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         # they didn't hit the batch threshold during recording, and late
         # ones), the ones being transcribed are waited for.
         wait = Wait((carried or {}).get("wait"), time.time())
-        end = recording_pieces.announced_end(draft)
-        if end is None:
-            end = total_chunks
-        memory = recording_pieces.memory_of(draft.user_id, session_id)
-        own_from = memory.own_from if memory is not None else 0
+        end, own_from = bounds(draft, total_chunks)
         draft_id = draft.id
         looking_since = time.monotonic()
         last_counts = None
@@ -2035,10 +2017,10 @@ def _transcribe_stored(session_id):
     if draft is None or not stored_chunks:
         return
     numbers = [c.chunk_index for c in stored_chunks]
-    if not draft_may_transcribe(draft):
-        mark_chunks_not_transcribed(stored_chunks)
+    kept = kept_from_ai(draft, stored_chunks)
+    if kept:
         logger.info(f"Session {session_id}: stored chunks {numbers} not "
-                    "transcribed, AI usage is None")
+                    f"transcribed: {kept}")
     else:
         logger.info(f"Session {session_id}: triggering transcription of "
                     f"remaining stored chunks: {numbers}")

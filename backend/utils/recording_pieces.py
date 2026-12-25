@@ -28,11 +28,13 @@ is there; another digest under the same number is another piece.
 **A piece without a place gets a recording of its own** (own_recording):
 when the recording was finished, sent, discarded or cleaned up, is full, or
 the number holds other audio. It is an ordinary interrupted recording: it
-belongs to the same place, keeps the label and the stricter of the two
-settings, and is offered where interrupted recordings are. Later pieces of
-the same recording join it while it is open. When the first recording was
-discarded, or is not remembered any more, nothing of the new one goes to a
-model before the person takes it up (StreamingRecording.held).
+belongs to the same place, keeps the label and is offered where interrupted
+recordings are. Later pieces of the same recording join it while it is open.
+Until the person takes it up (Continue) it follows the first recording:
+whether it may be turned into text, and with which settings, is asked each
+time from how things are then (allowed_now). When the first one was
+discarded, its entry deleted, or when it is not remembered any more, nothing
+of the new one goes to a model before the person takes it up.
 
 **What is remembered** of a recording that ended is a row with its label,
 place and settings and its pieces' numbers, digests and stream headers, no
@@ -45,6 +47,7 @@ interrupted recordings, the finalize and playback sort by them.
 """
 import hashlib
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import event, inspect, select, update
 
@@ -163,7 +166,6 @@ def new_memory(user_id, session_id, **fields):
     from backend.models import StreamingRecording
     fields.setdefault("stretches", 1)
     fields.setdefault("own_from", 0)
-    fields.setdefault("held", False)
     memory = StreamingRecording(user_id=user_id, session_id=session_id,
                                 **fields)
     db.session.add(memory)
@@ -394,31 +396,33 @@ def _place_still_there(user_id, parent_id):
     return parent_id
 
 
-def _ai_usage_of(source, entry):
-    """The AI usage that holds for the recording now: the one of the entry
-    it becomes (a Voice turn takes its thread's), and of the *entry* it
-    became, the stricter of the two. *source*: its draft, or the memory of
-    it."""
+def _left_by(first, memory):
+    """(held, ai_usage, privacy_level) for what comes late of a recording,
+    as things are now: from its draft *first*, its *memory* (None when they
+    are gone) and the entry it became. The settings are the stricter ones of
+    the recording and the entry; of a Voice turn, whose entry takes its
+    thread's, the thread's.
+
+    *held*, so that nothing of it goes to a model before the person takes it
+    up: they deleted the entry, or discarded the recording, or may have, or
+    nobody knows (any more) what they chose for it."""
     from backend.utils.recording_ai_usage import draft_entry_ai_usage
-    return strictest_ai_usage(draft_entry_ai_usage(source),
-                              entry.ai_usage if entry else None)
-
-
-def _settings_of(user, draft, memory):
-    """What a recording of its own takes over from the first one, as it is
-    now."""
-    source = draft if draft is not None else memory
+    source = first if first is not None else memory
+    if source is None:
+        return True, None, None     # forgotten: no settings to give
     entry = _entry_of(memory)
-    ai_usage = _ai_usage_of(source, entry)
-    return {
-        "parent_id": _place_still_there(user.id, source.parent_id),
-        # A recording no model may read is no Voice turn, whose text would
-        # take the thread's setting.
-        "label": source.label if ai_usage != "none" else None,
-        "privacy_level": strictest_privacy(
-            source.privacy_level, entry.privacy_level if entry else None),
-        "ai_usage": ai_usage,
-    }
+    if memory is not None and memory.node_id is not None:
+        # Asked first: the draft of a Voice turn stays a while beside its
+        # entry.
+        held = entry is None or entry.deleted_at is not None
+    else:
+        held = first is None and memory.ended_how in (
+            DISCARDED, DELETED, FORGOTTEN, None)
+    return (held,
+            strictest_ai_usage(draft_entry_ai_usage(source),
+                               entry.ai_usage if entry else None),
+            strictest_privacy(source.privacy_level,
+                              entry.privacy_level if entry else None))
 
 
 def _reason(draft, memory, why):
@@ -433,58 +437,62 @@ def _reason(draft, memory, why):
     return ENDED
 
 
-def _is_held(draft, memory):
-    """Whether what comes late of the first recording (*draft*, *memory*, as
-    they are now) may go to no model before the person takes it up: they
-    deleted the entry it became, or discarded it, or may have, or nobody
-    knows what they chose for it."""
-    if memory.node_id is not None:
-        # Asked first: the draft of a Voice turn stays a while beside its
-        # entry.
-        entry = _entry_of(memory)
-        return entry is None or entry.deleted_at is not None
-    return draft is None and memory.ended_how in (
-        DISCARDED, DELETED, FORGOTTEN, None)
+# ── May it be turned into text now? ─────────────────────────────────────
+
+class Allowed(NamedTuple):
+    """What may be done with a recording at this moment (allowed_now)."""
+    text: bool      # its audio may go out to be turned into text
+    held: bool      # not before the person takes it up: it waits
+    ai_usage: str   # what holds for it, and for the entry it becomes
+
+
+def allowed_now(draft):
+    """May the recording *draft* be turned into text now, and with which AI
+    usage? The one place that answers it, each time from how things are at
+    this moment: its own setting, the account's, and for a recording made
+    for late pieces the first one's (_from_first).
+
+    Asked whenever something is about to be done with the audio: when a
+    piece was stored, when a form asks for the text, by the worker right
+    before the audio goes out (all of them through
+    recording_ai_usage.kept_from_ai), and by the lists. An answer is never
+    kept for later: an entry can be deleted or set to None at any time,
+    without another piece coming."""
+    from backend.utils.llm_nodes import account_allows_requests
+    from backend.utils.recording_ai_usage import (
+        draft_entry_ai_usage, may_transcribe,
+    )
+    held, ai_usage, _privacy = _from_first(draft)
+    ai_usage = strictest_ai_usage(draft_entry_ai_usage(draft), ai_usage)
+    return Allowed(
+        text=(not held and may_transcribe(ai_usage)
+              and account_allows_requests(draft.user_id)),
+        held=held, ai_usage=ai_usage)
+
+
+def _from_first(draft):
+    """(held, ai_usage, privacy_level) that the recording whose late pieces
+    *draft* was made for lays on it now (_left_by). (False, None, None) for
+    any other recording, and once the person took *draft* up: a claim wrote
+    the settings into it (settle), and it is a recording like any other.
+
+    When the first recording is forgotten, *draft* is held, and the settings
+    in its own row hold: the first one's, as they were in that moment
+    (forget_recordings)."""
+    memory = memory_of(draft.user_id, draft.session_id)
+    if (memory is None or memory.recovered_from is None
+            or _taken_up(memory)):
+        return False, None, None
+    held, ai_usage, privacy_level = _left_by(*first_of(memory))
+    # Once its text is made there is nothing left to hold back.
+    return (held and draft.streaming_status == "recording",
+            ai_usage, privacy_level)
 
 
 def _taken_up(memory):
-    """Whether the person went on with this recording of its own (a claim
-    began a stretch in it): from then on it is a recording like any other,
-    with its own settings."""
+    """Whether the person went on with this recording of its own: a claim
+    began a stretch in it."""
     return memory.stretches > memory.own_from
-
-
-def _as_strict(own, settings):
-    return (strictest_ai_usage(own.ai_usage, settings["ai_usage"])
-            == own.ai_usage
-            and strictest_privacy(own.privacy_level,
-                                  settings["privacy_level"])
-            == own.privacy_level)
-
-
-def follow_first(user, own, own_memory):
-    """A late piece is about to go into *own*, the recording of its own that
-    an earlier one got. Until the person takes that up it follows the first
-    recording: what they chose for it since (its entry set to None, made
-    private, deleted; the recording discarded) holds for the whole of it.
-    With *own*'s row locked, in the transaction that stores the piece, so
-    before any of it can be queued. False when it can't follow any more
-    (taken up, and used more openly than the piece may be): the piece needs
-    another place."""
-    first, memory = first_of(own_memory)
-    if memory is None:
-        return False    # forgotten in this moment: looked at again
-    settings = _settings_of(user, first, memory)
-    if _taken_up(own_memory):
-        return _as_strict(own, settings)
-    own.ai_usage = strictest_ai_usage(own.ai_usage, settings["ai_usage"])
-    own.privacy_level = strictest_privacy(own.privacy_level,
-                                          settings["privacy_level"])
-    if own.ai_usage == "none":
-        own.label = None
-    if _is_held(first, memory):
-        own_memory.held = True
-    return True
 
 
 def first_of(own_memory):
@@ -497,21 +505,32 @@ def first_of(own_memory):
             memory_of(user_id, session_id))
 
 
-def first_allows_ai(draft):
-    """Whether the recording that *draft* came from still lets AI read it.
-    Asked before audio goes out (recording_ai_usage.draft_may_transcribe),
-    as long as nobody has taken *draft* up: its first recording's entry may
-    have been set to None since the last piece came. True for any other
-    recording."""
-    memory = memory_of(draft.user_id, draft.session_id)
-    if (memory is None or memory.recovered_from is None
-            or _taken_up(memory)):
-        return True
-    first, first_memory = first_of(memory)
-    source = first or first_memory
-    return (source is None      # forgotten: what *draft* has holds
-            or _ai_usage_of(source, _entry_of(first_memory)) != "none")
+def settings_now(draft):
+    """(privacy_level, ai_usage) that the recording gives the entry it
+    becomes, when the form names none."""
+    _held, ai_usage, privacy_level = _from_first(draft)
+    return (strictest_privacy(draft.privacy_level, privacy_level),
+            strictest_ai_usage(draft.ai_usage, ai_usage))
 
+
+def settle(draft):
+    """Write into *draft* the settings that the first recording lays on it
+    now, because it stops following that one: the person takes it up (asked
+    in a claim, before its stretch begins, with the row locked), or the
+    first one is forgotten. Only ever stricter. The caller commits."""
+    _held, ai_usage, privacy_level = _from_first(draft)
+    if ai_usage is None:
+        return
+    draft.ai_usage = strictest_ai_usage(draft.ai_usage, ai_usage)
+    draft.privacy_level = strictest_privacy(draft.privacy_level,
+                                            privacy_level)
+    if draft.ai_usage == "none":
+        # A recording no model may read is no Voice turn, whose text would
+        # take the thread's setting.
+        draft.label = None
+
+
+# ── A recording of its own ──────────────────────────────────────────────
 
 def open_own_recordings(user_id, session_id):
     """[(draft, memory)] of the open recordings made for pieces of
@@ -529,6 +548,23 @@ def open_own_recordings(user_id, session_id):
     ).order_by(Draft.id).all()
 
 
+def takes(draft, memory, piece):
+    """Whether *piece* may go into *draft* now: it has a place there, and
+    when it is a late piece of another recording, *draft* is not used more
+    openly than the piece may be. One that nobody has taken up follows that
+    recording anyway (allowed_now). One that was taken up has settings of
+    its own; the person wanted what had come late, so the rest of it is
+    not held back any more."""
+    if why_no_place(draft, memory, piece) is not None:
+        return False
+    if piece.session_id == draft.session_id or not _taken_up(memory):
+        return True
+    _held, ai_usage, privacy_level = _left_by(*first_of(memory))
+    return (strictest_ai_usage(draft.ai_usage, ai_usage) == draft.ai_usage
+            and strictest_privacy(draft.privacy_level, privacy_level)
+            == draft.privacy_level)
+
+
 def own_recording(user, piece, draft, memory, why):
     """(draft, refusal): the recording of its own a *piece* without a place
     (*why*) goes into. The one an earlier piece of the same recording got,
@@ -542,24 +578,18 @@ def own_recording(user, piece, draft, memory, why):
     from backend.utils.subscriptions import refuse_billed_call
     import uuid
 
-    settings = _settings_of(user, draft, memory)
+    source = draft if draft is not None else memory
+    parent_id = _place_still_there(user.id, source.parent_id)
 
     def there():
-        for own, own_memory in open_own_recordings(user.id,
-                                                   piece.session_id):
-            # One that nobody has taken up becomes as strict as this piece
-            # has to be, when it is stored (follow_first).
-            if (why_no_place(own, own_memory, piece) is None
-                    and (not _taken_up(own_memory)
-                         or _as_strict(own, settings))):
-                return own
-        return None
+        return next((own for own, own_memory in open_own_recordings(
+                         user.id, piece.session_id)
+                     if takes(own, own_memory, piece)), None)
 
     own = there()
     if own is not None:
         return own, None
-    refused = refuse_billed_call(user, "transcribe",
-                                 thread_id=settings["parent_id"])
+    refused = refuse_billed_call(user, "transcribe", thread_id=parent_id)
     if refused is None:
         refused = limits.recording_start_refusal(user.id, new=True,
                                                  usage=True)
@@ -572,6 +602,7 @@ def own_recording(user, piece, draft, memory, why):
         return own, None
 
     now = datetime.utcnow()
+    _held, ai_usage, privacy_level = _left_by(draft, memory)
     stretches = max(memory.stretches, stretch_of(piece.number) + 1)
     own = Draft(
         user_id=user.id,
@@ -582,33 +613,19 @@ def own_recording(user, piece, draft, memory, why):
         streaming_heartbeat_at=now,
         streaming_audio_at=now,
         streaming_device_key=piece.writer_key,
-        **settings,
+        parent_id=parent_id,
+        # As in settle.
+        label=source.label if ai_usage != "none" else None,
+        ai_usage=ai_usage,
+        privacy_level=privacy_level,
     )
     own.set_content("")
     db.session.add(own)
     new_memory(user.id, own.session_id, stretches=stretches,
                own_from=stretches, recovered_from=piece.session_id,
-               recovered_because=_reason(draft, memory, why),
-               held=_is_held(draft, memory))
+               recovered_because=_reason(draft, memory, why))
     db.session.commit()
     return own, None
-
-
-# ── A recording of its own, in the lists and at a model's door ──────────
-
-def is_held(draft):
-    """Whether *draft* waits for the person before anything of it goes to a
-    model (StreamingRecording.held)."""
-    memory = memory_of(draft.user_id, draft.session_id)
-    return bool(memory is not None and memory.held)
-
-
-def take_up(draft):
-    """The person took the recording up (Continue, or its text asked for):
-    it is an ordinary recording from here on. The caller commits."""
-    memory = memory_of(draft.user_id, draft.session_id)
-    if memory is not None and memory.held:
-        memory.held = False
 
 
 # INTRODUCED HEURISTIC: how long a form that asked for the text of a
@@ -617,21 +634,35 @@ def take_up(draft):
 TEXT_AWAITED_FOR = timedelta(minutes=5)
 
 
+# INTRODUCED HEURISTIC: a piece that comes this long after the one before it
+# was spoken meanwhile (a piece holds 15 s). Pieces that only waited to be
+# sent follow one another faster; on a connection too slow for that the form
+# lets go of the recording, as it did at any piece before.
+SPOKEN_AFTER = timedelta(seconds=10)
+
+
 def text_is_awaited(memory):
     """Whether a form waits for the text of the recording that was left
-    behind: a piece that comes now is not kept until there are enough for a
-    batch."""
+    behind. What comes now was on its way when the form asked: it is not
+    kept until there are enough pieces for a batch, and is no reason for the
+    form to let go. The wait ends when somebody goes on recording: at a
+    claim, a Resume, or a piece that was spoken since (is_spoken_on)."""
     return (memory is not None and memory.text_asked_at is not None
             and memory.text_asked_at >= datetime.utcnow() - TEXT_AWAITED_FOR)
 
 
-def held_clause():
-    """SQL: the Draft is a held recording."""
-    from backend.models import Draft, StreamingRecording
-    return db.exists().where(db.and_(
-        StreamingRecording.session_id == Draft.session_id,
-        StreamingRecording.user_id == Draft.user_id,
-        StreamingRecording.held.is_(True)))
+def is_spoken_on(memory):
+    """Whether a piece that comes now shows that somebody goes on recording
+    while a form waits for the text: it comes SPOKEN_AFTER the last one that
+    came since the form asked."""
+    from backend.models import NodeTranscriptChunk
+    if not text_is_awaited(memory):
+        return False
+    last = db.session.query(db.func.max(
+        NodeTranscriptChunk.created_at)).filter(
+        NodeTranscriptChunk.session_id == memory.session_id,
+        NodeTranscriptChunk.created_at >= memory.text_asked_at).scalar()
+    return last is not None and last <= datetime.utcnow() - SPOKEN_AFTER
 
 
 def recovered_clause():
@@ -782,7 +813,7 @@ def _remember_draft(mapper, connection, draft):
     ).where(chunks.c.session_id == row.session_id)).scalar()
     connection.execute(table.insert().values(
         user_id=row.user_id, session_id=row.session_id,
-        stretches=1 + stretch_of(highest or 0), own_from=0, held=False,
+        stretches=1 + stretch_of(highest or 0), own_from=0,
         created_at=values["ended_at"], **values))
 
 
@@ -794,11 +825,20 @@ def install():
 
 def forget_recordings(*conditions):
     """Delete what is remembered of the recordings that match, their pieces
-    first. The caller commits. Returns how many recordings."""
-    from backend.models import StreamingPiece, StreamingRecording
+    first. A recording of its own that still follows one of them gets its
+    settings written down before (settle). The caller commits. Returns how
+    many recordings."""
+    from backend.models import Draft, StreamingPiece, StreamingRecording
     rows = db.session.query(
         StreamingRecording.id, StreamingRecording.user_id,
         StreamingRecording.session_id).filter(*conditions).all()
+    if rows:
+        for own in Draft.query.join(StreamingRecording, db.and_(
+                StreamingRecording.session_id == Draft.session_id,
+                StreamingRecording.user_id == Draft.user_id)).filter(
+                StreamingRecording.recovered_from.in_(
+                    [r.session_id for r in rows])).all():
+            settle(own)
     for _id, user_id, session_id in rows:
         StreamingPiece.query.filter_by(
             user_id=user_id, session_id=session_id,

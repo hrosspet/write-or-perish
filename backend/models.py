@@ -2356,9 +2356,6 @@ class StreamingRecording(db.Model):
     recovered_from = db.Column(db.String(36), nullable=True, index=True)
     recovered_because = db.Column(db.String(20), nullable=True)
     own_from = db.Column(db.Integer, nullable=False, default=0)
-    # Its audio goes to nobody before the person takes the recording up
-    # (Continue): the other one was discarded, or is not remembered.
-    held = db.Column(db.Boolean, nullable=False, default=False)
     # When a form last asked for the text of what was left behind here
     # (transcribe-remaining): what comes while it waits becomes text at
     # once. NULL again once somebody goes on recording.

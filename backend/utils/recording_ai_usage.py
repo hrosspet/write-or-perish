@@ -71,7 +71,7 @@ PARTLY_NOT_TRANSCRIBED_NOTE = (
 def may_transcribe(ai_usage):
     """Whether the entry's own *ai_usage* lets its recording be sent to
     the provider to be transcribed (the account is asked by
-    node_may_transcribe and draft_may_transcribe)."""
+    node_may_transcribe and recording_pieces.allowed_now)."""
     return ai_usage in AI_ALLOWED
 
 
@@ -122,16 +122,34 @@ def draft_entry_ai_usage(draft):
     return draft.ai_usage or "none"
 
 
-def draft_may_transcribe(draft):
-    """Whether a streaming draft's audio may be sent to be transcribed:
-    its entry's AI usage and its account both allow AI. For a recording made
-    for the late pieces of another one also that one's, as it is now
-    (recording_pieces.first_allows_ai)."""
-    from backend.utils.llm_nodes import account_allows_requests
-    from backend.utils.recording_pieces import first_allows_ai
-    return (may_transcribe(draft_entry_ai_usage(draft))
-            and account_allows_requests(draft.user_id)
-            and first_allows_ai(draft))
+# Why audio stays here (kept_from_ai).
+HELD = "held"
+NOT_TRANSCRIBED = "not_transcribed"
+
+
+def kept_from_ai(draft, chunks):
+    """Asked each time before *chunks* (rows) of a streaming draft's audio
+    go out to be turned into text, or are queued for it: None when they may
+    now (recording_pieces.allowed_now). Else they stay, and why:
+
+    HELD: the recording waits for the person to take it up. Its chunks wait
+    with it, stored.
+    NOT_TRANSCRIBED: no AI means no AI (#665): its entry or the account does
+    not let AI read it (a Voice turn whose thread was set to None meanwhile).
+    They keep their audio and are marked as kept without their text.
+
+    The caller commits."""
+    from backend.utils.recording_pieces import allowed_now
+    allowed = allowed_now(draft)
+    if allowed.text:
+        return None
+    if allowed.held:
+        for chunk in chunks:
+            if chunk.status in ("pending", "processing"):
+                chunk.status = "stored"
+        return HELD
+    mark_chunks_not_transcribed(chunks)
+    return NOT_TRANSCRIBED
 
 
 def voice_note_content(node, filename, text):

@@ -20,7 +20,9 @@ a recording of its own (utils/recording_pieces).
 from datetime import timezone
 
 from backend.models import NodeTranscriptChunk
-from backend.utils.recording_pieces import STRETCH_STEP, stretch_of
+from backend.utils.recording_pieces import (
+    STRETCH_STEP, announced_end, memory_of, stretch_of,
+)
 
 # INTRODUCED HEURISTIC: no chunk's status has changed for this long. A batch
 # holds five minutes of audio and is done in under two, and a stopped
@@ -33,6 +35,30 @@ QUEUED_AGAIN = 2
 # last chunks within seconds; one that has none finds them kept as a
 # recording of its own.
 MISSING_WAIT = 10 * 60
+
+
+def bounds(draft, total_chunks=0):
+    """(end, own_from) of a stopped recording: one past the last chunk that
+    its Stop announced (*total_chunks*, what the Stop's request said, when
+    the draft doesn't say it), and the first stretch that is its own."""
+    end = announced_end(draft)
+    memory = memory_of(draft.user_id, draft.session_id)
+    return (total_chunks if end is None else end,
+            memory.own_from if memory is not None else 0)
+
+
+def announced_and_missing(draft, total_chunks=0):
+    """Which of the chunks that the Stop of *draft* announced are nowhere at
+    the server: their numbers, in order; none when all have come. The one
+    answer to that question. The number of chunks can't say it: the numbers
+    of a stretch begin at a multiple of STRETCH_STEP, so the end that a Stop
+    announces is no count, and a chunk may have come late, or have gone into
+    a recording of its own (it is not missing)."""
+    end, own_from = bounds(draft, total_chunks)
+    numbers = {number for (number,) in NodeTranscriptChunk.query
+               .with_entities(NodeTranscriptChunk.chunk_index)
+               .filter_by(session_id=draft.session_id)}
+    return _not_there(draft.session_id, numbers, end, own_from)[0]
 
 
 class Wait:
