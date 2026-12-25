@@ -87,6 +87,16 @@ test('the backdrop closes it, a click inside does not', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+// The floating audio player on a phone lies above every window, so the card
+// ends above it and scrolls there. 0px on a computer and while no player is
+// shown: 90vh.
+const ABOVE_THE_PLAYER = 'calc(90vh - var(--floating-player-offset, 0px))';
+
+test('the window leaves the floating player its height', () => {
+  render(<NodeFormModal title="Reply" onClose={() => {}} nodeFormProps={{}} />);
+  expect(screen.getByRole('dialog', { name: 'Reply' }).style.maxHeight).toBe(ABOVE_THE_PLAYER);
+});
+
 // Save a reference unfolded can be taller than a small window
 // (2026-12-16): with `scrollBody` only what is under the title scrolls,
 // so the title and the close button stay in view.
@@ -98,7 +108,7 @@ test('scrollBody: the title and the close button outside the scrolling part', ()
   );
   const dialog = screen.getByRole('dialog', { name: 'Save a reference' });
   expect(dialog.style.overflow).toBe('hidden');
-  expect(dialog.style.maxHeight).toBe('90vh');
+  expect(dialog.style.maxHeight).toBe(ABOVE_THE_PLAYER);
   const body = screen.getByText('Long content').parentElement;
   expect(body).toHaveClass('loore-modal-body');
   expect(body.style.overflowY).toBe('auto');
