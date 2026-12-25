@@ -417,7 +417,12 @@ def get_draft():
             session_id=draft.session_id,
             status='stored'
         ).count()
-        response_data["has_stored_chunks"] = stored_count > 0
+        # A recording nobody ended is asked for its text also when all of it
+        # is text already, or another form has just asked: its /status ends
+        # it. Loaded as it is, half of a text would look like all of it, and
+        # a Send would leave the recording behind, to be offered again.
+        response_data["has_stored_chunks"] = (
+            stored_count > 0 or draft.streaming_status == "recording")
         note = recording_pieces.notes_for(
             current_user.id, [draft.session_id]).get(draft.session_id)
         if note:
@@ -2199,10 +2204,12 @@ def _complete_left_behind(draft, chunks):
     as it is now, or None when it is gone.
 
     The text is put together from the chunks here: the draft's own copy may
-    be a moment older (a batch writes it after its chunks)."""
+    be a moment older (a batch writes it after its chunks), and doesn't say
+    which audio has no text."""
     from backend.utils.encryption import encrypt_content
+    from backend.utils.recording_finish import text_left_behind
     draft_id = draft.id
-    text = recording_pieces.text_of(chunks)
+    text = text_left_behind(draft, chunks)
     content = encrypt_content(text) if text else None
     completed_count = sum(1 for c in chunks if c.status == "completed")
     chunk_count = len(chunks)

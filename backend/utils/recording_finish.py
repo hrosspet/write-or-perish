@@ -21,7 +21,7 @@ from datetime import timezone
 
 from backend.models import NodeTranscriptChunk
 from backend.utils.recording_pieces import (
-    STRETCH_STEP, announced_end, memory_of, stretch_of,
+    STRETCH_STEP, announced_end, memory_of, stretch_of, text_of,
 )
 
 # INTRODUCED HEURISTIC: no chunk's status has changed for this long. A batch
@@ -59,6 +59,32 @@ def announced_and_missing(draft, total_chunks=0):
                .with_entities(NodeTranscriptChunk.chunk_index)
                .filter_by(session_id=draft.session_id)}
     return _not_there(draft.session_id, numbers, end, own_from)[0]
+
+
+def text_left_behind(draft, chunks):
+    """The text of a recording that a form takes over without a Stop, from
+    its *chunks* (rows). As after a Stop, a note says when some of the audio
+    has no text, or is not at the server: else its Recover would end with
+    nothing in the form, or with a text that lacks a part and doesn't say
+    so."""
+    from backend.utils import recording_limits as limits
+    from backend.utils.recording_ai_usage import not_transcribed_note
+    text = text_of(chunks)
+    failed = [c for c in chunks if c.status == "failed"]
+    kept = [c for c in failed if limits.untranscribed_code(c.error)]
+    other = [c for c in failed if c not in kept]
+    numbers = {c.chunk_index for c in chunks}
+    _end, own_from = bounds(draft)
+    notes = [limits.untranscribed_note(kept, bool(text))]
+    if other:
+        notes.append(not_transcribed_note(other, bool(text))
+                     or limits.NOTE_FAILED)
+    if any(_not_there(draft.session_id, numbers, max(numbers) + 1,
+                      own_from)):
+        notes.append(limits.NOTE_MISSING)
+    for note in notes:
+        text = limits.with_note(text, note)
+    return text
 
 
 class Wait:
@@ -124,7 +150,8 @@ def _not_there(session_id, numbers, end, own_from):
     that went into a recording of its own is not missing."""
     from backend.models import StreamingPiece
     last = stretch_of(end)
-    wanted = [n for n in range(last * STRETCH_STEP, end) if n not in numbers]
+    wanted = [n for n in range(last * STRETCH_STEP, end)
+              if n not in numbers] if last >= own_from else []
     gaps = []
     for stretch in range(own_from, last):
         first = stretch * STRETCH_STEP

@@ -541,6 +541,79 @@ class TestPaused:
         phone.send()
         assert world.sent_tasks == ["transcribe_chunk_batch"] * 2
 
+    def test_a_form_that_was_left_too_early(self, world, laptop):
+        # Recover was pressed, the page left, and opened again before the
+        # text was there: it is asked for once more. What is there already
+        # (a batch) doesn't come into the form as if it were all.
+        words = [f"w{n}" for n in range(22)]
+        laptop.start()
+        laptop.say(*words)
+        laptop.send()
+        laptop.release(laptop.rec.session)
+        Form(world).open()
+        world.work()                    # the first batch, not the rest
+        again = Form(world)
+        body = again.open()
+        assert (body["has_stored_chunks"], body["content"] != "") == (
+            True, True)
+        world.work_off()
+        assert again.poll()["streaming_status"] == "completed"
+        assert _words(again.text) == words
+        assert sorted(world.heard) == sorted(words)
+
+    def test_all_of_it_was_text_when_it_was_left(self, world, laptop):
+        # Nobody ended it: the form that takes its text ends it, the entry
+        # has the audio, and it is not offered again.
+        words = [f"w{n}" for n in range(20)]
+        laptop.start()
+        laptop.say(*words)
+        laptop.send()
+        world.work_off()
+        laptop.release(laptop.rec.session)
+        form = Form(world)
+        assert form.open()["has_stored_chunks"]
+        assert form.poll()["streaming_status"] == "completed"
+        entry = form.send().get_json()["id"]
+        assert _words(world.entries()[entry]) == words
+        assert world.folders() == {
+            f"nodes/{world.user_id}/{entry}": words}
+        assert world.client.get("/api/drafts/").status_code == 404
+
+    def test_the_forms_text_says_which_audio_has_none(self, world, phone):
+        phone.start()
+        phone.say("w1", "w2", "w3")
+        phone.queue.pop(1)              # never came
+        phone.send()
+        phone.release(phone.rec.session)
+        form = Form(world)
+        form.open()
+        world.work_off()
+        form.poll()
+        assert _words(form.text) == ["w1", "w3"]
+        assert form.text.endswith(
+            "*Note: Part of this recording did not reach Loore, so its text "
+            "is missing here.*")
+
+    def test_a_form_with_ai_usage_none_gets_the_audio(self, world, phone):
+        phone.start()
+        phone.say("w1", "w2")
+        phone.send()
+        phone.release(phone.rec.session)
+        with world.app.app_context():
+            db.session.get(User, world.user_id).default_ai_usage = "none"
+            db.session.commit()
+        form = Form(world)
+        form.open()
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        assert form.text == (
+            "*Note: This recording was not turned into text, because AI "
+            "usage is set to None. Its audio is saved.*")
+        entry = form.send().get_json()["id"]
+        assert world.folders() == {
+            f"nodes/{world.user_id}/{entry}": ["w1", "w2"]}
+        assert world.heard == []
+
     def test_alive_does_not_bring_back_a_released_recording(
             self, world, phone):
         phone.start()

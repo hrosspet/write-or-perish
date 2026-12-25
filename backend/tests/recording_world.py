@@ -391,16 +391,20 @@ class World:
     def folders(self):
         """{folder: its words in the order they are played}, for every
         folder that holds audio."""
-        from backend.utils.audio_storage import list_streaming_audio_files
         found = {}
         for folder in sorted({p.parent for p in self.root.rglob("*")
                               if p.is_file()}):
-            words = []
-            for path in list_streaming_audio_files(folder):
-                words += words_in(path.read_bytes())
+            name = str(folder.relative_to(self.root))
+            words = self.played(name)
             if words:
-                found[str(folder.relative_to(self.root))] = words
+                found[name] = words
         return found
+
+    def played(self, folder):
+        """The words of one folder in the order they are played."""
+        from backend.utils.audio_storage import list_streaming_audio_files
+        return [word for path in list_streaming_audio_files(self.root / folder)
+                for word in words_in(path.read_bytes())]
 
     def folder(self, session_id):
         return self.folders().get(f"drafts/{self.user_id}/{session_id}", [])
