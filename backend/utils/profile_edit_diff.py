@@ -71,8 +71,9 @@ _DATES = re.compile(r"\s*\[Covers (?:data through )?\d{4}-\d\d-\d\d"
 
 # Where a sentence may end: a full stop, a question or an exclamation mark
 # (also the Arabic, Urdu and Hindi ones), with what closes after it.
-_STOP = re.compile(r"[.!?\u2026\u061f\u06d4\u0964]+[\"'\u201d\u2019)\]*_]*(?=\s)"
-                   r"|[\u3002\uff01\uff1f]+[\u201d\u300d\uff09]*")
+_STOP = re.compile(
+    r"[.!?\u2026\u061f\u06d4\u0964]+[\"'\u201d\u2019)\]*_]*(?=\s)"
+    r"|[\u3002\uff01\uff1f]+[\u201d\u300d\uff09]*")
 _LAST_WORD = re.compile(r"[^\s([\"'\u201c\u201e\u2018\u201a/\u2013-]*$")
 _LETTERS = re.compile(r"(?:[^\W\d_]\.)*[^\W\d_]")   # J. / e.g. / s.r.o.
 _MONTH = re.compile(
@@ -406,10 +407,14 @@ def _sentence_keys(text):
 def changed_sentences(before, after):
     """What an edit changed, from the text ``before`` to ``after``: (the
     sentences the user wrote, those they removed). One they moved is
-    neither."""
+    neither. A heading to which they only added words is not removed: its
+    section is there."""
     was, now = _sentence_keys(before), _sentence_keys(after)
-    return ([key for key in now if key not in was],
-            [key for key in was if key not in now])
+    written = [key for key in now if key not in was]
+    longer = [key for key in written if _HEADING.match(key)]
+    return written, [key for key in was if key not in now and not (
+        _HEADING.match(key)
+        and any(key.lstrip("# ") in heading for heading in longer))]
 
 
 def headings_in_place(before, after):
@@ -527,10 +532,7 @@ def only_changes(before, after, stands, gone=(), only_removed=False):
             out.append((line[:found[0].start].lstrip() if i in whole else "")
                        + " ".join(line[s.start:s.end] for s in shown))
         heading = None
-    # Not a heading to which they only added words: its section is there.
-    removed = [key for key in removed if key not in stands and not (
-        _HEADING.match(key)
-        and any(key.lstrip("# ") in longer for longer in own))]
+    removed = [key for key in removed if key not in stands]
     if removed:
         out += ["", REMOVED_BY_USER, *removed]
     return "\n".join(out).strip("\n") or None

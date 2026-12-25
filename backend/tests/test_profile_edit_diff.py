@@ -379,6 +379,16 @@ def test_a_heading_they_removed_goes_with_what_stood_under_it():
         "### A\nTea is good.\n\n### B\nBeer is worse."
 
 
+def test_a_heading_to_which_they_added_words_is_not_removed():
+    """A rebuilt profile keeps its own heading: their words reach it with
+    the edit, and the request is the one it was."""
+    text = "### A\nTea is good."
+    after = text.replace("### A", "### A (not mine)")
+    assert changed_sentences(text, after) == (["### A (not mine)"], [])
+    assert without_sentences(text, changed_sentences(text, after)[1],
+                             headings_in_place(text, after)) is text
+
+
 def test_words_they_took_out_of_a_heading_are_out():
     text = "### A (not mine)\nTea is good.\n\n### B\nMilk is bad."
     after = text.replace(" (not mine)", "")
