@@ -714,7 +714,7 @@ final class LeftRecordingTests: StubbedAppTestCase {
         // A minute passes with each look.
         func text(until over: @escaping () -> Bool = { false }) async -> LeftRecording.Outcome {
             looks = 0
-            return await left.text(of: recording, accepted: {}, onText: { _ in }, isOver: {
+            return await left.text(of: recording, accepted: {}, onSettings: { _ in }, onText: { _ in }, isOver: {
                 looks += 1
                 time += 30
                 return looks > 60 || over()
