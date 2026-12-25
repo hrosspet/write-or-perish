@@ -1911,6 +1911,13 @@ change.
   one of the two, until Discard draft or Send, so that the person sees what
   will be used and can change it (`NodeFormModel.showsSelectors`; a heuristic,
   the same on the web and the iPhone). For any other draft it shows none.
+- A reply's AI usage follows the entry above it, as its privacy does: the
+  page gives the form what replies there start with (`reply_ai_usage`), when
+  it is opened and after an edit on the same page. A value chosen by hand for
+  the reply stays. When the answer to a saved edit does not name it (an older
+  server), the page is loaded again, and until that has answered the entry's
+  own value counts. Tests: core `NodeFormModelTest`, `ThreadPageTest`; app
+  `ReplyFollowsEntryTest`.
 - **Tests:** core `DraftSettingsTest`; app `DraftSettingsScreenTest` (the
   sheet with its two selectors and Discard draft, with and without craft
   mode), `DictationButtonTest` (the buttons with
