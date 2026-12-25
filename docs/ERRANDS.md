@@ -77,6 +77,7 @@ On the page "On its way", "Stop" stands directly under the first sentence, above
 |---|---|
 | Errands off for them | no offer, every route 404. An old offer is plain text: the server leaves its entry out of the reply's record, so no app has buttons for it. What came back stays readable in the session, and the notice "Your errand is back" still leads there; the one of an errand that ended without a result has no link, its page isn't there |
 | AI usage None on the account or the entry | no offer; a note that exists is refused with the reason |
+| Where a note would be written from other people's words in a shared thread (Circles): in the thread, in their own branch below somebody's reply (`circles.among_others`), or in a session that quotes such a reply (`errand_private._context`) | no offer; if they ask, Loore says that it needs a session of their own without those words. Public entries of others may be quoted. Known and accepted: the person's memory, intentions and to-do list can hold Loore's own paraphrase of something from a shared thread, and an errand's note is written with them in view, as every reply is |
 | No access (lapsed, waiting list) | the same, with the reason |
 | No chosen model | the session's model, else their default, like a reply |
 | Spend cap reached | the errand ends there, with the reason; what it looked at stays on its page |

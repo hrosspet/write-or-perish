@@ -849,6 +849,26 @@ def chain_for_reply(node, user_id):
             if n.ai_usage in AI_ALLOWED]
 
 
+def others_in(chain, user_id) -> bool:
+    """Whether *chain* holds another person's entry of a thread shared with
+    people, for a turn of *user_id*."""
+    return any(n.audience_root_id is not None
+               and (n.human_owner_id or n.user_id) != user_id for n in chain)
+
+
+def among_others(node, user_id) -> bool:
+    """Whether *node* belongs to a thread shared with people: it stands in
+    one, or what a reply under it for *user_id* is built from holds another
+    person's entry of one. The second is also a person's own branch, which
+    only they read, below somebody's reply in their thread: its entries
+    point at no thread."""
+    from backend.utils.privacy import pointers_may_exist, reply_context_nodes
+    if node.audience_root_id is not None:
+        return True
+    return pointers_may_exist() and others_in(
+        reply_context_nodes(node, user_id), user_id)
+
+
 # ── "Loore reads only this thread" ──────────────────────────────────────
 #
 # A setting of the shared entry (Node.circle_loore_reads) for its whole

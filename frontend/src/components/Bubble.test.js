@@ -73,8 +73,10 @@ test("an errand's headings (A.240) are no raw marks on a card of Loore's", () =>
   expect(screen.getByText('I could find out.')).toBeInTheDocument();
   rerender(<Bubble node={card({ llm_model: 'm', preview: '### What came back\n\nThe signer is liable.' })} />);
   expect(screen.getByText('What came back')).toBeInTheDocument();
+  // Nor on a card of the person's own: every card is plain text (A.111).
   rerender(<Bubble node={card({ preview: 'Mine\n### Errand\nmy own words' })} />);
-  expect(screen.getByText(/### Errand/)).toBeInTheDocument();
+  expect(screen.getByText(/my own words/)).toHaveTextContent('Errand my own words');
+  expect(screen.queryByText(/###/)).not.toBeInTheDocument();
 });
 
 test('a thread name on plain text keeps every line as the body', () => {

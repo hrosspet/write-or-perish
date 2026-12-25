@@ -71,8 +71,9 @@ _KEY_PREFIX = "wop:sysprompt:v6:"
 # *inputs* is {X_API_INPUT} when its rows held X API input
 # (ContextUsage.inputs, #689): what a reply written from it is marked with.
 CachedRender = namedtuple("CachedRender",
-                          ["text", "unlicensed", "references", "inputs"],
-                          defaults=((), ()))
+                          ["text", "unlicensed", "references", "inputs",
+                           "nodes"],
+                          defaults=((), (), ()))
 
 
 def _client(config):
@@ -177,7 +178,8 @@ def get_cached_render(config, node, variant="", user_id=None,
                 return None
         return CachedRender(entry["text"], unlicensed,
                             tuple(entry.get("references") or ()),
-                            tuple(entry.get("inputs") or ()))
+                            tuple(entry.get("inputs") or ()),
+                            tuple(sorted(held)))
     except Exception:
         logger.warning("Prompt cache read failed; re-rendering",
                        exc_info=True)

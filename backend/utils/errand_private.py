@@ -23,7 +23,7 @@ from backend.utils.api_keys import (
     get_api_keys_for_usage)
 from backend.utils.llm_nodes import AIUsageRefused
 from backend.utils.placeholders import USER_EXPORT_PATTERN
-from backend.utils.privacy import WEB_INPUT
+from backend.utils.privacy import WEB_INPUT, others_circle_writing_ids
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +173,7 @@ def _context(node, user):
     # Where the provider's cache is read and written: where the reply marks
     # its request (llm_completion, #187) and at the end of the session, for
     # the errand's next request.
-    messages, marks = [], {}
+    messages, marks, quoted = [], {}, set()
 
     def with_quotes(n, text):
         mine = lc.node_is_users(n, user.id)
@@ -184,6 +184,7 @@ def _context(node, user):
                 inside=quotes.quotes_inside(user.id, lc._quotable_for_thread),
                 keep_ext=quotes.reference_markers_kept(user.id))
             licence.note_nodes(ids)
+            quoted.update(ids)
         if mine and quotes.has_ext_quotes(text):
             text, ids = quotes.resolve_ext_quotes(text, user.id, for_llm=True)
             licence.note_external(ids)
@@ -205,7 +206,8 @@ def _context(node, user):
                 unlicensed = usage.reason(written)
                 inputs = usage.inputs(written)
             else:
-                text, unlicensed, inputs = lc.system_render(n, user.id)
+                text, unlicensed, inputs, held = lc.system_render(n, user.id)
+                quoted.update(held)
             licence.mark(*inputs)
             if unlicensed:
                 licence.to_chat(unlicensed)
@@ -223,6 +225,11 @@ def _context(node, user):
               "model" if is_model else "person"] = len(messages)
         messages.append({"role": "assistant" if is_model else "user",
                          "content": [{"type": "text", "text": text}]})
+    if others_circle_writing_ids(quoted, user.id):
+        # The session, or a document in its prompt, quotes what somebody
+        # wrote in a shared thread (Circles): no note is written from it.
+        # Whose words the session itself holds is asked in errands.refusal.
+        raise NoAnswer("shared")
     for at in {*marks.values(), len(messages) - 1}:
         messages[at]["content"][-1]["cache_control"] = {"type": "ephemeral"}
     # As they were read, not as they are by now.

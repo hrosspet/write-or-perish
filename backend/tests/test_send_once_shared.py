@@ -1,6 +1,6 @@
 """Send pressed again after a lost answer (#1008), where the entry is read
-by other people: Circles (docs/SEND-ONCE.md). An entry about an
-introduction is in test_introduction_requests.
+by other people or belongs to something Loore started: Circles, a thread
+about an introduction, a reply that offered an errand (docs/SEND-ONCE.md).
 
 - The key finds only the person's own entries.
 - The same words sent once to a circle and once kept to oneself are two
@@ -8,6 +8,8 @@ introduction is in test_introduction_requests.
 - An entry that a second press finds again is not shared, announced or
   listed a second time, and nothing its author changed since is undone.
 - The second answer has nothing in it that the first one hadn't.
+- Nothing is offered or started twice (an entry about an introduction:
+  test_introduction_requests).
 - Save on the edit form, pressed again: nothing its author changed since is
   set back. The second press then saves nothing and says so.
 
@@ -285,6 +287,35 @@ def test_a_key_finds_nothing_of_the_threads_people(app, close):  # noqa: F811
     assert "send_key" not in json.dumps(seen)
     digest = _db.session.get(Node, entry["id"]).send_key
     assert digest and digest not in json.dumps(seen)
+
+
+# ── Nothing is offered or started twice ──────────────────────────────────
+
+def test_a_reply_that_offered_an_errand_offers_it_once(app):  # noqa: F811
+    from backend.models import Errand
+    asked = _mock_llm.generate_llm_response.delay
+    asked.reset_mock()
+    first = _send(app, url="/api/textmode/start", privacy_level="private")
+    assert asked.call_count == 1
+    # The reply is written meanwhile and ends with an offer
+    # (tasks/llm_completion._apply_errand_offer).
+    reply = _db.session.get(Node, first["llm_node_id"])
+    reply.set_content("### Errand\n\nI could find out why trains stand.")
+    reply.llm_task_status = "completed"
+    reply.tool_calls_meta = json.dumps([{
+        "name": "propose_errand", "status": "success",
+        "apply_status": "pending_approval"}])
+    offer = Draft(user_id=_user("anna").id, parent_id=reply.id,
+                  label="errand_pending")
+    offer.set_content("")
+    _db.session.add(offer)
+    _db.session.commit()
+
+    again = _send(app, url="/api/textmode/start", privacy_level="private")
+
+    assert again == first and asked.call_count == 1
+    assert Draft.query.filter_by(label="errand_pending").count() == 1
+    assert Errand.query.count() == 0
 
 
 # ── Save on the edit form ────────────────────────────────────────────────

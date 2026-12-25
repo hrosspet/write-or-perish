@@ -66,8 +66,19 @@ FAILURES = {
     "error": "The model's provider ended it with an error.",
     "no_search": "The model of this session can't search the web.",
     "gone": "The session was deleted.",
+    "shared": "An errand reads the whole session, and here that can be "
+              "other people's words from a shared thread. Ask for it in a "
+              "session of your own without them.",
     "off": "Errands are switched off at the moment, so Loore stopped.",
 }
+
+
+# What a reply is told in such a session, after its prompt's guidance.
+NOT_AMONG_OTHERS = (
+    "[No errand can be offered or begun in this session, because other "
+    "people's words from a shared thread would be read for it: write no "
+    "\"### Errand\" section. If the user asks for one, say that it needs a "
+    "session of their own without those words.]")
 
 
 class Refused(Exception):
@@ -132,6 +143,7 @@ def refusal(errand, user, cap=True):
     """The code of why no (further) request may be made for *errand* now,
     or None. Asked at every press, right before every request and, without
     the month's allowance (*cap*), every two seconds while one runs."""
+    from backend.utils.circles import among_others
     from backend.utils.hidden_rows import account_on_hold
     from backend.utils.llm_nodes import reply_refusal
     from backend.utils.privacy import account_allows_ai
@@ -144,6 +156,10 @@ def refusal(errand, user, cap=True):
     node = _alive(errand.node_id)
     if node is None:
         return "gone"
+    if among_others(node, user.id):
+        # Circles: other people's words would be read for the note and for
+        # Loore's own words at the end.
+        return "shared"
     if not account_allows_ai(user):
         return "ai_off"
     if not ai_replies_allowed(user):
