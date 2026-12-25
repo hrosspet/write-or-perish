@@ -60,7 +60,6 @@ from backend.models import (
     Node, NodeVersion, NodeTranscriptChunk, TTSChunk, Draft,
     ReferenceAction, ShareDraft, Thread,
 )
-from backend.utils.kept_rows import KeptRows
 
 logger = get_task_logger(__name__)
 
@@ -238,6 +237,7 @@ def finalize_deleted_nodes(now=None):
 
     # What the database has of an entry and the models don't know: a
     # change was taken back (utils/kept_rows.py).
+    from backend.utils.kept_rows import KeptRows
     kept = KeptRows()
     purged = 0
     wiped = 0
