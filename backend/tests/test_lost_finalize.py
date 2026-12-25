@@ -288,7 +288,7 @@ def test_a_first_piece_that_never_comes(world, redis):
     world.work_off()
     draft = world.draft(session)
     assert draft.streaming_status == "completed"
-    assert recording_limits.NOTE_FAILED in draft.text
+    assert recording_limits.NOTE_UNREADABLE in draft.text
     assert recording_limits.NOTE_MISSING in draft.text
     assert world.folder(session) == ["two"]
 

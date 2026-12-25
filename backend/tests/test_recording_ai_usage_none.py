@@ -726,6 +726,7 @@ class TestDictationFinalize:
                    tasks.root).started_ai_usage = "chat"
         _db.session.commit()
 
+        self._stopped("s-fin")
         tasks.st.finalize_draft_streaming(MagicMock(), "s-fin", 2)
 
         delay.assert_called_once()
