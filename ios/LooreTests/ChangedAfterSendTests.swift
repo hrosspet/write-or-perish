@@ -65,14 +65,15 @@ class WritingFormTestCase: StubbedAppTestCase {
 
     func arrived(_ model: NodeFormModel) async { await app.writings.arrived(at: model.writing.place) }
 
-    /// Final: the compiler refuses a closure that doesn't escape in an asynchronous method that can be overridden.
-    final func eventually(_ what: String, _ condition: () -> Bool) async {
+    /// `@nonobjc`, as `send` below: Objective-C sees a test case's methods, and there an asynchronous one can't take a
+    /// closure that doesn't escape. Only a build says so, no type check.
+    @nonobjc func eventually(_ what: String, _ condition: () -> Bool) async {
         for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertTrue(condition(), "timed out waiting: \(what)")
     }
 
     /// Send, and what happens before its answer is there.
-    final func send(_ model: NodeFormModel, _ place: Place, meanwhile: () async -> Void = {}) async {
+    @nonobjc func send(_ model: NodeFormModel, _ place: Place, meanwhile: () async -> Void = {}) async {
         server.delay(place.send, 0.4)
         let before = calls.filter { $0 == place.send }.count
         let sending = Task { await model.submit() }
