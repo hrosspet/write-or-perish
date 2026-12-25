@@ -25,6 +25,7 @@ import NodeOpeningSpinner from "./components/NodeOpeningSpinner";
 import useNodePrefetch from "./hooks/useNodePrefetch";
 import LoginPage from "./components/LoginPage";
 import ProtectedRoute from "./components/ProtectedRoute";
+import PlayerRoom from "./components/PlayerRoom";
 import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./components/PendingDestination";
 import VisionPage from "./pages/VisionPage";
 import WhyLoorePage from "./pages/WhyLoorePage";
@@ -288,6 +289,7 @@ function App() {
       <div>
         <NavBar />
         {page(true)}
+        <PlayerRoom />
       </div>
       </AppDialogProvider>
     </AudioProvider>
@@ -550,6 +552,7 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         )}
+        <PlayerRoom />
         </div>
       </div>
       </AppDialogProvider>
