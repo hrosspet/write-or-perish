@@ -28,6 +28,7 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { discardRecording, recordingOnOffer, recordingText } from "../utils/leftRecording";
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -42,6 +43,7 @@ export const AUDIO_NEEDS_AI_ACCOUNT =
 // public (Peter, 2026-12-11: "yes pls"). A new entry starts Private or
 // Public only, so this is the one sentence; Private gets none.
 export const ENTRY_WILL_BE_PUBLIC = "This entry will be public.";
+const RECOVERING = "Transcribing recovered audio...";
 const privacyLineStyle = {
   fontFamily: "var(--sans)",
   fontWeight: 300,
@@ -50,6 +52,7 @@ const privacyLineStyle = {
   color: "var(--text-secondary)",
   margin: "8px 0 0",
 };
+const recordingNoteStyle = { ...privacyLineStyle, margin: "0 0 8px" };
 
 const NodeForm = forwardRef(
   (
@@ -194,7 +197,9 @@ const NodeForm = forwardRef(
     // Draft auto-save hook
     const {
       draft,
+      elsewhere,
       isLoaded: isDraftLoaded,
+      fetchDraft,
       saveDraft,
       saveDraftNow,
       deleteDraft,
@@ -305,6 +310,17 @@ const NodeForm = forwardRef(
       publicParentLock ? "public" : privacyLevel);
     const autoGenerateOn = useAutoGenerate && !autoGenerateLocked;
 
+    // A draft comes into the box. The text of a finished recording keeps its
+    // session, so that Send makes the entry of it, with its audio, and what
+    // the server says about it (`note`: a part that reached Loore late).
+    const [recordingNote, setRecordingNote] = useState(null);
+    const showDraft = useCallback((loaded) => {
+      setContent(loaded.content);
+      setHasDraft(true);
+      setStreamingSessionId(loaded.session_id || null);
+      setRecordingNote(loaded.note || null);
+    }, []);
+
     // Auto-populate form with draft when loaded
     useEffect(() => {
       if (isDraftLoaded && draft && draft.content) {
@@ -321,8 +337,7 @@ const NodeForm = forwardRef(
           return;
         }
         // Auto-populate the form with draft content
-        setContent(draft.content);
-        setHasDraft(true);
+        showDraft(draft);
         // Typed on the entry's text while such an edit was offered, which
         // is still kept (#766).
         if (editMode && draft.older_draft && draft.older_draft.content !== draft.content) {
@@ -331,131 +346,100 @@ const NodeForm = forwardRef(
       }
     }, [isDraftLoaded, draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Recovery: when a draft has stored (untranscribed) audio chunks,
-    // trigger server-side transcription and poll for completion.
-    //
-    // Only for a session nobody is recording: GET /drafts/ no longer
-    // returns a live session (#320), so what arrives here was left behind
-    // (reload, crash, navigating away mid-recording). The user is asked
-    // first, with the voice page's banner (#389); Recover starts this and
-    // the transcript comes into the box, Discard removes the recording.
-    // If the session turns out to be live after all (its tab resumed it),
-    // the server refuses (409) or reports `live`, and this view lets go of
-    // it instead of completing it.
-    const [recoveryOffered, setRecoveryOffered] = useState(false);
+    // A recording on offer above Send (#389, A.247): one left behind in this
+    // place (reload, crash, navigating away mid-recording), or one that
+    // another tab or device holds without sending audio. GET /drafts/ returns
+    // no session that somebody is recording (#320). The user is asked first,
+    // with the voice page's banner: Recover brings its transcript into the
+    // box, Discard removes the recording, "Leave it there" only hides it.
+    // Not while a dictation runs or its text is in the box: an entry has the
+    // audio of one recording.
+    const [offer, setOffer] = useState(null);
+    const showOffer = offer && !streamingSessionId && !isStreamingRecording;
+    // What became of the last press there, when it did not work.
+    const [offerProblem, setOfferProblem] = useState(null);
     const contentRef = React.useRef(content);
     contentRef.current = content;
+    const goneRef = React.useRef(false);
     useEffect(() => {
-      if (!isDraftLoaded || !draft) return;
-      if (!draft.session_id || !draft.has_stored_chunks) return;
-      setRecoveryOffered(true);
-    }, [isDraftLoaded, draft]);
+      goneRef.current = false;
+      return () => { goneRef.current = true; };
+    }, []);
+    useEffect(() => {
+      if (isDraftLoaded) setOffer(recordingOnOffer({ draft, elsewhere }));
+    }, [isDraftLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const handleRecoverRecording = useCallback(() => {
-      if (!draft) return;
-      setRecoveryOffered(false);
+    // The recording is no longer on offer here: what else waits in this
+    // place. It hid the plain typed draft (GET returns the newest one): show
+    // it, so the next keystroke does not autosave over it. Text already in
+    // the box wins.
+    const lookAgain = useCallback(async () => {
+      try {
+        const found = await fetchDraft();
+        if (goneRef.current) return;
+        const next = recordingOnOffer(found);
+        setOffer(next);
+        if (found.draft?.content && next !== found.draft && !contentRef.current.trim()) {
+          showDraft(found.draft);
+        }
+      } catch (err) {
+        console.error('[NodeForm] Failed to look for other drafts:', err);
+      }
+    }, [fetchDraft, showDraft]);
+
+    const handleRecoverRecording = useCallback(async () => {
+      const recording = offer;
+      setOffer(null);
+      setOfferProblem(null);
       setIsRecoveringAudio(true);
-      setStreamingSessionId(draft.session_id);
+      setStreamingSessionId(recording.session_id);
       // Text typed while the banner was up stays: the transcript goes after it.
       const typedBefore = contentRef.current;
       const withTyped = (transcript) =>
         typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
-      const letGo = () => {
-        setIsRecoveringAudio(false);
+      const { text, problem, stays } = await recordingText(recording, {
+        onText: (soFar) => setContent(withTyped(soFar)),
+        isOver: () => goneRef.current,
+      });
+      if (goneRef.current) return;
+      setIsRecoveringAudio(false);
+      setOfferProblem(problem);
+      if (text === null) {
+        // The form doesn't get it: the box is as it was.
         setStreamingSessionId(null);
-      };
-
-      const triggerRecovery = async () => {
-        try {
-          try {
-            await api.post(`/drafts/streaming/${draft.session_id}/transcribe-remaining`);
-          } catch (err) {
-            if (err.response?.status === 409) {
-              console.warn('[NodeForm] Recording is live in another tab; not recovering it here');
-              letGo();
-              return;
-            }
-            throw err;
-          }
-
-          // Poll for completion
-          const pollInterval = setInterval(async () => {
-            try {
-              const res = await api.get(`/drafts/streaming/${draft.session_id}/status`);
-              const { streaming_status, content, live } = res.data;
-
-              if (live) {
-                clearInterval(pollInterval);
-                letGo();
-                return;
-              }
-
-              if (content) {
-                setContent(withTyped(content));
-              }
-
-              if (streaming_status === 'completed' || streaming_status === 'failed') {
-                clearInterval(pollInterval);
-                setIsRecoveringAudio(false);
-                if (content) {
-                  saveDraft(withTyped(content));
-                  setHasDraft(true);
-                }
-              }
-            } catch (err) {
-              console.error('[NodeForm] Recovery poll error:', err);
-              clearInterval(pollInterval);
-              setIsRecoveringAudio(false);
-            }
-          }, 3000);
-
-          // Safety timeout: stop polling after 5 minutes
-          setTimeout(() => {
-            clearInterval(pollInterval);
-            setIsRecoveringAudio(false);
-          }, 5 * 60 * 1000);
-        } catch (err) {
-          console.error('[NodeForm] Failed to trigger audio recovery:', err);
-          setIsRecoveringAudio(false);
-        }
-      };
-
-      triggerRecovery();
-    }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
+        setContent(typedBefore);
+        if (stays) setOffer(recording);
+        else lookAgain();
+        return;
+      }
+      setRecordingNote(recording.note || null);
+      if (text) {
+        setContent(withTyped(text));
+        saveDraft(withTyped(text));
+        setHasDraft(true);
+      }
+    }, [offer, lookAgain, saveDraft]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
     const handleDiscardRecording = useCallback(async () => {
-      if (!draft || !draft.session_id) return;
-      try {
-        await api.delete(`/drafts/streaming/${draft.session_id}/discard`);
-      } catch (err) {
-        console.error('[NodeForm] Failed to discard recording:', err);
-      }
-      setRecoveryOffered(false);
-      // The recording hid the plain typed draft of this place (GET returns
-      // the newest one): show it, so the next keystroke does not autosave
-      // over it. Text already typed in the box wins.
-      try {
-        const params = new URLSearchParams();
-        if (editMode && nodeId) params.append('node_id', nodeId);
-        if (!editMode && parentId) params.append('parent_id', parentId);
-        const res = await api.get(`/drafts/?${params.toString()}`);
-        if (res.data && res.data.content && !res.data.session_id) {
-          if (!contentRef.current.trim()) {
-            setContent(res.data.content);
-            setHasDraft(true);
-          }
-        }
-      } catch (_) { /* no typed draft */ }
-    }, [draft, editMode, nodeId, parentId]);
+      setOfferProblem(null);
+      const refused = await discardRecording(offer.session_id);
+      if (goneRef.current) return;
+      setOfferProblem(refused);
+      if (refused) return;
+      setOffer(null);
+      await lookAgain();
+    }, [offer, lookAgain]);
 
     // Handle discard draft
     const handleDiscardDraft = useCallback(() => {
       // Only the text typed here; an older edit on offer stays (#766).
       deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
+      setStreamingSessionId(null);
+      setRecordingNote(null);
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
     }, [deleteDraft, initialContent, olderDraft]);
@@ -478,6 +462,8 @@ const NodeForm = forwardRef(
       if (!editMode) {
         setContent("");
         setUploadedFile(null);
+        setRecordingNote(null);
+        setOfferProblem(null);
       }
       onSuccess(data);
     }, [editMode, onSuccess]);
@@ -715,7 +701,8 @@ const NodeForm = forwardRef(
         }
 
         // Handle streaming transcription completion - draft exists, create node from it
-        if (streamingSessionId) {
+        // (a file chosen since took the place of its text)
+        if (streamingSessionId && !uploadedFile) {
           // Save the streaming draft as a node with any edits the user made.
           // Top-level entries carry the same decisions the typed paths make
           // below: Agentic Reply → textmode system node (like
@@ -938,6 +925,9 @@ const NodeForm = forwardRef(
           // toast says what happened to this press.
           addToast(spendCapToastMessage('upload'), 8000);
         } else {
+          // The recording of this text is gone (sent or discarded in another
+          // tab): the next Send saves the text as a typed one.
+          if (err.response?.status === 404) setStreamingSessionId(null);
           setError(err.response?.data?.error || err.message || "Error submitting form.");
         }
         setLoading(false);
@@ -968,7 +958,11 @@ const NodeForm = forwardRef(
         ? "You're offline — reconnect to record or upload audio."
         : isStreamingRecording
         ? "Finish the current recording first."
+        : isRecoveringAudio
+        ? RECOVERING
         : "";
+    // A dictation runs, or a recording's text is still coming into the box.
+    const recordingBusy = isStreamingRecording || isRecoveringAudio;
 
     // Format time ago for last saved indicator
     const formatTimeAgo = (date) => {
@@ -986,12 +980,13 @@ const NodeForm = forwardRef(
     // be loading / offline / mid-recording. Plain Enter still inserts a newline.
     const canSubmit =
       (content.trim().length > 0 || (!editMode && !!uploadedFile)) &&
-      !loading && isOnline && !isStreamingRecording;
+      !loading && isOnline && !recordingBusy;
     useSubmitShortcut(textareaRef, () => handleSubmit(), canSubmit);
 
     return (
       <>
       <form onSubmit={handleSubmit}>
+        {recordingNote && <p style={recordingNoteStyle}>{recordingNote}</p>}
         {/* Text entry */}
         <textarea
           ref={textareaRef}
@@ -1225,7 +1220,7 @@ const NodeForm = forwardRef(
           </div>
         )}
 
-        {recoveryOffered && draft && (
+        {showOffer && (
           <div style={{
             display: 'flex',
             flexDirection: 'column',
@@ -1236,12 +1231,20 @@ const NodeForm = forwardRef(
             marginBottom: '8px',
           }}>
             <RecoveryBanner
-              draft={draft}
-              note="Recover turns the recording into text in this box."
+              draft={offer}
+              note={offer.live_elsewhere
+                ? "The recording is turned into text in this box."
+                : "Recover turns the recording into text in this box."}
               continueLabel="Recover"
               onContinue={handleRecoverRecording}
               onDiscard={handleDiscardRecording}
+              onLeave={() => { setOffer(null); setOfferProblem(null); }}
             />
+          </div>
+        )}
+        {offerProblem && (
+          <div role="alert" style={{ color: "var(--accent)", fontFamily: "var(--sans)", fontSize: "0.9rem" }}>
+            {offerProblem}
           </div>
         )}
 
@@ -1257,7 +1260,7 @@ const NodeForm = forwardRef(
             fontWeight: 300,
             marginBottom: '8px',
           }}>
-            Transcribing recovered audio...
+            {RECOVERING}
           </div>
         )}
 
@@ -1330,12 +1333,12 @@ const NodeForm = forwardRef(
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
             <button
               type="submit"
-              disabled={loading || !isOnline || isStreamingRecording}
+              disabled={loading || !isOnline || recordingBusy}
               style={{
                 borderColor: 'var(--accent)',
                 color: 'var(--accent)',
-                opacity: !isOnline || isStreamingRecording ? 0.35 : 1,
-                cursor: loading || !isOnline || isStreamingRecording ? 'not-allowed' : 'pointer',
+                opacity: !isOnline || recordingBusy ? 0.35 : 1,
+                cursor: loading || !isOnline || recordingBusy ? 'not-allowed' : 'pointer',
               }}
             >
               {isUploading
@@ -1352,7 +1355,7 @@ const NodeForm = forwardRef(
               <button
                 type="button"
                 onClick={handleDiscardDraft}
-                disabled={loading}
+                disabled={loading || isRecoveringAudio}
                 style={{ padding: '8px 16px', cursor: 'pointer' }}
               >
                 Discard draft
@@ -1369,6 +1372,7 @@ const NodeForm = forwardRef(
                     // Capture content before streaming starts so we can append to it
                     preStreamingContentRef.current = content;
                     setIsStreamingRecording(true);
+                    setOfferProblem(null);
                   }}
                   onTranscriptUpdate={(transcript) => {
                     // Append new transcript to pre-existing content
@@ -1402,7 +1406,7 @@ const NodeForm = forwardRef(
                     setLoading(false);
                     setIsStreamingRecording(false);
                   }}
-                  disabled={loading || uploadedFile || !aiOn}
+                  disabled={loading || uploadedFile || !aiOn || isRecoveringAudio}
                 />
                 {!hideAudioUpload && (
                   <>
@@ -1417,8 +1421,8 @@ const NodeForm = forwardRef(
                         disabled elements don't fire hover, so a title on the
                         button itself never shows (#62). */}
                     <span
-                      title={(isStreamingRecording || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
-                      style={{ display: 'inline-flex', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
+                      title={(recordingBusy || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
+                      style={{ display: 'inline-flex', cursor: recordingBusy || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
                     >
                       <button
                         type="button"
@@ -1433,8 +1437,8 @@ const NodeForm = forwardRef(
                           }
                           fileInputRef.current?.click();
                         }}
-                        disabled={isStreamingRecording || !aiOn || !isOnline}
-                        style={{ padding: '8px 16px', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || !aiOn || !isOnline ? 'none' : 'auto' }}
+                        disabled={recordingBusy || !aiOn || !isOnline}
+                        style={{ padding: '8px 16px', cursor: recordingBusy || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: recordingBusy || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: recordingBusy || !aiOn || !isOnline ? 'none' : 'auto' }}
                       >
                         Upload
                       </button>

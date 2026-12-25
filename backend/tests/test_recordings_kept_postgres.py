@@ -186,7 +186,6 @@ class _Crowd(Run):
         super().__init__(world, seed)
         self.seed = seed
         self.trouble = False
-        self.discarded = set()
         self.sending = set()    # one Send for a recording (not the matter
         #                         here: two at once make two entries)
         self.over = threading.Event()
@@ -240,7 +239,7 @@ class _Crowd(Run):
             if listed and rng.random() < 0.15:
                 session = rng.choice(listed)["session_id"]
                 if device.discard(session).status_code == 200:
-                    self.discarded.add((session, device.key))
+                    self.unwanted.add(session)
                     self.thrown_away |= set(device._drop_session(session))
         return [start, speak, speak, speak, send, send, send, send, stop,
                 leave, take, discard]
@@ -266,8 +265,9 @@ class _Crowd(Run):
                 answer = form.send()
                 if answer.status_code == 201:
                     node = answer.get_json()["id"]
-                    self.sent[node] = (text, self.world.folders().get(
-                        f"nodes/{self.world.user_id}/{node}", []))
+                    self.entry_of[session] = node
+                    self.sent[node] = (text, self.world.played(
+                        f"nodes/{self.world.user_id}/{node}"))
         return [open_, poll, poll, send]
 
     def worker(self):
@@ -300,12 +300,11 @@ class _Crowd(Run):
 
     def thrown_away_with_their_recording(self):
         """What lay in a recording at the moment the person discarded it."""
-        sessions = {session for session, _key in self.discarded}
         with self.world.app.app_context():
             places = {(p.session_id, p.chunk_index, p.sha256): p.stored_in
                       for p in StreamingPiece.query}
         gone = {place[:2] for place, stored_in in places.items()
-                if stored_in in sessions}
+                if stored_in in self.unwanted}
         return {word for word, (session, number) in self.where_said.items()
                 if (session, number) in gone}
 
