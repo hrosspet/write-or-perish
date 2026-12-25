@@ -34,7 +34,8 @@ from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
-    Draft, Node, NodeTranscriptChunk, User,
+    Draft, Node, NodeReader, NodeTranscriptChunk, NodeVersion, User,
+    UserNotification,
 )
 from backend.tests.module_stubs import stub_module  # noqa: E402
 
@@ -476,3 +477,135 @@ def test_the_database_keeps_one_entry_per_key_and_person(app):
         with pytest.raises(IntegrityError):
             _db.session.commit()
         _db.session.rollback()
+
+
+# ── Save on the edit form ────────────────────────────────────────────────
+
+def _put(app, node_id, answers=None, **body):
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["_user_id"] = str(app.user_id)
+        sess["_fresh"] = True
+    answer = client.put(f"/api/nodes/{node_id}", json={
+        "privacy_level": "circles", "ai_usage": "chat",
+        "circle_ids": [], "circle_usernames": ["matis"], **body})
+    if answers is not None:
+        answers.append(answer)
+    return answer
+
+
+def _who_reads(app):
+    with app.app_context():
+        found = ([(n.id, n.privacy_level, n.audience_root_id,
+                   n.circle_loore_reads, n.get_content())
+                  for n in Node.query.order_by(Node.id)],
+                 sorted((r.node_id, r.user_id) for r in NodeReader.query),
+                 NodeVersion.query.count(), UserNotification.query.count())
+        _db.session.rollback()
+        return found
+
+
+@pytest.mark.parametrize("taking_back", ["done", "running"])
+def test_a_second_save_is_taken_back_as_a_whole(app, monkeypatch, taking_back):
+    """The first Save shared the entry and the discussion above it, and its
+    answer was lost. The author takes the discussion back in another tab;
+    the second press then writes nothing (test_send_once_shared), also when
+    it arrives while the other tab's request still runs, and it holds no
+    row afterwards."""
+    from backend.utils import circles
+    app.config["CIRCLES_V1"] = True
+    above = _parent(app)
+    with app.app_context():
+        entry = Node(user_id=app.user_id, human_owner_id=app.user_id,
+                     node_type="user", ai_usage="chat", parent_id=above)
+        entry.set_content("Old.")
+        _db.session.add_all([entry, User(username="matis", approved=True,
+                                         plan="alpha")])
+        _db.session.commit()
+        entry_id = entry.id
+    press = dict(content="New.", base_content="Old.", share_path=True)
+    assert _put(app, entry_id, **press).status_code == 200
+    shared = _who_reads(app)
+    assert shared[0][0][:3] == (above, "circles", entry_id)
+    assert _put(app, entry_id, **press).status_code == 200
+    assert _who_reads(app) == shared
+
+    back = dict(content="New.", base_content="New.", share_path=False)
+    answers = []
+    if taking_back == "done":
+        assert _put(app, entry_id, **back).status_code == 200
+        again = _put(app, entry_id, **press)
+    else:
+        stop = _Stop(monkeypatch, circles, "release_thread_path")
+        other = threading.Thread(target=_put, args=(app, entry_id),
+                                 kwargs=dict(back, answers=[]))
+        other.start()
+        assert stop.reached.wait(20)
+        second = threading.Thread(target=_put, args=(app, entry_id, answers),
+                                  kwargs=press)
+        second.start()
+        for _ in range(100):
+            if _waiting_in_the_database(app):
+                break
+            time.sleep(0.1)
+        assert _waiting_in_the_database(app)
+        stop.go.set()
+        other.join()
+        second.join()
+        again = answers[0]
+    assert again.status_code == 409, again.get_json()
+    assert again.get_json()["code"] == "content_changed"
+    taken_back = _who_reads(app)
+    assert taken_back[0][0][:3] == (above, "private", None)
+    assert taken_back[1:] == shared[1:] and taken_back[0][1] == shared[0][1]
+    with app.app_context():
+        _db.session.execute(text("SELECT id FROM node FOR UPDATE NOWAIT"))
+        _db.session.rollback()
+
+
+def test_two_forms_share_one_entry_at_the_same_time(app, monkeypatch):
+    """Both forms got the entry before it was shared. The second request
+    waits for the first one, and then changes nothing."""
+    from backend.utils import circles
+    app.config["CIRCLES_V1"] = True
+    with app.app_context():
+        entry = Node(user_id=app.user_id, human_owner_id=app.user_id,
+                     node_type="user", ai_usage="chat",
+                     privacy_level="circles")
+        entry.set_content(TEXT)
+        _db.session.add_all([entry] + [
+            User(username=name, approved=True, plan="alpha")
+            for name in ("matis", "nora")])
+        _db.session.commit()
+        entry_id = entry.id
+
+    def share(name, answers):
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["_user_id"] = str(app.user_id)
+            sess["_fresh"] = True
+        answer = client.put(f"/api/nodes/{entry_id}/audience", json={
+            "circle_ids": [], "circle_usernames": [name], "if_unset": True})
+        answers.append((answer.status_code, answer.get_json()))
+
+    first, second = [], []
+    stop = _Stop(monkeypatch, circles, "apply_requested_sharing")
+    threads = [threading.Thread(target=share, args=("matis", first)),
+               threading.Thread(target=share, args=("nora", second))]
+    threads[0].start()
+    assert stop.reached.wait(20)
+    threads[1].start()
+    for _ in range(100):
+        if _waiting_in_the_database(app):
+            break
+        time.sleep(0.1)
+    assert _waiting_in_the_database(app)
+    stop.go.set()
+    for thread in threads:
+        thread.join()
+    assert first[0][0] == 200 and "already_set" not in first[0][1]
+    assert second == [(200, {"id": entry_id, "already_set": True})]
+    with app.app_context():
+        assert [User.query.get(r.user_id).username
+                for r in NodeReader.query] == ["matis"]
+        assert UserNotification.query.count() == 1

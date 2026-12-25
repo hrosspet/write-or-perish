@@ -1116,6 +1116,23 @@ def _shared_path_ids(node, user_id):
             if n.privacy_level == "circles" and n.audience_root_id == node.id}
 
 
+def _access_as_set(node, user_id):
+    """Everything an edit can set about who and what may read *node*, as
+    it stands now, to compare before and after a Save that comes from a
+    form opened on an older text (update_node)."""
+    from backend.utils import circles as cz
+    from backend.utils.privacy import pointers_may_exist
+    on = pointers_may_exist()
+    return {
+        "level": node.privacy_level,
+        "ai_usage": node.ai_usage,
+        "entry": node.audience_root_id,
+        "chosen": cz.chosen_readers(node.id) if on else None,
+        "above": _shared_path_ids(node, user_id) if on else set(),
+        "only_thread": node.circle_loore_reads,
+    }
+
+
 def _circle_quote_refusal(node, user_id, new_text, old_text, old_readers,
                           shared_along=(), old_path_ids=None):
     """Circles: the 409 answer when this save shares a node with a circle
@@ -1220,15 +1237,19 @@ def update_node(node_id):
         return bad_base
     # The form was opened on an older text than the entry's (#799).
     stale_base = False
+    # The text is already the one being saved: Save pressed again after a
+    # lost answer (#1008).
+    saved_already = False
     if base_content is not None:
         node = Node.query.filter_by(id=node.id).populate_existing() \
             .with_for_update().one()
         stored = node.get_content()
-        # Save pressed again after a lost answer (#1008): the text is the
-        # one being saved, so nothing newer is lost by going on.
         stale_base = stored != base_content
+        # It goes on only where nothing is left to change (below), so it
+        # never sets back what the author changed since the first press.
+        saved_already = stale_base and new_content == stored
         if stale_base and (
-                new_content not in (base_content, stored)
+                not (saved_already or new_content == base_content)
                 or _widens_access(node, data)):
             # A text made on an older version, or a setting that lets more
             # people or AI read a text the form never showed (#799
@@ -1270,6 +1291,8 @@ def update_node(node_id):
                    else set())
     old_path_ids = (_shared_path_ids(node, current_user.id)
                     if data.get("share_path") else None)
+    access_before = (_access_as_set(node, current_user.id)
+                     if stale_base else None)
     # Handle privacy settings updates (optional)
     if "privacy_level" in data:
         privacy_level = data["privacy_level"]
@@ -1317,9 +1340,15 @@ def update_node(node_id):
         # Circles, with #799: a form opened on an older text may not
         # widen who reads the newer one. At the same level "circles", an
         # audience that gains a reader widens it, as a wider level does
-        # (_widens_access). Nothing is saved.
-        if (stale_base and node.privacy_level == "circles"
-                and circle_readers(node) - old_readers - {current_user.id}):
+        # (_widens_access), and so do the discussion leading up to the
+        # entry and more for Loore to read than this thread. Nothing is
+        # saved.
+        if stale_base and node.privacy_level == "circles" and (
+                circle_readers(node) - old_readers - {current_user.id}
+                or (_shared_path_ids(node, current_user.id)
+                    - access_before["above"])
+                or (access_before["only_thread"]
+                    and not node.circle_loore_reads)):
             db.session.rollback()
             return content_changed_response()
 
@@ -1454,6 +1483,20 @@ def update_node(node_id):
             audience_from=node if "privacy_level" in data else None,
             kept_from_train=kept_from_train,
         )
+    # Save pressed again finds everything as the first press left it, or
+    # the author has changed since who or what reads the entry or the
+    # discussion above it: that stays, and nothing is saved. Nor does a
+    # form opened on an older text change who reads a reply below the
+    # entry, unless it closes it.
+    if stale_base and (
+            saved_already
+            and _access_as_set(node, current_user.id) != access_before
+            or any(n.privacy_level != "private"
+                   and n.settings_before != (n.privacy_level,
+                                             n.audience_root_id)
+                   for n in cascaded)):
+        db.session.rollback()
+        return content_changed_response()
 
     # A public node quotes only public nodes (Peter, 2026-11-12): a node
     # made public here, with the replies it carries along, and new quotes
@@ -1589,7 +1632,12 @@ def set_node_audience(node_id):
     reads as private. The parts of a long entry go with it; an AI reply
     made when the entry was written does not, unless
     ``apply_to_descendants`` asks for the user's replies below it too.
-    Editing an entry's audience otherwise goes through PUT /<id>."""
+    Editing an entry's audience otherwise goes through PUT /<id>.
+
+    ``if_unset``: the form shares only an entry nobody has been chosen for
+    yet, and changes nothing otherwise (``already_set``). Two forms can
+    hold the same entry (docs/SEND-ONCE.md), and its author may have taken
+    it back before the second one's request comes."""
     from backend.utils import circles as cz
     node = Node.query.get(node_id)
     from backend.utils.privacy import answer_open_to_owner, is_others_thread_answer
@@ -1600,6 +1648,15 @@ def set_node_audience(node_id):
                 and not answer_open_to_owner(node, current_user.id))):
         return _node_not_found()
     data = request.get_json(silent=True) or {}
+    if data.get("if_unset"):
+        from backend.utils.node_deletion import lock_node
+        node = lock_node(node_id)
+        if node is None or node.deleted_at is not None:
+            db.session.rollback()
+            return _node_not_found()
+        if cz.audience_set(node):
+            db.session.rollback()
+            return jsonify({"id": node_id, "already_set": True}), 200
     old_privacy = node.privacy_level
     # An AI reply is shared by its owner once it is written, after they
     # have read it (Peter, 2026-11-12): not while it is.

@@ -9,8 +9,8 @@ the entry that is there. docs/SEND-ONCE.md says what a client sends and
 gets.
 
 - **What counts as the same press**: the key, the place, the text, the
-  privacy, the AI usage, and whether it starts an agentic session, all as
-  the request says them. Any of them changed gives another digest, so the
+  privacy, the circles and people it is shared with, the AI usage, and
+  whether it starts an agentic session, all as the request says them. Any of them changed gives another digest, so the
   change is saved as an entry of its own and never hidden behind the first.
 - **One decision** (same_press): whether a request is the same press as an
   entry is decided here alone, for the routes and for any check before them.
@@ -153,7 +153,28 @@ def _digest(user_id, data, place=None, agentic=False, content=None,
         data.get("entry"), data.get("privacy_level"), data.get("ai_usage"),
         content,
     ]
+    shared_with = _audience_of(data)
+    if shared_with:
+        sent.append(shared_with)
     return hashlib.sha256(json.dumps(sent).encode("utf-8")).hexdigest()
+
+
+def _audience_of(data):
+    """Who the request shares its entry with (circles.apply_requested_
+    sharing), in one order whatever the form's was. A request that chooses
+    nobody, and one whose form sends the choice in a second step, has
+    nothing here."""
+    from backend.utils.circles import split_names
+    circles = data.get("circle_ids")
+    chosen = {
+        "circle_ids": sorted(
+            str(i) for i in (circles if isinstance(circles, list) else [])),
+        "circle_usernames": sorted(
+            name.lower() for name in split_names(data.get("circle_usernames"))),
+        "share_path": bool(data.get("share_path")),
+        "circle_reads_only_thread": bool(data.get("circle_reads_only_thread")),
+    }
+    return {name: value for name, value in chosen.items() if value}
 
 
 def _text_of_recording(user_id, session_id):

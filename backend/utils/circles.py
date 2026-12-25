@@ -329,6 +329,17 @@ def is_shared_entry(node) -> bool:
             and node.audience_root_id == node.id)
 
 
+def audience_set(entry) -> bool:
+    """For the form that saved *entry*: whether it has nothing left to do
+    about who reads it. False only for an entry that is for circles while
+    nobody is chosen yet; the form then sends its choice in a second step
+    (PUT /nodes/<id>/audience). An entry that Send, pressed again, found
+    saved is not shared a second time, also when its author has changed
+    since who reads it (docs/SEND-ONCE.md)."""
+    return (entry.privacy_level != CIRCLES
+            or entry.audience_root_id is not None)
+
+
 def shared_entry_of(node):
     """The shared entry whose audience reads *node*, while it is shared
     (alive and still "circles"); None for anything else."""
@@ -1264,6 +1275,16 @@ def clear_audience(node):
     NodeReader.query.filter_by(node_id=node.id).delete(
         synchronize_session=False)
     forget_circle_access()
+
+
+def chosen_readers(entry_id):
+    """Whom the author chose for the entry: the ids of its circles, and of
+    the people named for it."""
+    return (
+        {cid for (cid,) in db.session.query(NodeCircle.circle_id)
+         .filter_by(node_id=entry_id)},
+        {uid for (uid,) in db.session.query(NodeReader.user_id)
+         .filter_by(node_id=entry_id)})
 
 
 def names_not_taken_off(node, usernames, usernames_from):
