@@ -1021,6 +1021,9 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertFalse(model.showsSelectors)
         XCTAssertEqual(shown(model), "public chat")
         XCTAssertEqual(model.hiddenPrivacyNotice, NodeFormModel.publicEntryNotice)
+        // Its request would otherwise reach the next test's server, and take that one's draft away.
+        let gone = await eventually { server[""] == nil }
+        XCTAssertTrue(gone)
     }
 
     func testADraftWithoutSettingsLeavesTheSimplifiedFormAsItIs() async throws {
