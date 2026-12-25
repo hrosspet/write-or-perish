@@ -437,12 +437,14 @@ class Said:
                 mark for i in ids - versions if i in self.changes
                 for mark in self.changes[i][0]}
             self.versions = versions & ids
-            # What only an edit that is not known now removed may be there.
-            removed = [{mark for i, (marks_removed, _subjects)
-                        in self.changes.items() if (i in ids) is known_now
-                        for mark in marks_removed}
-                       for known_now in (True, False)]
-            gone = gone - in_texts - (removed[1] - removed[0])
+            # What an edit removed that counted there and is not known now
+            # may be there, unless one that is known removed it too.
+            unknown = {i for i in self.changes
+                       if i <= version_id and i not in aside | ids}
+            by_known, by_unknown = (
+                {mark for i in which & set(self.changes)
+                 for mark in self.changes[i][0]} for which in (ids, unknown))
+            gone = gone - in_texts - (by_unknown - by_known)
             there = there | in_edits
         self.past.update({mark: (new_id, self.wrote[mark])
                           for mark in self.written - written})
@@ -1145,9 +1147,10 @@ class World:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
             for _section, sentence in read_lines(text):
                 for mark in marks(sentence) & self.said.kept:
-                    # (They may have taken over what the model put before.)
-                    if (_words(REWORDED.sub("", self.said.wrote[mark]))
-                            not in sentence
+                    wrote = self.said.wrote[mark]
+                    if waiting:     # taken over from the model since
+                        wrote = REWORDED.sub("", wrote)
+                    if (_words(wrote) not in sentence
                             and "one could say:" not in sentence):
                         self._fail(f"cut: {mark}, they wrote: "
                                    f"{self.said.wrote[mark]}", profile,

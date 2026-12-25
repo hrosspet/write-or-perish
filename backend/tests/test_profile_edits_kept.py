@@ -239,6 +239,32 @@ def test_a_merged_line_the_person_deleted_does_not_come_back(world, way):
     assert _in_use(world)[2] == []
 
 
+def test_the_world_notices_a_sentence_that_returns_at_an_old_version(
+        world, monkeypatch):
+    """The person deleted a sentence and went back past it, all before the
+    lists; then they go back once more. Nobody can tell what waited there,
+    but a sentence from before that is not among it. The world says so of
+    code that brings the oldest edit back then."""
+    from backend.utils import profile_edits
+    went_back = profile_edits.note_went_back
+
+    def brings_the_first_again(user, version, old, also=()):
+        went_back(user, version, old, also)
+        if old.waiting_profile_ids is None:
+            profile_edits._write(user, version, [first])
+    story = FINISHED + [
+        edit("clinic"), edit(change="drop"), ("go_back", {"to": 2}),
+        ("write", {"units": 90_000}), REST, edit("river"), ("repair", {}),
+        ("go_back", {"to": 1}), writing_from(60), REST]
+    pw.tell(world, 7, "chain", story)
+    first = next(int(step.split("-> ")[1].split()[0])
+                 for step in world.trace if "{u1}" in step)
+    monkeypatch.setattr(profile_edits, "note_went_back",
+                        brings_the_first_again)
+    with pytest.raises(pw.Failure, match="came back"):
+        pw.tell(world, 7, "chain", story)
+
+
 # How many random stories each way of building gets here; many more run
 # with PROFILE_STORIES=<n> (and PROFILE_STORIES_FROM=<seed>).
 RANDOM = int(os.environ.get("PROFILE_STORIES") or 6)
