@@ -938,7 +938,6 @@ def discard_streaming_draft(session_id):
     recording_pieces.say_how_it_ended(
         draft, recording_pieces.DISCARDED,
         device_key if valid_device_key(device_key) else None)
-    draft_id = draft.id
     draft_forms.end_recording(session_id, current_user.id, form)
     db.session.commit()
 
