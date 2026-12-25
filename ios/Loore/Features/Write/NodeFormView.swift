@@ -45,6 +45,9 @@ struct NodeFormView: View {
         .onChange(of: config.parentAIUsage) { _, usage in
             if let usage, let model { Task { await model.parentAIUsageChanged(usage) } }
         }
+        .onChange(of: config.parentAudience) { _, _ in
+            if let model { Task { await model.parentAudienceChanged() } }
+        }
         // Default privacy or AI usage changed in Account while the form was
         // kept: an untouched new entry follows them.
         .onChange(of: app.user?.defaultPrivacyLevel) { _, _ in model?.followAccountDefaults() }

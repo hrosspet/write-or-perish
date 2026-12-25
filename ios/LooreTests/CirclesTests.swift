@@ -942,6 +942,36 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertNil(again.dialog)
     }
 
+    /// The entry above is shared, or taken back, while the reply form is open under it.
+    func testAnOpenReplyAsksAgainWhoReadsTheThread() async {
+        let shared = sharedParent
+        let own = """
+        {"id":31,"node_type":"user","content":"p","user":{"id":5,"username":"seowriter"},
+         "privacy_level":"private","ai_usage":"chat"}
+        """
+        var now = own
+        StubURLProtocol.install { [self] request in
+            path(request) == "/api/nodes/31" ? .json(200, now) : .json(200, "{}")
+        }
+        let (model, _) = form(NodeFormConfig(parentId: 31, parentPrivacy: .private))
+        await model.start()
+        XCTAssertNil(model.threadAudienceNames)
+        XCTAssertEqual(model.effectivePrivacy, .private)
+
+        now = shared
+        model.parentPrivacyChanged(.circles)
+        await model.parentAudienceChanged()
+        XCTAssertEqual(model.threadAudienceNames, ["anna", "ben", "chidi"])
+        XCTAssertEqual(model.effectivePrivacy, .circles)
+        XCTAssertFalse(model.sharesEntry, "the reply is no entry of its own to share")
+
+        now = own
+        model.parentPrivacyChanged(.private)
+        await model.parentAudienceChanged()
+        XCTAssertNil(model.threadAudienceNames)
+        XCTAssertEqual(model.effectivePrivacy, .private)
+    }
+
     /// The last reader has left, or was taken out of the circle: "Send this reply?" would name nobody.
     func testAReplyInAThreadThatEverybodyElseHasLeftIsSentWithoutTheQuestion() async {
         StubURLProtocol.install { [self] request in

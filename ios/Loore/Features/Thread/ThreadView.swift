@@ -433,6 +433,7 @@ private struct ThreadContent: View {
                                     placeholder: model.readReplyMessage ? "Ask about these picks, or say what you make of them…"
                                         : "Type what's on your mind…")
         config.parentOwned = model.isOwner
+        config.parentAudience = model.audience
         config.showsCaretAgain = !model.isLong
         if model.readReplyMessage {
             config.submitOverride = { [model, autoGenerate] submission in

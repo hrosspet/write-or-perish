@@ -26,6 +26,9 @@ struct NodeFormConfig {
     /// The AI usage a reply starts with there, as the host shows it now; followed
     /// in the same way.
     var parentAIUsage: AIUsage?
+    /// Who reads the shared thread (Circles), as the host shows it now: when it changes, the
+    /// form asks for the parent again.
+    var parentAudience: NodeAudience?
     /// The parent is the viewer's own (they wrote it, or asked for the AI reply),
     /// as the host knows it; the form's own request for the parent replaces it.
     var parentOwned: Bool?
@@ -459,6 +462,12 @@ final class NodeFormModel {
     /// names it for a reply, which looks through some entries (`reply_ai_usage`).
     func parentAIUsageChanged(_ usage: AIUsage) async {
         follow(usage)
+        await readParent()
+    }
+
+    /// The parent was shared or taken back while the form was open (Circles): the reply is read
+    /// by the thread's people of now, as the server names them.
+    func parentAudienceChanged() async {
         await readParent()
     }
 
