@@ -646,11 +646,14 @@ const NodeForm = forwardRef(
         return;
       }
       // Its settings come with it, as they are now: somebody may have changed
-      // them since it was offered here. Not before: nobody can change the box
-      // until then, and what was typed there has its own.
+      // them since it was offered here, also after a choice made here (the
+      // stricter one counts then). Not before: nobody can change the box until
+      // then, and what was typed there has its own.
+      const { chosen, ...taken } = recordingRef.current;
+      const has = recorded ? settingsOfRecording({ ...left, recorded }) : taken.has;
+      const both = recorded ? strictestOf(chosen, has) : chosen;
       takeRecorded({
-        ...recordingRef.current,
-        ...(recorded && { has: settingsOfRecording({ ...left, recorded }) }),
+        has, chosen: Object.fromEntries(Object.keys(chosen).map((name) => [name, both[name]])),
       });
       endRecording();
       // From now on in the recording's own draft, also what was typed beside

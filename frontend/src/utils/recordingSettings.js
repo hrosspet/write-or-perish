@@ -38,6 +38,17 @@ export const stricterThan = (has, chosen) => Object.fromEntries(
   Object.entries(chosen).filter(([name, value]) =>
     STRICTEST_FIRST[name].indexOf(value) < STRICTEST_FIRST[name].indexOf(has[name])));
 
+// What of `waiting` wasn't in the request `sent`, which has its answer. Sent
+// twice, a choice could replace what was chosen on another device in between.
+const notInIt = (waiting, sent) => {
+  const { only_stricter: names = [], ...settings } = waiting;
+  const rest = Object.entries(settings).filter(([name, value]) => value !== sent[name]
+    || (sent.only_stricter?.includes(name) && !names.includes(name)));
+  const left = names.filter((name) => rest.some(([one]) => one === name));
+  return rest.length > 0
+    && { ...Object.fromEntries(rest), ...(left.length > 0 && { only_stricter: left }) };
+};
+
 export async function saveForRecording(sessionId, settings, { onlyStricter = false } = {}) {
   const going = onTheWay.has(sessionId);
   const { only_stricter: before = [], ...earlier } = onTheWay.get(sessionId) || {};
@@ -58,7 +69,12 @@ export async function saveForRecording(sessionId, settings, { onlyStricter = fal
       // the choice stays in the form and goes with the text.
       answered = err.response?.status < 500;
     }
-    if (!answered) await new Promise((resolve) => { setTimeout(resolve, AGAIN_MS); });
-    else if (onTheWay.get(sessionId) === sent) onTheWay.delete(sessionId);
+    if (!answered) {
+      await new Promise((resolve) => { setTimeout(resolve, AGAIN_MS); });
+    } else {
+      const rest = notInIt(onTheWay.get(sessionId), sent);
+      if (rest) onTheWay.set(sessionId, rest);
+      else onTheWay.delete(sessionId);
+    }
   }
 }
