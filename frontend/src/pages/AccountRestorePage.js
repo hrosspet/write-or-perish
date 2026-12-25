@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import api from "../api";
 import { skipUpdatesOnce } from "../hooks/useSessionUpdates";
 import { formatDeletionDate } from "../utils/dataDeletion";
+import { accountDeleted } from "../utils/unsentAudio";
 import {
   choiceRowStyle, choiceStyle, headingStyle, linkStyle, pageStyle, textStyle,
 } from "./accountPageStyles";
@@ -17,7 +18,10 @@ export default function AccountRestorePage() {
   useEffect(() => {
     let alive = true;
     api.get("/account/restore")
-      .then((res) => alive && setState({ offer: res.data }))
+      .then((res) => {
+        if (alive) setState({ offer: res.data });
+        accountDeleted(res.data);
+      })
       .catch(() => alive && setState({ none: true }));
     return () => { alive = false; };
   }, []);

@@ -5,6 +5,7 @@ import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
+import { accountDeleted } from "../utils/unsentAudio";
 
 // Create a new context
 const UserContext = createContext(null);
@@ -65,7 +66,10 @@ export const UserProvider = ({ children }) => {
       })
       .catch((err) => {
         console.error("Error fetching user:", err);
-        if (err?.response?.status === 401) choicesSignedOut();
+        const { status, data } = err?.response || {};
+        if (status === 401) choicesSignedOut();
+        // Deleted, here or on another device.
+        if (status === 401 && data?.code === "account_deleted") accountDeleted(data);
         setError(err);
         setLoading(false);
       });

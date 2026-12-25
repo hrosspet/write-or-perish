@@ -666,12 +666,19 @@ class TestBatchTask:
 
 
 class TestDictationFinalize:
+    def _stopped(self, session_id):
+        """What the Stop's route does to the draft before the task runs."""
+        Draft.query.filter_by(session_id=session_id).update(
+            {"streaming_status": "finalizing"})
+        _db.session.commit()
+
     def test_none_session_queues_nothing_and_says_why(self, tasks, monkeypatch):
         delay = MagicMock()
         monkeypatch.setattr(tasks.st.transcribe_chunk_batch, "delay", delay,
                             raising=False)
         _recording(tasks.user, "s-fin", "none", [0, 1], tasks.root)
 
+        self._stopped("s-fin")
         tasks.st.finalize_draft_streaming(MagicMock(), "s-fin", 2)
 
         delay.assert_not_called()
@@ -693,6 +700,7 @@ class TestDictationFinalize:
         _db.session.commit()
         _recording(tasks.user, "s-late", "none", [0, 1], tasks.root)
 
+        self._stopped("s-late")
         tasks.st.finalize_draft_streaming(
             MagicMock(), "s-late", 2, label="Voice", user_id=tasks.user.id,
             parent_id=parent.id, model="gpt-5")
@@ -718,6 +726,7 @@ class TestDictationFinalize:
                    tasks.root).started_ai_usage = "chat"
         _db.session.commit()
 
+        self._stopped("s-fin")
         tasks.st.finalize_draft_streaming(MagicMock(), "s-fin", 2)
 
         delay.assert_called_once()

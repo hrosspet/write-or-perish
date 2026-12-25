@@ -27,6 +27,11 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: recording-without-a-connection -->
+## 2026-12-25 — Keep talking when the connection drops
+
+If the connection drops while you record on the web, or your sign-in ends, the recording goes on. What hasn't reached Loore is kept in your browser and sent once you are back online and signed in, also if you closed the tab in between. When something can't be saved or turned into text, or the text takes longer than usual, Loore tells you at that moment.
+
 <!-- id: changed-after-send -->
 ## 2026-12-25 — Write on while Loore saves what you sent
 

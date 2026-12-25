@@ -123,6 +123,9 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
     var label: String?
     var content: String
     var chunkCount: Int
+    /// How long the recording is; its clock goes on from there (A.249). An
+    /// older server doesn't say: 15 s a chunk.
+    var recordedSeconds: Double
     var hasStoredChunks: Bool
     /// "audio/webm" | "audio/mp4" | nil
     var streamingMimeType: String?
@@ -136,6 +139,7 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
         case sessionId = "session_id"
         case parentId = "parent_id"
         case chunkCount = "chunk_count"
+        case recordedSeconds = "recorded_seconds"
         case hasStoredChunks = "has_stored_chunks"
         case streamingMimeType = "streaming_mime_type"
         case createdAt = "created_at"
@@ -151,6 +155,7 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
         label = c.tolerant(.label)
         content = c.tolerant(.content, default: "")
         chunkCount = c.tolerant(.chunkCount, default: 0)
+        recordedSeconds = c.tolerant(.recordedSeconds, default: Double(chunkCount) * 15)
         hasStoredChunks = c.tolerant(.hasStoredChunks, default: false)
         streamingMimeType = c.tolerant(.streamingMimeType)
         createdAt = c.tolerant(.createdAt)

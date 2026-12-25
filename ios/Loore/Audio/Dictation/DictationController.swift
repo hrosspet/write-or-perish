@@ -55,9 +55,17 @@ final class DictationController {
     @ObservationIgnored private var tickTask: Task<Void, Never>?
     @ObservationIgnored private var recordedData = Data()
     @ObservationIgnored private var warned = false
-    /// Codes already said for this recording's audio kept without its text
-    /// (`RecordingLimits`): once each.
-    @ObservationIgnored private var untranscribedNoticed: Set<String> = []
+    /// This recording's end of the text was said (`sayTextEnded`).
+    @ObservationIgnored private var textEndedSaid = false
+    /// Seconds of audio after which the rest is kept without its text (tests
+    /// shorten it).
+    @ObservationIgnored var untranscribedAfter = RecordingLimits.transcribedSeconds
+    /// How often, and for how long at most, `/status` is asked after finalize
+    /// (tests shorten both).
+    @ObservationIgnored var statusPoll: TimeInterval = 2
+    @ObservationIgnored var statusGiveUp: TimeInterval = 15 * 60
+    /// The text is said to be late after this long (tests shorten it).
+    @ObservationIgnored var textLateAfter = RecordingLimits.textLateSeconds
     @ObservationIgnored private var interruptionToast: Int?
     /// The current hold left the microphone running (a lost headset mic, #423).
     @ObservationIgnored private var holdKeepsCapture = false
@@ -95,7 +103,7 @@ final class DictationController {
         hasRecording = false
         recordedData = Data()
         warned = false
-        untranscribedNoticed = []
+        textEndedSaid = false
         elapsed = 0
         flowTask = Task { [weak self] in
             guard let self else { return }
@@ -254,13 +262,22 @@ final class DictationController {
         }
     }
 
-    /// A `chunk_error` that keeps the chunk's audio without its text: a toast
-    /// once per code; nothing for a failure.
+    /// A `chunk_error` that keeps the chunk's audio without its text says it,
+    /// if this phone has not; nothing for a failure.
     func noticeUntranscribed(_ code: String?) {
-        guard let code, let message = RecordingLimits.untranscribedMessage(code),
-              !untranscribedNoticed.contains(code), let app else { return }
-        untranscribedNoticed.insert(code)
-        app.toasts.show(message, duration: 10)
+        guard code == RecordingLimits.tooLongCode else { return }
+        sayTextEnded()
+    }
+
+    /// From here on the recording is kept as audio, without its text: said
+    /// once, with the chime and a notification (A.249; Voice says the same).
+    private func sayTextEnded() {
+        guard !textEndedSaid, let app else { return }
+        textEndedSaid = true
+        warned = true
+        app.audio.sounds.playLongRecordingWarning()
+        app.toasts.show(RecordingLimits.tooLongMessage, duration: 10)
+        LocalNotifier.post(.textEnded)
     }
 
     private func startTicker(_ gen: Int) {
@@ -268,7 +285,9 @@ final class DictationController {
         tickTask = Task { [weak self] in
             while let self, !Task.isCancelled, gen == self.generation, self.state == .recording {
                 self.elapsed = self.recorder?.elapsed ?? 0
-                if !self.warned && self.elapsed >= 59 * 60 {
+                if self.elapsed >= self.untranscribedAfter {
+                    self.sayTextEnded()
+                } else if !self.warned && self.elapsed >= 59 * 60 {
                     self.warned = true
                     self.app?.audio.sounds.playLongRecordingWarning()
                     self.app?.toasts.show(RecordingLimits.longRecordingWarning, duration: 10)
@@ -346,24 +365,45 @@ final class DictationController {
         }
     }
 
-    /// After finalize (never before, #320): `/status` every 2 s until completed.
+    /// After finalize (never before, #320): `/status` until completed. How it
+    /// ends otherwise is said, with the sound: the person may have put the
+    /// phone away (A.249).
     private func pollUntilDone(_ sid: String, _ gen: Int) async {
         guard let app else { return }
-        let deadline = Date().addingTimeInterval(15 * 60)
+        let began = Date()
+        let deadline = began.addingTimeInterval(statusGiveUp)
+        var lateToast: Int?
+        defer {
+            if let lateToast {
+                app.toasts.dismiss(lateToast)
+                LocalNotifier.withdraw(.textLate)
+            }
+        }
         while gen == generation, state == .finalizing, Date() < deadline, !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(statusPoll * 1_000_000_000))
             guard gen == generation, state == .finalizing else { return }
             if let status: StreamingSessionStatus = try? await app.api.get(APIPath.streamingStatus(sid), poll: true) {
                 if status.streamingStatus == .completed {
                     complete(sid, content: status.content)
                     return
                 }
-                if status.streamingStatus == .failed {
-                    fail("Streaming transcription failed")
+                if status.streamingStatus == .failed || status.streamingStatus == .recording {
+                    app.audio.sounds.playError()
+                    fail(status.streamingStatus == .failed ? "Streaming transcription failed"
+                                                           : VoiceTurnController.givenBackMessage)
                     return
                 }
             }
+            guard gen == generation, state == .finalizing else { return }
+            if lateToast == nil, Date().timeIntervalSince(began) >= textLateAfter {
+                app.audio.sounds.playLongRecordingWarning()
+                LocalNotifier.post(.textLate)
+                lateToast = app.toasts.show(RecordingLimits.textLateMessage, duration: 24 * 60 * 60)
+            }
         }
+        guard gen == generation, state == .finalizing, !Task.isCancelled else { return }
+        app.audio.sounds.playError()
+        fail(VoiceTurnController.transcriptionSlowMessage)
     }
 
     private func complete(_ sid: String, content: String) {

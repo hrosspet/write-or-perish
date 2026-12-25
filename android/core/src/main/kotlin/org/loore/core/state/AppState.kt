@@ -590,6 +590,9 @@ class AppState(
      */
     suspend fun signInCompleted(landing: String? = null) {
         signIns += 1
+        keptToast?.let(toasts::dismiss)
+        keptToast = null
+        withdrawSignedOut()
         if (AccountDeletion.isRestoreLanding(landing)) {
             pendingLandingPath = null
             _phase.value = Phase.RestoreOffer
@@ -640,19 +643,24 @@ class AppState(
         val account = _user.value?.id
         val signIn = signIns
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            leaveRecording()
-            if (signIn != signIns) {
-                // This sign-in ended by itself during the wait (a 401). The
-                // person agreed that its account's unsent audio goes; whoever
-                // signed in meanwhile keeps their session and their audio.
-                if (_phase.value == Phase.SignedOut) recordingHooks?.signedOutByPerson(account)
-                return@launch
+            loggingOut = true
+            try {
+                leaveRecording()
+                if (signIn != signIns) {
+                    // This sign-in ended by itself during the wait (a 401). The
+                    // person agreed that its account's unsent audio goes; whoever
+                    // signed in meanwhile keeps their session and their audio.
+                    if (_phase.value == Phase.SignedOut) recordingHooks?.signedOutByPerson(account)
+                    return@launch
+                }
+                recordingHooks?.signedOutByPerson(account)
+                auth.signOut { signIn == signIns }
+                if (signIn != signIns) return@launch
+                clearPlatformSession()
+                resetSessionState()
+            } finally {
+                loggingOut = false
             }
-            recordingHooks?.signedOutByPerson(account)
-            auth.signOut { signIn == signIns }
-            if (signIn != signIns) return@launch
-            clearPlatformSession()
-            resetSessionState()
         }.join()
     }
 
@@ -679,13 +687,44 @@ class AppState(
         clearPlatformSession()
     }
 
-    /** Forget everything local without calling the server (a 401, or leaving the restore question). */
+    /**
+     * Forget everything local without calling the server (a 401, or leaving
+     * the restore question). Recorded audio not yet on the server stays on the
+     * phone for the next sign-in of this account (#763). That is said on the
+     * sign-in screen until dismissed or signed in, and, for a recording that
+     * ran or was being sent, with the sound and a notification, since the
+     * person may be speaking with the screen off (A.249).
+     */
     suspend fun signOutLocally(deleted: DeletedAccount? = null) {
+        val signIn = signIns
+        val recording = recordingRunning()
+        val sending = recordingInProgress()
+        val unsent = _phase.value == Phase.SignedIn && !loggingOut && signOutDeletesUnsentAudio
         recordingHooks?.signedOutBySystem(deleted)
         auth.clearLocalSession()
         clearPlatformSession()
+        // A second 401 of the same moment: the first one's sign-out is done, and what it said stays.
+        if (signIn != signIns || keptToast != null) return
         resetSessionState()
+        if (!unsent) return
+        keptToast = toasts.showLasting(if (recording) STOPPED_BY_SIGN_OUT else "You’ve been signed out. $KEPT_AFTER_SIGN_OUT")
+        if (recording || sending) alertSignedOut()
     }
+
+    /** The message [signOutLocally] shows until somebody signs in. */
+    private var keptToast: Int? = null
+
+    /**
+     * A Logout is under way: the person knows, and has agreed that the unsent
+     * audio goes, so a sign-in that ends meanwhile says nothing (A.249).
+     */
+    private var loggingOut = false
+
+    /** The error sound and the notification (`LocalNotice.SIGNED_OUT`; the app's audio, A.249). */
+    var alertSignedOut: () -> Unit = {}
+
+    /** That notification goes (the app's audio). */
+    var withdrawSignedOut: () -> Unit = {}
 
     /**
      * The person's own deletion was scheduled (`status: scheduled`): the
@@ -988,6 +1027,10 @@ class AppState(
 
     companion object {
         const val PAYMENT_FAILED_MESSAGE = "Your last payment didn't go through, so Loore doesn't reply for now."
+
+        /** What a sign-in that ends by itself says while audio of the account waits on this phone (A.249). */
+        const val KEPT_AFTER_SIGN_OUT = "What you recorded is kept on this phone; sign in again to send it to Loore."
+        const val STOPPED_BY_SIGN_OUT = "You’ve been signed out, so recording stopped here. $KEPT_AFTER_SIGN_OUT"
     }
 }
 

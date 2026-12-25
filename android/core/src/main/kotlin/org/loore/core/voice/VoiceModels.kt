@@ -151,6 +151,8 @@ data class InterruptedDraft(
     val label: String? = null,
     val content: String = "",
     val chunkCount: Int = 0,
+    /** How long the recording is; its clock goes on from there (A.249). An older server doesn't say: 15 s a chunk. */
+    val recordedSeconds: Double = chunkCount * 15.0,
     val hasStoredChunks: Boolean = false,
     /** "audio/webm" | "audio/mp4" | null */
     val streamingMimeType: String? = null,
@@ -167,6 +169,7 @@ data class InterruptedDraft(
             label = o.string("label"),
             content = o.string("content", ""),
             chunkCount = o.int("chunk_count", 0),
+            recordedSeconds = o.double("recorded_seconds") ?: (o.int("chunk_count", 0) * 15.0),
             hasStoredChunks = o.bool("has_stored_chunks", false),
             streamingMimeType = o.string("streaming_mime_type"),
             createdAt = o.instant("created_at"),

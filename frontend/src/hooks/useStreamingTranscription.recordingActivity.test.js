@@ -3,16 +3,18 @@
 // the subscribe page while its last chunks and its finalize go out
 // (UserContext waits for utils/recordingActivity). A refused start is not
 // held: the page must show at once.
+let mockRecorderOpts;
 jest.mock('./useStreamingMediaRecorder', () => ({
-  useStreamingMediaRecorder: () => ({
-    status: 'recording', mediaBlob: null, mediaUrl: null, duration: 0,
-    chunkCount: 0, error: null, interrupted: false,
-    startRecording: () => Promise.resolve(),
-    stopRecording: () => Promise.resolve(),
-    pauseRecording: () => {}, resumeRecording: () => {},
-    resetRecording: () => {}, getTotalChunks: () => 1,
-    getPartialBlob: () => null,
-  }),
+  useStreamingMediaRecorder: (opts) => {
+    mockRecorderOpts = opts;
+    return {
+      status: 'recording', mediaBlob: null, duration: 0, interrupted: false,
+      startRecording: () => Promise.resolve(),
+      stopRecording: () => Promise.resolve(),
+      pauseRecording: () => {}, resumeRecording: () => {},
+      resetRecording: () => {}, getPartialBlob: () => null,
+    };
+  },
 }));
 
 const mockSse = { opts: null };
@@ -30,6 +32,8 @@ jest.mock('../contexts/ToastContext', () => ({
   useToast: () => ({ addToast: () => 1, removeToast: () => {} }),
 }));
 
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: { id: 7 } }) }));
+
 const mockPost = jest.fn();
 jest.mock('../api', () => ({
   __esModule: true,
@@ -42,6 +46,7 @@ jest.mock('../api', () => ({
 import { renderHook, act } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
 import { isRecordingActive } from '../utils/recordingActivity';
+import { audio } from '../testing/fakeRecordingServer';
 
 beforeEach(() => {
   mockPost.mockReset();
@@ -112,6 +117,7 @@ test('a long pause, then Stop: finalized whole, held until its transcript is in'
       ? { data: { draft_id: 7, session_id: 's3' } } : { data: {} }));
   const { result, unmount } = renderHook(() => useStreamingTranscription({ label: 'Voice' }));
   await act(async () => { await result.current.startStreaming(); });
+  mockRecorderOpts.onChunkReady(audio('before the pause'), 0);
   act(() => { result.current.pauseRecording(); });
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   expect(isRecordingActive()).toBe(true);

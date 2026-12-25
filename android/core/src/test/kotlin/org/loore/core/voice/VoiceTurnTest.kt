@@ -1315,8 +1315,8 @@ class VoiceTurnTest : VoiceTurnTestBase() {
 
     // #736: Voice does not read the transcription stream, so it says the
     // two-hour message itself once its recording holds two hours of audio. Once
-    // per recording; the recording goes on; not a failure, so no sound and no
-    // notification.
+    // per recording, with the chime and a notification (A.249); the recording
+    // goes on; not a failure, so no error sound.
     @Test
     fun pastTwoHoursOfAudioVoiceSaysTheRestIsNotTurnedIntoText() = test {
         assertEquals(2.0 * 60 * 60, VoiceTurnController.Timings().untranscribed, 0.0)
@@ -1335,17 +1335,26 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertEquals("the words dictation and the web say", RecordingLimits.TOO_LONG_MESSAGE, RecordingLimits.untranscribedMessage(RecordingLimits.TOO_LONG_CODE))
         assertEquals(State.RECORDING, turn.state)
         assertEquals(0, errorSounds)
-        assertEquals(emptyList<LocalNotice>(), notices.notified)
+        assertEquals("one chime", 1, audio.events.count { it == "sound.59" })
+        assertEquals(listOf(LocalNotice.TEXT_ENDED), notices.notified)
+        assertEquals(RecordingLimits.TOO_LONG_MESSAGE, "${LocalNotice.TEXT_ENDED.title}. ${LocalNotice.TEXT_ENDED.body}")
         assertEquals(emptyList<String>(), notices.toasts)
     }
 
-    // A recording continued past two hours (its earlier chunks count) says it at once.
+    // A recording continued past two hours (its earlier chunks count) says it
+    // at once, and only it: not the 59-minute warning too (A.249).
     @Test
     fun aContinuedRecordingPastTwoHoursSaysItAtOnce() = test {
         turn.timings.untranscribed = 60.0
-        val draft = draft("""{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":4,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}""")
-        turn.resumeInterrupted(draft) // 4 chunks of 15 s, then 3 s here
+        turn.timings.longRecording = 30.0
+        val draft = draft("""{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":9,"recorded_seconds":60,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}""")
+        turn.resumeInterrupted(draft) // a minute in nine short chunks, then 3 s here
         wait("said") { notices.lasting == listOf(RecordingLimits.TOO_LONG_MESSAGE) }
+        delay(50)
+        assertEquals("the length the server measured, not 15 s a chunk", 63.0, turn.elapsed, 0.0)
+        assertEquals(1, audio.events.count { it == "sound.59" })
+        assertEquals(emptyList<String>(), notices.toasts)
+        assertEquals(listOf(LocalNotice.TEXT_ENDED), notices.notified)
     }
 
     // Each recording of the conversation says it when it gets there.
@@ -1554,6 +1563,45 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertEquals(listOf("Transcription is taking too long. Your recording is saved; try again in a moment."), notices.toasts)
         assertEquals(1, errorSounds)
         wait("deactivated after the sound") { deactivatedAfterTheSound() }
+    }
+
+    /** A.249: Loore has the recording, but its text is not there a minute later. */
+    @Test
+    fun aTextThatIsLateIsSaidOnce() = test {
+        turn.timings.statusPoll = 1.0
+        turn.timings.statusGiveUp = 15.0 * 60
+        backend.statuses = mutableListOf(status("finalizing"))
+        recordAndStop()
+        wait("transcribing") { turn.state == State.TRANSCRIBING }
+        delay(58_000)
+        assertEquals(emptyList<String>(), notices.toasts)
+        delay(4_000)
+        val late = "The text of your recording is taking longer than usual. What you said is saved, and Loore keeps trying. You don't have to wait here."
+        assertEquals(listOf(late), notices.toasts)
+        delay(300_000)
+        assertEquals("once", listOf(late), notices.toasts)
+        assertEquals("one chime", 1, audio.events.count { it == "sound.59" })
+        assertEquals("nothing failed", 0, errorSounds)
+        assertEquals(listOf(LocalNotice.TEXT_LATE), notices.notified)
+        assertEquals(late, "${LocalNotice.TEXT_LATE.title}. ${LocalNotice.TEXT_LATE.body}")
+        assertEquals(State.TRANSCRIBING, turn.state)
+        assertEquals(emptyList<Int>(), notices.dismissed)
+        assertFalse(notices.withdrawn.contains(LocalNotice.TEXT_LATE))
+
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        wait("the text is there") { turn.state != State.TRANSCRIBING }
+        assertEquals("it goes with the wait", listOf(1), notices.dismissed)
+        assertEquals(LocalNotice.TEXT_LATE, notices.withdrawn.last())
+    }
+
+    /** The server could not finish it and offers it as an unfinished one (A.249). */
+    @Test
+    fun aRecordingTheServerGaveBackSounds() = test {
+        backend.statuses = mutableListOf(status("finalizing"), status("recording"))
+        recordAndStop()
+        wait("idle") { turn.state == State.IDLE }
+        assertEquals(listOf("Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it."), notices.toasts)
+        assertEquals(1, errorSounds)
     }
 
     @Test

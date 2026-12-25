@@ -1,5 +1,7 @@
 package org.loore.core.state
 
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +13,7 @@ import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordedChunk
 import org.loore.core.auth.StoredCookie
 import org.loore.core.model.DeletedAccount
+import org.loore.core.net.ApiEvent
 import java.io.IOException
 import java.nio.file.Files
 
@@ -102,6 +105,89 @@ class SignOutQuestionTest : StubbedAppTest() {
         queue(5, "s5")
         app.signOutLocally()
         assertTrue(uploader.holdsUnsentAudio(5))
+    }
+
+    // The sign-in ends by itself during a recording (A.249): said once, on the
+    // sign-in screen until the person signs in again, with the sound and a
+    // notification.
+
+    private val alerts = mutableListOf<String>()
+    private val messages: List<Pair<String, Boolean>> get() = app.toasts.toasts.value.map { it.message to it.lasting }
+
+    private fun hearAlerts() {
+        app.recordingHooks = hooks
+        app.alertSignedOut = { alerts += "alert" }
+        app.withdrawSignedOut = { alerts += "withdrawn" }
+    }
+
+    @Test
+    fun aSignInThatEndsDuringARecordingIsSaidWithTheSound() = test {
+        hearAlerts()
+        app.recordingRunning = { true }
+        app.recordingInProgress = { true }
+
+        // Several requests are refused at the same moment.
+        listOf(scope.launch { app.signOutLocally() }, scope.launch { app.signOutLocally() }).joinAll()
+        app.handle(ApiEvent.Unauthorized())
+
+        assertEquals(Phase.SignedOut, app.phase.value)
+        assertEquals(listOf("alert"), alerts)
+        assertEquals(
+            listOf(
+                "You’ve been signed out, so recording stopped here. What you recorded is kept on this phone; " +
+                    "sign in again to send it to Loore." to true,
+            ),
+            messages,
+        )
+    }
+
+    @Test
+    fun aFinishedRecordingStillBeingSentIsSaidToo() = test {
+        hearAlerts()
+        queue(5, "s5")
+        app.recordingInProgress = { true }
+        app.signOutLocally()
+        assertEquals(listOf("alert"), alerts)
+        assertEquals(listOf("You’ve been signed out. What you recorded is kept on this phone; sign in again to send it to Loore." to true), messages)
+    }
+
+    @Test
+    fun audioLeftFromEarlierIsSaidWithoutASound() = test {
+        hearAlerts()
+        queue(5, "s5")
+        app.signOutLocally()
+        assertEquals(emptyList<String>(), alerts)
+        assertEquals(1, messages.size)
+    }
+
+    @Test
+    fun withNothingUnsentNothingIsSaid() = test {
+        hearAlerts()
+        app.signOutLocally()
+        assertEquals(emptyList<String>(), alerts)
+        assertEquals(emptyList<Pair<String, Boolean>>(), messages)
+    }
+
+    @Test
+    fun signingInAgainTakesTheMessageAway() = test {
+        hearAlerts()
+        backend.stub { json(200, """{"user":{"id":5,"username":"somebody","approved":true,"terms_up_to_date":true}}""") }
+        queue(5, "s5")
+        app.signOutLocally()
+        app.signInCompleted()
+        assertEquals(emptyList<Pair<String, Boolean>>(), messages)
+        assertEquals(listOf("withdrawn"), alerts)
+    }
+
+    @Test
+    fun aLogoutDuringWhichTheSignInEndsSaysNothing() = test {
+        hearAlerts()
+        queue(5, "s5")
+        app.leaveRecording = { app.signOutLocally() }
+        app.signOut()
+        assertFalse("deleted, as the person agreed", uploader.holdsUnsentAudio(5))
+        assertEquals(emptyList<Pair<String, Boolean>>(), messages)
+        assertEquals(emptyList<String>(), alerts)
     }
 
     // The sign-in can end by itself while Logout waits (a 401 to the last piece), and somebody can sign in meanwhile.

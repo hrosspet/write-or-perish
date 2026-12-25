@@ -12,7 +12,9 @@ jest.mock('../api', () => ({
   },
 }));
 
+import { fakeIndexedDB } from '../testing/fakeBrowserStore';
 import { discardRecording, draftAndRecording, recordingText } from './leftRecording';
+import { holdRecording, keepChunk } from './unsentAudio';
 
 const refusal = (status, data) => () => Promise.reject({ response: { status, data } });
 const offline = () => Promise.reject(new Error('Network Error'));
@@ -23,7 +25,10 @@ let begun;
 let texts;
 let gone;
 const take = (what = recording) => recordingText(what, {
-  onStart: () => { begun += 1; }, onText: (text) => texts.push(text), isOver: () => gone,
+  userId: 7,
+  onStart: () => { begun += 1; },
+  onText: (text) => texts.push(text),
+  isOver: () => gone,
 });
 // The time until the form looks again, and what it does then.
 const nextLook = async () => {
@@ -136,6 +141,55 @@ test('a Discard: gone, gone already, refused, failed', async () => {
     "The recording couldn't be discarded. Please try again.");
 });
 
+describe('audio of it that this browser still has', () => {
+  const disk = () => window.indexedDB.rows('chunks').map(({ sessionId, chunkIndex }) => `${sessionId} ${chunkIndex}`);
+  beforeEach(async () => {
+    window.indexedDB = fakeIndexedDB();
+    for (const [sessionId, chunkIndex] of [['s1', 4], ['s1', 5], ['s2', 0]]) {
+      await keepChunk({
+        userId: 7, sessionId, chunkIndex, sha256: 'x', deviceKey: 'k', blob: new Blob(['audio']),
+      });
+    }
+  });
+  afterEach(() => { delete window.indexedDB; });
+
+  test('goes to Loore before the recording is ended for its text', async () => {
+    mockPost.mockImplementation((url, body) => Promise.resolve(url.endsWith('/audio-chunk')
+      ? { status: 202, data: { sha256: 'x', session_id: url.split('/')[3], recording: 'open' } }
+      : { data: {} }));
+    mockGet.mockReturnValue(seen({ content: 'all of it', streaming_status: 'completed' }));
+    expect(await take()).toEqual({ text: 'all of it', problem: null });
+    const asked = mockPost.mock.calls.map(([url, body]) => (
+      url.endsWith('/audio-chunk') ? Number(body.get('chunk_index')) : url));
+    expect(asked.slice(0, 2)).toEqual([4, 5]);
+    expect(asked.at(-1)).toBe('/drafts/streaming/s1/transcribe-remaining');
+    // Another recording's does not hold it up.
+    expect(disk()).toEqual(['s2 0']);
+  });
+
+  test('does not get there: the recording is not ended without it', async () => {
+    mockPost.mockImplementation(offline);
+    expect(await take()).toEqual({
+      text: null, stays: true,
+      problem: "Part of your recording hasn't reached Loore yet (no connection?). It is kept in this browser and uploads when you're back online.",
+    });
+    mockPost.mockImplementation(refusal(402, { message: 'You have reached the limit.' }));
+    expect((await take()).problem).toBe(
+      'You have reached the limit. What you recorded is kept in this browser, and Loore tries again later.');
+    expect(mockPost.mock.calls.every(([url]) => url.endsWith('/audio-chunk'))).toBe(true);
+    expect(disk()).toEqual(['s1 4', 's1 5', 's2 0']);
+  });
+
+  test('goes with the recording when it is discarded, and only then', async () => {
+    mockDelete.mockImplementationOnce(refusal(409, { code: 'session_live', error: GOES_ON }));
+    await discardRecording('s1');
+    expect(disk()).toEqual(['s1 4', 's1 5', 's2 0']);
+    mockDelete.mockResolvedValueOnce({ data: {} });
+    await discardRecording('s1');
+    expect(disk()).toEqual(['s2 0']);
+  });
+});
+
 test('which text a form gets, and which recording it offers', () => {
   const left = { content: '', session_id: 's1', has_stored_chunks: true };
   const held = { session_id: 's2', chunk_count: 3 };
@@ -155,4 +209,9 @@ test('which text a form gets, and which recording it offers', () => {
   expect(draftAndRecording({ error: 'No draft found', live_elsewhere: held }))
     .toEqual({ draft: null, recording: { ...held, live_elsewhere: true } });
   expect(draftAndRecording()).toEqual({ draft: null, recording: null });
+  // This page still sends it.
+  const letGo = holdRecording('s1');
+  expect(draftAndRecording(over)).toEqual({ draft: typed, recording: null });
+  letGo();
+  expect(draftAndRecording(over)).toEqual({ draft: typed, recording: over });
 });

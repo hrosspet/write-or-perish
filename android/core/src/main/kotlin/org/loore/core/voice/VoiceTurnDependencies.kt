@@ -9,6 +9,7 @@ import org.loore.core.feature.ToolApproval
 import org.loore.core.model.GleanSources
 import org.loore.core.model.LLMStatus
 import org.loore.core.net.SseMessage
+import org.loore.core.state.AppState
 
 // What a voice turn needs from the outside world, as interfaces so the turn's
 // state machine is unit-tested with fakes (port of `VoiceTurnDependencies.swift`,
@@ -302,7 +303,16 @@ enum class LocalNotice(val id: String) {
      * A lock-screen Glean of News or World risks (NEWS_GLEAN_V1) refused because
      * the source has nothing (more) to read; the server's sentence is the body.
      */
-    GLEAN_NOTHING_NEW("org.loore.voice.glean-nothing-new");
+    GLEAN_NOTHING_NEW("org.loore.voice.glean-nothing-new"),
+
+    /** Two hours of one recording are turned into text: from here on it is kept as audio (A.249). */
+    TEXT_ENDED("org.loore.voice.text-ended"),
+
+    /** The text of a finished recording is late ([RecordingLimits.TEXT_LATE_MESSAGE]). */
+    TEXT_LATE("org.loore.voice.text-late"),
+
+    /** The server ended the sign-in while a recording ran or was being sent (A.249; `AppState.signOutLocally`). */
+    SIGNED_OUT("org.loore.voice.signed-out");
 
     val title: String
         get() = when (this) {
@@ -313,6 +323,9 @@ enum class LocalNotice(val id: String) {
             RECORD_FAILED -> "Loore could not start recording"
             GLEAN_FAILED -> "Loore could not start the glean"
             GLEAN_NOTHING_NEW -> "Nothing new to glean"
+            TEXT_ENDED -> RecordingLimits.TOO_LONG_TITLE
+            TEXT_LATE -> RecordingLimits.TEXT_LATE_TITLE
+            SIGNED_OUT -> "You’ve been signed out"
         }
 
     val body: String
@@ -324,6 +337,9 @@ enum class LocalNotice(val id: String) {
             RESUME_FAILED -> "The microphone did not restart. Open Loore and press Resume; everything up to the pause is saved."
             RECORD_FAILED, GLEAN_FAILED -> "Open Loore and try again."
             GLEAN_NOTHING_NEW -> GleanSources.NOTHING_NEW_TEXT
+            TEXT_ENDED -> RecordingLimits.TOO_LONG_ADVICE
+            TEXT_LATE -> RecordingLimits.TEXT_LATE_ADVICE
+            SIGNED_OUT -> AppState.KEPT_AFTER_SIGN_OUT
         }
 }
 
@@ -335,28 +351,39 @@ enum class LocalNotice(val id: String) {
  *
  * Past the length one recording may have transcribed (two hours; Peter,
  * 2026-11-21), the server keeps the rest of a recording as audio without
- * turning it into text. Not a failure: no error sound, one message per
- * recording.
+ * turning it into text. Said once per recording, when it has that much audio,
+ * with the 59-minute warning's chime (A.249). Not a failure: no error sound.
  */
 object RecordingLimits {
     const val TOO_LONG_CODE = "recording_too_long"
 
     /**
      * The most audio of one recording that is turned into text, in seconds
-     * (backend `MAX_TRANSCRIBED_SECONDS`). Voice, which does not read the
-     * transcription stream, says [TOO_LONG_MESSAGE] once its recording has
-     * this much audio (#736).
+     * (backend `MAX_TRANSCRIBED_SECONDS`). The app counts what the server
+     * counts (#736): the recording's audio, never the time spent paused.
      */
     const val TRANSCRIBED_SECONDS: Double = 2.0 * 60 * 60
 
-    const val TOO_LONG_MESSAGE =
-        "This recording is longer than two hours. The rest of it is saved as audio, but not turned into text."
+    const val TOO_LONG_TITLE = "This recording is longer than two hours"
+    const val TOO_LONG_ADVICE =
+        "The rest of it is saved as audio, but not turned into text. For more text, continue in a new recording."
+    const val TOO_LONG_MESSAGE = "$TOO_LONG_TITLE. $TOO_LONG_ADVICE"
 
     /** The 59-minute warning (#127). Nothing ends a recording at an hour: it names the two-hour transcription limit. */
     const val LONG_RECORDING_TITLE = "You’ve been recording for 59 minutes"
     const val LONG_RECORDING_ADVICE =
         "One recording is turned into text up to two hours; for longer, continue in a new recording."
     const val LONG_RECORDING_WARNING = "$LONG_RECORDING_TITLE. $LONG_RECORDING_ADVICE"
+
+    /**
+     * After Stop: the text comes within seconds; when it isn't there after a
+     * minute (heuristic, as on the web), that is said once, with the chime and
+     * a notification, and shown until it is there (A.249).
+     */
+    const val TEXT_LATE_SECONDS = 60.0
+    const val TEXT_LATE_TITLE = "The text of your recording is taking longer than usual"
+    const val TEXT_LATE_ADVICE = "What you said is saved, and Loore keeps trying. You don't have to wait here."
+    const val TEXT_LATE_MESSAGE = "$TEXT_LATE_TITLE. $TEXT_LATE_ADVICE"
 
     /** The message for a `chunk_error` code, or null for a failure. */
     fun untranscribedMessage(code: String?): String? = if (code == TOO_LONG_CODE) TOO_LONG_MESSAGE else null
