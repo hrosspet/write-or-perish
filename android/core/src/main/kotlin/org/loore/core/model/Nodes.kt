@@ -230,6 +230,8 @@ data class NodeDetail(
     val permalink: String? = null,
     val user: NodeAuthor? = null,
     val privacyLevel: PrivacyLevel = PrivacyLevel.PRIVATE,
+    /** Who reads a shared entry or a reply in its thread (Circles); null: the server names nobody. */
+    val audience: NodeAudience? = null,
     val aiUsage: AIUsage = AIUsage.OFF,
     /** Fetched through the X API: the AI usage selector offers no Train (#689). */
     val trainRefused: Boolean = false,
@@ -287,6 +289,7 @@ data class NodeDetail(
             permalink = o.string("permalink"),
             user = o.obj("user")?.let { u -> u.int("id")?.let { NodeAuthor(it, u.string("username", "")) } },
             privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel) ?: PrivacyLevel.PRIVATE,
+            audience = o.obj("audience")?.let(NodeAudience::from),
             aiUsage = o.string("ai_usage")?.let(::AIUsage) ?: AIUsage.OFF,
             trainRefused = o.bool("train_refused", false),
             pinnedAt = o.instant("pinned_at"),

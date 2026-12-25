@@ -43,6 +43,15 @@ class ModelDecodingTest {
         assertFalse(offers("""{"id": 9, "voice_mode_enabled": false, "live_call": true}"""))
     }
 
+    /** `docs/CIRCLES.md`: no key while Circles is off for everybody. */
+    @Test
+    fun circlesOnlyWhereTheServerSaysSo() {
+        fun on(json: String) = UserCapabilities.of(user(json)).circlesEnabled
+        assertFalse(on("""{"id": 9}"""))
+        assertFalse(on("""{"id": 9, "circles_enabled": false}"""))
+        assertTrue(on("""{"id": 9, "circles_enabled": true}"""))
+    }
+
     @Test
     fun currentUserIsTolerant() {
         val u = user("""{"id": 9, "plan": "enterprise", "default_ai_usage": "none", "craft_mode": null, "prefill_consent": "maybe", "timezone": "Europe/Prague"}""")

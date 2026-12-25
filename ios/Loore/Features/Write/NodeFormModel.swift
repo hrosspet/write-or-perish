@@ -341,8 +341,10 @@ final class NodeFormModel {
                     aiUsage = parent.replyAIUsage ?? parent.aiUsage
                     aiUsageIsAccountDefault = false
                 }
-                // A shared thread (Circles): the reply is read by its people.
-                if circlesOn { threadAudience = parent.audience }
+                // A shared thread (Circles): the reply is read by its people. As on the web without
+                // asking `circlesOn`: the server names readers only while Circles is on for the
+                // account, whose data here may be from before it was switched on.
+                threadAudience = parent.audience
                 // Under the user's own Only-me node in someone else's shared
                 // thread the reply is Only me (the server refuses the rest).
                 if circlesOn, parent.replyOnlyPrivate {

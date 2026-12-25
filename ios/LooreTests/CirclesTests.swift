@@ -1269,10 +1269,30 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertNil(sent?["circle_ids"])
     }
 
-    func testWithCirclesOffTheFormIsAsBefore() async throws {
+    /// The account was read before Circles was switched on for it. The server names readers only since then,
+    /// so the form names them too, and doesn't say that Circles is coming soon.
+    func testAnAnswerThatNamesReadersCountsBeforeTheAccountsData() async throws {
         let user = try decode(CurrentUser.self, StubbedAppTestCase.userJSON)
         app.useForTesting(api: makeStubbedClient(environment: .local), user: user)
         let parent = sharedParent
+        StubURLProtocol.install { [self] request in
+            path(request) == "/api/nodes/31" ? .json(200, parent) : .json(200, "{}")
+        }
+        let (model, _) = form(NodeFormConfig(parentId: 31))
+        await model.start()
+        XCTAssertEqual(model.threadAudienceNames, ["anna", "ben", "chidi"])
+        XCTAssertTrue(model.lockPrivacy)
+        model.content = "hi"
+        await model.submit()
+        XCTAssertEqual(model.dialog, .circleReply)
+        XCTAssertFalse(calls.contains("POST /api/nodes/"))
+    }
+
+    func testWithCirclesOffTheFormIsAsBefore() async throws {
+        let user = try decode(CurrentUser.self, StubbedAppTestCase.userJSON)
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: user)
+        // While it is off the server names nobody.
+        let parent = #"{"id":31,"content":"x","node_type":"user","user":{"id":5,"username":"seowriter"},"privacy_level":"circles","ai_usage":"chat"}"#
         StubURLProtocol.install { [self] request in
             switch (request.httpMethod ?? "", path(request)) {
             case ("GET", "/api/nodes/31"): return .json(200, parent)

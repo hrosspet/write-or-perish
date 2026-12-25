@@ -74,4 +74,4 @@ Text of other people in a shared thread never goes out on the training key, what
 
 ## Not built
 
-Asking somebody before they are added to a circle; groups in which everybody can share; mails about shared entries; Android ("coming soon").
+Asking somebody before they are added to a circle; groups in which everybody can share; mails about shared entries. On Android nobody can be chosen yet (the level is listed as "coming soon"): it says who reads what is shared already, and names the people before a reply goes into a shared thread (`CirclesFormTest.kt`).

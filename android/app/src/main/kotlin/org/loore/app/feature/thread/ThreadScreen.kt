@@ -236,6 +236,7 @@ private fun ThreadContent(
                             key = key,
                             config = NodeFormConfig(
                                 parentId = node.id, parentPrivacy = node.privacyLevel, parentOwned = model.isOwner,
+                                parentAudience = node.audience,
                                 hidePowerFeatures = !craftMode, compact = true, placeholder = "Type what's on your mind…",
                             ),
                             app = app,

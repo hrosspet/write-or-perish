@@ -30,6 +30,8 @@ data class CurrentUser(
     val plan: Plan = Plan.FREE,
     val voiceModeEnabled: Boolean = false,
     val liveCall: Boolean = false,
+    /** Circles is on for this account (`docs/CIRCLES.md`). No key while it is off for everybody. */
+    val circlesEnabled: Boolean = false,
     val craftMode: Boolean? = null,
     val preferredModel: String? = null,
     val profileGenerationTaskId: String? = null,
@@ -201,6 +203,7 @@ data class CurrentUser(
             plan = o.string("plan")?.let(::Plan) ?: Plan.FREE,
             voiceModeEnabled = o.bool("voice_mode_enabled", false),
             liveCall = o.bool("live_call", false),
+            circlesEnabled = o.bool("circles_enabled", false),
             craftMode = o.bool("craft_mode"),
             preferredModel = o.string("preferred_model"),
             profileGenerationTaskId = o.string("profile_generation_task_id"),
@@ -282,6 +285,8 @@ data class UserCapabilities(
     val voiceModeEnabled: Boolean = false,
     /** A live call beside the recording turns (`docs/LIVE-CALL.md`). */
     val liveCall: Boolean = false,
+    /** Entries shared with chosen people, read and answered here; choosing them needs the web or an iPhone. */
+    val circlesEnabled: Boolean = false,
     val craftMode: Boolean = false,
     /** Share, Commons, "My public page" (env flag and user opt-in). */
     val shareEnabled: Boolean = false,
@@ -311,6 +316,7 @@ data class UserCapabilities(
                 plan = user.plan,
                 voiceModeEnabled = user.voiceModeEnabled,
                 liveCall = user.voiceModeEnabled && user.liveCall,
+                circlesEnabled = user.circlesEnabled,
                 craftMode = user.craftMode ?: craftModeFallback,
                 shareEnabled = user.shareV1Enabled,
                 shareAvailable = user.shareV1Available,

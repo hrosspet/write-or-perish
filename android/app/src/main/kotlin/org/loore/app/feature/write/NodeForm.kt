@@ -91,6 +91,7 @@ import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
+import org.loore.core.model.CirclesWording
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.SharedThread
@@ -224,6 +225,8 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 onAIUsage = model::chooseAIUsage,
                 enabled = !s.loading,
                 lockPrivacy = model.lockPrivacy,
+                sharedThreadNote = if (model.repliesInSharedThread) model.circlesNote else null,
+                circlesNote = model.circlesNote,
                 trainRefused = config.edit?.trainRefused ?: false,
                 accountAIOff = model.accountAIOff,
             )
@@ -612,6 +615,10 @@ fun PrivacySelector(
     onAIUsage: (AIUsage) -> Unit,
     enabled: Boolean = true,
     lockPrivacy: Boolean = false,
+    /** A reply in a shared thread (Circles): who will see it, in place of the level. */
+    sharedThreadNote: String? = null,
+    /** Circles is on: who can read an entry at that level, in place of "coming soon". */
+    circlesNote: String? = null,
     trainRefused: Boolean = false,
     /**
      * The account's Default AI usage is None (Peter, 2026-12-14): Chat and Train are not offered (an
@@ -623,9 +630,15 @@ fun PrivacySelector(
 ) {
     val c = Loore.colors
     Column(Modifier.padding(top = 12.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (privacyNote == null) Text("PRIVACY LEVEL", style = LooreType.eyebrow, color = c.textMuted)
+        if (privacyNote == null) {
+            val label = if (sharedThreadNote != null) CirclesWording.WHO_CAN_READ.uppercase() else "PRIVACY LEVEL"
+            Text(label, style = LooreType.eyebrow, color = c.textMuted)
+        }
         if (privacyNote != null) {
             Text(privacyNote, style = LooreType.sans(12.5f), color = c.textMuted, modifier = Modifier.testTag("privacy.note"))
+        } else if (sharedThreadNote != null) {
+            Text(sharedThreadNote, style = LooreType.sans(13.6f), color = c.textSecondary,
+                modifier = Modifier.testTag("privacy.sharedThread"))
         } else if (lockPrivacy) {
             Text("Public — inherited from the thread.", style = LooreType.sans(13.6f), color = c.textSecondary,
                 modifier = Modifier.testTag("privacy.locked"))
@@ -638,7 +651,7 @@ fun PrivacySelector(
                 tag = "privacy.select",
                 unselectable = PrivacyOptions.unselectablePrivacy,
             )
-            Text(PrivacyOptions.privacyDescription(privacy), style = LooreType.sans(12.5f), color = c.textMuted)
+            Text(PrivacyOptions.privacyDescription(privacy, circlesNote), style = LooreType.sans(12.5f), color = c.textMuted)
         }
         Text("AI USAGE", style = LooreType.eyebrow, color = c.textMuted)
         Select(
@@ -685,9 +698,10 @@ object PrivacyOptions {
         !(trainRefused && usage == AIUsage.TRAIN) && !(accountAIOff && usage != AIUsage.OFF && usage != current)
     }
 
-    fun privacyDescription(p: PrivacyLevel) = when (p) {
+    /** [circlesNote]: who can read an entry at Circles; null while Circles is off for the account. */
+    fun privacyDescription(p: PrivacyLevel, circlesNote: String? = null) = when (p) {
         PrivacyLevel.PRIVATE -> "This note is private. No other user can see it."
-        PrivacyLevel.CIRCLES -> "Circles is coming soon. Until then no other user can see this note."
+        PrivacyLevel.CIRCLES -> circlesNote ?: "Circles is coming soon. Until then no other user can see this note."
         PrivacyLevel.PUBLIC -> "This note will be visible to all users."
         else -> ""
     }
@@ -757,6 +771,15 @@ private fun PillToggle(label: String, on: Boolean, onChange: (Boolean) -> Unit, 
     }
 }
 
+/** The tick that spares the next question of its kind. */
+@Composable
+private fun DontAsk(label: String, ticked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.clickable(role = Role.Checkbox) { onChange(!ticked) }, verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(ticked, onChange, colors = CheckboxDefaults.colors(checkedColor = Loore.colors.accent))
+        Text(label, style = LooreType.sans(13.6f), color = Loore.colors.textSecondary)
+    }
+}
+
 /** The send order's dialogs (port of `WritingDialogs.swift`). */
 @Composable
 private fun FormDialogs(model: NodeFormModel, s: NodeFormModel.State) {
@@ -800,20 +823,25 @@ private fun FormDialogs(model: NodeFormModel, s: NodeFormModel.State) {
                 DialogBodyText(
                     "You're responding in a public thread, so your reply will be visible to everyone — including people who aren't signed in. To think about this privately instead, quote it into one of your own threads.",
                 )
-                Row(
-                    Modifier.clickable(role = Role.Checkbox) { dontShowAgain = !dontShowAgain },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(dontShowAgain, { dontShowAgain = it },
-                        colors = CheckboxDefaults.colors(checkedColor = Loore.colors.accent))
-                    Text("Don't show this again", style = LooreType.sans(13.6f), color = Loore.colors.textSecondary)
-                }
+                DontAsk("Don't show this again", dontShowAgain) { dontShowAgain = it }
                 DialogButtons {
                     LooreButton("Cancel", model::cancelDialog)
                     LooreButton("Publish reply", {
                         if (dontShowAgain) model.acknowledgePublicReplies()
                         model.answerPublicReply()
                     }, kind = ButtonKind.PRIMARY)
+                }
+            }
+        }
+        NodeFormModel.Dialog.SharedReply -> {
+            var dontAskAgain by remember { mutableStateOf(false) }
+            LooreDialog("Send this reply?", model::cancelDialog) {
+                DialogBodyText(CirclesWording.replyQuestion(model.sharedReplyReaders))
+                // Which thread it is, is known with its readers.
+                if (s.audience != null) DontAsk("Don't ask again in this thread", dontAskAgain) { dontAskAgain = it }
+                DialogButtons {
+                    LooreButton("Cancel", model::cancelDialog)
+                    LooreButton("Send reply", { model.answerSharedReply(dontAskAgain) }, kind = ButtonKind.PRIMARY)
                 }
             }
         }
