@@ -95,6 +95,35 @@ final class SelectableTextTests: XCTestCase {
         XCTAssertEqual(outer.tabStops.first?.location, step)
     }
 
+    /// Found 2026-12-24: where a number was wider than its column, the text from there to
+    /// the end of the run was missing.
+    func testEveryNumberedItemIsThereAtEveryTextSize() throws {
+        let markdown = (1...12).map { "\($0). item\($0) goes on for a line or two of plain words." }.joined(separator: "\n\n")
+        for size: UIContentSizeCategory in [.extraSmall, .large, .extraExtraExtraLarge, .accessibilityExtraLarge,
+                                            .accessibilityExtraExtraExtraLarge] {
+            let traits = UITraitCollection(preferredContentSizeCategory: size)
+            let text = MarkdownFlowBuilder.build(MarkdownParser.parse(markdown).blocks, context: context(), traits: traits)
+            let view = textView(text)
+            view.frame = CGRect(x: 0, y: 0, width: 300, height: view.fittingSize(width: 300).height)
+            view.layoutIfNeeded()
+            var above = -CGFloat.infinity
+            for number in 1...12 {
+                let range = (text.string as NSString).range(of: "item\(number) ")
+                let paragraph = try XCTUnwrap(text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)
+                let marker = ("\(number)." as NSString).size(withAttributes: [.font: MarkdownStyle.focal.uiFont(traits: traits)]).width
+                XCTAssertGreaterThan(try XCTUnwrap(paragraph.tabStops.first).location, paragraph.firstLineHeadIndent + marker,
+                                     "\(size.rawValue): the marker \(number). reaches past its tab stop")
+                let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: range.location))
+                let end = try XCTUnwrap(view.position(from: start, offset: 4))
+                let place = view.firstRect(for: try XCTUnwrap(view.textRange(from: start, to: end)))
+                XCTAssertEqual(place.minX, paragraph.headIndent, accuracy: 1, "\(size.rawValue): item \(number)")
+                XCTAssertGreaterThan(place.minY, above, "\(size.rawValue): item \(number)")
+                XCTAssertGreaterThan(place.width, 10, "\(size.rawValue): item \(number)")
+                above = place.minY
+            }
+        }
+    }
+
     func testADoneTodoItemIsStruckThrough() {
         let text = build("Water the plants", style: MarkdownStyle.todoItem.with { $0.strikethrough = true })
         XCTAssertEqual(text.attribute(.strikethroughStyle, at: 0, effectiveRange: nil) as? Int,
