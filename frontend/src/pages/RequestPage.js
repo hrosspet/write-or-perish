@@ -10,7 +10,7 @@ import {
 } from '../utils/fixRequests';
 import { formatDate } from '../utils/date';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
-import { Forget } from './TryCopyPage';
+import { Forget, leftToForget } from './TryCopyPage';
 import '../components/fixRequests/requests.css';
 
 // The copy's page is opened and left by loading it (window.location): its
@@ -100,6 +100,7 @@ function TryIt({ request, version, offered, shown, onSaid }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [forget, setForget] = useState('');
+  useEffect(() => { setForget((now) => now || leftToForget()); }, []);
   // Somebody who has tried it finds the answer here; another copy is there
   // to open.
   const [wanted, setWanted] = useState(false);

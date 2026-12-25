@@ -6,6 +6,7 @@ import api from '../api';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
 import { bringToCopy, browserFits } from '../utils/bringToCopy';
 import { skipUpdatesOnce } from '../hooks/useSessionUpdates';
+import { ownHomeWasHere, setPolicy } from '../utils/framePolicy';
 import {
   BEING_ERASED, NOTHING_PRIVATE, OWN_NEEDS, cantReach, erasedBecause, errorCode, errorText, formatEnd,
 } from '../utils/fixRequests';
@@ -25,10 +26,28 @@ import '../components/fixRequests/requests.css';
  *   - nothing here listens to the frame.
  */
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals';
+const FORGET = 'loore.forgetCopy';
+/** The address of a copy the page before this one could not ask (Forget). */
+export function leftToForget() {
+  try {
+    const address = window.sessionStorage.getItem(FORGET) || '';
+    window.sessionStorage.removeItem(FORGET);
+    return address;
+  } catch (e) { return ''; }
+}
 /** A copy that is gone, asked for once more, unseen: its address answers
- * that the browser may forget everything it kept for it. */
+ * that the browser may forget everything it kept for it. Where the person's
+ * own Home page was open, the document lets no copy into a frame: then the
+ * page is loaded again and asks there. */
 export function Forget({ address }) {
-  if (!address) return null;
+  const shut = !!address && ownHomeWasHere();
+  useEffect(() => {
+    if (!shut) return;
+    try { window.sessionStorage.setItem(FORGET, address); } catch (e) { return; }
+    skipUpdatesOnce();
+    window.location.reload();
+  }, [address, shut]);
+  if (!address || shut) return null;
   return (
     <iframe src={address} title="Empties what this browser kept" sandbox="allow-same-origin"
       referrerPolicy="no-referrer" hidden data-testid="forget" />
@@ -60,14 +79,7 @@ const SENT = {
     + 'makes Loore, agrees. If you find something wrong after all, say so here.'],
 };
 
-export function setFramePolicy(source) {
-  if (document.querySelector('meta[data-copy-policy]')) return;
-  const meta = document.createElement('meta');
-  meta.httpEquiv = 'Content-Security-Policy';
-  meta.content = `frame-src ${source}`;
-  meta.setAttribute('data-copy-policy', '');
-  document.head.appendChild(meta);
-}
+export const setFramePolicy = (source) => setPolicy(`frame-src ${source}`, 'data-copy-policy');
 
 function Waiting({ title, children, bar, actions }) {
   return (

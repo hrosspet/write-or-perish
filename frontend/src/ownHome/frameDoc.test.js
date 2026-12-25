@@ -4,6 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import { frameDocument, policy, SANDBOX } from './frameDoc';
+import { setOwnHomePolicy } from '../utils/framePolicy';
 
 const root = path.join(__dirname, '..', '..');
 const program = fs.readFileSync(path.join(root, 'public', 'own-home', 'frame.js'), 'utf8');
@@ -29,10 +30,14 @@ test("Loore's program can stand inside a script element", () => {
   expect(program).not.toMatch(/<\/script|<!--/i);
 });
 
-test("Loore's page lets a frame load nothing but the video player of the Commons", () => {
+test("the page around it lets a frame load nothing but the video player of the Commons", () => {
+  setOwnHomePolicy();
+  setOwnHomePolicy();
+  const rules = [...document.querySelectorAll('meta[http-equiv="Content-Security-Policy"]')];
+  expect(rules.map((m) => m.content)).toEqual(['frame-src https://www.youtube-nocookie.com']);
+  // Not in index.html: that would hold for the page of a private copy too.
   const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
-  const own = /Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
-  expect(own).toContain('frame-src https://www.youtube-nocookie.com');
+  expect(/Content-Security-Policy" content="([^"]+)"/.exec(html)[1]).toBe("img-src 'self' data:");
 });
 
 test('a script that imports is not run', () => {

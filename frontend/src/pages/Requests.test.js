@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import api from '../api';
 import { bringToCopy, browserFits, ownSize } from '../utils/bringToCopy';
+import { setOwnHomePolicy } from '../utils/framePolicy';
 import RequestPage from './RequestPage';
 import RequestsPage from './RequestsPage';
 import TryCopyPage from './TryCopyPage';
@@ -82,7 +83,7 @@ beforeEach(() => {
   bringToCopy.mockReset().mockResolvedValue({ entries: 412, left_behind: 0, recordings_left: 38 });
   document.querySelectorAll('meta[data-copy-policy]').forEach((m) => m.remove());
   delete window.location;
-  window.location = { assign: jest.fn(), href: 'http://localhost/', pathname: '/' };
+  window.location = { assign: jest.fn(), reload: jest.fn(), href: 'http://localhost/', pathname: '/' };
 });
 
 const open = (path) => render(
@@ -354,6 +355,25 @@ describe('one request', () => {
     // The browser forgets what it kept for it.
     expect(screen.getByTestId('forget')).toHaveAttribute('src', 'http://copy-1.test');
     expect(screen.queryByText('Try it')).toBeNull();
+  });
+
+  test('where their own Home page was open, the browser forgets the copy after a new load', async () => {
+    setOwnHomePolicy(); // lets no copy into a frame of this document
+    served.copy = copies(COPY);
+    const first = open('/requests/3');
+    fireEvent.click(await screen.findByRole('button', { name: 'Erase it now' }));
+    served.copy = copies(null);
+    await waitFor(() => expect(window.location.reload).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('forget')).toBeNull();
+    first.unmount();
+    document.querySelectorAll('meta[http-equiv]').forEach((m) => m.remove());
+
+    const again = open('/requests/3');
+    expect(await screen.findByTestId('forget')).toHaveAttribute('src', 'http://copy-1.test');
+    again.unmount();
+    open('/requests/3');
+    expect(await screen.findByRole('button', { name: 'Make my copy' })).toBeInTheDocument();
+    expect(screen.queryByTestId('forget')).toBeNull();
   });
 });
 

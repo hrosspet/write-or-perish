@@ -23,7 +23,8 @@ const SECRET = 'words-of-an-entry';
 const read = (...file) => fs.readFileSync(path.join(FRONTEND, ...file), 'utf8');
 const frameDoc = read('src', 'ownHome', 'frameDoc.js').replace(/export /g, '').replaceAll('process.env.PUBLIC_URL', "''");
 const program = read('public', 'own-home', 'frame.js');
-const loorePolicy = /Content-Security-Policy" content="([^"]+)"/.exec(read('public', 'index.html'))[1];
+const loorePolicy = [/Content-Security-Policy" content="([^"]+)"/.exec(read('public', 'index.html'))[1],
+  /OWN_HOME_FRAMES = '([^']+)'/.exec(read('src', 'utils', 'framePolicy.js'))[1]].join('; ');
 
 // off: what is taken away. imports: the script holds import(...) as well; the frame does not run such a script at all, so these
 // attempts say something only where that check is off. silent: nothing may arrive.

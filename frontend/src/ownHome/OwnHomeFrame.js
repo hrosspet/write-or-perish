@@ -3,6 +3,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import {
   currentLook, frameDocument, loadFonts, loadProgram, newNonce, SANDBOX,
 } from './frameDoc';
+import { setOwnHomePolicy } from '../utils/framePolicy';
 
 // How long the frame may take until Loore's own program in it answers.
 const OPENING_MS = 15000;
@@ -74,6 +75,8 @@ export default function OwnHomeFrame({
     const timer = setTimeout(() => {
       if (here && !portRef.current?.ready) stopRef.current('load');
     }, OPENING_MS);
+    // Before there is a frame.
+    setOwnHomePolicy();
     loadProgram().then(
       (program) => { if (here) setDoc(frameDocument(program, newNonce())); },
       () => { if (here) stopRef.current('load'); },

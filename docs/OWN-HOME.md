@@ -35,7 +35,7 @@ The page's code was written by a model from somebody's words, and it reads that 
 - **It runs in a worker, not in a document.** A sandboxed frame with a strict policy leaves two ways out that no policy closes: WebRTC, and `<link rel="dns-prefetch">`, which looks up a host name that can carry text. A worker has no document, no links, no windows, no WebRTC and no navigation. It draws by handing over HTML as text. A script that never ends stops the worker and not Loore.
 - **Loore's own program in the frame** (`frontend/public/own-home/frame.js`) builds the picture from that text out of a list of allowed elements and attributes. There is no element on it that loads anything, no address, no event handler. Styles go through a check for addresses. The names of everything that can reach the network are taken out of the worker, and a script with `import(` is not run.
 - **The frame** has `sandbox="allow-scripts"` and the policy `default-src 'none'`: scripts only with a number made for this one frame, pictures only when written out in full, no form, no base address (`frontend/src/ownHome/frameDoc.js`).
-- **Loore's page** lets frames load only the video player of the Commons (`frame-src` in `frontend/public/index.html`). A frame that loads a second time is removed.
+- **Loore's page** lets frames load only the video player of the Commons (`frame-src`, set by `frontend/src/utils/framePolicy.js` before the frame exists; not in `index.html`, because a policy can't be widened and the page of a private copy needs another one). A frame that loads a second time is removed.
 
 The rule for any change here: every way out is closed by two of these, not by one. One exception is known: the lookups of a `link` element are stopped by the list alone, because no policy does it. So `link` must never come onto the list, and the script must never get a document.
 
@@ -72,7 +72,7 @@ An error, an endless script, nothing drawn, too much drawn: the frame is taken a
 
 ## The proof
 
-`node frontend/browser-tests/own-home/prove.js` runs a page that tries 145 ways out (37 by its script, 71 by what it draws, 37 by its styles) in the real frame. A listener on this computer writes down everything that arrives, over TCP and UDP, and Chrome's own network log is searched for looked-up names. The same attempts run once in an open page without any lock, so that a silence means something, and once per lock with the others taken away. It takes four minutes and ends with an error when something gets out. **Run it after every change of `frame.js`, `frameDoc.js` or `frame-src`.** It is not part of CI, which has no browser.
+`node frontend/browser-tests/own-home/prove.js` runs a page that tries 145 ways out (37 by its script, 71 by what it draws, 37 by its styles) in the real frame. A listener on this computer writes down everything that arrives, over TCP and UDP, and Chrome's own network log is searched for looked-up names. The same attempts run once in an open page without any lock, so that a silence means something, and once per lock with the others taken away. It takes four minutes and ends with an error when something gets out. **Run it after every change of `frame.js`, `frameDoc.js` or `framePolicy.js`.** It is not part of CI, which has no browser.
 
 Result of 23 December 2026, Chrome 159, and the same pages in WebKit (`webkit.swift`):
 
