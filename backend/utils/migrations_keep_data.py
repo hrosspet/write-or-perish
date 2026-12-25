@@ -14,13 +14,15 @@ or its content reaches what was kept (utils/kept_rows.py). A column the
 models want shorter keeps its length. Everything else is compared as
 before.
 
-Two changes end ``flask db migrate``, and with it the deploy, before
+Three things end ``flask db migrate``, and with it the deploy, before
 anything is stopped or changed:
 
 * A removed column that must have a value and has no default in the
   database: kept, it would let nothing be saved in its table any more.
 * A column whose type becomes another one (a fraction a whole number, a
   time a date), which may lose a part of every value.
+* A table that is to be deleted (below) while a kept one points at it:
+  the database refuses that, and by then the services are stopped.
 
 Deleting on purpose, for one deploy, on the server, with the names the
 deploy printed:
@@ -33,9 +35,12 @@ deploy printed:
 them on to alembic.
 """
 import os
+import re
 
 from sqlalchemy import (
-    BigInteger, Integer, SmallInteger, String, UniqueConstraint)
+    BigInteger, Integer, SmallInteger, String, UniqueConstraint, inspect)
+
+from backend.extensions import db
 
 # deploy.sh reads the lines that begin with these.
 KEPT = "Kept in the database: "
@@ -76,6 +81,39 @@ def _type_kept(context, in_database, in_models, old, new):
         f"values with it.")
 
 
+def _refuse_half(table):
+    """Raise when something that is kept points at *table*."""
+    points = sorted(
+        f"{other}.{column}"
+        for (_, other), keys in inspect(
+            db.session.connection()).get_multi_foreign_keys().items()
+        for key in keys if key["referred_table"] == table != other
+        for column in key["constrained_columns"]
+        if not _word_given(other) and not _word_given(f"{other}.{column}"))
+    if points:
+        raise RuntimeError(
+            f"{REFUSED}{table} can't be deleted while {', '.join(points)} "
+            f"points at it: MAY_DELETE has to name both.")
+
+
+def _uses_kept(item, models):
+    """Whether an index or a constraint uses a column that is kept, by
+    itself or in its condition, and so stays as well. One that allows a
+    value only once stays only when a kept column in it can be empty: the
+    older code leaves that empty, and empty values are never the same.
+    Another one could refuse its second row."""
+    if models is None:
+        return False    # It goes with its table.
+    kept = [c for c in item.table.columns if c.name not in models.columns
+            and not _word_given(f"{item.table.name}.{c.name}")]
+    if getattr(item, "unique", False) or isinstance(item, UniqueConstraint):
+        return any(c.nullable and c.name in item.columns for c in kept)
+    used = re.findall(r"\w+", " ".join(map(str, (
+        *item.columns, *getattr(item, "expressions", ()),
+        item.dialect_options["postgresql"].get("where")))))
+    return any(c.name in used for c in kept)
+
+
 def options(metadata):
     """Alembic's answers for ``Migrate``: what is compared, and which
     types may change."""
@@ -86,10 +124,10 @@ def options(metadata):
             return True
         if kind == "table":
             if _word_given(name):
+                _refuse_half(name)
                 return True
-            owners = {key.target_fullname.split(".")[0]
-                      for key in item.foreign_keys}
-            if owners & {"user", "node"} or "user_id" in item.columns:
+            if {"user", "node"} & {key.target_fullname.split(".")[0]
+                                   for key in item.foreign_keys}:
                 return _keep(name)
             return _keep(f"{name} (names no account and no entry: "
                          f"no deletion reaches it)")
@@ -104,18 +142,6 @@ def options(metadata):
                     f"every row must have a value in it: kept, it would "
                     f"let nothing be saved in {table}.")
             return _keep(column)
-        # An index or a constraint. It goes with a table that goes, and on
-        # columns the models know it is compared as before. One on a kept
-        # column stays with it, unless it allows a value only once and the
-        # column always has one (its default): there the second new row
-        # would be refused.
-        if table not in metadata.tables:
-            return True
-        kept = [c for c in item.columns
-                if c.name not in metadata.tables[table].columns
-                and not _word_given(f"{table}.{c.name}")]
-        once = getattr(item, "unique", False) or isinstance(
-            item, UniqueConstraint)
-        return not kept or (once and not any(c.nullable for c in kept))
+        return not _uses_kept(item, metadata.tables.get(table))
 
     return {"include_object": compared, "compare_type": _type_kept}

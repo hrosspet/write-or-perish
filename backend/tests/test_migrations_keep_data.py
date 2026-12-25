@@ -3,12 +3,15 @@
 was taken back. Alembic compares a real database here, with the settings
 create_app gives it.
 """
+from types import SimpleNamespace
+
 import pytest
 import sqlalchemy as sa
 from alembic.autogenerate import produce_migrations, render_python_code
 from alembic.migration import MigrationContext
 
 from backend.tests.test_sign_in_links import real_app  # noqa: F401
+from backend.utils import migrations_keep_data
 from backend.utils.migrations_keep_data import options
 
 
@@ -18,10 +21,13 @@ def _account(metadata, *columns):
         sa.Column("name", sa.String(64)), *columns)
 
 
-def _migration(before, after):
+def _migration(before, after, monkeypatch=None):
     """The code of the migration that brings a database made from the
     models *before* to the models *after*."""
     with sa.create_engine("sqlite://").connect() as conn:
+        if monkeypatch:
+            monkeypatch.setattr(migrations_keep_data, "db", SimpleNamespace(
+                session=SimpleNamespace(connection=lambda: conn)))
         before.create_all(conn)
         context = MigrationContext.configure(
             conn, opts={"render_as_batch": True, **options(after)})
@@ -74,7 +80,6 @@ def test_a_kept_table_no_deletion_reaches_is_named_as_that(
             ("user",), ("node",),
             ("errand", sa.Column("who", sa.ForeignKey("user.id"))),
             ("mark", sa.Column("node_id", sa.ForeignKey("node.id"))),
-            ("sign_in", sa.Column("user_id", sa.Integer)),
             ("version", sa.Column("number", sa.Integer))):
         sa.Table(name, before,
                  sa.Column("id", sa.Integer, primary_key=True), *columns)
@@ -84,7 +89,6 @@ def test_a_kept_table_no_deletion_reaches_is_named_as_that(
     assert "drop_" not in _migration(before, after)
     assert sorted(capsys.readouterr().out.splitlines()) == [
         "Kept in the database: errand", "Kept in the database: mark",
-        "Kept in the database: sign_in",
         "Kept in the database: version (names no account and no entry: "
         "no deletion reaches it)"]
 
@@ -114,6 +118,18 @@ def test_an_index_on_a_known_column_goes_as_before(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_an_index_with_a_kept_column_in_its_condition_stays(monkeypatch):
+    """Taking it away would stop the services for nothing. (Only on
+    Postgres does alembic read the condition.)"""
+    monkeypatch.delenv("MAY_DELETE", raising=False)
+    compared = options(_older())["include_object"]
+    table = _newer().tables["user"]
+    for column, stays in (("send_key", True), ("name", False)):
+        index = sa.Index("ix", table.c.name,
+                         postgresql_where=sa.text(f"{column} IS NOT NULL"))
+        assert compared(index, "ix", "index", True, None) is not stays
+
+
 def test_the_word_deletes_what_it_names_and_nothing_else(
         monkeypatch, capsys):
     monkeypatch.setenv("MAY_DELETE", "user.send_key user.other")
@@ -127,10 +143,19 @@ def test_the_word_deletes_what_it_names_and_nothing_else(
 
 def test_the_word_deletes_a_table(monkeypatch):
     monkeypatch.setenv("MAY_DELETE", "letter user.letter_id")
-    text = _migration(_newer(), _older())
+    text = _migration(_newer(), _older(), monkeypatch)
     assert "drop_table('letter')" in text
     assert "drop_column('letter_id')" in text
     assert "hidden" not in text
+
+
+def test_a_table_is_not_deleted_while_a_kept_one_points_at_it(monkeypatch):
+    """The database would refuse that after the services were stopped."""
+    monkeypatch.setenv("MAY_DELETE", "letter")
+    with pytest.raises(RuntimeError, match=(
+            r"^Refused: letter can't be deleted while user\.letter_id "
+            r"points at it")):
+        _migration(_newer(), _older(), monkeypatch)
 
 
 def test_a_column_that_would_block_every_new_row_ends_the_migration(

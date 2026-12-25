@@ -489,10 +489,13 @@ deploy goes on and names in one line what it kept.
 names what the release had added. There is nothing to do. The older code
 runs without it, and when the release comes back, everything is still there.
 Meanwhile deleting an account, or all of its content, reaches these rows
-too, by their foreign keys (`backend/utils/kept_rows.py`): the rows that name
-the account or hang on one of its entries. It doesn't reach a table that
-points at neither (the line says so), or a kept column of a row that outlives
-the account, such as an invite.
+too (`backend/utils/kept_rows.py`). The rules of their foreign keys say how:
+with `ON DELETE CASCADE` the row goes with the account or the entry, with
+`SET NULL` only the name in it goes. It doesn't reach a table that points at
+no account and no entry (the line says so), or a kept column of a row that
+outlives the account, such as an invite. A deletion that finds a row of two
+people and no rule ends with an error that names the table, and is tried
+again; it is never reported as done.
 
 **After a column or a table was removed on purpose** it stays as well, with
 everything in it, until somebody deletes it. If it holds people's data, that
@@ -507,12 +510,14 @@ is a part of removing the feature:
 
    This one deploy deletes these and nothing else. It stops the site for a
    moment, as every migration does. What it deleted comes back only from a
-   backup.
+   backup. When a table is named and another one that points at it is not,
+   the deploy ends before it has changed anything, and says which.
 
 **When a deploy ends with a line about a column** ("every row must have a
 value in it", "would change from ... to ..."), nothing was changed and the
-version before keeps running. The next deploys end the same way until one of
-these is done:
+version before keeps running. The new code already lies on the server, so a
+restart or a reboot would start it: do one of these on the same day. Until
+then, every deploy ends the same way.
 
 - Take the change back (Revert and Merge), and make it so that the older
   code can run beside it: the column stays in the models as `nullable=True`
