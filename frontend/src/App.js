@@ -468,6 +468,7 @@ function App() {
                 const suffix = data.awaitLlm ? `?awaitLlm=${data.awaitLlm}` : '';
                 openThread(data.id, `/node/${data.id}${suffix}`);
               },
+              onSavedMeanwhile: () => markHasOwnEntries(),
             }}
           />
       )}

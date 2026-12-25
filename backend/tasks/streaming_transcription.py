@@ -35,7 +35,7 @@ from backend.utils.audio_processing import (
     CHUNK_DURATION_SEC, compress_audio_if_needed, decode_timeout_seconds,
     decoded_audio_seconds, split_audio_for_transcription,
 )
-from backend.utils import recording_limits
+from backend.utils import draft_forms, recording_limits
 from backend.utils.audio_storage import (
     claim_and_queue_chunks, move_session_audio_to_node, storage_path,
 )
@@ -955,7 +955,7 @@ def transcribe_draft_chunk(self, session_id: str, chunk_index: int, chunk_path: 
 
                 # Reassemble content from all completed chunks
                 transcripts = [c.get_text() for c in completed_chunks if c.get_text()]
-                draft.set_content("\n\n".join(transcripts))
+                draft_forms.put_transcript(draft, "\n\n".join(transcripts))
                 draft.streaming_completed_chunks = len(completed_chunks)
                 db.session.commit()
 
@@ -1415,7 +1415,7 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
             transcripts = [
                 c.get_text() for c in completed_chunks if c.get_text()
             ]
-            draft.set_content("\n\n".join(transcripts))
+            draft_forms.put_transcript(draft, "\n\n".join(transcripts))
             draft.streaming_completed_chunks = len(completed_chunks)
             db.session.commit()
 

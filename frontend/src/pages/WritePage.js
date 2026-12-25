@@ -57,6 +57,7 @@ export default function WritePage() {
   // used to become.
   const handleSubmit = async ({
     content: written, privacy_level, ai_usage, streaming_session_id, send_key,
+    form_key, revision,
   }) => {
     const content = await withIntroduction(written);
     // Auto-generate requires AI-allowed ai_usage. Craft-mode users who
@@ -71,7 +72,7 @@ export default function WritePage() {
       );
       const res = streaming_session_id
         ? await api.post(`/drafts/streaming/${streaming_session_id}/save-as-node`, {
-          content, privacy_level, ai_usage, send_key,
+          content, privacy_level, ai_usage, send_key, form_key, revision,
         })
         : await api.post('/nodes/', { content, privacy_level, ai_usage, send_key });
       return { id: res.data.id, audience_set: res.data.audience_set };
@@ -92,7 +93,7 @@ export default function WritePage() {
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
         {
           content, privacy_level, ai_usage, agentic: true,
-          auto_generate: autoGenerate, ...entry, send_key,
+          auto_generate: autoGenerate, ...entry, send_key, form_key, revision,
         },
       );
       return res.data;
@@ -198,6 +199,7 @@ export default function WritePage() {
           onSubmitOverride={handleSubmit}
           uploadReplyOptions={uploadReplyOptions}
           onSuccess={handleSuccess}
+          onSavedMeanwhile={() => markHasOwnEntries()}
         />
         {introduction !== null && <AttachedIntroduction id={introduction} gone={introductionGone} />}
       </div>

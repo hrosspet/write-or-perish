@@ -1261,11 +1261,11 @@ def test_a_recording_saved_without_text_is_measured_by_its_stored_text(
     assert _gate(real_app, mara, "POST", save, json={}) is None
     # The path exists: the autosave writes the completed session's row.
     r = _client(real_app, mara).post("/api/drafts/", json={
-        "parent_id": qid, "content": "word " * 600})
+        "parent_id": qid, "content": "The transcript. " + "word " * 600})
     assert r.status_code in (200, 201), r.get_json()
     _db.session.expire_all()
     stored = _db.session.get(Draft, draft.id).get_content()
-    assert stored.startswith("word word")
+    assert stored.startswith("The transcript. word word")
     mara = _db.session.get(User, mara.id)
     real_app.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 400
     got = _gate(real_app, mara, "POST", save, json={})
