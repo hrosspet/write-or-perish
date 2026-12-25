@@ -366,6 +366,7 @@ ALLOWED = {
         "nodes_bp.cleanup_chunked_upload", "drafts_bp.init_streaming",
         "drafts_bp.upload_streaming_chunk", "drafts_bp.finalize_streaming",
         "drafts_bp.claim_streaming", "drafts_bp.release_streaming",
+        "drafts_bp.keep_streaming_alive",
         "drafts_bp.discard_streaming_draft",
         "drafts_bp.save_streaming_as_node", "drafts_bp.transcribe_remaining",
         "profile.generate_tts", "external_bp.generate_item_tts",

@@ -121,19 +121,6 @@ def lock_writer_key(draft_id):
     return writer
 
 
-def is_taken_over_locked(draft_id, key):
-    """is_taken_over, read again with the draft row locked until the
-    request's transaction ends (lock_writer_key). A claim takes the same
-    lock before it counts the session's chunks, so a chunk is either
-    stored before the claim (the continuing device starts after it) or
-    refused after it, never stored under an index the continuing device
-    records too. No key: False, and no lock."""
-    if key is None:
-        return False
-    writer = lock_writer_key(draft_id)
-    return writer is not None and key != writer
-
-
 def taken_over_response():
     return jsonify({"error": TAKEN_OVER_ERROR, "code": TAKEN_OVER}), 409
 

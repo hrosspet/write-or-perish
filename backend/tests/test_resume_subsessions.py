@@ -171,10 +171,12 @@ def _run_batch(tmp_path, monkeypatch, chunk_indices, boundary_indices,
         st.transcribe_chunk_batch(MagicMock(), session_id,
                                   list(chunk_indices))
 
-        stored = NodeTranscriptChunk.query.filter_by(
-            session_id=session_id,
-            chunk_index=min(chunk_indices)).first()
-        stored_text = stored.get_text() if stored else None
+        # Each subsession's text is on its own first chunk, so a chunk that
+        # comes late has its place between them (A.247).
+        stored_text = {
+            chunk.chunk_index: chunk.get_text()
+            for chunk in NodeTranscriptChunk.query.filter_by(
+                session_id=session_id) if chunk.get_text()}
         if files_after is not None:
             files_after.extend(sorted(f.name for f in chunk_dir.iterdir()))
         _db.session.rollback()
@@ -200,7 +202,7 @@ def test_resumed_batch_splits_at_boundary(tmp_path, monkeypatch):
     assert len(paths2) == 2 and init2 is not None
     assert "init.2" in init2
     # Both subsessions' transcripts present, in order
-    assert stored == "part1\n\npart2"
+    assert stored == {0: "part1", 2: "part2"}
 
 
 def test_unresumed_batch_single_merge(tmp_path, monkeypatch):
@@ -209,7 +211,7 @@ def test_unresumed_batch_single_merge(tmp_path, monkeypatch):
         chunk_indices=[0, 1, 2], boundary_indices=[])
     assert len(concat_calls) == 1
     assert concat_calls[0][1] is None  # starts at 0 → no init prefix
-    assert stored == "part1"
+    assert stored == {0: "part1"}
 
 
 def test_later_batch_without_boundary_uses_legacy_init(tmp_path,
@@ -239,7 +241,7 @@ def test_chunks_kept_when_a_merge_holds_less_audio(tmp_path, monkeypatch):
         tmp_path, monkeypatch,
         chunk_indices=[0, 1, 2, 3], boundary_indices=[2], ext=".mp4",
         short_merges=(2,), files_after=files)
-    assert stored == "part1\n\npart2"
+    assert stored == {0: "part1", 2: "part2"}
     assert "batch_0000-0001.mp4" in files
     assert "batch_0002-0003.mp4" in files
     assert "unmerged_chunk_0002.mp4" in files

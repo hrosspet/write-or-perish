@@ -455,11 +455,15 @@ def draft_transcription_stream(session_id):
     - event: error - An error occurred
     - event: heartbeat - Keep-alive ping
     - event: session_taken_over - Another device continued the recording
-      (#388); the stream ends
+      (#388); the stream ends. Only with keeps_audio=1 (below)
 
     Query params:
     - last_chunk: Index of the last chunk the client has received
     - device_key: the recording device's key (#388), optional
+    - keeps_audio: "1" from an app that keeps the audio it has not sent yet
+      when the recording went on elsewhere (A.247). An older one deletes it
+      on session_taken_over; it is not told here but at its Stop, where it
+      deletes nothing, and what it records until then is kept.
     """
     from backend.utils.recording_device import (
         TAKEN_OVER, TAKEN_OVER_ERROR, is_taken_over,
@@ -472,6 +476,7 @@ def draft_transcription_stream(session_id):
     # Get the last chunk index the client has seen
     last_chunk = request.args.get('last_chunk', -1, type=int)
     device_key = request.args.get('device_key') or None
+    keeps_audio = request.args.get('keeps_audio') == '1'
 
     slot = open_streams.admit(current_user.id)
     if slot is None:
@@ -517,12 +522,22 @@ def draft_transcription_stream(session_id):
                 # device stops. Checked first, so its stream neither stamps
                 # the session nor takes that device's all_complete (whose
                 # handling deletes the draft).
-                if is_taken_over(current_draft, device_key):
+                taken_over = is_taken_over(current_draft, device_key)
+                if taken_over and keeps_audio:
                     yield format_sse_message({
                         "error": TAKEN_OVER_ERROR,
                         "code": TAKEN_OVER,
                     }, event=TAKEN_OVER)
                     break
+                if taken_over:
+                    # Nothing of the recording for it but the stream's own
+                    # sign of life.
+                    if time.time() - last_heartbeat > heartbeat_interval:
+                        yield format_sse_message(
+                            {"timestamp": time.time()}, event="heartbeat")
+                        last_heartbeat = time.time()
+                    time.sleep(1)
+                    continue
 
                 # Get any new completed chunks
                 new_chunks = NodeTranscriptChunk.query.filter(

@@ -337,21 +337,24 @@ class TestChunkUpload:
         # Live again: the second tab no longer gets it.
         assert client.get("/api/drafts/interrupted").get_json() == []
 
-    def test_upload_into_ended_session_is_coded(self, app):
+    def test_upload_into_ended_session_is_kept_beside_it(self, app):
+        # More in tests/test_recordings_kept (A.247).
         client, alice = _setup(app)
         d = _make_session(alice, status="completed")
 
         resp = self._upload(client, d)
-        assert resp.status_code == 400
-        assert resp.get_json()["code"] == "session_not_active"
+        assert resp.status_code == 202
+        assert resp.get_json()["recording"] == "ended"
+        assert resp.get_json()["session_id"] != d.session_id
 
     def test_upload_into_missing_session_is_coded(self, app):
+        # Not "session_not_found": installed apps delete their audio on it.
         client, alice = _setup(app)
         ghost = Draft(session_id=str(uuid.uuid4()))
 
         resp = self._upload(client, ghost)
         assert resp.status_code == 404
-        assert resp.get_json()["code"] == "session_not_found"
+        assert resp.get_json()["code"] == "session_unknown"
 
 
 class TestTranscribeRemaining:

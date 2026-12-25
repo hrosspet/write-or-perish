@@ -55,6 +55,9 @@ from backend.extensions import db
 # (recording_limits.MAX_STREAMING_CHUNKS), and round, so that a number can
 # be read: 20003 is the fourth piece after the second "Continue".
 STRETCH_STEP = 10_000
+# A number no app hands out (100,000 times "Continue" in one recording): the
+# request is broken. Keeps every number inside a database integer.
+MAX_NUMBER = 100_000 * STRETCH_STEP
 
 # INTRODUCED HEURISTIC: how long a recording that ended is remembered. The
 # longest wait Loore itself causes is a month (the monthly usage limit);
@@ -93,6 +96,9 @@ MOVED_TEXTS = {
                 "discard it."),
     TAKEN: ("Part of this recording is kept as a draft of its own: open "
             "Voice to continue or discard it."),
+    FULL: ("This recording has reached the longest Loore takes. What came "
+           "after that is kept as a draft of its own: open Voice to continue "
+           "or discard it."),
 }
 NOTES = {
     ENDED: "This part of a recording reached Loore after it had ended.",
@@ -110,7 +116,8 @@ ENDED_TEXT = (
     "This recording was ended in another tab or on another device, so "
     "recording stopped here.")
 
-# The states an answer names (StateOf the recording in the URL).
+# What an answer calls the recording the app sends to (state_of); FULL and
+# ENDED are the other two.
 OPEN = "open"
 CONTINUED = "continued_elsewhere"
 
@@ -133,9 +140,10 @@ def digest_of(stream):
 # ── What is remembered ──────────────────────────────────────────────────
 
 def memory_of(user_id, session_id):
-    """What is remembered of the account's recording, or None."""
+    """What is remembered of the account's recording, as it is now, or
+    None."""
     from backend.models import StreamingRecording
-    return StreamingRecording.query.filter_by(
+    return StreamingRecording.query.populate_existing().filter_by(
         user_id=user_id, session_id=session_id).first()
 
 
@@ -165,7 +173,8 @@ def new_memory(user_id, session_id, **fields):
 def ensure_memory(draft):
     """The recording's row; made now for one that started before there were
     any. Its numbers so far count as one stretch (they were handed out one
-    after another). The caller commits."""
+    after another). The caller commits (IntegrityError: another request has
+    just made it)."""
     memory = memory_of(draft.user_id, draft.session_id)
     if memory is None:
         highest = highest_number(draft.session_id)
@@ -213,23 +222,29 @@ def known_piece(user_id, session_id, number, digest):
 
 
 def remember_piece(user_id, session_id, number, digest, stored_in,
-                   header=None):
+                   header=None, known=None):
     """Write down an accepted piece. *header*: (bytes, file ending) of the
-    stream it opens. In the transaction that stores its row."""
+    stream it opens. In the transaction that stores its row. *known*: its
+    line, when it is taken once more (its text could not be made,
+    why_no_place). Without it a line that another request has just written
+    makes the commit fail (IntegrityError): then that one holds the piece."""
     from backend.models import StreamingPiece
+    if known is not None:
+        known.stored_in = stored_in
+        return
     content, ext = header or (None, None)
     db.session.add(StreamingPiece(
         user_id=user_id, session_id=session_id, chunk_index=number,
         sha256=digest, stored_in=stored_in, header=content, header_ext=ext))
 
 
-def is_written_down(session_id, number):
-    """Whether the audio stored in *session_id* under *number* was written
-    down with its digest. Not so for a piece stored before digests were
-    kept: its bytes can't be compared, and it is answered as it was then."""
+def digests_written_down(session_id, number):
+    """The digests of the audio stored in *session_id* under *number*. None
+    for a piece stored before digests were kept."""
     from backend.models import StreamingPiece
-    return db.session.query(StreamingPiece.id).filter_by(
-        stored_in=session_id, chunk_index=number).first() is not None
+    return {digest for (digest,) in db.session.query(
+        StreamingPiece.sha256).filter_by(
+        stored_in=session_id, chunk_index=number)}
 
 
 # INTRODUCED HEURISTIC: a stream header larger than this is not kept. The
@@ -295,35 +310,49 @@ def announced_end(draft):
     return draft.streaming_total_chunks
 
 
-def why_no_place(draft, memory, number, mime, sent_for=None):
-    """Why piece *number* can't go into *draft* (ENDED, FULL, TAKEN), or
-    None when it can. *sent_for*: the recording it was sent for, when that
-    is another one."""
+def why_no_place(draft, memory, piece):
+    """Why *piece* can't go into *draft* (ENDED, FULL, TAKEN), or None when
+    it can. A piece is what an upload carries: ``session_id`` (the recording
+    it was recorded for, which may be another one than *draft*), ``number``,
+    ``digest``, ``mime``, ``writer_key``."""
     from backend.models import NodeTranscriptChunk
     from backend.utils.recording_limits import length_refusal
     if not is_open(draft):
         return ENDED
+    number = piece.number
     end = announced_end(draft)
     if end is not None and number >= end:
         return ENDED    # not announced: the recording is finished without it
-    if sent_for is not None and sent_for != draft.session_id:
+    if piece.session_id != draft.session_id:
         if stretch_of(number) >= memory.own_from:
             return TAKEN
     elif stretch_of(number) >= memory.stretches:
         return TAKEN
-    row = NodeTranscriptChunk.query.filter_by(
+    row = NodeTranscriptChunk.query.populate_existing().filter_by(
         session_id=draft.session_id, chunk_index=number).first()
-    if row is not None and (row.status != "failed"
-                            or is_written_down(draft.session_id, number)):
-        return TAKEN
-    if (mime and draft.streaming_mime_type
-            and mime != draft.streaming_mime_type
+    if row is not None:
+        # One whose text could not be made is taken again when it is sent
+        # again, and makes a second try. Never other audio in its place.
+        there = digests_written_down(draft.session_id, number)
+        if row.status != "failed" or there - {piece.digest}:
+            return TAKEN
+    if (draft.streaming_mime_type
+            and piece.mime != draft.streaming_mime_type
             and highest_number(draft.session_id) is not None):
         # Two audio formats can't be joined into one recording.
         return TAKEN
     if row is None and length_refusal(draft) is not None:
         return FULL
     return None
+
+
+def text_of(rows):
+    """The text of a recording's chunk *rows* in the recording's order: the
+    one place where it is put together."""
+    texts = [row.get_text() for row in
+             sorted(rows, key=lambda row: row.chunk_index)
+             if row.status == "completed"]
+    return "\n\n".join(text for text in texts if text)
 
 
 def _strictest(order, *values):
@@ -423,9 +452,8 @@ def open_own_recordings(user_id, session_id):
     ).order_by(Draft.id).all()
 
 
-def own_recording(user, session_id, draft, memory, why, number, mime,
-                  device_key):
-    """(draft, refusal): the recording of its own a piece without a place
+def own_recording(user, piece, draft, memory, why):
+    """(draft, refusal): the recording of its own a *piece* without a place
     (*why*) goes into. The one an earlier piece of the same recording got,
     while it is open and takes this one; else a new one, which passes the
     checks of a start (recording_limits: the usage limit, the count of open
@@ -438,9 +466,9 @@ def own_recording(user, session_id, draft, memory, why, number, mime,
     import uuid
 
     def there():
-        for own, own_memory in open_own_recordings(user.id, session_id):
-            if why_no_place(own, own_memory, number, mime,
-                            sent_for=session_id) is None:
+        for own, own_memory in open_own_recordings(user.id,
+                                                   piece.session_id):
+            if why_no_place(own, own_memory, piece) is None:
                 return own
         return None
 
@@ -462,22 +490,22 @@ def own_recording(user, session_id, draft, memory, why, number, mime,
         return own, None
 
     now = datetime.utcnow()
-    stretches = max(memory.stretches, stretch_of(number) + 1)
+    stretches = max(memory.stretches, stretch_of(piece.number) + 1)
     own = Draft(
         user_id=user.id,
         session_id=str(uuid.uuid4()),
         streaming_status="recording",
         streaming_completed_chunks=0,
-        streaming_mime_type=mime,
+        streaming_mime_type=piece.mime,
         streaming_heartbeat_at=now,
         streaming_audio_at=now,
-        streaming_device_key=device_key,
+        streaming_device_key=piece.writer_key,
         **settings,
     )
     own.set_content("")
     db.session.add(own)
     new_memory(user.id, own.session_id, stretches=stretches,
-               own_from=stretches, recovered_from=session_id,
+               own_from=stretches, recovered_from=piece.session_id,
                recovered_because=_reason(draft, memory, why),
                held=_is_held(draft, memory, why))
     db.session.commit()
@@ -508,6 +536,15 @@ def held_clause():
         StreamingRecording.session_id == Draft.session_id,
         StreamingRecording.user_id == Draft.user_id,
         StreamingRecording.held.is_(True)))
+
+
+def recovered_clause():
+    """SQL: the Draft is a recording of its own for late pieces."""
+    from backend.models import Draft, StreamingRecording
+    return db.exists().where(db.and_(
+        StreamingRecording.session_id == Draft.session_id,
+        StreamingRecording.user_id == Draft.user_id,
+        StreamingRecording.recovered_from.isnot(None)))
 
 
 def notes_for(user_id, session_ids):
@@ -548,16 +585,38 @@ def state_of(draft, device_key):
     return CONTINUED if is_taken_over(draft, device_key) else OPEN
 
 
-def message_for(state, moved=None, own_end=False):
-    """The sentence for the person, or None. *moved*: why the piece went
-    into a recording of its own."""
-    if moved is not None and moved != FULL:
-        return MOVED_TEXTS[moved]
+def tell(draft, memory, device_key, moved=None):
+    """(what an answer calls the recording, a sentence for the person or
+    None). *draft*, *memory*: the recording the app sends to; *moved*: why
+    its piece went into a recording of its own, or None.
+
+    FULL: it takes no more, the app stops and finalizes it. The sentence is
+    only ever for the person; an app reads the state."""
+    from backend.utils.recording_limits import length_refusal, piece_message
+    state = state_of(draft, device_key)
+    full = (length_refusal(draft) if state == OPEN
+            and draft.streaming_status == "recording" else None)
+    if full is not None:
+        state = FULL
+    if moved is not None:
+        return state, MOVED_TEXTS.get(moved, MOVED_TEXTS[ENDED])
+    if state == FULL:
+        return state, full[0]
+    if state == OPEN:
+        return state, piece_message(draft)
     if state == CONTINUED:
-        return CONTINUED_TEXT
-    if state == ENDED and not own_end:
-        return ENDED_TEXT
-    return None
+        return state, CONTINUED_TEXT
+    if ended_by_its_writer(draft, memory, device_key):
+        return state, None
+    return state, ENDED_TEXT
+
+
+def discarded_here(memory, device_key):
+    """Whether the person discarded the ended recording on the asking
+    device: what it still sends of it is not kept against their wish."""
+    return bool(device_key is not None and memory is not None
+                and memory.ended_how == DISCARDED
+                and memory.device_key == device_key)
 
 
 def moved_because(user_id, session_id, stored_in):

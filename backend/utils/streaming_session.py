@@ -87,14 +87,15 @@ def _silent_too_long(draft, now):
 
 def not_live_clause(now=None):
     """SQL filter keeping every Draft except live recording sessions
-    (session_is_live)."""
+    (session_is_live). Never NULL, so its negation finds the live ones."""
     now = now or datetime.utcnow()
     return db.or_(
         Draft.session_id.is_(None),
         Draft.streaming_status.is_(None),
         Draft.streaming_status != "recording",
         Draft.streaming_heartbeat_at.is_(None),
-        Draft.streaming_audio_at < now - ALIVE_WITHOUT_AUDIO,
+        db.and_(Draft.streaming_audio_at.isnot(None),
+                Draft.streaming_audio_at < now - ALIVE_WITHOUT_AUDIO),
         db.and_(Draft.streaming_heartbeat_at < _cutoff(now),
                 db.or_(Draft.streaming_alive_until.is_(None),
                        Draft.streaming_alive_until < now)),
