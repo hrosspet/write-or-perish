@@ -484,7 +484,7 @@ class NodeFormModel(
     private fun InterruptedDraft.having(its: ChosenSettings) = copy(privacyLevel = its.privacy, aiUsage = its.aiUsage)
 
     /** One whose text did not come waits on offer with what was chosen for it here. */
-    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let(::having) ?: this
+    private fun InterruptedDraft.asKnown(): InterruptedDraft = recordingSettings.knows(sessionId)?.let { having(it) } ?: this
 
     /**
      * A draft becomes the form's text, with what was chosen for it. That of a finished recording keeps its session,
