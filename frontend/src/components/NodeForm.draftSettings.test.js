@@ -522,6 +522,43 @@ describe('a dictation', () => {
     expect(pickers()).toEqual(['private', 'chat']);
   });
 
+  // #1027: a text typed at the same place is in the box already.
+  test.each([
+    ['of the typed text', { ai_usage: 'none' }, {}, ['public', 'none'],
+      [{ ai_usage: 'none' }]],
+    ['of the recording', { privacy_level: 'private', ai_usage: 'train' },
+      { ai_usage: 'none' }, ['private', 'none'],
+      [{ privacy_level: 'private', ai_usage: 'none' }]],
+    ['of the form, for a more open one', { ai_usage: 'train' }, {}, ['public', 'chat'],
+      [{ ai_usage: 'chat' }]],
+    ['the recording has already', {}, { ai_usage: 'none' }, ['public', 'none'], []],
+  ])('beside a typed text the stricter setting holds: %s', async (
+    _whose, typed, recorded, together, forRecording,
+  ) => {
+    const choice = { privacy_level: null, ai_usage: null };
+    mockServer.drafts['under null'] = {
+      ...leftBehind, ...choice, ...recorded,
+      older_draft: { id: 4, version: '4-', content: 'Typed before.', ...choice, ...typed },
+    };
+    mockServer.status = { streaming_status: 'recording' };
+    await openForm({ hidePowerFeatures: true });
+    expect(box()).toHaveValue('Typed before.');
+    await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+    // The person sees it, and the recording has it at once.
+    expect(pickers()).toEqual(together);
+    expect(mockServer.forRecording).toEqual(
+      forRecording.map((body) => [settingsOf('s'), body]));
+    mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(box()).toHaveValue('Typed before.\n\nSaid aloud.');
+    expect(pickers()).toEqual(together);
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      content: 'Typed before.\n\nSaid aloud.',
+      privacy_level: together[0], ai_usage: together[1],
+    })]);
+  });
+
   test('a choice made while "Recover" turns it into text is saved with it', async () => {
     mockServer.drafts['under null'] = leftBehind;
     mockServer.status = { streaming_status: 'recording', content: '' };

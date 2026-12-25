@@ -1622,3 +1622,179 @@ class TestLists:
         words = [f"w{n}" for n in range(30)]
         assert world.draft(form.session).text.split() == words
         assert form.poll()["content"].split() == words
+
+
+class TestATextBesideIt:
+    """A place can have a typed text and a recording that nobody ended: the
+    page or the app closed before Stop (#1027). A form gets both, whichever
+    is newer (docs/DRAFTS.md)."""
+
+    def _dictated(self, world, device, *words, **start):
+        """A recording left behind. Its session."""
+        device.start(**start)
+        device.say(*words)
+        device.send()
+        session, device.rec = device.rec.session, None
+        device.release(session)
+        return session
+
+    def _typed(self, world, text="Typed.", key="form-typed", **settings):
+        form = Form(world, key=key)
+        assert form.write(text, **settings).status_code == 200
+        return form
+
+    def _texts(self, world):
+        with world.app.app_context():
+            return [(d.get_content(), d.session_id is not None)
+                    for d in Draft.query.order_by(Draft.id)]
+
+    def test_typed_then_dictated(self, world, laptop):
+        typed = self._typed(world, ai_usage="none")
+        session = self._dictated(world, laptop, "w1", "w2")
+
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert (body["session_id"], body["has_stored_chunks"]) == (
+            session, True)
+        assert "interrupted" not in body
+        older = body["older_draft"]
+        assert (older["content"], older["version"], older["ai_usage"]) == (
+            "Typed.", typed.version, "none")
+
+        # Recover: the text is the form's, and the words come after it.
+        form.version = older["version"]
+        world.work_off()
+        assert form.poll()["streaming_status"] == "completed"
+        both = f"Typed.\n\n{form.text}"
+        assert form.write(both, ai_usage="none").status_code == 200
+        entry = form.send()
+        assert entry.status_code == 201
+        assert world.entries()[entry.get_json()["id"]] == "Typed.\n\nw1 w2"
+        form.discard_text()     # what the answer to Send deletes
+        assert self._texts(world) == []
+
+    def test_the_recording_is_discarded(self, world, laptop):
+        typed = self._typed(world)
+        session = self._dictated(world, laptop, "w1")
+        form = Form(world, key="form-again")
+        form.open()
+        assert laptop.discard(session).status_code == 200
+        body = form.open()
+        assert (body["content"], body["version"]) == (
+            "Typed.", typed.version)
+        assert "older_draft" not in body and "interrupted" not in body
+
+    def test_dictated_then_typed(self, world, laptop):
+        session = self._dictated(world, laptop, "w1", "w2", ai_usage="train")
+        with world.app.app_context():
+            Draft.query.update({"privacy_level": "private"})
+            db.session.commit()
+        self._typed(world)
+        body = Form(world, key="form-again").open()
+        assert (body["content"], body.get("session_id")) == ("Typed.", None)
+        assert "older_draft" not in body
+        beside = body["interrupted"]
+        assert (beside["session_id"], beside["chunk_count"],
+                beside["streaming_mime_type"]) == (session, 2, "audio/webm")
+        # As the draft would have them: null where the form's own start is
+        # at least as strict.
+        assert (beside["privacy_level"], beside["ai_usage"]) == (None, None)
+        assert "note" not in beside
+        # Its text and the typed one stay apart until a form joins them.
+        assert laptop.discard(session).status_code == 200
+        body = Form(world, key="form-more").open()
+        assert body["content"] == "Typed." and "interrupted" not in body
+
+    def test_its_settings_come_with_it(self, world, phone, laptop):
+        session = self._dictated(world, laptop, "w1")
+        with world.app.app_context():
+            Draft.query.update({"ai_usage": "none"})
+            db.session.commit()
+        self._typed(world)
+        beside = Form(world, key="form-again").open()["interrupted"]
+        assert (beside["session_id"], beside["ai_usage"]) == (session, "none")
+        # Of one that is held on another device too.
+        phone.start()
+        phone.say("w9")
+        phone.send()
+        phone.pause()
+        with world.app.app_context():
+            Draft.query.filter_by(session_id=phone.rec.session).update(
+                {"ai_usage": "none"})
+            db.session.commit()
+        world.pass_time(minutes=1)
+        phone.alive()
+        held = Form(world, key="form-last").open()["live_elsewhere"]
+        assert (held["session_id"], held["ai_usage"]) == (
+            phone.rec.session, "none")
+
+    def test_the_text_is_there_also_when_the_recording_begins_with_it(
+            self, world, laptop):
+        # Nobody has seen the recording's text in the form.
+        self._typed(world, "w1")
+        session = self._dictated(world, laptop, *[
+            f"w{n}" for n in range(1, 22)])
+        world.work_off()
+        body = Form(world, key="form-again").open()
+        assert body["session_id"] == session
+        assert body["content"].startswith("w1")
+        assert body["older_draft"]["content"] == "w1"
+
+    def test_a_part_that_came_late_is_offered_beside_a_text(
+            self, world, phone, laptop):
+        first = _left_with_one_unsent(world, phone)
+        _saved_by_a_form(world)
+        own = phone.send_one().get_json()["session_id"]
+        self._typed(world)
+        world.pass_time(minutes=1)
+        beside = Form(world, key="form-again").open()["interrupted"]
+        assert (beside["session_id"], beside["recovered"],
+                beside["note"]) == (
+            own, True,
+            "This part of a recording reached Loore after it had ended.")
+        # Not one that waits for the person: that is in Voice's list.
+        with world.app.app_context():
+            from datetime import datetime
+            Node.query.update({"deleted_at": datetime.utcnow()})
+            db.session.commit()
+        assert world.allowed(own).held and first != own
+        assert "interrupted" not in Form(world, key="form-last").open()
+
+    def test_a_finished_dictation_that_was_not_sent(self, world, laptop):
+        # The text is the form's, as the text of its recording: Send makes
+        # the entry of it, with its audio, and the other one is offered then.
+        laptop.start()
+        laptop.say("w1")
+        laptop.send()
+        done = laptop.rec.session
+        assert laptop.stop().status_code == 202
+        world.work_off()
+        left = self._dictated(world, laptop, "w2")
+        form = Form(world, key="form-again")
+        body = form.open()
+        assert body["session_id"] == left
+        older = body["older_draft"]
+        assert (older["session_id"], "w1" in older["content"]) == (done, True)
+
+        form.session, form.text, form.version = (
+            done, older["content"], older["version"])
+        assert form.send().status_code == 201
+        assert [d for d in world.drafts()] == [left]
+        body = Form(world, key="form-more").open()
+        assert body["session_id"] == left and "older_draft" not in body
+
+    def test_one_recording_at_a_time(self, world, phone, laptop):
+        one = self._dictated(world, phone, "w1")
+        two = self._dictated(world, laptop, "w2")
+        form = Form(world, key="form-again")
+        assert form.open()["session_id"] == two
+        assert laptop.discard(two).status_code == 200
+        assert form.open()["session_id"] == one
+
+    def test_an_installed_app_gets_the_newer_one_as_before(
+            self, world, laptop):
+        self._typed(world)
+        session = self._dictated(world, laptop, "w1")
+        body = Form(world).open()
+        assert body["session_id"] == session
+        assert "older_draft" not in body

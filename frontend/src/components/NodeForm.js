@@ -31,6 +31,7 @@ import {
 } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
 import { discardRecording, recordingText } from "../utils/leftRecording";
+import { chosenForBoth } from "../utils/recordingSettings";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
 import { addForm, formsAt, moment, placeOf } from "../utils/openForms";
@@ -179,8 +180,12 @@ const NodeForm = forwardRef(
     // Track streaming session ID when transcription completes (for "review before save" flow)
     // With draft-based streaming, no node exists until user explicitly saves
     const [streamingSessionId, setStreamingSessionId] = useState(null);
+    // "Recover" was pressed: the recording's text is coming into the box.
+    const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
     const sessionRef = useRef(null);
-    sessionRef.current = streamingSessionId;
+    // Until it is in, the form's text is the one typed before, which is not
+    // saved as the recording's.
+    sessionRef.current = isRecoveringAudio ? null : streamingSessionId;
     // What the server says about that recording (a part that reached Loore
     // late); stands above the text.
     const [recordingNote, setRecordingNote] = useState(null);
@@ -312,17 +317,20 @@ const NodeForm = forwardRef(
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
-    // in this form meanwhile wins, and is saved with the draft.
-    const takeSettings = useCallback(({ privacy_level, ai_usage }) => {
-      const here = chosenRef.current;
+    // in this form meanwhile wins, and is saved with the draft. *besideText*:
+    // its text goes after the one in the box; then the stricter ones hold.
+    const takeSettings = useCallback(({ privacy_level, ai_usage }, { besideText } = {}) => {
       const draftsOwn = {
         ...(privacy_level && { privacy_level }),
         ...(ai_usage && { ai_usage }),
       };
-      chosenRef.current = { ...draftsOwn, ...here };
+      const chosen = besideText
+        ? chosenForBoth(startRef.current, chosenRef.current, draftsOwn)
+        : { ...draftsOwn, ...chosenRef.current };
+      chosenRef.current = chosen;
       showSettings();
-      setDraftHasSettings(Object.keys(draftsOwn).length > 0);
-      if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) {
+      setDraftHasSettings((had) => had || Object.keys(draftsOwn).length > 0);
+      if (Object.keys(chosen).some((name) => chosen[name] !== draftsOwn[name])) {
         saveChosen();
       }
     }, [showSettings, saveChosen]);
@@ -351,8 +359,6 @@ const NodeForm = forwardRef(
     // The text that was in the box when a file was chosen instead.
     const textBesideFileRef = useRef("");
 
-    // Recovery: transcribing stored chunks from a recovered draft
-    const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
     // Track content that existed before streaming started (to append new transcript to it)
     const preStreamingContentRef = React.useRef("");
     const textareaRef = React.useRef(null);
@@ -471,18 +477,15 @@ const NodeForm = forwardRef(
       return () => { goneRef.current = true; };
     }, []);
 
-    // The place's draft is in: it becomes the form's text, or it is offered.
+    // The place's draft is in: it becomes the form's text, or it is offered
+    // below. A recording that was left behind is neither: it is on offer above.
     const contentRef = React.useRef(content);
     contentRef.current = content;
     useEffect(() => {
       if (!isDraftLoaded || !draft) return;
       const typed = contentRef.current;
       const typedHere = !!typed.trim() && typed !== (entryText || "");
-      if (draft.session_id && draft.has_stored_chunks) {
-        // It is the recording on offer; its text comes into the box only if
-        // the user chooses Recover.
-        setOlderDraft(draft.older_draft || null);
-      } else if (editMode && draft.older_than_entry) {
+      if (editMode && draft.older_than_entry) {
         // Written on an older version of the entry (#761, #799): loaded,
         // its Save would put the older text over the newer one. The form
         // keeps the entry's text and offers the draft below it.
@@ -505,14 +508,15 @@ const NodeForm = forwardRef(
       holdRecording(left);
       takeKey();
       beginRecording(left.session_id);
-      // Text typed while the banner was up stays: the transcript goes after it.
+      // The text in the box stays: the transcript goes after it.
       const typedBefore = contentRef.current;
+      const besideText = !!typedBefore.trim();
       const withTyped = (transcript) =>
-        typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
+        besideText ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
       const { text, problem, stays } = await recordingText(left, {
         // The recovered text comes with the settings it was recorded with.
-        onStart: () => takeSettings(left),
+        onStart: () => takeSettings(left, { besideText }),
         onText: (soFar) => setContent(withTyped(soFar)),
         isOver: () => goneRef.current,
       });
@@ -533,12 +537,15 @@ const NodeForm = forwardRef(
       const whole = text ? withTyped(text) : typedBefore;
       setContent(whole);
       changedRef.current = moment();
+      sessionRef.current = left.session_id;
       if (whole.trim()) {
-        saveDraft(whole);
         setHasDraft(true);
+        await saveDraftNow(whole);
       }
+      // Another recording can be there too.
+      if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, endRecording, takeSettings,
-      askAgain, saveDraft]);
+      askAgain, saveDraftNow]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
@@ -549,10 +556,7 @@ const NodeForm = forwardRef(
       setOfferProblem(refused);
       if (refused) return;
       setOffer(null);
-      // The recording lay over the plain typed draft of this place (GET
-      // returns the newest one): it comes into the box now, unless something
-      // was typed there. Another recording can be there too.
-      setOlderDraft(null);
+      // Another recording can be there too.
       askAgain();
     }, [offer, askAgain]);
 

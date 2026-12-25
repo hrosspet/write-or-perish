@@ -1,4 +1,4 @@
-# The drafts of a writing form (#1014, #1024, #1029, A.246)
+# The drafts of a writing form (#1014, #1024, #1029, A.246; #1027, A.247)
 
 What a person writes stays until they send it or discard it:
 
@@ -35,7 +35,7 @@ two tabs, two devices. Each of them has its own draft.
 
 | Request | What the form adds | What the answer adds |
 |---|---|---|
-| `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`). What this form wrote itself is in neither. |
+| `GET /api/drafts/` | `form_key` | `version`; in every place `older_draft`: another draft that lies under this one (`id`, `content`, `updated_at`, `version`, `privacy_level`, `ai_usage`, in an edit `older_than_entry`, for the text of a recording its `session_id`). What this form wrote itself is in neither. For a recording see below. |
 | `POST /api/drafts/` | `form_key`, `revision`, `continues`, `session_id` | `version` |
 | `DELETE /api/drafts/` | `form_key`, `revision`, `shown`. Without `revision`: only the drafts in `shown`. | 404: there was nothing to delete. |
 | `POST /api/drafts/streaming/<session>/save-as-node` | `form_key`, `revision` | |
@@ -59,12 +59,27 @@ it.
 **A recording** that is saved as an entry or discarded takes its draft along. If
 a form has changed that text since, the text stays, as a typed draft.
 
+**A text and a recording at one place** (#1027). A recording whose text is still
+to come (`has_stored_chunks`: nobody pressed Stop, or some of its audio isn't
+text yet) is only offered. Its text comes into the form when the person takes
+it, and the other text at the place is the form's meanwhile. `GET` names both,
+whichever is newer: the text under such a recording is its `older_draft`; the
+recording beside a newer text is `interrupted`, with `id`, `session_id`, `label`,
+`chunk_count`, `streaming_mime_type`, `updated_at`, `privacy_level`, `ai_usage`,
+and `recovered` with `note` when it was made for audio that came late.
+`live_elsewhere` has the same fields and names one that another tab or device
+holds without sending audio, also in the body of a 404.
+
 ## What a form does
 
 1. **It opens.** It makes a key and asks for the draft. If another form of the
    same app has just closed here, it first waits for that one's last save and
    deletion, at most five seconds. The draft becomes its text, with its `version`
    and its settings. An `older_draft` is offered below it, to copy or to discard.
+   If the draft is a recording whose text is still to come, the `older_draft`
+   becomes the text, and the recording is offered above Send; else `interrupted`
+   is, else `live_elsewhere`. Not while the form holds the text of another
+   recording: an entry has the audio of one.
 2. **The question gets no answer, or a 5xx.** The form says so in one line and
    can be written in. It asks again after three seconds, then after twice as
    long each time, at most every thirty, and at once when the connection is
@@ -101,6 +116,17 @@ offer is deleted too.
 
 **A recording's text** that was sent and changed since is a typed text from then
 on: the form leaves out `session_id`, because the sound belongs to the entry.
+
+**The person takes the recording on offer.** Its text goes after the one in the
+box, and the form saves the whole at once, with the `version` of its text as
+`continues` and with the `session_id` of the recording. Until then it saves its
+text without that `session_id`. For the whole the stricter of the two settings
+holds; where nothing was chosen, that is what the form starts with. The form
+shows it and sends it to the recording's draft too (`/streaming/<session>/settings`),
+so that it holds also when the form closes before the text is in. When the box
+is empty, the recording's settings come with it, and what was chosen in this
+form wins. Then the form asks for the draft once more, also after a recording
+was discarded there: another one can be at the place.
 
 **An uploaded file** deletes no draft: a text typed before it isn't in it.
 
@@ -158,6 +184,9 @@ gets.
 | Two forms with different texts, one is sent or discarded | The other one keeps its text and its draft |
 | The draft could not be loaded, and the person writes | A draft of its own. Once the question is answered, the older one is offered below. |
 | Typed, then dictated in the same form | One draft, the recording's, with both |
+| Typed, then dictated, and closed before Stop | The next form has the typed text and offers the recording. Taken, its text goes after the typed one, in one draft. Discarded, the typed text stays. |
+| Dictated, closed before Stop, then typed | The same |
+| Dictated and not sent, then dictated again and closed before Stop | The next form has the text of the first one, for an entry with its audio. The second one is offered once the first is sent or discarded. |
 | Closed right after the last letter | It is saved. The next form at the place waits for that. |
 | Closed without a connection, opened again | The form goes on with text and settings, and they are saved when the connection is back |
 | Closed without a connection, not opened again | Saved when the connection is back. The next form gets it as its draft. |

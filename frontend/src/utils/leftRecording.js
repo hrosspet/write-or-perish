@@ -38,14 +38,19 @@ const wordsOf = (err) => {
 
 /** What the server has for a writing form (GET /drafts/, or the body of its
  * 404), taken apart: { draft, recording }, each null when there is none.
- * *recording* is the one the form offers: the draft if it was left behind,
- * else the one that is held elsewhere. The answer names that one in
- * `live_elsewhere`; in Voice's list the same field marks it. */
-export function draftAndRecording({ live_elsewhere: held, ...found } = {}) {
-  const draft = 'content' in found ? found : null;
-  const left = draft?.session_id && draft.has_stored_chunks ? draft : null;
+ *
+ * *recording* is the one the form offers: one that was left behind, else the
+ * one that is held elsewhere. The answer names that one in `live_elsewhere`;
+ * in Voice's list the same field marks it. *draft* is the text for the box. A
+ * recording left behind isn't: the newest text beside it is, whether it was
+ * typed before (`older_draft`) or after (then it is the draft, and the
+ * recording is in `interrupted`; #1027). */
+export function draftAndRecording({ live_elsewhere: held, interrupted, ...found } = {}) {
+  const newest = 'content' in found ? found : null;
+  const left = newest?.session_id && newest.has_stored_chunks ? newest : null;
   return {
-    draft, recording: left || (held ? { ...held, live_elsewhere: true } : null),
+    draft: left ? left.older_draft || null : newest,
+    recording: left || interrupted || (held ? { ...held, live_elsewhere: true } : null),
   };
 }
 

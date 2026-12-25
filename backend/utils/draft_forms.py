@@ -181,12 +181,14 @@ def for_opening(rows, form):
             Draft.streaming_status != "completed")))
 
 
-def older_draft(rows, draft, entry_text=None):
+def older_draft(rows, draft, entry_text=None, offered=False):
     """The newest of *rows* to offer beside *draft*, or None: one whose text
     isn't in the form already. *entry_text*: the entry's text, for an edit.
     There a text that is the beginning of another one is an edit of its own
-    (the rest was taken out)."""
-    shown = draft.get_content()
+    (the rest was taken out). *offered*: *draft* is a recording that the form
+    only offers, so its text isn't in the form, and the newest text beside it
+    is the form's own (#1027)."""
+    shown = "" if offered else draft.get_content()
     for row in rows.filter(Draft.id != draft.id):
         text = row.get_content()
         if entry_text is None and _holds(shown, text):
