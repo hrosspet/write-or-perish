@@ -53,6 +53,18 @@ final class VoiceRecorder: VoiceRecording {
     /// session's, so it never touches a session continued meanwhile.
     private static var owners: [String: UUID] = [:]
     private var ownerToken: UUID?
+    /// Finished with Stop, in Voice or a dictation, until the server was told that the
+    /// recording is complete, or that failed.
+    static var finishing: Set<String> = []
+
+    /// This phone records the session or is still sending it. The server can't know: for it a
+    /// recording without a new piece for 45 s was left behind, and it gives it to whoever asks.
+    /// A form that took it would have it closed, and the piece still on its way refused. So
+    /// whatever takes or offers an open recording asks this first; once the sending has failed
+    /// the recording is offered again (#1002).
+    static func hasInHand(_ sessionId: String) -> Bool {
+        owners[sessionId] != nil || finishing.contains(sessionId)
+    }
 
     /// INTRODUCED HEURISTIC (#753 review): the least audio a recording left
     /// mid-way keeps when it has no earlier piece (none cut yet, not a
@@ -111,7 +123,8 @@ final class VoiceRecorder: VoiceRecording {
         heldFirstIndex = firstChunkIndex
         indexShift = 0
         uploader.onFatal = { [weak self] sid, message in
-            guard let self, sid == self.sessionId else { return }
+            // After Stop, `stop()` answers with it.
+            guard let self, sid == self.sessionId, self.isRecording else { return }
             self.onFatal?(message)
         }
         uploader.onLimit = { [weak self] sid, message in
@@ -119,8 +132,10 @@ final class VoiceRecorder: VoiceRecording {
             self.onLimit?(message)
         }
         uploader.onRefusedRecording = { [weak self] sid in
-            guard let self, sid == self.sessionId, self.ownerToken != nil else { return false }
-            if self.isRecording { self.onRefused?() }
+            // After Stop, `stop()` answers with it, also while the next recording runs.
+            if Self.finishing.contains(sid) { return true }
+            guard let self, sid == self.sessionId, self.isRecording else { return false }
+            self.onRefused?()
             return true
         }
         if !holdChunks {
@@ -187,6 +202,10 @@ final class VoiceRecorder: VoiceRecording {
 
     private func drainInbox() {
         guard let sessionId, !holdingChunks else { return }
+        drain(inbox, sessionId: sessionId, indexShift: indexShift)
+    }
+
+    private func drain(_ inbox: ChunkInbox, sessionId: String, indexShift: Int) {
         for var chunk in inbox.popAll() {
             chunk.index += indexShift
             recordingLog.note("chunk \(chunk.index): \(String(format: "%.1f", chunk.duration)) s, \(chunk.data.count / 1024) KB")
@@ -221,12 +240,14 @@ final class VoiceRecorder: VoiceRecording {
         source?.pause()
     }
 
+    /// Another recording may begin on this recorder while this one is still being sent.
     func stop() async -> ChunkUploader.Outcome {
         gate.set(open: false)
         source?.stop()
         source = nil
+        let inbox = inbox, sessionId = sessionId, indexShift = indexShift, token = ownerToken, held = holdingChunks
         if let writer { await writer.finish() }
-        if holdingChunks {
+        if held {
             // Stopped before the claim answered (the turn does not allow it):
             // nothing was sent, nothing is finalized (#388).
             cancel()
@@ -234,12 +255,13 @@ final class VoiceRecorder: VoiceRecording {
                                          fatalMessage: VoiceTurnController.claimFailedMessage,
                                          prior: heldFirstIndex)
         }
-        drainInbox()
         guard let sessionId else {
             return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil)
         }
+        drain(inbox, sessionId: sessionId, indexShift: indexShift)
         let outcome = await uploader.settle(sessionId: sessionId)
         recordingLog.note("recorder stop: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
+        guard ownerToken == token else { return outcome }
         writer = nil
         currentWriterUnsafe = nil
         releaseOwnership()

@@ -374,8 +374,10 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertEqual(dictation.state, .idle, "capture stops at once")
         XCTAssertEqual(ended.count, 1, "the form hears it ended")
         XCTAssertNil(app.audio.activeDictation)
+        XCTAssertTrue(VoiceRecorder.hasInHand("d1"), "its last piece is on its way: no form takes its draft (#1002)")
         let result = await left?.value
 
+        XCTAssertFalse(VoiceRecorder.hasInHand("d1"))
         XCTAssertEqual(result, .stored(sessionId: "d1"))
         XCTAssertEqual(stored.map(\.index), [0])
         await wait("released") { calls.contains("POST /api/drafts/streaming/d1/release") }
@@ -422,6 +424,15 @@ final class DictationLeaveTests: XCTestCase {
         let (dictation, _) = start()
         var transcript: String?
         dictation.callbacks.finished = { _, content in transcript = content }
+        StubURLProtocol.install { request in
+            switch request.url?.path(percentEncoded: true) {
+            case APIPath.streamingInit: return .json(200, #"{"session_id":"d1","draft_id":5}"#)
+            case APIPath.streamingFinalize("d1"): return StubResponse(status: 202, chunks: [Data("{}".utf8)], chunkDelay: 1)
+            case APIPath.streamingStatus("d1"):
+                return .json(200, #"{"session_id":"d1","streaming_status":"completed","content":"hello","chunks":[]}"#)
+            default: return .json(404, "{}")
+            }
+        }
         await wait("recording") { dictation.state == .recording }
         await wait("0.5 s recorded") { dictation.elapsed >= 0.5 }
         dictation.stop()
@@ -430,6 +441,12 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertNil(dictation.leave())
         XCTAssertEqual(dictation.state, .finalizing)
 
+        // No form takes its draft until the server was told; then one opened again shows the
+        // text as it comes (#1002).
+        await wait("Stop's request") { calls.contains("POST /api/drafts/streaming/d1/finalize") }
+        XCTAssertTrue(VoiceRecorder.hasInHand("d1"))
+        await wait("told") { !VoiceRecorder.hasInHand("d1") }
+        XCTAssertEqual(dictation.state, .finalizing)
         await wait("transcript") { transcript == "hello" }
         XCTAssertTrue(calls.contains("POST /api/drafts/streaming/d1/finalize"))
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") || $0.hasSuffix("/discard") })

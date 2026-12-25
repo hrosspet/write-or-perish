@@ -131,7 +131,8 @@ final class AppRouteTests: XCTestCase {
         router.open(.voice(parentId: 3, resumeLLMId: 9), environment: env, commonsAvailable: false)
         XCTAssertEqual(router.selectedTab, .reflect)
         XCTAssertEqual(router.path(for: .reflect),
-                       [.thread(id: 5, awaitLLM: nil), .thread(id: 3, awaitLLM: nil), .voice(parentId: 3, resumeLLMId: 9)])
+                       [.thread(id: 5, awaitLLM: nil), .thread(id: 3, awaitLLM: nil),
+                        .voice(parentId: 3, resumeLLMId: 9, opening: 1)])
         XCTAssertEqual(router.path(for: .log).count, 2, "the Log tab keeps its screens")
 
         // Within Reflect it is pushed as before; Home's Voice too.
@@ -140,7 +141,7 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(router.path(for: .reflect).count, 5)
         router.selectedTab = .log
         router.open(.voice(parentId: nil, resumeLLMId: nil), environment: env, commonsAvailable: false)
-        XCTAssertEqual(router.path(for: .reflect).last, .voice(parentId: nil, resumeLLMId: nil))
+        XCTAssertEqual(router.path(for: .reflect).last, .voice(parentId: nil, resumeLLMId: nil, opening: 3))
         XCTAssertEqual(router.path(for: .reflect).count, 6, "Home's Voice is pushed on Reflect's stack")
     }
 

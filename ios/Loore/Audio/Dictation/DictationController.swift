@@ -282,7 +282,9 @@ final class DictationController {
         state = .finalizing
         tickTask?.cancel()
         endInterruption()
+        VoiceRecorder.finishing.insert(sid)
         flowTask = Task { [weak self] in
+            defer { VoiceRecorder.finishing.remove(sid) }
             guard let self else { return }
             let outcome = await recorder.stop()
             app.audio.session.deactivate()
@@ -332,6 +334,8 @@ final class DictationController {
                 return
             }
             recorder.forget(sessionId: sid)
+            // On the server now: a form opened again shows the text as it comes.
+            VoiceRecorder.finishing.remove(sid)
             await self.pollUntilDone(sid, gen)
         }
     }
