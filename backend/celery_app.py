@@ -381,3 +381,4 @@ from backend.tasks import intentions_windows  # noqa: F401
 from backend.tasks import share_suggestions  # noqa: F401
 from backend.tasks import feedback_notices  # noqa: F401
 from backend.tasks import prefill_offer  # noqa: F401
+from backend.tasks import year  # noqa: F401

@@ -406,6 +406,7 @@ ALLOWED = {
         "share_suggestions.bring_back",
         "dashboard_bp.cancel_email_change",
         "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
+        "year.delete", "year.close_message",
     },
     # Its own settings and state (the settings are checked value by value,
     # settings_refusal), answers to Loore's own updates and polls, reading
@@ -419,6 +420,7 @@ ALLOWED = {
         "updates_bp.decline_poll", "free_period_bp.dismiss_question",
         "cohort_bp.profile_seen", "letter_tracking_bp.letter_events",
         "letter_tracking_bp.reflection_signals", "voice.report_voice_timing",
+        "year.line", "year.correct",
     },
     # Circles is off for a review account whatever the server's switch says
     # (circles.circles_enabled): each of these answers 404.

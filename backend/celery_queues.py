@@ -162,6 +162,10 @@ TASK_QUEUES = {
     "backend.tasks.introductions.run_search": _B,
     # Beat: the next request to a person, in its turn.
     "backend.tasks.introductions.next_requests": _B,
+    # Your year (A.232): the person who asked for it waits a few minutes
+    # and may leave; it holds a worker for all of them, so not among the
+    # voice turns.
+    "backend.tasks.year.make_year": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.

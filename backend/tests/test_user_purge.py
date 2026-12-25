@@ -48,7 +48,7 @@ from backend.models import (  # noqa: E402
     PollDraftBatchJob, PollResponse, ProfileBatchJob, RecentContextBatchJob,
     ReferenceAction, ShareDraft, TTSChunk, Thread, User, UserArtifact,
     UserDataPurge, UserFeedback, UserNotification, UserProfile, UserPrompt,
-    UserRecentContext, UserTodo,
+    UserRecentContext, UserTodo, YearReview,
 )
 from backend.utils import user_purge as up  # noqa: E402
 from backend.utils.system_accounts import (  # noqa: E402
@@ -292,6 +292,10 @@ def world(app, stubs):
         kw = {"kind": "memory", "title": "Memory"} if model is UserArtifact else {}
         _add(model(user_id=a.id, content="x", generated_by="m", **kw))
         _add(model(user_id=b.id, content="x", generated_by="m", **kw))
+    # A year looked back at (A.232), begun a session from.
+    _add(YearReview(user_id=a.id, year=2026, state="done", content="{}",
+                    session_node_id=w.A2.id))
+    _add(YearReview(user_id=b.id, year=2026, state="done", content="{}"))
     _add(ArtifactView(user_id=a.id, kind="memory"))
     _add(ArtifactView(user_id=b.id, kind="memory"))
     _add(UserPrompt(user_id=a.id, prompt_key="voice", title="v", content="p"))
@@ -404,7 +408,7 @@ def _bob_snapshot(w):
         "user_tables": {m.__name__: rows(m, m.user_id == b) for m in (
             UserProfile, UserRecentContext, UserTodo, UserArtifact,
             ArtifactView, UserPrompt, UserFeedback, UserNotification,
-            PollResponse, ExternalItem, APICostLog)},
+            PollResponse, ExternalItem, YearReview, APICostLog)},
         "user": rows(User, User.id == b),
     }
 
@@ -521,7 +525,7 @@ def test_all_of_alices_data_is_gone(world, stubs):
     for model in (UserProfile, UserRecentContext, UserTodo, UserArtifact,
                   ArtifactView, UserPrompt, UserFeedback, UserNotification,
                   PollResponse, ExternalItem, ExternalItemEmbedding,
-                  ExternalAccount, Draft, ShareDraft, FeedPick,
+                  YearReview, ExternalAccount, Draft, ShareDraft, FeedPick,
                   ReferenceAction, NodeEmbedding, APICostLog):
         assert model.query.filter_by(user_id=a).count() == 0, model.__name__
     assert NodeTranscriptChunk.query.filter(

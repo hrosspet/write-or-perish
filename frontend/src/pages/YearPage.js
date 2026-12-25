@@ -1,0 +1,615 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import api from '../api';
+import { useUser } from '../contexts/UserContext';
+import useSubmitShortcut from '../hooks/useSubmitShortcut';
+import YearPicture from '../components/YearPicture';
+import { formatDateTime } from '../utils/date';
+import '../year.css';
+
+/**
+ * Your year (YEAR_V1, A.232; docs/YOUR-YEAR.md): Loore looks back at a
+ * year with the person, in their own words. What stands here is what the
+ * server says may be shown at this moment: it looks at every quoted entry
+ * again at each request, so the page asks again when it comes back to the
+ * front. Nothing starts without a press.
+ */
+const POLL_MS = 4000;
+const BECAME = {
+  happened: 'It happened',
+  changed: 'It became something else',
+  let_go: 'You let it go',
+  open: 'Still open',
+};
+const STEPS = [
+  ['reading', 'Reading what you wrote'],
+  ['writing', 'Writing'],
+  ['checking', 'Checking it against your entries'],
+];
+
+/** "10 October" for the server's local date "2026-10-10". */
+export function dayOf(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+}
+
+function errorText(err) {
+  if (!err || !err.response) return 'Loore did not answer. Try again in a moment.';
+  const data = err.response.data;
+  return (data && (data.message || data.error)) || 'That did not work. Try again.';
+}
+
+/** A press and its answer: until the answer is there a second press does
+ * nothing (*busy* switches the buttons off), and when it did not work, or
+ * no answer came, *problem* says so. */
+function usePress() {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const waits = useRef(false);
+  const press = async (request) => {
+    if (waits.current) return;
+    waits.current = true;
+    setBusy(true);
+    setProblem('');
+    try {
+      await request();
+    } catch (err) {
+      setProblem(errorText(err));
+    } finally {
+      waits.current = false;
+      setBusy(false);
+    }
+  };
+  return { busy, problem, press };
+}
+
+const Day = ({ quote }) => (
+  <Link className="year-when" to={`/node/${quote.node_id}`} title="Open the entry">
+    <time dateTime={quote.date}>{dayOf(quote.date)}</time>
+  </Link>
+);
+
+const Row = ({ left, children }) => (
+  <div className="year-row"><div>{left}</div><div>{children}</div></div>
+);
+
+const Quote = ({ quote, wish = false }) => (
+  <Row left={<Day quote={quote} />}>
+    <p className={`year-words${wish ? ' year-words-wish' : ''}`}>{quote.words}</p>
+  </Row>
+);
+
+/** "That's not how it was": the person writes how it was, or takes the
+ * passage out. While a field is open the page keeps the version it stands
+ * in (*edit.onWriting*), so what they write stays under what it is about. */
+function Answer({ passage, edit }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const { busy, problem, press } = usePress();
+  const field = useRef(null);
+
+  const { onWriting } = edit;
+  useEffect(() => {
+    if (!open) return undefined;
+    onWriting(1);
+    return () => onWriting(-1);
+  }, [open, onWriting]);
+
+  const change = (body) => press(async () => {
+    await edit.onChange(passage.id, body);
+    setOpen(false);
+  });
+  const save = () => change({ own: text });
+  useSubmitShortcut(field, save, open && !!text.trim() && !busy);
+  useEffect(() => { if (open && field.current) field.current.focus(); }, [open]);
+
+  if (!open) {
+    return (
+      <div className="year-answer">
+        <button type="button" className="year-link" onClick={() => { setText(passage.own || ''); setOpen(true); }}>
+          {passage.own ? 'Change what you wrote' : "That's not how it was"}
+        </button>
+        {passage.own && passage.whole && (
+          <button type="button" className="year-link" disabled={busy} onClick={() => change({ own: '' })}>
+            Show Loore's words again
+          </button>
+        )}
+        {problem && <p role="alert">{problem}</p>}
+      </div>
+    );
+  }
+  const id = `year-own-${passage.id}`;
+  return (
+    <div className="year-correct">
+      <label htmlFor={id}>How was it?</label>
+      <textarea id={id} ref={field} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} />
+      <div className="year-buttons">
+        <button type="button" className="year-button" disabled={busy || !text.trim()} onClick={save}>Save</button>
+        <button type="button" className="year-button year-button-quiet" disabled={busy} onClick={() => change({ out: true })}>
+          Take this out
+        </button>
+        <button type="button" className="year-link" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+      {edit.newer && (
+        <p className="year-small year-newer" role="status">
+          A new version of your year is there. It is shown once you have saved this or closed it.
+        </p>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </div>
+  );
+}
+
+/** What was said about it: the person's version in place of Loore's. */
+function Said({ passage }) {
+  if (passage.own) {
+    return (
+      <Row left={<span className="year-when">In your words</span>}>
+        <p className="year-said year-own">{passage.own}</p>
+      </Row>
+    );
+  }
+  if (!passage.said) return null;
+  const became = BECAME[passage.became];
+  return (
+    <Row left={became && <span className="year-when year-became">{became}</span>}>
+      <p className="year-said">{passage.said}</p>
+    </Row>
+  );
+}
+
+function Passage({ passage, edit }) {
+  const answer = edit && (passage.said || passage.own || passage.lead)
+    ? <Answer passage={passage} edit={edit} /> : null;
+  if (passage.part === 'unnoticed') {
+    return (
+      <article className="year-passage">
+        {passage.lead && passage.shown[0] && (
+          <div className="year-pair">
+            {[passage.lead, passage.shown[0]].map((q) => (
+              <div className="year-side" key={q.node_id}>
+                <Day quote={q} />
+                <p className="year-words">{q.words}</p>
+              </div>
+            ))}
+          </div>
+        )}
+        {passage.own && <span className="year-when">In your words</span>}
+        <p className="year-said year-own">{passage.own || passage.said}</p>
+        {answer}
+      </article>
+    );
+  }
+  return (
+    <article className="year-passage">
+      {passage.lead && <Quote quote={passage.lead} wish />}
+      {passage.part === 'returning' && passage.name && (
+        <Row><p className="year-words year-words-wish">{passage.name}</p></Row>
+      )}
+      {passage.part === 'wanted' && <Said passage={passage} />}
+      {passage.shown.map((q) => <Quote key={`${q.node_id} ${q.words}`} quote={q} />)}
+      {passage.part === 'returning' && <Said passage={passage} />}
+      {answer && <Row>{answer}</Row>}
+    </article>
+  );
+}
+
+const PARTS = [
+  ['wanted', 'What you wanted'],
+  ['unnoticed', 'What you may not have noticed'],
+  ['returning', 'What kept coming back'],
+];
+
+function Running({ run }) {
+  const at = STEPS.findIndex(([key]) => key === run.step);
+  return (
+    <div role="status">
+      <ul className="year-steps">
+        {STEPS.map(([key, label], i) => (
+          <li key={key} aria-current={i === at ? 'step' : undefined}>{label}</li>
+        ))}
+      </ul>
+      <p className="year-start">
+        {at === -1 ? 'It begins in a moment. ' : ''}This takes a few minutes. You can leave this page and come back.
+      </p>
+    </div>
+  );
+}
+
+/** Imported files that are not read, and why; '' when there are none. */
+const filesLeftOut = ({ files_left_out: files }) => (files
+  ? `Loore does not read ${files} of your imported files: too many carry the same day, so it is the day of the export and not the day you wrote them.`
+  : '');
+
+function Start({ page, onStart, busy }) {
+  if (page.kind === 'nothing') {
+    return (
+      <p className="year-lead">
+        There is not enough of your writing from {page.year} here to look back
+        on. {filesLeftOut(page)} Once there is more, this page can do it.
+      </p>
+    );
+  }
+  if (page.ai_off) {
+    return (
+      <p className="year-lead">
+        AI usage is set to None for your account, so no model reads your entries, and Loore does
+        not look back. You can change it in <Link to="/account">Account</Link>.
+      </p>
+    );
+  }
+  return (
+    <>
+      {page.kind === 'part' && page.since && (
+        <p className="year-lead">
+          Your writing here begins on {dayOf(page.since)}, so this is not a look back on a whole
+          year, only on the time since then.
+        </p>
+      )}
+      <p className="year-lead">
+        Loore reads what you wrote and said in {page.year}, your imported posts, notes and
+        documents among it, and shows you in your own words what you wanted, what came of it and
+        what kept coming back. It does not read entries whose AI usage is None, or what others
+        wrote. {filesLeftOut(page)}
+      </p>
+      <p className="year-lead year-small">
+        {page.model
+          ? `${page.model}, the model ${page.model_chosen ? 'you chose' : 'Loore answers you with'}, does it.`
+          : 'The model Loore answers you with does it.'}{' '}
+        Through a long year a smaller model of the same provider goes first. It takes a few minutes
+        and counts toward your usage. What it writes is private, and you can correct it or take it
+        out.
+      </p>
+      <div className="year-start">
+        <button type="button" className="year-button" disabled={busy} onClick={onStart}>
+          Look back on {page.year}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function Question({ review, canVoice, aiOff }) {
+  const navigate = useNavigate();
+  const { busy, problem, press } = usePress();
+  const goOn = !!review.session;
+
+  const open = (mode) => press(async () => {
+    const res = await api.post(`/year/reviews/${review.id}/session`, { mode });
+    navigate(res.data.open[mode]);
+  });
+
+  return (
+    <section className="year-question">
+      <h2>{review.question}</h2>
+      {aiOff ? (
+        <p>AI usage is set to None for your account, so Loore can't answer in a session.</p>
+      ) : (
+        <>
+          <p className="year-lead">
+            {goOn ? (
+              <>You have begun a session about this. What you save from it is in your{' '}
+                <Link to="/artifacts/intentions">Intentions</Link>.</>
+            ) : (
+              'Your answer opens a session. If you like, Loore saves what you want into your Intentions, in your words.'
+            )}
+          </p>
+          <div className="year-buttons">
+            {canVoice && (
+              <button type="button" className="year-button" disabled={busy} onClick={() => open('voice')}>
+                {goOn ? 'Go on by voice' : 'Answer by voice'}
+              </button>
+            )}
+            <button type="button" className={`year-button${canVoice ? ' year-button-quiet' : ''}`}
+                    disabled={busy} onClick={() => open('text')}>
+              {goOn ? 'Go on in text' : 'Answer in text'}
+            </button>
+          </div>
+        </>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </section>
+  );
+}
+
+function OneSentence({ review, year }) {
+  const [open, setOpen] = useState(false);
+  const sentences = [...new Set(review.passages.filter((p) => !p.out).flatMap(
+    (p) => [p.lead, ...p.shown].filter(Boolean).map((q) => q.words)))];
+  if (!open) {
+    return (
+      <button type="button" className="year-link" onClick={() => setOpen(true)}>
+        Make a picture of one sentence
+      </button>
+    );
+  }
+  return (
+    <>
+      <h2>One sentence</h2>
+      <YearPicture year={year} sentences={sentences} />
+    </>
+  );
+}
+
+function Foot({ page, review, onStart, onDelete, busy, running }) {
+  const [asks, setAsks] = useState(false);
+  const older = page.versions.filter((v) => v.id !== review.id);
+  return (
+    <section className="year-foot">
+      <p className="year-small">
+        Loore wrote this on {formatDateTime(review.made_at)} from your entries. Each quote is looked
+        up in its entry whenever you open this page. Only you can see it.
+      </p>
+      {review.in_part && (
+        <p className="year-small">
+          Your year is long. A smaller model went through all of it, and the model Loore answers you
+          with read only what touches what you wanted, so something can be missing here.
+        </p>
+      )}
+      {review.left_out && (
+        <p className="year-small">
+          The year is longer than Loore can read for this. The longest texts were not read, or not
+          to their end.
+        </p>
+      )}
+      {!page.ai_off && !running && page.kind !== 'nothing' && (
+        <details>
+          <summary>Look back again</summary>
+          <p className="year-small">
+            Loore reads the year once more and writes a new version. What you corrected stays as you
+            wrote it, and what you took out stays out. It counts toward your usage
+            again. {filesLeftOut(page)}
+          </p>
+          <div className="year-buttons">
+            <button type="button" className="year-button" disabled={busy} onClick={onStart}>Look back again</button>
+          </div>
+        </details>
+      )}
+      {older.length > 0 && (
+        <details>
+          <summary>Other versions</summary>
+          <ul className="year-outs">
+            {older.map((v) => (
+              <li key={v.id}>
+                <Link to={`/year/${page.year}?version=${v.id}`}>{formatDateTime(v.made_at)}</Link>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <details onToggle={(e) => { if (!e.currentTarget.open) setAsks(false); }}>
+        <summary>Delete this look back</summary>
+        <p className="year-small">
+          All its versions and your corrections in them are deleted for good. Your entries stay, and
+          so does a session you began from here.
+        </p>
+        <div className="year-buttons">
+          {!asks ? (
+            <button type="button" className="year-button year-button-quiet" disabled={busy}
+                    onClick={() => setAsks(true)}>Delete</button>
+          ) : (
+            <button type="button" className="year-button" disabled={busy} onClick={onDelete}>
+              Delete it for good
+            </button>
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+/** A passage the person took out, and the way back. */
+function TakenOut({ passage, onChange }) {
+  const { busy, problem, press } = usePress();
+  return (
+    <li>
+      {passage.name || (passage.lead && passage.lead.words) || passage.own || 'A passage whose entry is gone'}{' '}
+      <button type="button" className="year-link" disabled={busy}
+              onClick={() => press(() => onChange(passage.id, { out: false }))}>
+        Put it back
+      </button>
+      {problem && <p role="alert">{problem}</p>}
+    </li>
+  );
+}
+
+function Review({ page, review, edit }) {
+  const change = review.latest ? edit : null;
+  const stays = review.passages.filter((p) => !p.out);
+  const out = review.passages.filter((p) => p.out);
+  return (
+    <>
+      {!review.latest && (
+        <p className="year-lead" role="note">
+          This is an earlier version, of {formatDateTime(review.made_at)}.{' '}
+          <Link to={`/year/${page.year}`}>Open the newest one</Link>
+        </p>
+      )}
+      {review.something_gone && (
+        <p className="year-lead" role="note">
+          Something that stood here is gone, because an entry it quoted was deleted, changed or
+          set to AI usage None.
+        </p>
+      )}
+      {PARTS.map(([key, title]) => {
+        const passages = stays.filter((p) => p.part === key);
+        if (!passages.length) return null;
+        return (
+          <section className="year-part" key={key}>
+            <h2>{title}</h2>
+            {passages.map((p) => <Passage key={`${review.id} ${p.id}`} passage={p} edit={change} />)}
+          </section>
+        );
+      })}
+      {out.length > 0 && change && (
+        <details className="year-foot">
+          <summary>What you took out</summary>
+          <ul className="year-outs">
+            {out.map((p) => <TakenOut key={`${review.id} ${p.id}`} passage={p} onChange={change.onChange} />)}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** *page* after a change: with the version it was written under, which
+ * stays open to changes, and a word when a newer one is there. */
+const withSaved = (page, { latest, ...review }) => (
+  { ...page, review: { ...review, latest: true }, newer: !latest });
+
+/** /year: this year's page, or the last one's before December. */
+export function YearRedirect() {
+  const [year, setYear] = useState(null);
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    let current = true;
+    api.get('/year').then((res) => { if (current) setYear(res.data.year); })
+      .catch(() => { if (current) setMissing(true); });
+    return () => { current = false; };
+  }, []);
+  if (missing) return <Navigate to="/" replace />;
+  return year ? <Navigate to={`/year/${year}`} replace /> : null;
+}
+
+export default function YearPage() {
+  const { year } = useParams();
+  const { search } = useLocation();
+  const { user } = useUser();
+  const version = new URLSearchParams(search).get('version');
+  const [page, setPage] = useState(null);
+  const [missing, setMissing] = useState(false);
+  const { busy, problem, press } = usePress();
+  const [offline, setOffline] = useState(false);
+  // Only the newest request's answer is shown: one asked for before a
+  // press may arrive after it.
+  const asked = useRef(0);
+  // How many fields are open in which they write how it was. Until the
+  // last is closed the version they belong to stays, and ``newer`` says
+  // that another one is there.
+  const [writing, setWriting] = useState(0);
+  const open = useRef(0);
+  const onWriting = useCallback((n) => {
+    open.current += n;
+    setWriting(open.current);
+  }, []);
+
+  /** The page as it is now. After a change: with the version the change was
+   * saved in (*saved*, its id), also when a newer one is there. */
+  const load = useCallback((saved) => {
+    const mine = ++asked.current;
+    const wanted = saved || version;
+    return api.get(`/year/${year}`, wanted ? { params: { version: wanted } } : undefined).then((res) => {
+      if (mine !== asked.current) return;
+      if (saved) setPage(withSaved(res.data, res.data.review));
+      else setPage((p) => (open.current && p && p.review && res.data.review && p.review.id !== res.data.review.id
+        ? { ...res.data, review: p.review, newer: true } : res.data));
+      setOffline(false);
+    }).catch((err) => {
+      if (mine !== asked.current) return;
+      if (err.response && err.response.status === 404) setMissing(true);
+      else setOffline(true);
+    });
+  }, [year, version]);
+
+  // The view on the screen now. An answer to a press made in another one is
+  // not put into it: it is loaded again.
+  const here = useRef(load);
+  useEffect(() => {
+    here.current = load;
+    setPage(null);
+    setMissing(false);
+    load();
+    window.scrollTo(0, 0);
+  }, [load]);
+  useEffect(() => {
+    document.title = `Your ${year} — Loore`;
+    return () => { document.title = 'Loore'; };
+  }, [year]);
+
+  const run = page && page.run;
+  const running = !!run && run.state !== 'failed';
+  useEffect(() => {
+    if (!running && !offline) return undefined;
+    const timer = setInterval(() => load(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [running, offline, load]);
+  const newer = !!page && !!page.newer;
+  useEffect(() => { if (newer && !writing) load(); }, [newer, writing, load]);
+  // An entry may have been deleted or closed in another tab meanwhile.
+  useEffect(() => {
+    const again = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', again);
+    return () => document.removeEventListener('visibilitychange', again);
+  }, [load]);
+
+  const act = (request) => press(async () => {
+    const res = await request();
+    if (here.current !== load) return here.current();
+    asked.current += 1;
+    setPage(res.data);
+    window.scrollTo(0, 0);
+    return undefined;
+  });
+  const onStart = () => act(() => api.post(`/year/${year}/start`));
+  const onDelete = () => act(() => api.delete(`/year/${year}`));
+  const changes = useRef({ begun: 0, over: 0 });
+  const onChange = async (id, body) => {
+    const from = page.review.id;
+    const count = changes.current;
+    const alone = count.begun === count.over;
+    const mine = ++count.begun;
+    let res;
+    try {
+      res = await api.put(`/year/reviews/${from}/passages/${id}`, body);
+    } finally {
+      count.over += 1;
+    }
+    if (here.current !== load) return here.current();
+    // Two changes at once: neither answer may know of the other, whichever
+    // comes first.
+    if (!alone || mine !== count.begun) return load(from);
+    asked.current += 1;
+    setPage((p) => withSaved(p, res.data.review));
+    return undefined;
+  };
+  const onClose = () => act(() => api.delete(`/year/${year}/failed`));
+
+  if (missing || !/^\d{4}$/.test(year) || (user && !user.year_v1_enabled)) {
+    return <Navigate to="/" replace />;
+  }
+  const review = page && page.review;
+  return (
+    <main className="year-page">
+      <h1>Your {year}</h1>
+      {(problem || offline) && (
+        <p className="year-failed" role="alert">
+          {problem || 'The page could not be loaded. Loore tries again every few seconds.'}
+        </p>
+      )}
+      {page && (
+        <>
+          {running && <Running run={run} />}
+          {run && run.state === 'failed' && (
+            <p className="year-failed" role="alert">
+              {run.message}{' '}
+              <button type="button" className="year-link" disabled={busy} onClick={onClose}>Close</button>
+            </p>
+          )}
+          {!review && !running && <Start page={page} onStart={onStart} busy={busy} />}
+          {review && (
+            <>
+              <Review page={page} review={review} edit={{ onChange, onWriting, newer }} />
+              {review.latest && <Question review={review} canVoice={page.can_voice} aiOff={page.ai_off} />}
+              {review.latest && review.passages.length > 0 && (
+                <section className="year-after"><OneSentence review={review} year={page.year} /></section>
+              )}
+              <Foot page={page} review={review} onStart={onStart} onDelete={onDelete}
+                    busy={busy} running={running} />
+            </>
+          )}
+        </>
+      )}
+    </main>
+  );
+}

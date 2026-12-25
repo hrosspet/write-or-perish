@@ -53,6 +53,7 @@ import PreparedAccountPage from "./pages/PreparedAccountPage";
 import ArtifactsPage from "./pages/ArtifactsPage";
 import SharePage from "./pages/SharePage";
 import ShareSuggestionPage from "./pages/ShareSuggestionPage";
+import YearPage, { YearRedirect } from "./pages/YearPage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
@@ -553,6 +554,10 @@ function App() {
           <Route path={`${INTRODUCTIONS_PATH}/:id`} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
           <Route path="/share/suggestions/:id" element={<ProtectedRoute><ShareSuggestionPage /></ProtectedRoute>} />
+          {/* Your year (YEAR_V1): the server answers 404 while it is off,
+              and the page goes Home. */}
+          <Route path="/year" element={<ProtectedRoute><YearRedirect /></ProtectedRoute>} />
+          <Route path="/year/:year" element={<ProtectedRoute><YearPage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           {/* Before the free period starts (#849): what is open of the
               Account page (FreePeriodAccount). */}

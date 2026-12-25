@@ -459,6 +459,20 @@ function NavBar() {
                         {INTRODUCTIONS_TEXT.menu}
                       </Link>
                     )}
+                    {/* Your year (YEAR_V1): always here, also after Home's
+                        line is closed. */}
+                    {user.year_v1_enabled && (
+                      <Link
+                        to="/year"
+                        onClick={() => setOverflowOpen(false)}
+                        style={{
+                          ...dropdownItemStyle,
+                          color: currentPath.startsWith("/year") ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      >
+                        Your year
+                      </Link>
+                    )}
 
                     {/* Bottom section */}
                     <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />

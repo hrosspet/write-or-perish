@@ -9,6 +9,7 @@ import HomeThreadLine from '../components/HomeThreadLine';
 import HomeRequestLine from '../components/introductions/HomeRequestLine';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import PreparedAccountNotice from '../components/PreparedAccountNotice';
+import YearLine from '../components/YearLine';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
@@ -577,6 +578,7 @@ export default function HomePage() {
           {first.error}
         </p>
       )}
+      <YearLine />
     </div>
   );
 }

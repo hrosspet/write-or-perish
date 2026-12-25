@@ -46,7 +46,8 @@ def pinned_row(artifact_type, artifact_id):
     return model.query.get(artifact_id) if model is not None else None
 
 
-def attach_context_artifacts(node_id, user_id, prompt_record=None):
+def attach_context_artifacts(node_id, user_id, prompt_record=None,
+                             prompt_text=None):
     """Attach context artifact versions referenced by a system node (#191).
 
     Pins the prompt row itself (if *prompt_record* supplied) plus one row
@@ -58,7 +59,8 @@ def attach_context_artifacts(node_id, user_id, prompt_record=None):
     whose turn fetched them.
 
     Should be called right after the system node is flushed (so node_id
-    is valid) and before the session is committed.
+    is valid) and before the session is committed. *prompt_text*: the
+    record's text, when the caller has read it already.
     """
     node = Node.query.get(node_id)
     if prompt_record is not None:
@@ -72,7 +74,8 @@ def attach_context_artifacts(node_id, user_id, prompt_record=None):
         # detach_prompt) and the thread must stay agentic afterwards.
         if node is not None:
             node.prompt_key = prompt_record.prompt_key
-        content = prompt_record.get_content() or ""
+        content = (prompt_record.get_content() or ""
+                   if prompt_text is None else prompt_text)
     else:
         content = (node.get_content() or "") if node else ""
 

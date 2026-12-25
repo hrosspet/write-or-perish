@@ -1,0 +1,19 @@
+Another reader wrote what stands below about these entries, for the person who wrote them. You are the last one to read it before the person does. You did not write it and you owe it nothing.
+
+{draft}
+
+Do two things.
+
+1. Every item in "unnoticed". Go through all the entries again and decide whether this person, seeing the two sentences side by side, would say "yes, that's it, and I had not seen it".
+ - "already_said": the number of an entry in which the person says it themselves, or shows that they know it: that this day matters for the wish, or what it means. null if there is none. Search the later entries too.
+ - "true": is what "said" says a plain fact of the two entries, and does the sentence from that day really show it?
+ - "matters": is it about the thing they wanted itself, and would it change how they see that wish today? A likeness of words, a step they knew they were taking, or something anybody would shrug at is not enough.
+ - "keep": true only when already_said is null, true is true and matters is true. When you hesitate, false. A weak find is worse than none.
+
+2. Every "said", in all parts, and the question. Is each statement in it carried by the quotes that stand with it in the draft, by those words alone and their dates? A fact that stands only in some other entry goes, even when it is true, and so does a statement that is wrong when you look at the other entries. Only that no later entry mentions something may be said about the rest. Give the text again without what goes, in as few changes as possible, or null when nothing is left. A text that praises, scolds, consoles, advises, explains a feeling, or guesses at somebody's reasons loses that part too. A text that is fine is returned exactly as it is. Give every id that has a "said" an answer: a text you do not mention is thrown away. For "wanted", also say whether "became" is right, and correct it if it is not. For the question, give in "rests_on" the numbers of all the entries it speaks of or draws on, and say three things more: "quotes" is true when it repeats a sentence or a turn of phrase from an entry; "names" is true when a person's name stands in it ("your sister" is no name, "Anna" is one); "tells" is true when somebody who reads only the question learns something that one entry alone could have told, such as an event, what happened on a day, or an illness ("the garden" tells nothing of the kind). Do not repair such a question, and when you hesitate, true: it is dropped, and one that says less takes its place.
+
+Answer with one JSON object and nothing else. The ids are those in the draft:
+{
+ "unnoticed": [{"id": "n1", "already_said": null, "true": true, "matters": true, "keep": true, "why": "one short sentence"}],
+ "texts": [{"id": "w1", "said": "...", "became": "open"}, {"id": "n1", "said": "..."}, {"id": "r1", "said": "..."}, {"id": "q1", "said": "...", "rests_on": [90], "quotes": false, "names": false, "tells": false}]
+}
