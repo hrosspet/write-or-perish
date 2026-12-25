@@ -188,7 +188,10 @@ class DictationButtonTest {
         val app = app()
         val models = SessionModels(app) { NoDevice }
         show(app, models, NodeFormConfig(edit = NodeFormConfig.Edit(9, "text")))
-        compose.waitUntil { models.form("test") { error("made by the form") }.state.value.ready }
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            models.form("test") { error("made by the form") }.state.value.ready
+        }
         compose.onNodeWithTag("nodeForm.send.edit").assertIsEnabled()
         app.online.value = false
         compose.onNodeWithTag("nodeForm.send.edit").assertIsNotEnabled()
