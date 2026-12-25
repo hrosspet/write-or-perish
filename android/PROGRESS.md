@@ -1864,6 +1864,21 @@ change.
   Android's UI (the phone has no Create token, #899); its place is unit
   tested only through the model.
 
+## The Terms screen's ways out (A.250, 2026-12-25)
+
+Below "I Agree" stands what a person can do without accepting the Terms
+(their section 13), in the web's and the iPhone's words: "Export my data"
+(More's export, whose file goes to the share sheet; a waitlisted account has
+no such button, since the server refuses its export), "Sign out" (which asks
+first when audio still waits on the phone, as everywhere) and the Account
+page's "Delete my account", where the link of the email can be pasted too.
+An app whose Terms are older than the server's says that the three still
+work. TalkBack reads the screen part by part, and nothing of the page behind
+it. After "I Agree" the user is read again although the screen has gone (the
+session's scope): someone without an invitation is offered the free period
+only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
+`TermsTextTest`.
+
 ## A link to /pricing opens in the phone's browser (2026-12-22)
 
 - `/pricing` was an unknown address, so its links (the Beta announcement, the
