@@ -230,6 +230,22 @@ final class UnsavedTextTests: WritingFormTestCase {
         XCTAssertTrue(calls.contains("POST /api/drafts/streaming/s1/save-as-node"))
     }
 
+    /// Also a folder that is there already is in no backup, and what is in it stays.
+    func testAFolderThatIsThereIsKeptOutOfBackupsToo() throws {
+        let old = folder.deletingLastPathComponent().appendingPathComponent("from-before-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: old) }
+        func isKeptOut() throws -> Bool? {
+            // A new URL: one that was read before keeps what it read.
+            try URL(fileURLWithPath: old.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: old.appendingPathComponent("a.json"))
+        XCTAssertEqual(try isKeptOut(), false)
+        _ = UnsavedTextFiles(old)
+        XCTAssertEqual(try isKeptOut(), true)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: old.path), ["a.json"])
+    }
+
     /// As recorded audio that waits: not in a backup, and readable once the phone was unlocked.
     func testTheFilesAreProtected() async throws {
         let model = await open(Self.newEntry)

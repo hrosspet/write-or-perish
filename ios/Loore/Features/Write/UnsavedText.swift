@@ -38,10 +38,8 @@ struct UnsavedTextFiles {
         try? FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        var folder = folder
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? folder.setResourceValues(values)
+        // At every start, so for a folder that is there already too.
+        PrivateFiles.keepOutOfBackups(folder)
     }
 
     func write(_ text: UnsavedText) {
