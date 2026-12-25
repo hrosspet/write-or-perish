@@ -23,8 +23,8 @@ from backend.utils.audio_storage import (
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
 from backend.utils.draft_settings import (
-    chosen_settings, settings_for_form, settings_of_recording,
-    store_settings,
+    chosen_settings, only_where_stricter, settings_for_form,
+    settings_of_recording, store_settings,
 )
 from backend.utils.recording_files import piece_name
 from backend.utils.recording_finish import (
@@ -2408,6 +2408,9 @@ def save_recording_settings(session_id):
 
     Request body: {"privacy_level": "private", "ai_usage": "none"}. One left
     out, or null, stays as it is.
+    - only_stricter: optional, the names of those that weren't chosen for this
+      recording but are the form's that takes it up ("Recover"): each counts
+      only where it is stricter than what the recording has now
 
     Returns both as the draft has them now; 404 once the recording is an
     entry or was discarded.
@@ -2417,12 +2420,16 @@ def save_recording_settings(session_id):
                          else (None, "Invalid settings"))
     if invalid:
         return jsonify({"error": invalid}), 400
+    # Locked: of two devices' choices the second one sees the first.
     draft = Draft.query.filter_by(
         session_id=session_id,
         user_id=current_user.id,
-    ).first()
+    ).with_for_update().first()
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
+    only_stricter = data.get("only_stricter")
+    if isinstance(only_stricter, list):
+        settings = only_where_stricter(draft, settings, only_stricter)
     store_settings(draft, settings, current_user)
     db.session.commit()
     return jsonify({"privacy_level": draft.privacy_level,
