@@ -771,6 +771,20 @@ describe('a dictation', () => {
         expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'chat' });
       });
 
+      test('an older one, offered below another text, says what it was set to', async () => {
+        mockServer.drafts['under null'] = {
+          id: 4, version: '4-', content: 'Typed since.', privacy_level: null, ai_usage: null,
+          older_draft: {
+            ...nothingStricter, content: 'Said aloud.', has_stored_chunks: false,
+            recorded: { privacy_level: 'private', ai_usage: 'chat' },
+          },
+        };
+        await openForm();
+        expect(screen.getByDisplayValue('Typed since.')).toBeInTheDocument();
+        expect(pickers()).toEqual(['public', 'chat']);
+        expect(screen.getByTestId('older-draft')).toHaveTextContent('It was set to Private.');
+      });
+
       test('None was chosen for it on another device after it was offered here', async () => {
         mockServer.drafts['under null'] = {
           ...nothingStricter, recorded: { privacy_level: 'public', ai_usage: 'chat' },
