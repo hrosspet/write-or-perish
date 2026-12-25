@@ -14,6 +14,9 @@ path that takes audio:
   is set to None before its audio is transcribed (the entry edited in
   another tab, or a Voice turn whose thread was set to None), keeps its
   audio and is not transcribed. Its entry says why.
+- A dictation is no entry yet. None chosen in the form while it runs, or
+  before its text is in, is for the text (A.245): the person pressed
+  Record, so what they say is still turned into text.
 - Each transcription worker asks again right before it calls the
   provider, so nothing queued before a change reaches it.
 
@@ -107,26 +110,30 @@ def recording_refused_response(ai_usage, user=None):
     return ai_usage_refused_response(refused)
 
 
-def draft_entry_ai_usage(draft):
-    """The ai_usage of the entry a streaming draft's recording becomes, as
-    it is now. A Voice turn that continues a thread takes the thread's
-    (llm_nodes.reply_ai_usage, as the turn's entry does when it is saved,
-    tasks/streaming_transcription._start_server_side_llm_chain); any other
-    recording keeps the value it started with."""
+def draft_recorded_ai_usage(draft):
+    """The ai_usage by which a streaming draft's recording may be turned into
+    text. A Voice turn that continues a thread takes the thread's, as it is
+    now (llm_nodes.reply_ai_usage, as the turn's entry does when it is saved,
+    tasks/streaming_transcription._start_server_side_llm_chain). Any other
+    recording takes the one it was started with: a None chosen for its text
+    while the person dictates, or before the text is in, doesn't stop what
+    they pressed Record for (A.245); the text is None from then on."""
     if draft.label == "Voice" and draft.parent_id:
         from backend.models import Node, User
         from backend.utils.llm_nodes import reply_ai_usage
         parent = Node.query.get(draft.parent_id)
         if parent is not None:
             return reply_ai_usage(parent, User.query.get(draft.user_id))
+    if not may_transcribe(draft.ai_usage) and draft.started_ai_usage:
+        return draft.started_ai_usage
     return draft.ai_usage or "none"
 
 
 def draft_may_transcribe(draft):
     """Whether a streaming draft's audio may be sent to be transcribed:
-    its entry's AI usage and its account both allow AI."""
+    its AI usage (above) and its account both allow AI."""
     from backend.utils.llm_nodes import account_allows_requests
-    return (may_transcribe(draft_entry_ai_usage(draft))
+    return (may_transcribe(draft_recorded_ai_usage(draft))
             and account_allows_requests(draft.user_id))
 
 

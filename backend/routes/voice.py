@@ -2,7 +2,7 @@ import time
 
 from flask import Blueprint, jsonify, request, current_app
 from flask_login import login_required, current_user
-from backend.models import Node
+from backend.models import Draft, Node
 from backend.extensions import db
 from backend.utils.prompts import get_user_prompt_record
 from backend.utils.llm_nodes import (
@@ -16,6 +16,7 @@ from backend.utils.thread_size import (
 )
 from backend.utils.audio_storage import is_storage_id
 from backend.utils.context_artifacts import attach_context_artifacts
+from backend.utils.draft_settings import voice_turn_ai_usage
 from backend.utils import voice_timing
 from backend.utils.session_helpers import (
     ancestors_have_prompt, is_llm_node, create_llm_placeholder_node,
@@ -272,10 +273,16 @@ def create_voice_session():
     if not parent_id:
         ai_usage = data.get("ai_usage") or current_user.default_ai_usage
 
+    # What was chosen for the recording in a writing form counts too.
+    recorded = Draft.query.filter_by(
+        session_id=session_id, user_id=current_user.id
+    ).first() if session_id else None
+    if recorded is not None:
+        ai_usage = voice_turn_ai_usage(recorded, ai_usage)
+
     # Every turn here gets a reply: refused before anything is written
     # (or any audio moved) where AI may not read.
-    refused = voice_turn_refusal(
-        current_user, parent_node, None if parent_node else ai_usage)
+    refused = voice_turn_refusal(current_user, parent_node, ai_usage)
     if refused is not None:
         return ai_usage_refused_response(refused)
     # Nor on a read-only model outside a read: refused before the turn is
@@ -299,12 +306,8 @@ def create_voice_session():
     replies = (ai_replies_allowed(current_user)
                or in_first_reflection(
                    current_user, parent_node.id if parent_node else None))
-    if not replies:
-        from backend.models import Draft
-        recorded = bool(session_id) and Draft.query.filter_by(
-            session_id=session_id, user_id=current_user.id).first()
-        if not recorded:
-            return subscription_required_response(current_user)
+    if not replies and recorded is None:
+        return subscription_required_response(current_user)
     # Nor while a change the AI proposed in this thread waits for the
     # user's approval (Peter, 2026-11-12): 409, nothing written. Asked
     # before the thread's length, as at streaming init: the change needs a
