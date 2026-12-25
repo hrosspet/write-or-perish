@@ -34,6 +34,15 @@ class ModelDecodingTest {
         assertTrue(caps.showsCommons)
     }
 
+    /** `docs/LIVE-CALL.md`: off unless the server says so, and never without voice mode. */
+    @Test
+    fun aLiveCallOnlyWhereTheServerSaysSo() {
+        fun offers(json: String) = UserCapabilities.of(user(json)).liveCall
+        assertFalse(offers("""{"id": 9, "voice_mode_enabled": true}"""))
+        assertTrue(offers("""{"id": 9, "voice_mode_enabled": true, "live_call": true}"""))
+        assertFalse(offers("""{"id": 9, "voice_mode_enabled": false, "live_call": true}"""))
+    }
+
     @Test
     fun currentUserIsTolerant() {
         val u = user("""{"id": 9, "plan": "enterprise", "default_ai_usage": "none", "craft_mode": null, "prefill_consent": "maybe", "timezone": "Europe/Prague"}""")

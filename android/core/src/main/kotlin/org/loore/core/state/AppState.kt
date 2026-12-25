@@ -511,7 +511,9 @@ class AppState(
                 return
             }
         }
-        router.open(route, environment, capabilities.showsCommons)
+        // A link to a call opens Voice, in the same thread, where live calls are off (the web's `CallPage`).
+        val shown = if (route is AppRoute.Call && !capabilities.liveCall) AppRoute.Voice(route.nodeId) else route
+        router.open(shown, environment, capabilities.showsCommons)
     }
 
     /**
@@ -760,12 +762,16 @@ class AppState(
     @Volatile
     var recordingHooks: RecordingHooks? = null
 
+    /** A live call whose last words are on the screen only: it signs out later, by [handle]. */
+    @Volatile
+    var signOutWaits: (ApiEvent) -> Boolean = { false }
+
     // API events
 
     suspend fun handle(event: ApiEvent) {
         when (event) {
             is ApiEvent.Unauthorized -> {
-                if (_phase.value == Phase.SignedIn) signOutLocally(event.deleted)
+                if (_phase.value == Phase.SignedIn && !signOutWaits(event)) signOutLocally(event.deleted)
             }
             is ApiEvent.SpendCapped -> {
                 _spendCapped.value = true
