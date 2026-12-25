@@ -116,7 +116,7 @@ test('the server’s own sentence is said when it has one', async () => {
   expect(screen.queryByText(ARRIVED)).toBeNull();
 });
 
-test('audio the server can’t read is offered as a file, and goes once saved', async () => {
+test('audio the server can’t read is offered as a file, and stays until it is discarded', async () => {
   const create = URL.createObjectURL;
   URL.createObjectURL = () => 'blob:the-audio';
   await keep();
@@ -126,10 +126,15 @@ test('audio the server can’t read is offered as a file, and goes once saved', 
   const save = screen.getByText('Save the audio');
   expect(save).toHaveAttribute('href', 'blob:the-audio');
   expect(save).toHaveAttribute('download', 'recording.webm');
+  // Whether the file was saved, the page can't know: here it wasn't.
   save.addEventListener('click', (event) => event.preventDefault());
   fireEvent.click(save);
   await wait();
+  expect(disk.rows('audio')).toHaveLength(1);
+  fireEvent.click(screen.getByText('Discard'));
+  await wait();
   expect(disk.rows('audio')).toEqual([]);
+  expect(disk.rows('chunks')).toEqual([]);
   expect(screen.queryByText('Save the audio')).toBeNull();
   URL.createObjectURL = create;
 });

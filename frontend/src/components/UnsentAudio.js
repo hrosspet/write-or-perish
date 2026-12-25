@@ -47,7 +47,9 @@ export default function UnsentAudio() {
           <a
             href={URL.createObjectURL(blob)}
             download={blob.type.startsWith('audio/mp4') ? 'recording.m4a' : 'recording.webm'}
-            onClick={forget}
+            // The browser doesn't tell whether it has saved the file: the audio
+            // stays, and this message with it, until Discard.
+            onClick={(event) => event.stopPropagation()}
             style={linkStyle}
           >
             Save the audio
