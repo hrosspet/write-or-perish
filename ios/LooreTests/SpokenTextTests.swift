@@ -113,13 +113,13 @@ final class SpokenTextTests: XCTestCase {
 
     /// Characters of several scalars, and a line break that becomes one with the next.
     func testLettersThatAreJoinedOnesAreCountedTheSame() {
-        for typed in ["Žluťoučký kůň 👩‍👩‍👧 e\u{301}.", "A line.\r", "A line.\r\n"] {
+        for (typed, gap) in [("Žluťoučký kůň 👩‍👩‍👧 e\u{301}.", "\n\n"), ("A line.\r", "\n\n"), ("A line.\r\n", "\n")] {
             let one = "Dítě 👍🏽 bylo rádo\r", three = "třetí 🇨🇿"
             var spoken = SpokenText(after: typed)
             let box = spoken.put("\(one)\n\n\(three)", into: typed)
             let text = spoken.put("\(one)\n\ndruhý\n\n\(three)\n\nčtvrtý", into: "👍🏽 \(box)!")
-            XCTAssertTrue(text.hasPrefix("👍🏽 \(typed)"), text)
-            XCTAssertTrue(text.hasSuffix("\n\ndruhý\n\n\(three)!\n\nčtvrtý"), text)
+            let wanted = "👍🏽 \(typed)\(gap)\(one)\n\ndruhý\n\n\(three)!\n\nčtvrtý"
+            XCTAssertEqual(Array(text.unicodeScalars), Array(wanted.unicodeScalars))
             XCTAssertFalse(spoken.isMoved)
         }
     }
