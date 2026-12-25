@@ -5,6 +5,7 @@ import PrefillConsentCard from "../components/PrefillConsentCard";
 import api from "../api";
 import SubscriptionSection from "../components/SubscriptionSection";
 import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import { leaveDeletedAccount } from "../utils/dataDeletion";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { SUBSCRIBE_X_LOGIN_MESSAGES, xLoginOutcome } from "../utils/xLogin";
 import { forgetCohortOnSignOut } from "../utils/cohort";
@@ -53,8 +54,7 @@ export default function SubscribePage() {
     const res = await api.post("/account/delete", { confirm: typed });
     setDeleteOpen(false);
     if (res.data.status === "scheduled") {
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
+      await leaveDeletedAccount(user, res.data);
       return;
     }
     setLinkSent(true);

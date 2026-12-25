@@ -5,8 +5,9 @@
 //
 // A chunk belongs to the account that recorded it and is sent only while
 // that account is signed in. It goes when the server has confirmed that very
-// audio, or when the person discards it. Nothing else deletes it: the server
-// gives a chunk that comes days later its place.
+// audio, or when the person discards it, signs out, or has deleted the account
+// and can't restore it any more. Nothing else deletes it: the server gives a
+// chunk that comes days later its place.
 import api from '../api';
 import {
   bytesOf, DISCARDED, HELD, NO_ANSWER, sendPiece, UNUSABLE,
@@ -27,11 +28,13 @@ const OPEN_WAIT_MS = 5000;
 export const AUDIO_LEFT = 'loore:unsent-audio-left';
 export const AUDIO_ARRIVED = 'loore:unsent-audio-arrived';
 
-function openDb() {
+// *create*: false when only something that is there already is of interest.
+function openDb(create) {
   return new Promise((resolve, reject) => {
     const request = window.indexedDB.open(DB_NAME, 1);
     const timer = setTimeout(() => reject(new Error('The database did not open')), OPEN_WAIT_MS);
     request.onupgradeneeded = () => {
+      if (!create) { request.transaction.abort(); return; }
       request.result.createObjectStore(CHUNKS, { keyPath: 'key' });
       request.result.createObjectStore(AUDIO, { keyPath: 'key' });
     };
@@ -42,8 +45,8 @@ function openDb() {
 
 // One transaction over both stores; *work* returns the request whose result
 // is wanted, if any.
-async function transact(mode, work) {
-  const db = await openDb();
+async function transact(mode, work, create = true) {
+  const db = await openDb(create);
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction([CHUNKS, AUDIO], mode);
@@ -140,6 +143,45 @@ export async function holdsUnsentAudio(userId) {
 export async function deleteUnsentAudio(userId) {
   await deleteRows((await allChunks())
     .filter((row) => row.userId === userId).map((row) => row.key));
+}
+
+// ── A deleted account ────────────────────────────────────────────────────
+// As on the phones (#777): what is kept here for it stays while a sign-in can
+// restore the account, and goes after that. `goesAt`: when, in a chunk's row.
+
+// *change* returns a row as it shall be, or null: it goes with its audio.
+async function changeRows(change) {
+  if (typeof window.indexedDB === 'undefined') return;
+  try {
+    await transact('readwrite', (chunks, audio) => {
+      const all = chunks.getAll();
+      all.onsuccess = () => all.result.forEach((row) => {
+        const changed = change(row);
+        if (changed === null) { chunks.delete(row.key); audio.delete(row.key); }
+        else if (changed !== row) chunks.put(changed);
+      });
+    }, false);
+  } catch (_) { /* nothing is kept here */ }
+}
+
+/** An account is deleted. The server's words for it: `delete_on`, when it
+ * goes for good, and `restorable`: false when nothing brings it back. */
+export async function accountDeleted({ user_id: userId, delete_on: deleteOn, restorable }) {
+  const goesAt = restorable === false ? 0 : Date.parse(deleteOn);
+  if (Number.isNaN(goesAt)) return;
+  await changeRows((row) => (row.userId === userId ? { ...row, goesAt } : row));
+  await dropEnded();
+}
+
+/** At each start of the app. *userId*: who is signed in; that account is
+ * there, or there again, and what is kept for it stays. */
+export function dropEnded(userId) {
+  return changeRows((row) => {
+    const { goesAt, ...rest } = row;
+    if (goesAt === undefined) return row;
+    if (row.userId === userId) return rest;
+    return goesAt <= Date.now() ? null : row;
+  });
 }
 
 // ── Whose recording is it ────────────────────────────────────────────────

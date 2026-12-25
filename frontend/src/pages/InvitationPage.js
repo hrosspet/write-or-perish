@@ -14,6 +14,7 @@ import { leadInPart, withPreparedNote } from '../components/cohort/letterLinks';
 import { useLetterTracking } from '../components/cohort/letterTracking';
 import { replyFailed } from '../components/cohort/sessions';
 import { ConfirmDialog, plainButton } from '../components/cohort/cohortUi';
+import { leaveDeletedAccount } from '../utils/dataDeletion';
 import { rememberSubscription } from '../utils/subscription';
 import {
   errorSentence, forgetCohortCode, forgetCohortOnSignOut, forgetReadingPlace, letterPath,
@@ -375,14 +376,12 @@ function DeleteAfterDecline({ user, code, atOnce: atOnceAtLoad }) {
     try {
       if (atOnce) {
         await api.post(`/invitation/${encodeURIComponent(code)}/delete-account`, { confirm: user.username });
-        // Signed out on the server: a full load drops the app's state.
-        window.location.assign('/account-deleted?now=1');
+        await leaveDeletedAccount(user, null);
         return;
       }
       const res = await api.post('/account/delete', { confirm: user.username });
       if (res.data && res.data.status === 'scheduled') {
-        // Signed out on the server: a full load drops the app's state.
-        window.location.assign(`/account-deleted?on=${encodeURIComponent(res.data.delete_on || '')}`);
+        await leaveDeletedAccount(user, res.data);
         return;
       }
       setLinkSent(true);

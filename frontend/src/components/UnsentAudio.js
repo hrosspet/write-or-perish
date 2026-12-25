@@ -5,7 +5,7 @@ import { useUser } from '../contexts/UserContext';
 import { forgetCohortOnSignOut } from '../utils/cohort';
 import { onPageReturn } from '../utils/pageReturn';
 import {
-  AUDIO_LEFT, deleteUnsentAudio, holdsUnsentAudio, sendKept, unreadableAudio,
+  AUDIO_LEFT, deleteUnsentAudio, dropEnded, holdsUnsentAudio, sendKept, unreadableAudio,
 } from '../utils/unsentAudio';
 import {
   buttonsStyle, cardStyle, notNowStyle, overlayStyle, startStyle, textStyle, titleStyle,
@@ -26,11 +26,13 @@ const ARRIVED = 'The rest of your recording has reached Loore: open Voice to con
  * that audio.
  */
 export default function UnsentAudio() {
-  const { user } = useUser();
+  const { user, loading } = useUser();
   const { addToast } = useToast();
   const userId = user?.id;
   const [signOutLink, setSignOutLink] = useState(null);
   const offeredRef = useRef(new Set());
+
+  useEffect(() => { if (!loading) dropEnded(userId); }, [userId, loading]);
 
   useEffect(() => {
     if (!userId) return undefined;

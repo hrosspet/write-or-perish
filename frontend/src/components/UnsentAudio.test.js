@@ -6,7 +6,7 @@ import UnsentAudio from './UnsentAudio';
 import { ThemeProvider } from '../contexts/ThemeContext';
 import { ToastProvider } from '../contexts/ToastContext';
 import { fakeIndexedDB, fakeLocks } from '../testing/fakeBrowserStore';
-import { holdRecording, keepChunk } from '../utils/unsentAudio';
+import { accountDeleted, holdRecording, keepChunk } from '../utils/unsentAudio';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
 
 const mockServer = { answer: null, asked: [] };
@@ -20,7 +20,8 @@ jest.mock('../api', () => ({
   },
 }));
 let mockUser = { id: 7 };
-jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
+let mockLoading = false;
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser, loading: mockLoading }) }));
 
 const ARRIVED = /^The rest of your recording has reached Loore: open Voice to continue or discard it\.$/;
 const taken = () => Promise.resolve({ status: 202, data: {} });
@@ -81,6 +82,24 @@ test('nobody signed in: it stays; signed in again: it goes', async () => {
   );
   await wait();
   expect(screen.getByText(ARRIVED)).toBeInTheDocument();
+});
+
+test('a deleted account’s audio goes when nothing can restore the account', async () => {
+  await keep();
+  await accountDeleted({ user_id: 7, delete_on: new Date(Date.now() + 20).toISOString() });
+  await wait();
+  mockUser = null;
+  mockLoading = true;     // it may be signed in again
+  const { rerender } = page();
+  await wait();
+  expect(disk.rows('chunks')).toHaveLength(1);
+  mockLoading = false;
+  rerender(
+    <ThemeProvider><ToastProvider><UnsentAudio /></ToastProvider></ThemeProvider>,
+  );
+  await wait();
+  expect(disk.rows('chunks')).toEqual([]);
+  expect(mockServer.asked).toEqual([]);
 });
 
 test('no answer: tried again when the connection is back', async () => {

@@ -2,6 +2,7 @@ import React, { useCallback, useState } from "react";
 import { useUser } from "../contexts/UserContext";
 import api from "../api";
 import DeleteAccountDialog from "./DeleteAccountDialog";
+import { leaveDeletedAccount } from "../utils/dataDeletion";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import {
@@ -35,8 +36,7 @@ export default function FreePeriodAccount({ onStart, busy = false, error = null 
     const res = await api.post("/account/delete", { confirm: typed });
     setDeleteOpen(false);
     if (res.data.status === "scheduled") {
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
+      await leaveDeletedAccount(user, res.data);
       return;
     }
     setLinkSent(true);

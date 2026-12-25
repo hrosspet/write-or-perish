@@ -287,3 +287,50 @@ test('discarded while it is being sent: the rest is not sent', async () => {
   await store.sendKept(7);
   expect(asked()).toEqual(['s1 0', 's1/release?device_key=key-1']);
 });
+
+describe('the account is deleted', () => {
+  const start = Date.parse('2026-12-25T10:00:00Z');
+  const deletion = { user_id: 7, delete_on: '2027-01-24T10:00:00Z', restorable: true };
+  const after = (days) => Date.now.mockReturnValue(start + days * 24 * 3600 * 1000);
+  beforeEach(async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(start);
+    await store.keepChunk(chunk('s1', 0));
+    await store.keepChunk(chunk('s2', 0, { userId: 8 }));
+  });
+  afterEach(() => Date.now.mockRestore());
+
+  test('its audio goes when it can’t be restored any more, and no other', async () => {
+    await store.accountDeleted(deletion);
+    after(29);
+    await store.dropEnded(8);
+    expect(kept()).toEqual(['s1/0', 's2/0']);
+    after(31);
+    await store.dropEnded(null);
+    expect(kept()).toEqual(['s2/0']);
+    expect(disk.rows('audio').map((row) => row.key)).toEqual(['s2/0']);
+  });
+
+  test('restored: it stays, and is sent', async () => {
+    await store.accountDeleted(deletion);
+    after(29);
+    await store.dropEnded(7);       // signed in again; its session ends
+    after(31);
+    await store.dropEnded(undefined);
+    expect(kept()).toEqual(['s1/0', 's2/0']);
+    await store.sendKept(7);
+    expect(kept()).toEqual(['s2/0']);
+  });
+
+  test('nothing can restore it: its audio goes at once; without a date it stays', async () => {
+    await store.accountDeleted({ user_id: 8, delete_on: null });
+    expect(kept()).toEqual(['s1/0', 's2/0']);
+    await store.accountDeleted({ user_id: 7, delete_on: null, restorable: false });
+    expect(kept()).toEqual(['s2/0']);
+  });
+});
+
+test('a visitor gets no database', async () => {
+  await store.dropEnded(undefined);
+  await store.accountDeleted({ user_id: 7, restorable: false });
+  expect(disk.isThere()).toBe(false);
+});

@@ -2,7 +2,9 @@ import React, { useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useUser } from "../contexts/UserContext";
 import api from "../api";
-import { formatDeletionDate, writingRestorable } from "../utils/dataDeletion";
+import {
+  formatDeletionDate, leaveDeletedAccount, writingRestorable,
+} from "../utils/dataDeletion";
 import { here, signInPath } from "../utils/destination";
 import {
   choiceRowStyle, choiceStyle, headingStyle, linkStyle, pageStyle, textStyle,
@@ -30,9 +32,7 @@ export default function ConfirmAccountDeletionPage() {
     setError(null);
     try {
       const res = await api.post("/account/delete/confirm", { token });
-      // Signed out on the server: a full load drops the app's state.
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
+      await leaveDeletedAccount(user, res.data);
     } catch (e) {
       setError({
         text: e.response?.data?.error || "Could not confirm. Please try again.",

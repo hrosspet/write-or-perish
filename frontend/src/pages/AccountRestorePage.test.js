@@ -15,6 +15,8 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import AccountRestorePage from './AccountRestorePage';
+import { fakeIndexedDB } from '../testing/fakeBrowserStore';
+import { keepChunk } from '../utils/unsentAudio';
 
 let assign;
 beforeEach(() => {
@@ -40,6 +42,18 @@ test('shows both choices; restoring signs in and opens the app', async () => {
   fireEvent.click(screen.getByRole('button', { name: /restore my account/i }));
   await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/account/restore'));
   expect(assign).toHaveBeenCalledWith('/');
+});
+
+test('unsent audio kept in this browser goes with the account (#777)', async () => {
+  const disk = fakeIndexedDB();
+  window.indexedDB = disk;
+  await keepChunk({ userId: 5, sessionId: 's1', chunkIndex: 0, blob: new Blob(['audio']), deviceKey: 'k' });
+  mockGet.mockResolvedValue({ data: {
+    username: 'alice', user_id: 5, delete_on: '2027-01-24T12:00:00Z', restorable: true,
+  } });
+  renderPage();
+  await waitFor(() => expect(disk.rows('chunks')[0].goesAt).toBe(Date.parse('2027-01-24T12:00:00Z')));
+  delete window.indexedDB;
 });
 
 test('says the deleted content comes back too when it does', async () => {
