@@ -4,7 +4,9 @@ After Stop the finalize task (tasks/streaming_transcription) asks here, at
 each look, what the recording still waits for:
 
 - chunks that are stored and not handed to a transcription task yet, a late
-  one included: the task queues them;
+  one included: the task queues them. Not while the first chunk of their
+  stretch is still on its way: it has the header without which the others
+  can't be read;
 - chunks being turned into text: waited for however long it takes, as long
   as something moves (a chunk's status, or the run of the task that has it:
   one the provider did not answer hands over to the next). When nothing has
@@ -144,8 +146,12 @@ class Wait:
         found.stuck = bool(found.working
                            and now - self.moved_at >= STUCK_AFTER)
         came = max(found.last_came or 0, self.since)
-        found.complete = not (found.stored or found.working) and (
-            not found.missing or now - came >= MISSING_WAIT)
+        awaited = found.missing and now - came < MISSING_WAIT
+        if awaited and found.missing[0] % STRETCH_STEP == 0:
+            stretch = stretch_of(found.missing[0])
+            found.stored = [n for n in found.stored
+                            if stretch_of(n) != stretch]
+        found.complete = not (found.stored or found.working or awaited)
         return found
 
 

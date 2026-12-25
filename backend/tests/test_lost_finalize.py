@@ -73,11 +73,11 @@ def _kill(world, monkeypatch, where, module=None):
             world.work()
 
 
-def _finished(world, session):
+def _finished(world, session, text="one two three"):
     world.work_off()
     draft = world.draft(session)
     assert draft.streaming_status == "completed"
-    assert draft.text.endswith("one two three")
+    assert draft.text.endswith(text)
 
 
 def test_a_message_lost_with_the_workers_restart(world, redis, stopped):
@@ -126,7 +126,7 @@ def test_a_run_that_lives_is_the_only_one(world, redis, stopped, monkeypatch):
     # The first one takes ten minutes, and says each time that it lives.
     seen = {}
 
-    def slow(_session_id):
+    def slow(*_args):
         for _ in range(10):
             world.pass_time(minutes=1)
             redis.advance(60)
@@ -216,6 +216,47 @@ def test_a_missing_piece_is_waited_for_from_the_stop_on(world, redis):
     draft = world.draft(session)
     assert draft.streaming_status == "completed"
     assert draft.text.endswith(f"one two\n\n{recording_limits.NOTE_MISSING}")
+
+
+def test_the_others_of_a_stretch_wait_for_its_first_piece(world, redis):
+    # It has the header without which they can't be read. A page that was
+    # opened before A.247 sends its pieces side by side.
+    phone = Device(world, "phone", knows=False)
+    phone.start()
+    phone.say("one")
+    session = phone.rec.session
+    phone.send()
+    phone.release(session)
+    page = Device(world, "page", knows=False)
+    assert page.claim(session).status_code == 200
+    page.say("two", "three", "four")
+    first, *others = page.queue
+    for piece in others:
+        assert page.post(piece).status_code == 202
+    assert page.finalize().status_code == 202
+    world.work_off()
+    assert world.heard == ["one"]
+    assert page.post(first).status_code == 202
+    _finished(world, session, "one\n\ntwo three four")
+    assert world.heard == ["one", "two", "three", "four"]
+
+
+def test_a_first_piece_that_never_comes(world, redis):
+    page = Device(world, "page", knows=False)
+    page.start()
+    page.say("one", "two")
+    assert page.post(page.queue[1]).status_code == 202
+    session = page.rec.session
+    assert page.finalize().status_code == 202
+    world.work_off()
+    assert world.rows(session) == {1: "stored"}
+    world.pass_time(minutes=10)
+    world.work_off()
+    draft = world.draft(session)
+    assert draft.streaming_status == "completed"
+    assert recording_limits.NOTE_FAILED in draft.text
+    assert recording_limits.NOTE_MISSING in draft.text
+    assert world.folder(session) == ["two"]
 
 
 def test_a_run_is_no_edit_of_the_draft(world, redis, stopped):

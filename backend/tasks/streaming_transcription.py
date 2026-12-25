@@ -1838,7 +1838,7 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
             if outcome == _GONE:
                 return _finalize_without_draft(session_id)
         elif look.stored:
-            _transcribe_stored(session_id)
+            _transcribe_stored(session_id, look.stored)
         elif look.stuck:
             _queue_lost_again(session_id, wait)
         if time.monotonic() - looking_since >= FINALIZE_LOOK_SECS:
@@ -2114,16 +2114,17 @@ def _finalize_without_draft(session_id):
     return {'session_id': session_id, 'status': 'draft_deleted'}
 
 
-def _transcribe_stored(session_id):
-    """Queue the recording's stored chunks (in batches of BATCH_CHUNKS);
-    kept, not queued, when AI may not have them (#665)."""
-    stored_chunks = NodeTranscriptChunk.query.filter_by(
-        session_id=session_id, status='stored',
+def _transcribe_stored(session_id, numbers):
+    """Queue the recording's stored chunks *numbers* (in batches of
+    BATCH_CHUNKS); kept, not queued, when AI may not have them (#665)."""
+    stored_chunks = NodeTranscriptChunk.query.filter(
+        NodeTranscriptChunk.session_id == session_id,
+        NodeTranscriptChunk.status == 'stored',
+        NodeTranscriptChunk.chunk_index.in_(numbers),
     ).order_by(NodeTranscriptChunk.chunk_index).all()
     draft = Draft.query.filter_by(session_id=session_id).first()
     if draft is None or not stored_chunks:
         return
-    numbers = [c.chunk_index for c in stored_chunks]
     kept = kept_from_ai(draft, stored_chunks)
     if kept:
         logger.info(f"Session {session_id}: stored chunks {numbers} not "
