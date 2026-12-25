@@ -105,7 +105,7 @@ final class ThreadOpensTests: StubbedAppTestCase {
         for part in [0, 0.5, 1] {
             page.setContentOffset(CGPoint(x: 0, y: (height - page.bounds.height) * part), animated: false)
             spin(0.5)
-            if let top { XCTAssertEqual(top + page.contentOffset.y, place, accuracy: 30, "at \(part) of the page") }
+            XCTAssertEqual(try XCTUnwrap(top) + page.contentOffset.y, place, accuracy: 30, "at \(part) of the page")
         }
     }
 
