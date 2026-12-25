@@ -19,7 +19,9 @@ from backend.utils.audio_storage import (
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
-from backend.utils.draft_settings import chosen_settings, settings_for_form
+from backend.utils.draft_settings import (
+    chosen_settings, settings_for_form, store_settings,
+)
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
     NOT_ANNOUNCED_TEXT,
@@ -533,8 +535,8 @@ def save_draft():
       - node_id: If editing an existing node (optional)
       - parent_id: If creating a new node under a parent (optional)
       - privacy_level, ai_usage: What the person chose by hand in the form
-        (optional). Left out, the draft keeps what it has; null clears it
-        (utils/draft_settings).
+        (optional). Left out, the draft keeps what it has unless that is more
+        open than the form's own start; null clears it (utils/draft_settings).
 
     If a draft already exists for this context, it will be updated.
     Drafts are private - only the owner can access them.
@@ -546,6 +548,7 @@ def save_draft():
         return jsonify({"error": invalid}), 400
     node_id = data.get("node_id")
     parent_id = data.get("parent_id")
+    node = parent = None
     # An edit form's base: the entry's text it was opened on (see
     # Draft.base_content). Only for edits; anything but text is ignored.
     base = data.get("base_content") if node_id else None
@@ -610,8 +613,7 @@ def save_draft():
         draft.set_content(content)
         draft.set_base_content(base)
         db.session.add(draft)
-    for field, value in settings.items():
-        setattr(draft, field, value)
+    store_settings(draft, settings, current_user, node=node, parent=parent)
 
     db.session.commit()
 
@@ -1814,6 +1816,41 @@ def get_streaming_status(session_id):
         if code:
             status_data["warning_code"] = code
     return jsonify(status_data)
+
+
+@drafts_bp.route("/streaming/<session_id>/settings", methods=["POST"])
+@login_required
+def save_recording_settings(session_id):
+    """
+    Keep what the person chooses in the form while they dictate, or before
+    the text is in (A.245). The form has no text to save then, so the
+    recording's own draft takes the choice, and has it when the text is taken
+    up later, in this form or another one. The recording goes on: with AI
+    usage None too, what is said is turned into text (draft_may_transcribe).
+
+    Request body: {"privacy_level": "private", "ai_usage": "none"}. One left
+    out, or null, stays as it is.
+
+    Returns both as the draft has them now; 404 once the recording is an
+    entry or was discarded.
+    """
+    data = request.get_json(silent=True)
+    settings, invalid = (chosen_settings(data) if isinstance(data, dict)
+                         else (None, "Invalid settings"))
+    if invalid:
+        return jsonify({"error": invalid}), 400
+    draft = Draft.query.filter_by(
+        session_id=session_id,
+        user_id=current_user.id,
+    ).first()
+    if not draft:
+        return jsonify({"error": "Streaming session not found"}), 404
+    store_settings(
+        draft, {field: value for field, value in settings.items()
+                if value is not None}, current_user)
+    db.session.commit()
+    return jsonify({"privacy_level": draft.privacy_level,
+                    "ai_usage": draft.ai_usage}), 200
 
 
 @drafts_bp.route("/streaming/<session_id>/release", methods=["POST"])

@@ -182,6 +182,24 @@ def test_a_save_without_the_fields_leaves_them_as_they_are(client):
     assert _settings(got) == ("private", "none")
 
 
+@pytest.mark.parametrize("place", ["new", "parent_id", "node_id"])
+def test_another_text_does_not_take_over_a_more_open_choice(app, place):
+    # Saved by a form that shows Private and Chat and never read that draft.
+    user = _user("ana", default_privacy_level="private")
+    client = _client(app, user)
+    at = {} if place == "new" else {place: _entry(user).id}
+    first = _save(client, "One text.", privacy_level="public",
+                  ai_usage="train", **at)
+    assert _save(client, "Another text.", **at).id == first.id
+    assert _opened(client, **at) == (None, None)
+
+
+def test_another_text_keeps_a_stricter_choice(client):
+    _save(client, "One text.", privacy_level="private", ai_usage="train")
+    _save(client, "Another text.")
+    assert _opened(client) == ("private", None)
+
+
 def test_null_clears_one_choice(client):
     _save(client, privacy_level="private", ai_usage="none")
     _save(client, privacy_level=None)
@@ -271,6 +289,109 @@ def test_a_recording_in_progress_keeps_its_own_settings(client, ines):
     assert typed.id != draft.id
     _db.session.refresh(draft)
     assert (draft.privacy_level, draft.ai_usage) == ("public", "chat")
+
+
+def test_a_recordings_row_keeps_what_an_older_app_leaves_out(app):
+    # Such an app saves the recording as an entry with the row's settings.
+    user = _user("ana", default_privacy_level="private")
+    draft = _recording(user, "public", "train")
+    _save(_client(app, user), "Said aloud. And typed.")
+    _db.session.refresh(draft)
+    assert (draft.privacy_level, draft.ai_usage) == ("public", "train")
+
+
+# --- A choice made before a dictation's text is in ---------------------------
+
+@pytest.fixture
+def dictate(client, tmp_path, monkeypatch):
+    """Starts a dictation as the form does and gives its session's address."""
+    import backend.routes.drafts as drafts
+    monkeypatch.setattr(drafts, "AUDIO_STORAGE_ROOT", tmp_path)
+
+    def start(**body):
+        got = client.post("/drafts/streaming/init", json={
+            "privacy_level": "public", "ai_usage": "chat", **body})
+        assert got.status_code == 201, got.get_json()
+        return f"/drafts/streaming/{got.get_json()['session_id']}"
+    return start
+
+
+def _text_is_in(status="completed"):
+    draft = Draft.query.filter(Draft.session_id.isnot(None)).one()
+    draft.set_content("Said aloud.")
+    draft.streaming_status = status
+    draft.streaming_heartbeat_at = None
+    _db.session.commit()
+    return draft
+
+
+@pytest.mark.parametrize("before", ["recording", "finalizing", "completed"])
+def test_a_choice_made_before_the_text_is_in_is_kept(
+        client, dictate, before):
+    session = dictate()
+    draft = Draft.query.one()
+    draft.streaming_status = before
+    _db.session.commit()
+    got = client.post(f"{session}/settings",
+                      json={"privacy_level": "private"})
+    assert (got.status_code, got.get_json()) == (
+        200, {"privacy_level": "private", "ai_usage": "chat"})
+    # Each choice at once, the ones before it with it or not.
+    client.post(f"{session}/settings", json={"ai_usage": "none"})
+    assert Draft.query.one().streaming_status == before
+
+    _text_is_in()
+    assert _opened(client) == ("private", "none")
+
+
+def test_such_a_choice_answers_only_what_is_stricter(client, ines, dictate):
+    ines.default_privacy_level = "private"
+    session = dictate(privacy_level="private")
+    client.post(f"{session}/settings",
+                json={"privacy_level": "public", "ai_usage": "train"})
+    draft = _text_is_in()
+    assert (draft.privacy_level, draft.ai_usage) == ("public", "train")
+    assert _opened(client) == (None, None)
+
+
+def test_the_ai_usage_a_recording_was_started_with_stays_known(
+        client, dictate):
+    # Its audio goes by it (utils/recording_ai_usage), however often another
+    # one is chosen for the text.
+    session = dictate(ai_usage="chat")
+    assert Draft.query.one().started_ai_usage is None
+    for chosen in ("train", "none"):
+        client.post(f"{session}/settings", json={"ai_usage": chosen})
+    draft = Draft.query.one()
+    assert (draft.ai_usage, draft.started_ai_usage) == ("none", "chat")
+
+
+def test_null_leaves_a_recordings_setting_as_it_is(client, dictate):
+    session = dictate()
+    got = client.post(f"{session}/settings",
+                      json={"privacy_level": None, "ai_usage": None})
+    assert got.get_json() == {"privacy_level": "public", "ai_usage": "chat"}
+
+
+@pytest.mark.parametrize("body", [
+    {"privacy_level": "friends"}, {"ai_usage": ["none"]}, ["none"], "none",
+])
+def test_an_invalid_choice_for_a_recording_is_refused(client, dictate, body):
+    session = dictate()
+    assert client.post(f"{session}/settings", json=body).status_code == 400
+    draft = Draft.query.one()
+    assert (draft.privacy_level, draft.ai_usage) == ("public", "chat")
+
+
+def test_a_recording_that_is_not_there_or_not_theirs(app, client, dictate):
+    session = dictate()
+    ben = _client(app, _user("ben"))
+    body = {"ai_usage": "none"}
+    assert ben.post(f"{session}/settings", json=body).status_code == 404
+    assert Draft.query.one().ai_usage == "chat"
+    _db.session.delete(Draft.query.one())
+    _db.session.commit()
+    assert client.post(f"{session}/settings", json=body).status_code == 404
 
 
 # --- An edit ----------------------------------------------------------------
@@ -400,7 +521,7 @@ def test_a_recorded_reply_in_a_glean_thread_follows_the_thread(client, ines):
 @pytest.mark.parametrize("chosen, kept", [
     (("public", "train"), (None, None)),
     (("private", "chat"), ("private", "chat")),
-    ((None, "none"), (None, "none")),
+    ((None, "none"), ("private", "none")),      # the entry is Private
 ])
 def test_what_was_chosen_for_a_place_that_is_gone(
         client, ines, place, chosen, kept):
@@ -415,6 +536,24 @@ def test_what_was_chosen_for_a_place_that_is_gone(
     got = client.get("/drafts/").get_json()
     assert got["content"] == "A first line."
     assert _settings(got) == kept
+
+
+@pytest.mark.parametrize("place", ["node_id", "parent_id"])
+@pytest.mark.parametrize("was, kept", [
+    (("private", "none"), ("private", "none")),
+    (("circles", "chat"), ("private", None)),   # no new entry is Circles
+    (("public", "train"), (None, None)),
+])
+def test_a_place_that_is_gone_leaves_its_stricter_settings(
+        client, ines, place, was, kept):
+    # Nothing was chosen: the form had the entry's own, or the thread's.
+    from backend.tasks.node_cleanup import _full_purge
+    entry = _entry(ines, *was)
+    _save(client, **{place: entry.id})
+    _full_purge(entry)
+    _db.session.commit()
+    _db.session.expire_all()
+    assert _opened(client) == kept
 
 
 def test_a_recording_keeps_its_settings_when_its_thread_is_gone(client, ines):

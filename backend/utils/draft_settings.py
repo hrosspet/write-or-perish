@@ -27,12 +27,15 @@ own start:
 - Craft mode is off: the form of a new entry or a reply starts without
   pickers. It shows them for a draft that brings a setting.
 
-A recording's draft holds the settings the recording started with
-(/streaming/init), chosen by hand or not. It answers one only when it is
-stricter than the form's own start, else null.
-"""
-from sqlalchemy import and_, case
+A save that leaves a setting out may come from a form that never showed the
+draft: its text then replaces another one. A choice more open than the form's
+own start is forgotten with the text it was made for, a stricter one stays.
 
+A recording's draft holds the settings the recording started with
+(/streaming/init), chosen by hand or not, and what is chosen before its text
+is in (/streaming/<id>/settings). It answers one only when it is stricter
+than the form's own start, else null.
+"""
 from backend.utils.privacy import (
     account_allows_ai, can_user_access_node, chat_at_most, shown_ai_usage,
     shown_ai_usage_to, train_refused, validate_ai_usage,
@@ -62,6 +65,25 @@ def chosen_settings(data):
             return None, f"Invalid {field}: {value}"
         settings[field] = value
     return settings, None
+
+
+def store_settings(draft, settings, user, node=None, parent=None):
+    """Store *settings* (chosen_settings) with the text just saved to
+    *draft*. *node*, *parent*: as for settings_for_form."""
+    for field in _STRICTEST_FIRST:
+        stored = getattr(draft, field)
+        if field in settings:
+            value = settings[field]
+        elif (draft.session_id is None and stored is not None
+              and _openness(field, stored)
+              > _openness(field, _own_start(field, user, node, parent))):
+            value = None
+        else:
+            continue
+        if (field == "ai_usage" and draft.session_id is not None
+                and value != stored and draft.started_ai_usage is None):
+            draft.started_ai_usage = stored
+        setattr(draft, field, value)
 
 
 def settings_for_form(draft, user, node=None, parent=None):
@@ -95,19 +117,30 @@ def settings_for_form(draft, user, node=None, parent=None):
     return settings
 
 
-def settings_without_place():
-    """What a bulk update sets on drafts whose entry, or whose thread, is
-    deleted for good: a typed one goes on as a new entry's. Public and
-    Train, chosen for the place that is gone, are forgotten, and the form
-    starts with the account's defaults; a stricter choice stays. A
-    recording's draft keeps both: without an AI usage it would count as
-    None, and what is still to be transcribed never would be."""
-    from backend.models import Draft
-    typed = Draft.session_id.is_(None)
-    return {column: case((and_(typed, column == most_open), None),
-                         else_=column)
-            for column, most_open in ((Draft.privacy_level, "public"),
-                                      (Draft.ai_usage, "train"))}
+def settings_without_place(draft, node=None, parent=None):
+    """What *draft* keeps when its entry (*node*), or the entry it answers
+    (*parent*), is deleted for good: a typed one goes on as a new entry's.
+    A choice stays, but Public and Train, chosen for the place that is gone,
+    are forgotten. Where nothing was chosen, the place's own setting stays
+    when it is stricter than what a new entry starts with: the text was
+    written under it. A new entry is Private or Public, never Circles. A
+    recording's draft keeps both: without an AI usage it would count as None,
+    and what is still to be transcribed never would be."""
+    kept = {}
+    for field, order in _STRICTEST_FIRST.items():
+        value = getattr(draft, field)
+        if draft.session_id is None:
+            if value is None:
+                value = _own_start(field, draft.user, node, parent)
+                if _openness(field, value) >= _openness(
+                        field, _own_start(field, draft.user, None, None)):
+                    value = None
+            if value == order[-1]:
+                value = None
+            elif value == "circles":
+                value = "private"
+        kept[field] = value
+    return kept
 
 
 def _openness(field, value):

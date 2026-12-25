@@ -1312,7 +1312,14 @@ def _clear_references_to(ids, plan, counts):
             # the entry.
             values[Draft.base_content] = None
         if col is Draft.node_id or col is Draft.parent_id:
-            values.update(settings_without_place())
+            for draft in Draft.query.filter(
+                    col.in_(ids), scope.other_rows(Draft)):
+                place = {"node" if col is Draft.node_id else "parent":
+                         Node.query.get(getattr(draft, col.key))}
+                Draft.query.filter_by(id=draft.id).update({
+                    Draft.updated_at: Draft.updated_at,
+                    **settings_without_place(draft, **place),
+                }, synchronize_session=False)
         counts[key] += model.query.filter(
             col.in_(ids), scope.other_rows(model),
         ).update(values, synchronize_session=False)
