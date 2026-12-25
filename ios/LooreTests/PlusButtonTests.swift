@@ -349,7 +349,8 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
 
     /// One send of "hello" from the form; the requests other than drafts, with
     /// their bodies as sorted JSON. The entry's request has a key of its own each time
-    /// (#1008), which is looked at here and left out of the body.
+    /// (#1008), which is looked at here and left out of the body. No GET: a reply an
+    /// earlier test waited for may still be asked for while this one runs.
     private func send(craftMode: Bool) async -> Sent {
         installRoutes()
         let form = model(craftMode: craftMode)
@@ -360,7 +361,7 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertNotNil(opened, "the entry opens")
         XCTAssertNil(form.error)
         let requests = StubURLProtocol.requests.filter {
-            !($0.url?.path(percentEncoded: true) ?? "").hasPrefix("/api/drafts")
+            $0.httpMethod != "GET" && !($0.url?.path(percentEncoded: true) ?? "").hasPrefix("/api/drafts")
         }
         return Sent(
             calls: requests.map { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" },

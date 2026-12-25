@@ -90,6 +90,25 @@ test('"Keep my content" and Escape close the dialog without a request', () => {
   expect(mockDelete).not.toHaveBeenCalled();
 });
 
+test('while the request runs the dialog stays, and says when it failed', async () => {
+  let refuse;
+  mockDelete.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+  renderPage();
+  fireEvent.click(screen.getByRole('button', { name: /delete all my content…/i }));
+  fireEvent.change(screen.getByLabelText(/type your username/i), { target: { value: 'alice' } });
+  fireEvent.click(screen.getByRole('button', { name: /^delete all my content you can restore it until/i }));
+  const keep = screen.getByRole('button', { name: /keep my content/i });
+  expect(keep.disabled).toBe(true);
+  fireEvent.click(keep);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('dialog').parentElement);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  refuse({ response: { data: { error: 'Not now. Please try again.' } } });
+  await waitFor(() => expect(screen.getByText('Not now. Please try again.')).toBeTruthy());
+  fireEvent.click(keep);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 test('the dialog tells a user with X connected that Loore removes its access there', () => {
   renderPage({ data_deletion: { status: null, grace_days: 30, x_connected: true } });
   fireEvent.click(screen.getByRole('button', { name: /delete all my content…/i }));
