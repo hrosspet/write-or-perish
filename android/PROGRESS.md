@@ -1872,7 +1872,10 @@ first when audio still waits on the phone, as everywhere) and the Account
 page's "Delete my account", where the link of the email can be pasted too.
 An app whose Terms are older than the server's says that the three still
 work. TalkBack reads the screen part by part, and nothing of the page behind
-it. Tests: `TermsWaysOutTest` (7), `TermsTextTest`.
+it. After "I Agree" the user is read again although the screen has gone (the
+session's scope): someone without an invitation is offered the free period
+only once the Terms are accepted. Tests: `TermsWaysOutTest` (8),
+`TermsTextTest`.
 
 ## A link to /pricing opens in the phone's browser (2026-12-22)
 

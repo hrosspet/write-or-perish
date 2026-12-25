@@ -22,7 +22,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +48,7 @@ import org.loore.app.feature.account.SignOutDialog
 import org.loore.app.feature.account.rememberSignOutRequest
 import org.loore.app.feature.more.rememberExport
 import org.loore.app.markdown.InlineMarkdown
+import org.loore.app.state.rememberSessionScope
 import org.loore.core.net.ApiError
 import org.loore.core.state.AppState
 import org.loore.core.text.TermsAcceptance
@@ -65,7 +65,9 @@ import org.loore.core.text.TermsText
 @Composable
 fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
     val c = Loore.colors
-    val scope = rememberCoroutineScope()
+    // The session's scope: once the Terms are accepted this screen is gone, and only then is the user read
+    // again (someone without an invitation is offered the free period only after accepting).
+    val scope = rememberSessionScope()
     var accepting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     BackHandler { }
