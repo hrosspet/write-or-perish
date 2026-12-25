@@ -7,8 +7,8 @@ import { MemoryRouter } from 'react-router-dom';
 import api from '../api';
 import SubscriptionBanner from '../components/SubscriptionBanner';
 import {
-  isSubscriptionRequired, isSubscriptionRequiredError, noteSkippedReply,
-  paymentsEnabled, rememberSubscription, resetSubscriptionForTests,
+  DEFAULT_SUBSCRIPTION_MESSAGE, isSubscriptionRequired, isSubscriptionRequiredError,
+  noteSkippedReply, notifySubscriptionRequired, paymentsEnabled, rememberSubscription, resetSubscriptionForTests,
 } from './subscription';
 import {
   SPEND_CAP_DEFAULT_MESSAGE, resetSpendCapForTests, spendCapBannerMessage,
@@ -85,4 +85,28 @@ test('the 402 raises the banner through the api interceptor', async () => {
     await expect(rejected(error)).rejects.toBe(error);
   });
   expect(screen.getByText(/without a subscription/)).toBeInTheDocument();
+});
+
+// Voice's Record and Glean refuse before any request, so the sentence is the
+// user object's, the one the Account page shows.
+test('the waiting list: a refused press says the waiting list\'s sentence, and only while the account waits', () => {
+  const WAITING = 'Loore is now in its Beta, and your account is on the waiting list.';
+  const waiting = {
+    payments_enabled: true,
+    subscription: { ai_replies: false, state: 'lapsed', waiting_list: true, waiting_list_message: WAITING },
+  };
+  render(<MemoryRouter><SubscriptionBanner /></MemoryRouter>);
+  rememberSubscription(waiting);
+  act(() => notifySubscriptionRequired());
+  expect(screen.getByText(WAITING, { exact: false })).toBeInTheDocument();
+  expect(screen.queryByText(/without a subscription/)).toBeNull();
+  // Let in, and later without replies for another reason: not that sentence.
+  rememberSubscription({ payments_enabled: true, subscription: { ai_replies: true, waiting_list: false } });
+  expect(isSubscriptionRequired()).toBe(false);
+  rememberSubscription({
+    payments_enabled: true, subscription: { ai_replies: false, waiting_list: false, waiting_list_message: null },
+  });
+  act(() => notifySubscriptionRequired());
+  expect(screen.getByText(DEFAULT_SUBSCRIPTION_MESSAGE, { exact: false })).toBeInTheDocument();
+  expect(screen.queryByText(WAITING, { exact: false })).toBeNull();
 });
