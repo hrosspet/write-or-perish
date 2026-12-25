@@ -240,10 +240,13 @@ def save(rows, form, content, settings, base, user, node=None, parent=None,
         if form and _is_later(draft, form):
             return draft  # an earlier state of the text, arriving late
         if write(state, columns(draft)):
-            # The form's text was in another row before (typed, then
-            # dictated).
-            for row in _own(rows, form):
-                if row.id != draft.id and not _is_later(row, form):
+            # The form's text was in another row before: typed, or taken over
+            # from an older typed draft, and then dictated.
+            others = rows.filter(Draft.id != draft.id)
+            taken = form and _of_version(
+                others.filter(Draft.session_id.is_(None)), form.versions[0])
+            for row in [*([taken] if taken else []), *_own(others, form)]:
+                if not _is_later(row, form):
                     remove(seen(row))
             return draft
         db.session.expire(draft)
@@ -259,6 +262,16 @@ def _own(rows, form):
     """The drafts *form* wrote last, the latest first."""
     return rows.filter(Draft.form_key == form.key).order_by(None).order_by(
         Draft.form_revision.desc(), Draft.id.desc()) if form else []
+
+
+def keep_latest(rows, form):
+    """After the commit of a new draft of *form*: two saves of one form that
+    arrive at the same moment (one on its way when the page is left, and the
+    last one, which goes out then) can each have made a draft. The one with
+    the latest revision stays."""
+    for row in list(_own(rows, form))[1:]:
+        remove(seen(row))
+    db.session.commit()
 
 
 def _is_later(draft, form):

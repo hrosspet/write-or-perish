@@ -8,7 +8,12 @@
 export const server = {};
 
 // Before each test; *more* over the defaults.
-export const startServer = (more) => Object.assign(server, {
+export const startServer = (more) => {
+  // Not imported above: that module imports the api, which is this one here.
+  require('./utils/unsavedDrafts').forgetUnsavedForTests();
+  Object.assign(server, { ...nothing(), ...more });
+};
+const nothing = () => ({
   drafts: [],         // newest first: { id, place, content, form, revision, ... }
   entries: [],        // { id, key, content, privacy_level, ai_usage }
   edits: [],          // the bodies of the edits that were saved
@@ -17,8 +22,8 @@ export const startServer = (more) => Object.assign(server, {
   waiting: [],        // the answers to Send
   // How a question for a draft is answered: `now()` as it should be.
   onOpening: (now) => now(),
+  onSaving: (now) => now(), // the same for a draft that is saved
   saved: 0,
-  ...more,
 });
 
 const answer = (data) => Promise.resolve({ data });
@@ -143,7 +148,7 @@ export const api = {
     return never(); // the new entry's page: slow
   },
   post: (url, body) => {
-    if (url === '/drafts/') return saveDraft(body);
+    if (url === '/drafts/') return server.onSaving(() => saveDraft(body));
     if (body instanceof FormData) return saveEntry(url, Object.fromEntries(body));
     if (url === '/nodes/' || url === '/textmode/start') return saveEntry(url, body);
     const recording = /^\/drafts\/streaming\/(\w+)\/save-as-node$/.exec(url);

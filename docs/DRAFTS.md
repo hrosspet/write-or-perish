@@ -1,4 +1,4 @@
-# The drafts of a writing form (#1014, #1024, A.246)
+# The drafts of a writing form (#1014, #1024, #1029, A.246)
 
 What a person writes stays until they send it or discard it:
 
@@ -6,14 +6,16 @@ What a person writes stays until they send it or discard it:
   that was changed since.
 - A save never goes over a text that its form hasn't shown to the person.
 - Where two texts meet, both stay.
+- What isn't saved yet stays when its form closes, and the next form at the
+  place goes on with it.
 
 Code: `backend/utils/draft_forms.py` (which draft a request means),
 `backend/routes/drafts.py`, `Draft.form_key`, `Draft.form_revision`;
-`frontend/src/hooks/useDraft.js`, `utils/openForms.js`,
-`components/NodeForm.js`. Tests: `test_draft_forms.py`,
+`frontend/src/hooks/useDraft.js`, `utils/unsavedDrafts.js`,
+`utils/openForms.js`, `components/NodeForm.js`. Tests: `test_draft_forms.py`,
 `test_draft_forms_postgres.py` (needs a throwaway PostgreSQL),
 `changedAfterSend.test.js`, `NodeForm.changedAfterSend.test.js`,
-`NodeForm.draftNotLoaded.test.js`.
+`NodeForm.draftNotLoaded.test.js`, `NodeForm.leaving.test.js`.
 
 A *place* is a new entry, the reply to one entry, or the edit of one entry. A
 *form* is one opening of a writing form. A place can have several forms at
@@ -24,7 +26,7 @@ two tabs, two devices. Each of them has its own draft.
 
 | Field | What it is |
 |---|---|
-| `form_key` | A random text of at most 64 characters. The form makes it when it is opened and keeps it while it is open. Opened again, it is another form with another key. |
+| `form_key` | A random text of at most 64 characters. The form makes it when it is opened and keeps it while it is open. Opened again, it is another form with another key, unless it goes on with a text that wasn't saved. |
 | `revision` | A whole number: 0 when the form opens, then one more for each change of its text or of a chosen setting, also for a change that isn't saved yet. |
 | `version` | The server's name for a draft as it is now: the draft, its text and the settings chosen for it. The client keeps it and sends it back as it came. |
 | `continues` | The `version` of the draft this form goes on with: the one it took as its text, and after each save the one in the answer. Left out while there is none. |
@@ -45,7 +47,9 @@ A field that isn't what it should be: 400, and nothing is done.
 **A save goes** into the draft of the recording whose text the form holds, unless
 another form has written there; else into the form's own draft; else into the
 one it `continues`, if that is unchanged; else into a new one. An earlier
-`revision` that arrives after a later one changes nothing.
+`revision` that arrives after a later one changes nothing, and two first saves
+that arrive together leave one draft. When the text goes into a recording's
+draft, the typed draft it was in before goes away.
 
 **A deletion takes** the form's own draft unless it holds a later `revision`,
 and each draft in `shown` that is unchanged. For a new entry and a reply also a
@@ -67,7 +71,8 @@ a form has changed that text since, the text stays, as a typed draft.
    back. If nothing was typed, the draft becomes its text. If something was, the
    typed text stays and the draft is offered below it.
 3. **The text or a setting changes.** The revision goes up. Each save says it.
-   What isn't saved yet is saved when the form closes.
+   What isn't saved yet is saved when the form closes or the page is left (next
+   section).
 4. **Send is pressed.** The form remembers what it sends: text, settings,
    `revision` and `version`.
 5. **The entry is saved.** The draft is deleted with what was remembered, after a
@@ -99,6 +104,37 @@ on: the form leaves out `session_id`, because the sound belongs to the entry.
 
 **An uploaded file** deletes no draft: a text typed before it isn't in it.
 
+## What the server doesn't have yet
+
+Typed a moment ago, or without a connection: the text stays with the app until a
+save of its last `revision` was answered, also after its form has closed. With it
+stay the place, the chosen settings, an edit's `base_content`, `form_key`,
+`revision`, `version` and `session_id`.
+
+- **It is saved** when its form closes, then every three seconds and at once when
+  the connection is back. One that was refused (4xx) isn't tried again by itself
+  after its form has closed.
+- **A form opened at the place goes on with it.** It has the text and the settings
+  at once, and for the server it is the same form: the same `form_key`, `revision`
+  and `version`. It asks for the draft like every form. The one this text goes on
+  with isn't offered, another one is.
+- **An edit** goes on with it only while the entry still has the text it was
+  written on. Otherwise it is saved first and then offered below the entry's text.
+- **When several forms were closed** at the place, the text of the last one is
+  taken. The others are saved and offered.
+- **It goes** when the server has it, with Send and with "Discard draft".
+
+**On the web** it is in the page's memory and nowhere else. When the page is left
+or hidden, what isn't saved goes out once for each `revision` in a request that
+outlives the page (`sendBeacon`). Before the page is closed the browser asks, in
+its own words, unless the connection works and that request was taken along: then
+nothing is lost.
+
+**The phone apps** keep it on the device, as they keep recorded audio that hasn't
+reached Loore: with the same protection, for its account only, and across a
+restart. There it goes with a sign-out too, after the question that such audio
+gets.
+
 ## Cases
 
 "More" is a text or a setting changed after Send was pressed.
@@ -122,6 +158,12 @@ on: the form leaves out `session_id`, because the sound belongs to the entry.
 | Two forms with different texts, one is sent or discarded | The other one keeps its text and its draft |
 | The draft could not be loaded, and the person writes | A draft of its own. Once the question is answered, the older one is offered below. |
 | Typed, then dictated in the same form | One draft, the recording's, with both |
+| Closed right after the last letter | It is saved. The next form at the place waits for that. |
+| Closed without a connection, opened again | The form goes on with text and settings, and they are saved when the connection is back |
+| Closed without a connection, not opened again | Saved when the connection is back. The next form gets it as its draft. |
+| The same, and its draft was changed on another device meanwhile | Two drafts. The form goes on with its own text, the other one is offered below. |
+| The page is left right after the last letter | It is saved with the page's last request |
+| The page is closed without a connection | On the web the browser asks. Closed all the same, what was typed since the last save is gone. On the phones it is there at the next start. |
 
 ## The sentences
 
@@ -151,7 +193,9 @@ An edit written on an older version of the entry says what it said before.
 ## Not covered
 
 - A deletion that doesn't get through leaves the draft of a text that was sent.
-- The last letters typed right before the page is reloaded or the app is ended,
-  as before.
+- On the web, what isn't saved goes with the page when the connection is gone and
+  the person leaves in spite of the browser's question, or when a phone's browser
+  ends the page: that one asks nothing. The same for more than 64 KB, which no
+  browser takes along.
 - The place has one key for Send. When the older draft was sent before without an
   answer, its key isn't kept for it.

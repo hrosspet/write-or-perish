@@ -628,7 +628,11 @@ def save_draft():
     draft = draft_forms.save(
         rows, form, content, settings, base, current_user, node=node,
         parent=parent, unnamed=lambda: _unnamed_draft(rows, node, base))
-    return _saved(draft, form)
+    is_new = draft.id is None
+    answer = _saved(draft, form)
+    if form and is_new:
+        draft_forms.keep_latest(rows, form)
+    return answer
 
 
 def _unnamed_draft(rows, node, base):

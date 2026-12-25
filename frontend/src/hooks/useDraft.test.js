@@ -7,6 +7,7 @@ jest.mock('../api', () => ({
 
 import { renderHook, act } from '@testing-library/react';
 import api from '../api';
+import { forgetUnsavedForTests } from '../utils/unsavedDrafts';
 import { useDraft } from './useDraft';
 
 const flush = async () => { await act(async () => { await Promise.resolve(); }); };
@@ -16,6 +17,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   calls = [];
   jest.clearAllMocks();
+  forgetUnsavedForTests();
   api.get.mockRejectedValue({ response: { status: 404 } });
   api.delete.mockImplementation(async () => { calls.push('delete'); return {}; });
 });

@@ -160,6 +160,15 @@ def test_a_save_and_the_deletion_after_send(app, forms, monkeypatch):
     assert _texts(app) == ["Sent. And more."]
 
 
+def test_two_first_saves_of_one_form(app, forms, monkeypatch):
+    # One is on its way when the page is left, the last letters go out beside it.
+    earlier, later = Form(app, "it"), Form(app, "it")
+    later.revision = 1
+    _look_together(monkeypatch, "_row_for")
+    _both(lambda: earlier.save("Today"), lambda: later.save("Today. More."))
+    assert _texts(app) == ["Sent.", "Today. More."]
+
+
 def test_two_deletions(app, forms, monkeypatch):
     first, here, _ = forms
     _look_together(monkeypatch, "remove")

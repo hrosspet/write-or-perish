@@ -413,6 +413,28 @@ def test_two_at_once_lose_nothing(form, monkeypatch):
     assert _texts() == ["Begun. Quick.", "Begun. Slow."]
 
 
+@pytest.mark.parametrize("first_in", ["the earlier", "the later"])
+def test_two_first_saves_of_one_form_at_once_make_one_draft(
+        form, monkeypatch, first_in):
+    # The page is left while the form's first save is on its way: the last
+    # letters go out beside it, and neither request sees the other's draft.
+    form("yesterday").save("Another text.")
+    earlier, later = form("it"), form("it")
+    earlier.revision, later.revision = 0, 1
+    slow, quick = (later, earlier) if first_in == "the earlier" else (
+        earlier, later)
+    texts = {earlier: "Today", later: "Today. More."}
+    find = draft_forms._row_for
+
+    def overtaken(rows, asking):
+        monkeypatch.setattr(draft_forms, "_row_for", find)
+        quick.save(texts[quick])
+        return None
+    monkeypatch.setattr(draft_forms, "_row_for", overtaken)
+    slow.save(texts[slow])
+    assert _texts() == ["Another text.", "Today. More."]
+
+
 def test_a_deletion_overtaken_by_a_save_deletes_nothing(form, monkeypatch):
     first, again = form("first"), form("again")
     first.save("Sent.")
@@ -579,6 +601,37 @@ def test_a_dictated_text_goes_into_its_recordings_draft(client, ines):
     assert it.save("Typed before.\n\nSaid aloud. More.") == recording.id
 
 
+def test_an_older_draft_goes_with_its_text_into_a_recordings_draft(
+        form, ines):
+    # Typed yesterday, taken up today, and dictated on.
+    form("yesterday").save("Typed before.")
+    it = form("it")
+    it.open()
+    place = {key: it.place.get(key) for key in ("node_id", "parent_id")}
+    recording = _recording(ines, **place)
+    assert it.save("Typed before.\n\nSaid aloud.", session_id="s1") \
+        == recording.id
+    assert _texts() == ["Typed before.\n\nSaid aloud."]
+
+
+def test_unless_it_was_changed_meanwhile_or_is_a_recording_too(client, ines):
+    yesterday = Form(client, "yesterday")
+    yesterday.save("Typed before.")
+    it = Form(client, "it")
+    it.open()
+    yesterday.save("Typed before. Changed.")
+    _recording(ines)
+    it.save("Typed before. Said aloud.", session_id="s1")
+    assert _texts() == ["Typed before. Changed.", "Typed before. Said aloud."]
+    # A recording's text, dictated on: its sound is only with its own draft.
+    again = Form(client, "again")
+    again.open()
+    _recording(ines, "Said later.", session_id="s2")
+    again.save("Typed before. Said aloud. Said later.", session_id="s2")
+    assert _texts() == ["Typed before. Changed.", "Typed before. Said aloud.",
+                        "Typed before. Said aloud. Said later."]
+
+
 def test_a_text_typed_beside_a_recording_stays_apart(client, ines):
     recording = _recording(ines, status="recording")
     it = Form(client, "it")
@@ -640,6 +693,16 @@ def test_a_recordings_text_rewritten_right_before_send_leaves_no_draft(
     it.save("Said aloud. And typed.", session_id="s1")
     it.revision += 1                            # not saved any more
     _save_as_entry(client, it, "Said it aloud.")
+    assert _texts() == []
+
+
+def test_a_recording_sent_as_another_form_left_its_text_leaves_no_draft(
+        client, ines):
+    _recording(ines)
+    Form(client, "first").save("Said aloud. Changed.", session_id="s1")
+    again = Form(client, "again")
+    again.open()
+    _save_as_entry(client, again, "Said aloud. Changed.")
     assert _texts() == []
 
 
@@ -811,6 +874,13 @@ def test_an_installed_app_never_writes_over_a_draft_it_was_not_given(
     assert not phone.delete()
 
 
+def test_an_installed_app_goes_on_in_its_own_under_a_newer_one(form, phone):
+    first = phone.save("Typed on the phone.")
+    form("web").save("Typed on the web.")
+    assert phone.save("Typed on the phone. Longer.") == first
+    assert _texts() == ["Typed on the phone. Longer.", "Typed on the web."]
+
+
 def test_an_installed_app_leaves_the_draft_under_the_one_it_is_given(
         form, phone):
     form("web").save("Under it.")
@@ -905,6 +975,17 @@ def test_an_installed_app_that_sends_no_base_leaves_a_forms_edit(
     web.save("An entry, on the web.")
     OldForm(client, node_id=entry.id).save("An entry, on the phone.")
     assert _texts() == ["An entry, on the phone.", "An entry, on the web."]
+
+
+def test_an_installed_app_leaves_a_forms_edit_that_names_no_base(
+        client, ines):
+    place = {"node_id": _entry(ines).id}
+    OldForm(client, base_content="Before.", **place).save("Older.")
+    Form(client, "other", **place).save("An entry, in the form.")
+    OldForm(client, base_content="An entry.", **place).save(
+        "An entry, on the phone.")
+    assert _texts() == ["An entry, in the form.", "An entry, on the phone.",
+                        "Older."]
 
 
 def test_an_installed_app_can_use_and_discard_the_older_edit(client, ines):

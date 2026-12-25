@@ -169,7 +169,7 @@ test('the last letters of a closed form are in before the next form asks', async
   expect(drafts()).toEqual(['The last letters.']);
 });
 
-test('it waits for them five seconds at most', async () => {
+test('it waits five seconds at most before it asks', async () => {
   await openForm();
   write('The last letters.');
   const { api } = jest.requireActual('../draftServerHarness');
@@ -177,9 +177,10 @@ test('it waits for them five seconds at most', async () => {
   cleanup();
   leftDraft('Yesterday.');
   await openForm();
+  expect(box()).toHaveValue('The last letters.');
   await pass(LONGEST_WAIT_MS - 1);
-  expect(box()).toHaveValue('');
+  expect(older()).toBeNull();
   await pass(1);
-  expect(box()).toHaveValue('Yesterday.');
+  expect(older()).toHaveValue('Yesterday.');
   save.mockRestore();
 });

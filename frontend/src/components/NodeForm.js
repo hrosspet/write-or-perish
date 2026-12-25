@@ -235,7 +235,6 @@ const NodeForm = forwardRef(
       noDraft,
       isLoaded: isDraftLoaded,
       loadError: draftNotChecked,
-      formKey,
       askAgain,
       saveDraft,
       saveDraftNow,
@@ -321,6 +320,8 @@ const NodeForm = forwardRef(
     const showDraft = useCallback((loaded) => {
       takeKey();
       setContent(loaded.content);
+      // Left by a form that was closed: its text can be a recording's.
+      if (loaded.unsaved) setStreamingSessionId(loaded.session_id || null);
       setHasDraft(true);
       holdDraft(loaded);
       takeSettings(loaded);
@@ -855,7 +856,7 @@ const NodeForm = forwardRef(
             streaming_session_id: streamingSessionId || undefined,
             send_key: sendKey,
             // Which form saves a recording, and at which change of its text.
-            form_key: formKey,
+            form_key: sent.form_key,
             revision: sent.revision,
           });
           forgetKey();
@@ -947,7 +948,7 @@ const NodeForm = forwardRef(
               && { auto_generate: true }),
             send_key: sendKey,
             parent_id: parentId,
-            form_key: formKey,
+            form_key: sent.form_key,
             revision: sent.revision,
           });
           forgetKey();
