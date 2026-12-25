@@ -141,6 +141,11 @@ fun NodeForm(
         if (parentPrivacy != null) model.parentPrivacyChanged(parentPrivacy)
         onDispose {}
     }
+    val replyAIUsage = config.replyAIUsage
+    DisposableEffect(replyAIUsage) {
+        if (replyAIUsage != null) model.replyAIUsageChanged(replyAIUsage)
+        onDispose {}
+    }
     NodeFormBody(model, app, modifier)
 }
 

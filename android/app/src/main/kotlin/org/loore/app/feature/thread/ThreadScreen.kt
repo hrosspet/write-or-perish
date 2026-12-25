@@ -232,6 +232,7 @@ private fun ThreadContent(
                             key = key,
                             config = NodeFormConfig(
                                 parentId = node.id, parentPrivacy = node.privacyLevel, parentOwned = model.isOwner,
+                                replyAIUsage = node.replyAIUsage ?: node.aiUsage,
                                 hidePowerFeatures = !craftMode, compact = true, placeholder = "Type what's on your mind…",
                             ),
                             app = app,
@@ -614,7 +615,10 @@ private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModel
         NodeFormSheet(
             title = "Reply",
             key = "sheet/reply/${target.id}",
-            config = NodeFormConfig(parentId = target.id, parentPrivacy = target.privacy, hidePowerFeatures = !craftMode),
+            config = NodeFormConfig(
+                parentId = target.id, parentPrivacy = target.privacy, replyAIUsage = target.aiUsage,
+                hidePowerFeatures = !craftMode,
+            ),
             app = app,
             models = models,
             onSuccess = model::replySent,

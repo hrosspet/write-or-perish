@@ -52,6 +52,8 @@ data class NodeFormConfig(
     val parentId: Int? = null,
     /** The parent's privacy as the host shows it now (a reply). */
     val parentPrivacy: PrivacyLevel? = null,
+    /** What a reply under the parent starts with, as the host has it now (`reply_ai_usage`, else the parent's own). */
+    val replyAIUsage: AIUsage? = null,
     /** The parent is the viewer's own, as the host knows it; the form's own request for the parent replaces it. */
     val parentOwned: Boolean? = null,
     val edit: Edit? = null,
@@ -229,8 +231,11 @@ class NodeFormModel(
     /** The AI usage is the account's default (not an edited entry's or a parent's). */
     private var aiUsageIsAccountDefault = false
 
-    /** What a reply starts with, from the thread, once the form has read it. */
+    /** What a reply starts with, from the thread: as the host has it, then as the form has read it. */
     private var threadAIUsage: AIUsage? = null
+
+    /** The value the host last gave for it. */
+    private var hostAIUsage: AIUsage? = null
 
     /**
      * A new top-level entry (not an edit, not a reply). It starts from the account's defaults, with or
@@ -358,6 +363,8 @@ class NodeFormModel(
             if (parentId != null && !config.isEdit) {
                 config.parentPrivacy?.let { parentPrivacyChanged(it) }
                 config.parentOwned?.let { owned -> _state.update { it.copy(parentOwned = owned) } }
+                config.replyAIUsage?.let { replyAIUsageChanged(it) }
+                val asked = hostAIUsage
                 val parent = try {
                     ThreadModel.fetch(app.api, parentId)
                 } catch (e: ApiError) {
@@ -369,12 +376,8 @@ class NodeFormModel(
                     val me = app.user.value?.id
                     _state.update { it.copy(parentOwned = ownerId != null && ownerId == me) }
                     parentPrivacyChanged(parent.privacyLevel)
-                    threadAIUsage = parent.replyAIUsage ?: parent.aiUsage
-                    // A None picked before this answer arrived stays None.
-                    if (!aiUsageChosen) {
-                        aiUsage = parent.replyAIUsage ?: parent.aiUsage
-                        aiUsageIsAccountDefault = false
-                    }
+                    // Unless the parent was edited on its page while this answer was on its way.
+                    if (hostAIUsage == asked) followThread(parent.replyAIUsage ?: parent.aiUsage)
                 }
             }
             draftLoad.await()
@@ -448,6 +451,25 @@ class NodeFormModel(
         if (config.parentId == null || config.isEdit) return
         _state.update { it.copy(parentPrivacy = level) }
         if (!privacyChosen) privacy = level
+    }
+
+    /**
+     * What a reply under the parent starts with, as the parent's page has it now: a change of it moves the
+     * reply's AI usage as the parent's privacy moves the reply's. The same value again is no change: what
+     * the form has read itself since then is newer.
+     */
+    fun replyAIUsageChanged(usage: AIUsage) {
+        if (config.parentId == null || config.isEdit || usage == hostAIUsage) return
+        hostAIUsage = usage
+        followThread(usage)
+    }
+
+    /** The thread's AI usage for a reply, unless the person chose one here or with the draft. */
+    private fun followThread(usage: AIUsage) {
+        threadAIUsage = usage
+        if (aiUsageChosen) return
+        aiUsage = usage
+        aiUsageIsAccountDefault = false
     }
 
     /** The person picked a level in the selector. */
