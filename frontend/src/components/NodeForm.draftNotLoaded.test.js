@@ -174,6 +174,20 @@ test('back online, it asks at once; no draft there: the line goes', async () => 
   expect(box()).toHaveValue('');
 });
 
+test('back online while it is asking: when that fails it asks again at once', async () => {
+  leftDraft('Yesterday.');
+  let fails;
+  server.onOpening = () => new Promise((_, reject) => { fails = () => reject(new Error('Network Error')); });
+  await openForm();
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  server.onOpening = (now) => now();
+  await act(async () => { fails(); });
+  await settle();
+  await pass(0);
+  expect(notice()).toBeNull();
+  expect(box()).toHaveValue('Yesterday.');
+});
+
 test('a server that cannot answer now is asked again', async () => {
   leftDraft('Yesterday.');
   server.onOpening = () => refuse(503);

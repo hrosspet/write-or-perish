@@ -141,6 +141,18 @@ def settings_of_recording(draft):
     return dict(zip(("privacy_level", "ai_usage"), settings_now(draft)))
 
 
+def only_where_stricter(draft, settings, fields):
+    """*settings* (chosen_settings) without those of *fields* that aren't
+    stricter than what *draft*'s recording has now: a form's own ones, which it
+    adds to a recording it takes up. Another device may have chosen something
+    stricter for the recording since the form asked for it."""
+    has = settings_of_recording(draft)
+    return {
+        field: value for field, value in settings.items()
+        if field not in fields or (
+            value and _openness(field, value) < _openness(field, has[field]))}
+
+
 def settings_as_typed(draft, user, node=None, parent=None):
     """Both settings for a text that a form made of *draft*'s recording, once
     it is a typed draft of its own: as its form has them now. Null would follow

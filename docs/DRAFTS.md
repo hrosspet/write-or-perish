@@ -98,8 +98,9 @@ sound is still there. `/status` answers it with its own words, if it has any.
 2. **The question gets no answer, or a 5xx.** The form says so in one line and
    can be written in. It asks again after three seconds, then after twice as
    long each time, at most every thirty, and at once when the connection is
-   back. If nothing was typed, the draft becomes its text. If something was, the
-   typed text stays and the draft is offered below it.
+   back (if a question is on its way then, right after it has failed). If
+   nothing was typed, the draft becomes its text. If something was, the typed
+   text stays and the draft is offered below it.
 3. **The text or a setting changes.** The revision goes up. Each save says it.
    What isn't saved yet is saved when the form closes or the page is left (next
    section).
@@ -143,10 +144,11 @@ sound is still there. `/status` answers it with its own words, if it has any.
    - **The form is closed meanwhile:** the recording stays at its place, with its
      text.
 
-**An edit** does the same. What was sent is the entry's text now, so the form
-that stays open sends that as `base_content` from then on, and no automatic
-reply is asked for before its own Save. When the edit is done, the edit on offer
-below it is deleted too if it was written on an older version of the entry
+**An edit** does the same. The entry has another text now, so the form that stays
+open sends the one from Save's answer (`node.content`) as `base_content` from then
+on: a change of the spaces around a text isn't stored. No automatic reply is asked
+for before its own Save. When the edit is done, the edit on offer below it is
+deleted too if it was written on an older version of the entry
 (`older_than_entry`). Another edit on the present text stays, and is offered the
 next time.
 
@@ -182,11 +184,15 @@ with can be older.
   above is made public, for one.
 - What the person chooses after the recording began, or after "Recover" was
   pressed, counts for the whole, whatever it is. It goes to the recording's own
-  draft at once (`/streaming/<session>/settings`). A choice from before was made
+  draft at once (`/streaming/<session>/settings`), once and alone. If something
+  stricter was chosen for the recording on another device after that, the text
+  comes with that one (`recorded`). A choice from before was made
   for something else: it counts where it is stricter, and goes there when
   "Recover" begins, so that it holds also when the form closes before the text is
-  in. As long as a choice hasn't arrived there, the next form of the same page or
-  app counts it when it takes the recording.
+  in. It goes with `only_stricter`, and the server compares it with what the
+  recording has then: None may have been chosen for it on another device since the
+  form was opened. As long as a choice hasn't arrived there, the next form of the
+  same page or app counts it when it takes the recording.
 - Once none of the words are in the form, because the text didn't come or was
   discarded, the form has its own settings again.
 - On the server, null clears neither setting of a recording's draft, and a text

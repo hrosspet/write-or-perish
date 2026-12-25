@@ -780,6 +780,9 @@ class DraftSettingsTest : StubbedAppTest() {
     /** What the recording's own draft was told. */
     private val told get() = backend.seen.filter { it.call == SETTINGS }.map { it.json!!.settings() }
 
+    /** What it has after all of that: each choice goes there once, two made at once together. */
+    private val itHas get() = told.mapNotNull { it.first }.lastOrNull() to told.mapNotNull { it.second }.lastOrNull()
+
     private suspend fun dictating(config: NodeFormConfig, intervalMs: Long = 60_000): NodeFormModel {
         instead[INIT] = { json(201, """{"session_id":"s1"}""") }
         instead[SETTINGS] = { json(200, "{}") }
@@ -812,7 +815,7 @@ class DraftSettingsTest : StubbedAppTest() {
         model.choosePrivacy(PrivacyLevel.PRIVATE)
         assertTrue(eventually { told == listOf("private" to null) })
         model.chooseAIUsage(AIUsage.OFF)
-        assertTrue(eventually { told == listOf("private" to null, "private" to "none") })
+        assertTrue(eventually { told == listOf("private" to null, null to "none") })
         assertEquals(DictationController.State.RECORDING, model.dictation!!.state)
         assertTrue("there is no text, so no other draft", saves.isEmpty())
 
@@ -857,6 +860,21 @@ class DraftSettingsTest : StubbedAppTest() {
         assertTrue(eventually { told == listOf(null to "none", null to "chat") })
         delay(300)
         assertEquals(2, told.size)
+        leave(model)
+    }
+
+    /** What the answered request had with the same value doesn't go again: another device can have chosen something else since. */
+    @Test
+    fun aChoiceMadeWhileOneIsOnItsWayGoesAlone() = test {
+        val model = dictating(newEntry)
+        model.record()
+        instead[SETTINGS] = { json(200, "{}").setHeadersDelay(200, TimeUnit.MILLISECONDS) }
+        model.chooseAIUsage(AIUsage.OFF)
+        assertTrue(eventually { told.size == 1 })
+        model.choosePrivacy(PrivacyLevel.PRIVATE)
+        assertTrue(eventually { told.size == 2 })
+        delay(300)
+        assertEquals(listOf(null to "none", "private" to null), told)
         leave(model)
     }
 
@@ -954,14 +972,14 @@ class DraftSettingsTest : StubbedAppTest() {
             assertTrue(name, eventually { model.dictation!!.state == DictationController.State.ERROR })
             model.choosePrivacy(PrivacyLevel.PRIVATE)
             model.chooseAIUsage(AIUsage.OFF)
-            assertTrue("$name: $told", eventually { told.lastOrNull() == "private" to "none" })
+            assertTrue("$name: $told", eventually { itHas == "private" to "none" })
 
             model.type("Another text.")
             model.choosePrivacy(PrivacyLevel.PUBLIC)
             model.chooseAIUsage(AIUsage.TRAIN)
             assertTrue(name, eventually { rows[""]?.privacy == "public" && rows[""]?.aiUsage == "train" })
             delay(100)
-            assertEquals("$name: $told", "private" to "none", told.last())
+            assertEquals("$name: $told", "private" to "none", itHas)
             assertTrue("$name: $told", told.none { it.first == "public" || it.second == "train" })
             leave(model)
         }
@@ -1022,7 +1040,7 @@ class DraftSettingsTest : StubbedAppTest() {
         assertTrue(eventually { model.content == "Said aloud." })
         model.chooseAIUsage(AIUsage.OFF)
         instead[SETTINGS] = { json(200, "{}") }
-        assertTrue(eventually { told.last() == "private" to "none" })
+        assertTrue(eventually { itHas == "private" to "none" })
         delay(100)
         val sofar = told.size
         model.chooseAIUsage(AIUsage.CHAT)
@@ -1044,7 +1062,7 @@ class DraftSettingsTest : StubbedAppTest() {
         model.discardDraft()
         assertEquals(PrivacyLevel.PRIVATE to AIUsage.CHAT, model.shown)
         model.chooseAIUsage(AIUsage.OFF)
-        assertTrue(eventually { told.lastOrNull() == "private" to "none" })
+        assertTrue(eventually { itHas == "private" to "none" })
         model.dictationPressed(FakePermissions())
         assertTrue(eventually { !model.isRecording })
         assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, model.shown)
@@ -1090,7 +1108,7 @@ class DraftSettingsTest : StubbedAppTest() {
         model.chooseAIUsage(AIUsage.OFF)
         assertTrue(eventually { told == listOf(null to "none") })
         model.choosePrivacy(PrivacyLevel.PUBLIC)
-        assertTrue(eventually { told.lastOrNull() == "public" to "none" })
+        assertTrue(eventually { told.lastOrNull() == "public" to null })
         assertTrue(saves.isEmpty())
         status.set("""{"streaming_status":"completed","content":"Said aloud."}""")
         model.offerJob!!.join()

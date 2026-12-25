@@ -252,7 +252,8 @@ describe('the form is closed meanwhile: the recording stays at its place with it
     await settle();
     await pass(5000);
     expect(mockServer.status).not.toHaveBeenCalled();
-    expect(mockServer.posted).toEqual([['/drafts/streaming/s/settings', { ai_usage: 'none' }]]);
+    expect(mockServer.posted).toEqual([
+      ['/drafts/streaming/s/settings', { ai_usage: 'none', only_stricter: ['ai_usage'] }]]);
   });
 });
 

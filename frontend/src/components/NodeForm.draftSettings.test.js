@@ -432,6 +432,9 @@ describe('a dictation', () => {
 
   // The recording's own draft gets what is chosen before its text is in.
   const settingsOf = (id) => `/drafts/streaming/${id}/settings`;
+  // The form's own, not chosen for the recording: the server takes only what is
+  // stricter than what that has by then.
+  const ifStricter = (body) => ({ ...body, only_stricter: Object.keys(body) });
   const record = async () => {
     await act(async () => { mockMic.onRecordingStart(); });
     await act(async () => { mockMic.onSession('s'); });
@@ -446,7 +449,7 @@ describe('a dictation', () => {
     expect(pickers()).toEqual(['private', 'none']);
     expect(mockServer.forRecording).toEqual([
       [settingsOf('s'), { privacy_level: 'private' }],
-      [settingsOf('s'), { privacy_level: 'private', ai_usage: 'none' }],
+      [settingsOf('s'), { ai_usage: 'none' }],
     ]);
     // Without a text there is no other draft; nothing is saved twice.
     await act(async () => { jest.advanceTimersByTime(60000); });
@@ -486,6 +489,38 @@ describe('a dictation', () => {
       .toEqual([{ ai_usage: 'none' }, { ai_usage: 'chat' }]);
     await act(async () => { answer({ data: {} }); });
     expect(mockServer.forRecording).toHaveLength(2);
+  });
+
+  test('each choice goes there once, also when the next one is made before its answer', async () => {
+    let answer;
+    mockServer.recordingAnswer = () => new Promise((resolve) => { answer = resolve; });
+    const isAnswered = () => act(async () => { answer({ data: {} }); });
+    await openForm();
+    await record();
+    await choose(aiUsage, 'none');
+    await choose(privacy, 'private');
+    await isAnswered();
+    await isAnswered();
+    expect(mockServer.forRecording.map(([, body]) => body))
+      .toEqual([{ ai_usage: 'none' }, { privacy_level: 'private' }]);
+  });
+
+  test('chosen for the recording itself while the same goes there as the form\'s own', async () => {
+    let answer;
+    mockServer.recordingAnswer = () => new Promise((resolve) => { answer = resolve; });
+    mockServer.drafts['under null'] = {
+      ...leftBehind, recorded: { privacy_level: 'public', ai_usage: 'train' },
+    };
+    mockServer.status = { streaming_status: 'recording', content: '' };
+    await openForm();
+    await choose(aiUsage, 'none');
+    await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+    await choose(aiUsage, 'chat');
+    await choose(aiUsage, 'none');
+    await act(async () => { answer({ data: {} }); });
+    await act(async () => { answer({ data: {} }); });
+    expect(mockServer.forRecording.map(([, body]) => body))
+      .toEqual([ifStricter({ ai_usage: 'none' }), { ai_usage: 'none' }]);
   });
 
   test.each([404, 402])('a request that fails is sent again, unless the server refused it (%s)', async (status) => {
@@ -570,7 +605,7 @@ describe('a dictation', () => {
     // stricter there holds for the recording too.
     expect(shown()).toEqual(before);
     expect(mockServer.forRecording).toEqual(
-      forRecording.map((body) => [settingsOf('s'), body]));
+      forRecording.map((body) => [settingsOf('s'), ifStricter(body)]));
     mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
     await act(async () => { jest.advanceTimersByTime(3000); });
     expect(box()).toHaveValue('Typed before.\n\nSaid aloud.');
@@ -699,7 +734,7 @@ describe('a dictation', () => {
         await choose(aiUsage, 'none');
         await act(async () => { fireEvent.click(screen.getByText('Recover')); });
         // Only what is stricter than what it has.
-        expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
+        expect(mockServer.forRecording).toEqual([[settingsOf('s'), ifStricter({ ai_usage: 'none' })]]);
         await textIsIn();
       }],
       ['finished, and its text comes in a moment later', async () => {
@@ -771,6 +806,70 @@ describe('a dictation', () => {
         expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: 'chat' });
       });
 
+      test('None was chosen for it there after Chat was chosen in this form', async () => {
+        let arrives;
+        mockServer.recordingAnswer = () => new Promise((resolve) => { arrives = resolve; });
+        const recorded = { privacy_level: 'public', ai_usage: 'train' };
+        mockServer.drafts['under null'] = { ...nothingStricter, recorded };
+        mockServer.status = { streaming_status: 'recording', content: 'Said' };
+        await openForm();
+        await choose(aiUsage, 'chat');
+        await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+        // The server compares it once more with what the recording has by then.
+        expect(mockServer.forRecording).toEqual([
+          [settingsOf('s'), ifStricter({ ai_usage: 'chat' })]]);
+        mockServer.status = {
+          streaming_status: 'completed', content: 'Said aloud.', recorded: { ...recorded, ai_usage: 'none' },
+        };
+        await later();
+        expect(box()).toHaveValue('Said aloud.');
+        expect(pickers()).toEqual(['public', 'none']);
+        expect(draft().ai_usage).toBe('none');
+        await act(async () => { arrives({ data: {} }); });
+      });
+
+      test.each([
+        ['None there after Chat here', 'chat', 'none', 'none'],
+        ['None here, which the server didn\'t take', 'none', 'chat', 'none'],
+        ['Train here, and nothing else since', 'train', 'train', 'train'],
+      ])('chosen for it after "Recover": %s', async (_what, here, hasThen, holds) => {
+        const recorded = { privacy_level: 'public', ai_usage: 'chat' };
+        mockServer.drafts['under null'] = { ...nothingStricter, recorded };
+        mockServer.status = { streaming_status: 'recording', content: 'Said' };
+        await openForm();
+        await act(async () => { fireEvent.click(screen.getByText('Recover')); });
+        await choose(aiUsage, 'none');
+        if (here !== 'none') await choose(aiUsage, here);
+        await choose(privacy, 'private');
+        // Each choice goes there once: a second time it could replace what was
+        // chosen on another device since.
+        expect(mockServer.forRecording.map(([, body]) => body)).toEqual([
+          { ai_usage: 'none' }, ...(here === 'none' ? [] : [{ ai_usage: here }]),
+          { privacy_level: 'private' }]);
+        mockServer.status = {
+          streaming_status: 'completed', content: 'Said aloud.',
+          recorded: { privacy_level: 'private', ai_usage: hasThen },
+        };
+        await later();
+        expect(box()).toHaveValue('Said aloud.');
+        expect(pickers()).toEqual(['private', holds]);
+        expect(draft()).toMatchObject({ privacy_level: 'private', ai_usage: holds });
+      });
+
+      test('an older one, offered below another text, says what it was set to', async () => {
+        mockServer.drafts['under null'] = {
+          id: 4, version: '4-', content: 'Typed since.', privacy_level: null, ai_usage: null,
+          older_draft: {
+            ...nothingStricter, content: 'Said aloud.', has_stored_chunks: false,
+            recorded: { privacy_level: 'private', ai_usage: 'chat' },
+          },
+        };
+        await openForm();
+        expect(screen.getByDisplayValue('Typed since.')).toBeInTheDocument();
+        expect(pickers()).toEqual(['public', 'chat']);
+        expect(screen.getByTestId('older-draft')).toHaveTextContent('It was set to Private.');
+      });
+
       test('None was chosen for it on another device after it was offered here', async () => {
         mockServer.drafts['under null'] = {
           ...nothingStricter, recorded: { privacy_level: 'public', ai_usage: 'chat' },
@@ -821,7 +920,7 @@ describe('a dictation', () => {
     await choose(aiUsage, 'none');
     expect(mockServer.forRecording).toEqual([
       [settingsOf('s'), { privacy_level: 'public' }],
-      [settingsOf('s'), { privacy_level: 'public', ai_usage: 'none' }],
+      [settingsOf('s'), { ai_usage: 'none' }],
     ]);
     mockServer.status = { streaming_status: 'completed', content: 'Said aloud.' };
     await act(async () => { jest.advanceTimersByTime(3000); });
@@ -1059,7 +1158,7 @@ describe('a dictation', () => {
       await choose(aiUsage, 'none');
       await choose(aiUsage, 'chat');
       expect(mockServer.forRecording).toEqual(
-        waits ? [[settingsOf('s'), { ai_usage: 'none' }]] : []);
+        waits ? [[settingsOf('s'), ifStricter({ ai_usage: 'none' })]] : []);
     });
 
     test('after a failure only what is stricter than what the recording has goes to it', async () => {
@@ -1069,7 +1168,7 @@ describe('a dictation', () => {
       expect(mockServer.forRecording).toEqual([]);
       await choose(aiUsage, 'none');
       await choose(aiUsage, 'chat');
-      expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
+      expect(mockServer.forRecording).toEqual([[settingsOf('s'), ifStricter({ ai_usage: 'none' })]]);
     });
 
     test('a "Recover" that failed: of what was chosen beside it the stricter goes there', async () => {
@@ -1081,7 +1180,7 @@ describe('a dictation', () => {
       await choose(aiUsage, 'none');
       expect(mockServer.forRecording).toEqual([]);
       await act(async () => { fireEvent.click(screen.getByText('Recover')); });
-      expect(mockServer.forRecording).toEqual([[settingsOf('s'), { ai_usage: 'none' }]]);
+      expect(mockServer.forRecording).toEqual([[settingsOf('s'), ifStricter({ ai_usage: 'none' })]]);
     });
 
     test('a "Recover" that is over does not end the dictation after it', async () => {
