@@ -113,6 +113,23 @@ final class ChunkUploaderTests: XCTestCase {
         RecordedChunk(index: i, data: Data(repeating: UInt8(i), count: 32), duration: 15)
     }
 
+    /// The audio that waits is in no backup of the phone, also in a folder that is there already.
+    func testTheAudioThatWaitsIsInNoBackup() throws {
+        func isKeptOut(_ folder: URL) throws -> Bool? {
+            // A new URL: one that was read before keeps what it read.
+            try URL(fileURLWithPath: folder.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
+        XCTAssertEqual(try isKeptOut(root), true)
+        let old = root.appendingPathComponent("from-before", isDirectory: true)
+        let recording = old.appendingPathComponent("s1", isDirectory: true)
+        try FileManager.default.createDirectory(at: recording, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: recording.appendingPathComponent("0.body"))
+        XCTAssertEqual(try isKeptOut(old), false)
+        _ = ChunkUploader(root: old, useBackgroundSession: false)
+        XCTAssertEqual(try isKeptOut(old), true)
+        XCTAssertEqual(try Data(contentsOf: recording.appendingPathComponent("0.body")), Data("audio".utf8))
+    }
+
     func testUploadsInOrderWithCookiesAndMultipartFields() async throws {
         var requests: [URLRequest] = []
         uploader.transport = { [unowned self] request, file in
