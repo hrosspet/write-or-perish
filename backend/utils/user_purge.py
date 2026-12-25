@@ -1239,6 +1239,7 @@ def _count_user_data(user_id, plan, scope):
             _by_user(scope, ExternalItemEmbedding,
                      ExternalItemEmbedding.user_id))),
         "api_cost_log": _count(APICostLog, scope.cost_rows()),
+        **KeptRows().count(U, scope.before, owned_ids),
     }
     for model, col, key in _REF_COLUMNS:
         c[key] = _count(model, col.in_(deleted_ids), scope.other_rows(model))
@@ -1247,7 +1248,6 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(Node, col.in_(deleted_ids), plan.not_owned(U))
     for model, key in _USER_TABLES:
         c[key] = _count(model, scope.rows(model))
-    c.update(KeptRows().count(U, scope.before, owned_ids))
 
     user = db.session.get(User, U)
     from backend.utils.cohort import reflection_texts_count
@@ -1442,6 +1442,7 @@ def _purge_round(user, plan, counts, heartbeat):
     # 1. Rows of the user's that point at nodes, so the nodes can go. What
     # the models don't know goes first: it may point at any of the rest.
     kept = KeptRows()
+    kept.stop_at_shared_rows(U, scope.before, owned_ids)
     counts.update(kept.delete_of_account(U, scope.before))
     # Sessions are read before the drafts that name them are deleted.
     sessions = _session_ids(U, plan)
@@ -1485,7 +1486,7 @@ def _purge_round(user, plan, counts, heartbeat):
     for chunk in _chunks(sorted(plan.keep)):
         counts["files"] += _delete_files(_node_dirs(plan, chunk))
         _delete_node_rows_dependents(chunk, counts)
-        counts.update(kept.delete_on_entries(chunk))
+        counts.update(kept.delete_on_entries(chunk, stay=True))
         kept.empty_words("node", chunk)
         tombstoned += _tombstone(chunk, now)
         db.session.commit()
