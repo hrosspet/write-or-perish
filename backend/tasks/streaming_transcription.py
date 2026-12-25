@@ -266,13 +266,13 @@ def _plan_audio(path, name, chunk_count, room, budget):
     is not re-encoded or sent (recording_limits.INVALID). Audio that cannot
     be decoded is re-encoded on the server
     (utils/audio_processing.split_audio_for_transcription: decoded,
-    re-timed from its samples, cut at *room* or at MAX_CHUNK_AUDIO_SECONDS
+    re-timed from its samples, cut at MAX_CHUNK_AUDIO_SECONDS
     a chunk, in MP3 pieces); the pieces are sent, counted at their decoded
     length, at least STREAMING_CHUNK_SECONDS a chunk. Nothing is sent when
-    the audio would take the recording past MAX_TRANSCRIBED_SECONDS (*room*:
-    the seconds it may still have transcribed; TOO_LONG), or when even the
-    re-encode fails (UNREADABLE). The audio stays with the recording either
-    way.
+    the recording has had MAX_TRANSCRIBED_SECONDS transcribed (*room*: the
+    seconds left of them; TOO_LONG; audio that begins before is sent whole),
+    or when even the re-encode fails (UNREADABLE). The audio stays with the
+    recording either way.
 
     The work comes out of *budget* (_LocalBudget): each ffmpeg call's
     timeout is at most the time left, the re-encode's at most
@@ -291,18 +291,17 @@ def _plan_audio(path, name, chunk_count, room, budget):
     if seconds == math.inf:
         return _Plan(seconds=most, reason=recording_limits.INVALID)
     if seconds is not None:
-        if seconds > room:
+        if room <= 0:
             return _Plan(seconds=seconds, reason=recording_limits.TOO_LONG)
         return _Plan(files=[(path, name)], seconds=seconds)
     if budget.ran_out():
         return _Plan(seconds=floor, reason=_LATER)
-    if floor > room:
+    if room <= 0:
         return _Plan(seconds=floor, reason=recording_limits.TOO_LONG)
-    limit = min(room, most)
     timeout = min(budget.left(), chunk_count * REENCODE_SECONDS_PER_CHUNK)
     with budget.spending():
         pieces, cut = split_audio_for_transcription(
-            path, CHUNK_DURATION_SEC, limit, timeout_seconds=timeout,
+            path, CHUNK_DURATION_SEC, most, timeout_seconds=timeout,
             logger=logger, deadline=time.monotonic() + timeout)
     plan = _Plan(files=[(piece, "audio.mp3") for piece, _ in pieces],
                  seconds=max(sum(s for _, s in pieces), floor),
@@ -311,10 +310,7 @@ def _plan_audio(path, name, chunk_count, room, budget):
         plan.reason = (_LATER if budget.ran_out()
                        else recording_limits.UNREADABLE)
     elif cut:
-        plan.reason = (recording_limits.INVALID if most <= room
-                       else recording_limits.TOO_LONG)
-    elif plan.seconds > room:
-        plan.reason = recording_limits.TOO_LONG
+        plan.reason = recording_limits.INVALID
     if plan.reason:
         plan.cleanup()
         plan.files = []
@@ -351,10 +347,11 @@ def queue_batches(session_id, stored_chunks):
 
 
 def _note_measured(chunk_records, seconds):
-    """Chunks about to be sent: the part's measured seconds on the first,
-    0 on the others (NodeTranscriptChunk.pending_seconds), committed at
-    once, so a start meanwhile counts them as measured
-    (utils/recording_limits.pending_audio_seconds)."""
+    """Chunks about to be sent, or kept without their text past two hours:
+    the part's measured seconds on the first, 0 on the others
+    (NodeTranscriptChunk.pending_seconds), committed at once, so a start
+    meanwhile counts them as measured
+    (utils/recording_limits.pending_audio_seconds, length_refusal)."""
     records = sorted((c for c in chunk_records if c is not None),
                      key=lambda c: c.chunk_index)
     for n, record in enumerate(records):
@@ -1363,15 +1360,17 @@ def transcribe_chunk_batch(self, session_id: str, chunk_indices: list,
                         except OSError:
                             pass
                         continue
+                    if reason in (None, recording_limits.TOO_LONG):
+                        _note_measured(
+                            NodeTranscriptChunk.query.filter(
+                                NodeTranscriptChunk.session_id == session_id,
+                                NodeTranscriptChunk.chunk_index.in_(
+                                    sub_indices),
+                            ).all(), plan.seconds)
                     if reason:
                         untranscribed.update(
                             {idx: reason for idx in sub_indices})
                         continue
-                    _note_measured(
-                        NodeTranscriptChunk.query.filter(
-                            NodeTranscriptChunk.session_id == session_id,
-                            NodeTranscriptChunk.chunk_index.in_(sub_indices),
-                        ).all(), plan.seconds)
                     batch_duration_sec += plan.seconds
                     sub_text = _transcribe_files(client, plan.files)
                     part_texts[sub_indices[0]] = (

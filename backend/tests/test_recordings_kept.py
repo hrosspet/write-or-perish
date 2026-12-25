@@ -617,23 +617,26 @@ class TestLimits:
     def test_past_the_longest_recording(self, world, phone, old_phone,
                                         monkeypatch):
         from backend.utils import recording_limits
-        monkeypatch.setattr(recording_limits, "MAX_STREAMING_CHUNKS", 3)
+        monkeypatch.setattr(recording_limits, "MAX_RECORDED_SECONDS", 45)
+        monkeypatch.setattr(recording_limits, "CHUNKS_AFTER_FULL", 1)
         phone.start()
-        phone.say("w1", "w2", "w3", "w4")
+        world.pass_time(minutes=5)
+        phone.say("w1", "w2", "w3", "w4", "w5")
         session = phone.rec.session
         states = [a.get_json()["recording"] for a in phone.send()]
-        # Told with the piece that fills it, so little is said after.
-        assert states == ["open", "open", "full", "full"]
+        # Told with the piece that fills it; the last words still go in.
+        assert states == ["open", "open", "full", "full", "full"]
         assert phone.told == [
             recording_limits.LONGEST_RECORDING_TEXT,
             "This recording has reached the longest Loore takes. What came "
             "after that is kept as a draft of its own: open Voice to "
             "continue or discard it."]
         assert phone.stop().status_code == 202
-        assert _words(_finished(world, session)) == ["w1", "w2", "w3"]
-        assert [["w4"]] == [world.folder(s) for s in world.drafts()[1:]]
+        assert _words(_finished(world, session)) == ["w1", "w2", "w3", "w4"]
+        assert [["w5"]] == [world.folder(s) for s in world.drafts()[1:]]
         # An installed app is told as before, and stops.
         old_phone.start()
+        world.pass_time(minutes=1)
         old_phone.say("w1", "w2", "w3", "w4")
         last = old_phone.send()[-1]
         assert last.status_code == 400
@@ -675,7 +678,7 @@ class TestStop:
 
     def test_a_total_no_recording_can_have(self, world, phone):
         phone.start()
-        for total in (-1, 5000, 10_001, 20_000, True, "3", 2 ** 40):
+        for total in (-1, 9999, 10_001, 20_000, True, "3", 2 ** 40):
             assert phone.finalize(total=total).status_code == 400, total
         assert world.draft(phone.rec.session).streaming_status == "recording"
 

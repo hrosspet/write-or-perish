@@ -143,6 +143,7 @@ class World:
         self.failed_tasks = []
         self.heard = []         # words sent to the provider, in order
         self.streams = 0
+        self.piece_seconds = 15.0   # how long a piece is, once measured
         self.between = None     # called while an upload's file is encrypted
         self._load(tmp_path, monkeypatch)
         with self.app.app_context():
@@ -233,8 +234,7 @@ class World:
         monkeypatch.setattr(tasks, "concat_fragmented_media", join)
         monkeypatch.setattr(tasks, "compress_audio_if_needed",
                             lambda path, log: path)
-        monkeypatch.setattr(tasks, "decoded_audio_seconds",
-                            lambda path, **k: 15.0)
+        monkeypatch.setattr(tasks, "decoded_audio_seconds", self._measure)
         monkeypatch.setattr(tasks, "get_openai_chat_key", lambda cfg: "key")
         provider = MagicMock()
         provider.return_value.audio.transcriptions.create = self._transcribe
@@ -248,6 +248,10 @@ class World:
             time=time.time, monotonic=lambda: self.clock, sleep=sleep))
         # A look or two in each run of the finalize.
         monkeypatch.setattr(tasks, "FINALIZE_LOOK_SECS", 0.5)
+
+    def _measure(self, path, **_more):
+        with open(path, "rb") as f:
+            return self.piece_seconds * len(words_in(f.read()))
 
     def _transcribe(self, model=None, file=None, response_format=None):
         words = words_in(file[1].read())

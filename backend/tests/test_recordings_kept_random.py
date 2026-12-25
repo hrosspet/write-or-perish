@@ -516,7 +516,8 @@ def test_nothing_said_is_lost(seed, tmp_path, monkeypatch):
     run = Run(world, seed)
     if run.rng.random() < 0.3:
         from backend.utils import recording_limits
-        monkeypatch.setattr(recording_limits, "MAX_STREAMING_CHUNKS", 9)
+        monkeypatch.setattr(recording_limits, "MOST_STREAMING_CHUNKS", 7)
+        monkeypatch.setattr(recording_limits, "CHUNKS_AFTER_FULL", 2)
     if run.rng.random() < 0.5:
         # Batches of three, so that text is made while recording.
         from backend.utils import recording_limits

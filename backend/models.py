@@ -2305,10 +2305,11 @@ class NodeTranscriptChunk(db.Model):
     # transcribed (utils/recording_limits.MAX_TRANSCRIBED_SECONDS). NULL for
     # rows transcribed before it was kept, and for the other rows of a batch.
     audio_seconds = db.Column(db.Float, nullable=True)
-    # Seconds of audio this chunk is sent with, once the transcription task
-    # has measured it (the part's length on its first chunk, 0 on the
-    # others); NULL before. While the chunk waits for its transcript it
-    # counts toward the account's usage at a start
+    # Seconds of audio of this chunk, once the transcription task has
+    # measured it (the part's length on its first chunk, 0 on the others);
+    # NULL before. Their sum is how long the recording is
+    # (utils/recording_limits.length_refusal). While the chunk waits for its
+    # transcript it counts toward the account's usage at a start
     # (utils/recording_limits.pending_audio_seconds).
     pending_seconds = db.Column(db.Float, nullable=True)
 

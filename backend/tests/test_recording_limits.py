@@ -270,10 +270,12 @@ class TestStreamingChunkLimits:
             self, app, client, alice, monkeypatch):
         # From an installed app: it stops and says so. (One that knows A.247
         # gets a recording of its own, tests/test_recordings_kept.) The
-        # bound counts the chunks taken, not their numbers: those of a
+        # bound counts the audio taken, not the chunks' numbers: those of a
         # recording continued on another device begin at 10000.
-        monkeypatch.setattr(limits, "MAX_STREAMING_CHUNKS", 2)
-        _draft, folder = _session(app, alice)
+        monkeypatch.setattr(limits, "MAX_RECORDED_SECONDS", 30)
+        draft, folder = _session(app, alice)
+        draft.created_at -= timedelta(minutes=1)
+        _db.session.commit()
         for index in (1, 2):
             assert _chunk(client, "sess-1", index,
                           _payload(WEB_CHUNK_BYTES)).status_code == 202
@@ -417,19 +419,19 @@ class TestStreamingChunkLimits:
         # measured apps.
         two_hours, four_hours = 2 * 60 * 60, 4 * 60 * 60
         assert limits.MAX_TRANSCRIBED_SECONDS == two_hours
-        assert limits.MAX_STREAMING_CHUNKS == four_hours // 15 == 960
+        assert limits.MAX_RECORDED_SECONDS == four_hours
         assert limits.MAX_UPLOAD_TRANSCRIBED_SECONDS == four_hours
         # The bytes follow from the four hours at 192 kbps, about 346 MB:
         # room for four hours of the web's measured chunks.
         assert limits.MAX_STREAMING_SESSION_BYTES == 345_600_000
         assert limits.MAX_STREAMING_SESSION_BYTES >= \
-            limits.MAX_STREAMING_CHUNKS * WEB_CHUNK_BYTES
+            four_hours // 15 * WEB_CHUNK_BYTES
         assert limits.MAX_STREAMING_CHUNK_BYTES >= 16 * LARGEST_APP_CHUNK_BYTES
 
 
 class TestFinalizeCount:
     @pytest.mark.parametrize("total", ["5", 10**9, -1, 2.5, True,
-                                       limits.MAX_STREAMING_CHUNKS + 1])
+                                       limits.MOST_STREAMING_CHUNKS + 1])
     def test_a_count_no_recording_can_have_is_refused(
             self, app, client, alice, tasks, total):
         draft, _folder = _session(app, alice)
@@ -453,19 +455,14 @@ class TestFinalizeCount:
 
     def test_at_the_bound_the_chunks_taken_are_finalized(
             self, app, client, alice, tasks, monkeypatch):
-        # The bound reached (960 chunks, four hours; 4 here): the next chunk
-        # is refused, and the apps finalize with the chunks the server took,
-        # which it accepts. The count they recorded is refused.
-        monkeypatch.setattr(limits, "MAX_STREAMING_CHUNKS", 4)
+        # The bound reached (four hours; a minute here): the next chunk is
+        # refused, and the apps finalize with the chunks the server took,
+        # which it accepts.
+        monkeypatch.setattr(limits, "MAX_RECORDED_SECONDS", 60)
         draft = _left_behind(app, alice, "sess-1", timedelta(0), chunks=4)
         refused = _chunk(client, "sess-1", 4, _payload(WEB_CHUNK_BYTES))
         assert refused.status_code == 400
         assert refused.get_json()["code"] == "chunk_index_out_of_range"
-
-        recorded = client.post("/api/drafts/streaming/sess-1/finalize",
-                               json={"total_chunks": 5})
-        assert recorded.status_code == 400
-        assert Draft.query.get(draft.id).streaming_status == "recording"
 
         resp = client.post("/api/drafts/streaming/sess-1/finalize",
                            json={"total_chunks": 4})
@@ -2109,11 +2106,11 @@ class TestLengthLimit:
         head = NodeTranscriptChunk.query.filter_by(
             session_id="sess-long", chunk_index=0).one()
         assert head.audio_seconds == 300.0
-        # Five minutes short of the limit transcribed so far ...
-        head.audio_seconds = limits.MAX_TRANSCRIBED_SECONDS - 300
+        # Almost five minutes short of the limit transcribed so far ...
+        head.audio_seconds = limits.MAX_TRANSCRIBED_SECONDS - 299
         _db.session.commit()
         _recording(st, "sess-long", range(20, 40))
-        _batch(st, "sess-long", range(20, 40))   # exactly at the limit
+        _batch(st, "sess-long", range(20, 40))   # begins before the limit
         _recording(st, "sess-long", range(40, 41))
         st._decoded = 15.0
         _batch(st, "sess-long", [40])             # past it

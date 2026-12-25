@@ -491,6 +491,9 @@ def get_interrupted_drafts():
     take_over). The asking device's own of these are ordinary ones: its app
     was closed and opened again.
 
+    ``recorded_seconds`` is how long the recording is: the clock of an app
+    that continues it goes on from there (A.249).
+
     Returns the most recent interrupted draft regardless of parent context,
     so recovery works from any entry point (Reflect, Orient, Log resume).
     """
@@ -514,6 +517,7 @@ def get_interrupted_drafts():
         ) + [d for d in quiet if d.id in elsewhere]
     notes = recording_pieces.notes_for(
         current_user.id, [d.session_id for d in drafts])
+    from backend.utils.recording_limits import recorded
     # Before the free period starts (#849) only the first reflection's.
     from backend.utils.subscriptions import in_first_reflection
     from backend.utils.free_period import before_start
@@ -553,7 +557,7 @@ def get_interrupted_drafts():
         if draft.node_id and draft.node_id in deleted_node_ids:
             continue
 
-        chunk_count = _chunk_count(draft.session_id)
+        recorded_seconds, chunk_count = recorded(draft.session_id)
         if chunk_count == 0:
             continue
 
@@ -576,6 +580,7 @@ def get_interrupted_drafts():
             "label": draft.label,
             "content": draft.get_content(),
             "chunk_count": chunk_count,
+            "recorded_seconds": round(recorded_seconds),
             "has_stored_chunks": stored_count > 0,
             "streaming_mime_type": draft.streaming_mime_type,
             "created_at": draft.created_at.isoformat() + "Z",
@@ -1776,9 +1781,9 @@ def upload_streaming_chunk(session_id):
       ``session_discarded``: the person discarded it on this device.
 
     Limits on one recording (utils/recording_limits; a recording of four
-    hours reaches MAX_STREAMING_CHUNKS, and the apps then stop and finalize
+    hours reaches MAX_RECORDED_SECONDS, and the apps then stop and finalize
     with the chunks taken): a chunk over MAX_STREAMING_CHUNK_BYTES gets 413
-    ``chunk_too_large``, one past MAX_STREAMING_CHUNKS a recording of its
+    ``chunk_too_large``, one past MAX_RECORDED_SECONDS a recording of its
     own (from an app that sends no sha256 400 ``chunk_index_out_of_range``
     with LONGEST_RECORDING_TEXT), and a chunk
     that would take the recording past MAX_STREAMING_SESSION_BYTES 413
@@ -1885,7 +1890,9 @@ def finalize_streaming(session_id):
     # A count no recording can have would keep the finalize task waiting
     # for chunks that never come (utils/recording_limits): the stretch must
     # have begun, and its own part be one a recording can have.
-    from backend.utils.recording_limits import MAX_STREAMING_CHUNKS, int_in_range
+    from backend.utils.recording_limits import (
+        CHUNKS_AFTER_FULL, MOST_STREAMING_CHUNKS, int_in_range,
+    )
     if int_in_range(total_chunks, 0, recording_pieces.MAX_NUMBER) is None:
         return jsonify({"error": "Invalid total_chunks"}), 400
 
@@ -1903,7 +1910,7 @@ def finalize_streaming(session_id):
         db.session.rollback()
         return ended
     stretch, own_chunks = divmod(total_chunks, recording_pieces.STRETCH_STEP)
-    if (own_chunks > MAX_STREAMING_CHUNKS
+    if (own_chunks > MOST_STREAMING_CHUNKS + CHUNKS_AFTER_FULL
             or stretch >= recording_pieces.ensure_memory(draft).stretches):
         db.session.rollback()
         return jsonify({"error": "Invalid total_chunks"}), 400
