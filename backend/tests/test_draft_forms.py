@@ -553,9 +553,15 @@ def test_an_edit_that_says_what_the_entry_says_hides_no_other(client, ines):
     assert Form(client, "it", **place).open()["content"] \
         == "An entry, on the phone."
     # Another setting is something to go on with.
-    saved.save("An entry.", ai_usage="none")
-    got = Form(client, "it", **place).open()
-    assert (got["content"], got["ai_usage"]) == ("An entry.", "none")
+    for name, chosen, own in [("privacy_level", "public", entry.privacy_level),
+                              ("ai_usage", "none", entry.ai_usage)]:
+        assert chosen != own
+        saved.save("An entry.", **{name: chosen})
+        got = Form(client, "it", **place).open()
+        assert (got["content"], got[name]) == ("An entry.", chosen)
+        saved.save("An entry.", **{name: own})
+        assert Form(client, "it", **place).open()["content"] \
+            == "An entry, on the phone."
     # Also one from before the entry was changed is offered.
     saved.save("An entry, changed.", ai_usage=None,
                base_content="An entry, changed.")
