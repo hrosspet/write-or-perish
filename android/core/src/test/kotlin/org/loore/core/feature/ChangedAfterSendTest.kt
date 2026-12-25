@@ -12,6 +12,7 @@ import org.loore.core.audio.DictationController
 import org.loore.core.audio.FakeDictationPlatform
 import org.loore.core.audio.FakePermissions
 import org.loore.core.audio.FakeStreams
+import org.loore.core.audio.UploadOutcome
 import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.state.PrefKey
@@ -348,9 +349,12 @@ class ChangedAfterSendTest : DraftFormsTest() {
     @Test
     fun twoFormsSideBySideEachStayWithTheirOwnText() = test {
         val left = open(newEntry)
-        val right = open(newEntry)
+        server.isOffline = true
         left.type("On the left.")
+        // It opens without knowing of the other one's text.
+        val right = open(newEntry)
         right.type("On the right.")
+        server.isOffline = false
         left.drafts.flush()
         right.drafts.flush()
         assertEquals(listOf("On the left.", "On the right."), server.texts().sorted())
@@ -401,6 +405,47 @@ class ChangedAfterSendTest : DraftFormsTest() {
         assertEquals(emptyList<String>(), server.texts())
     }
 
+    /** The text was written in the other one and isn't saved yet: there is no connection, or it is on its way. */
+    @Test
+    fun whatIsChosenInOneFormCountsInTheOtherAlsoBeforeItsTextIsSaved() = test {
+        for (isOnItsWay in listOf(false, true)) {
+            val behind = open(textMode)
+            val inFront = open(newEntry)
+            val answer = CountDownLatch(1)
+            if (isOnItsWay) {
+                server.instead["POST /api/drafts/"] = { r -> server.now(r).also { answer.await(20, TimeUnit.SECONDS) } }
+            } else {
+                server.isOffline = true
+            }
+            behind.type(SENT)
+            behind.drafts.saveSoon()
+            if (isOnItsWay) assertTrue(eventually { server.texts() == listOf(SENT) }) else aWhile()
+            assertEquals(SENT, inFront.content)
+            inFront.chooseAIUsage(AIUsage.OFF)
+            assertEquals("private" to "none", behind.shown)
+            behind.choosePrivacy(PrivacyLevel.PUBLIC)
+            assertEquals("public" to "none", inFront.shown)
+            inFront.type(MORE)
+            assertEquals(MORE, behind.content)
+            answer.countDown()
+            server.instead.clear()
+            server.isOffline = false
+            inFront.drafts.flush()
+            becomes(listOf(MORE to ("public" to "none")), "one draft") { server.drafts.map { it.content to it.settings } }
+            // Saved, they still show the same.
+            behind.chooseAIUsage(AIUsage.TRAIN)
+            assertEquals("public" to "train", inFront.shown)
+            behind.chooseAIUsage(AIUsage.OFF)
+            send(behind).reaches(behind)
+            assertEquals(MORE to ("public" to "none"), server.entries.last().let { it.content to it.settings })
+            assertEquals("", inFront.content)
+            becomes(emptyList()) { server.texts() }
+            server.entries.clear()
+            behind.close()
+            inFront.close()
+        }
+    }
+
     @Test
     fun aFormWithATextOfItsOwnFollowsNoOther() = test {
         val behind = open(textMode)
@@ -410,14 +455,20 @@ class ChangedAfterSendTest : DraftFormsTest() {
         inFront.type(MORE)
         inFront.drafts.flush()
         assertEquals(MORE, behind.content)
-        // From here on each has its own.
         behind.type("Another thought.")
         assertEquals("an open form that shows the same goes along", "Another thought.", inFront.content)
+        behind.discardDraft()
+        // From here on each has its own: the one that opens doesn't get to know what isn't saved.
         server.isOffline = true
-        inFront.type("In front.")
         behind.type("Behind.")
-        assertEquals("In front.", inFront.content)
-        assertEquals("Behind.", behind.content)
+        val another = open(newEntry)
+        assertEquals("", another.content)
+        another.type("In front.")
+        another.chooseAIUsage(AIUsage.OFF)
+        behind.type("Still behind.")
+        assertEquals("In front." to ("private" to "none"), another.content to another.shown)
+        assertEquals("Still behind." to ("private" to "chat"), behind.content to behind.shown)
+        assertEquals("Still behind.", inFront.content)
     }
 
     @Test
@@ -431,6 +482,47 @@ class ChangedAfterSendTest : DraftFormsTest() {
         assertEquals("", behind.content)
         assertEquals("private" to "chat", behind.shown)
         becomes(emptyList()) { server.texts() }
+    }
+
+    /** The one it was written in is sent: what is changed in the other one from then on is for an entry of its own. */
+    @Test
+    fun whatIsChangedInTheOtherFormWhileTheTextIsSentIsItsOwn() = test {
+        server.instead["POST /api/drafts/"] = { server.noAnswer() }
+        val behind = open(textMode)
+        val inFront = open(newEntry)
+        behind.type(SENT)
+        assertEquals(SENT, inFront.content)
+        val answer = send(behind)
+        inFront.type(MORE)
+        inFront.chooseAIUsage(AIUsage.OFF)
+        assertEquals(SENT to ("private" to "chat"), behind.content to behind.shown)
+        server.instead.clear()
+        answer.reaches(behind)
+        assertEquals(MORE to ("private" to "none"), inFront.content to inFront.shown)
+        assertTrue(inFront.saidSaved)
+        inFront.drafts.flush()
+        becomes(listOf(MORE to "none")) { server.drafts.map { it.content to it.aiUsage } }
+        assertEquals(listOf(SENT), server.entries.map { it.content })
+        assertEquals("the form that sent has none", null, behind.drafts.text)
+    }
+
+    @Test
+    fun discardedInOneFormBeforeItIsSavedItIsGoneInTheOther() = test {
+        val behind = open(textMode)
+        val inFront = open(newEntry)
+        server.isOffline = true
+        behind.type(SENT)
+        assertEquals(SENT, inFront.content)
+        inFront.discardDraft()
+        assertEquals("" to "", inFront.content to behind.content)
+        server.isOffline = false
+        behind.drafts.flush()
+        inFront.drafts.flush()
+        behind.close()
+        inFront.close()
+        aWhile()
+        assertEquals(emptyList<String>(), server.texts())
+        assertEquals("", open(newEntry).content)
     }
 
     @Test
@@ -584,6 +676,26 @@ class ChangedAfterSendTest : DraftFormsTest() {
         server.left(text, session = "s1")
         dictationPressed(FakePermissions())
         assertTrue(eventually { content.endsWith(text) && !isRecording })
+    }
+
+    /** While one of them dictates it follows nobody, and what was chosen in the other one then stays there. */
+    @Test
+    fun aFormThatMissedAChoiceDoesNotTakeItAway() = test {
+        server.instead["POST /api/drafts/"] = { server.noAnswer() }
+        val inFront = dictating(newEntry).also { it.start() }
+        val behind = open(textMode)
+        behind.type(SENT)
+        assertEquals(SENT, inFront.content)
+        inFront.record()
+        behind.chooseAIUsage(AIUsage.OFF)
+        recorder.outcome = UploadOutcome(produced = 0, stored = 0, failed = emptyList())
+        inFront.dictationPressed(FakePermissions())
+        assertTrue(eventually { !inFront.isRecording })
+        inFront.choosePrivacy(PrivacyLevel.PUBLIC)
+        assertEquals("public", inFront.shown.first)
+        assertEquals("private" to "none", behind.shown)
+        send(behind).reaches(behind)
+        assertEquals("private" to "none", server.entries.single().settings)
     }
 
     @Test

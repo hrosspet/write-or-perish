@@ -2171,7 +2171,9 @@ Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
   first as it does for recorded audio (`SignOutQuestion`, `UnsentHere`).
 - **Forms at one place that show the same** follow each other
   (`UnsavedDrafts.together`): Text mode's stays open behind Write New Entry, and
-  a setting chosen in the one counts in the other before it sends.
+  a setting chosen in the one counts in the other before it sends. Also while
+  the text isn't saved yet: the form that changes or discards it takes over what
+  is to be saved from the one it was written in (`UnsavedDrafts.takeOver`).
 - **An older server** names no `version` and keeps one draft for a new entry and
   for each reply. A draft that comes in late goes before what was typed there,
   because the next save would replace it (`showBefore`); each deletion names

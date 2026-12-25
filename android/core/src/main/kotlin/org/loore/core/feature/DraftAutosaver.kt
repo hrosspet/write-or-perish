@@ -112,7 +112,7 @@ class DraftAutosaver(
         return next.asDraft()
     }
 
-    /** This form has the text of a closed one now; for the server it is the same form. */
+    /** This form has the text of another one now, for the most part of a closed one; for the server it is the same form. */
     internal fun goOnWith(next: Writing) {
         next.form = this
         next.closedAt = 0
@@ -224,6 +224,7 @@ class DraftAutosaver(
     fun save(content: String, its: ChosenSettings = ChosenSettings(), atOnce: Boolean = false) {
         debounce?.cancel()
         if (isTaken) return
+        unsavedDrafts.takeOver(this)
         unsavedDrafts.together(writing) {
             writing.text = content
             writing.settings = its

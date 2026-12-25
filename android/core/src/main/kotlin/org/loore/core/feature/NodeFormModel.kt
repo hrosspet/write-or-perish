@@ -851,6 +851,7 @@ class NodeFormModel(
     fun discardDraft() {
         if (isRecoveringAudio) return
         forgetSendKey()
+        unsavedDrafts.takeOver(drafts)
         unsavedDrafts.together(drafts.writing) { drafts.delete(recording = streamingSessionId) }
         holdRecording(null)
         _state.update {

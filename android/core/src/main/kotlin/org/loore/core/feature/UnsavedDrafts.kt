@@ -163,7 +163,7 @@ internal interface OpenForm {
  * it. One for each sign-in session ([scope] is the session's), so nothing of it reaches another account.
  *
  * Forms at one place that show the same, with nothing of their own changed, stay the same (Text mode's behind Write
- * New Entry): what is written or chosen in one stands in the other before that one sends ([alike]).
+ * New Entry): what is written or chosen in one stands in the other before that one sends ([alike], [takeOver]).
  */
 class UnsavedDrafts(
     private val api: ApiClient,
@@ -225,6 +225,23 @@ class UnsavedDrafts(
                 form.follow()
             }
         }
+    }
+
+    /**
+     * The text of [form] is about to be changed or discarded. Where it was written in another open form at the place and
+     * isn't saved yet, that one has what is to be saved of it: [form] goes on with that, and the other one, which has
+     * nothing of its own any more, follows like the rest.
+     */
+    internal fun takeOver(form: DraftAutosaver) {
+        val writing = form.writing
+        if (writing in unsaved) return
+        val other = formsAt(writing.place).firstOrNull {
+            val its = it.drafts.writing
+            its !== writing && its in unsaved && its.isLike(writing) && its.settings == writing.settings && it.isIdle
+        }?.drafts ?: return
+        val its = other.writing
+        other.goOnWith(writing)
+        form.goOnWith(its)
     }
 
     // What isn't saved
