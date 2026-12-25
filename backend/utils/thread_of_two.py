@@ -336,23 +336,45 @@ def forget_person(user_id):
     now and closed to the other person too, and nothing names the account
     any more. Also one it left before. Returns how many. The caller
     commits."""
-    from backend.models import NodeEmbedding
-    from backend.tasks.node_cleanup import _wipe_content_and_versions
-    from backend.utils.circles import node_rows_filters
     rows = ThreadOfTwo.query.filter(naming(user_id)).all()
     for row in rows:
         node = db.session.get(Node, row.node_id) if row.node_id else None
         if node is not None:
-            _wipe_content_and_versions(node)
-            node.set_privacy_level(PrivacyLevel.PRIVATE.value)
-            node.deleted_at = node.deleted_at or datetime.utcnow()
-            NodeEmbedding.query.filter_by(node_id=node.id).delete(
-                synchronize_session=False)
-            for model, cond in node_rows_filters([node.id]):
-                model.query.filter(cond).delete(synchronize_session=False)
+            _wipe(node)
         db.session.delete(row)
     forget_circle_access()
     return len(rows)
+
+
+def forget_unnamed():
+    """The nightly clean-up: openings that no row names any more are wiped
+    and closed as by ``forget_person``. An older version of Loore, running
+    while this one is taken back, deletes an account without it: the database
+    takes the row along, and what Loore wrote about that person would stay
+    for the other one to read. Returns how many. The caller commits."""
+    openings = Node.query.join(User, User.id == Node.user_id).filter(
+        User.username == INTRODUCTIONS_USERNAME,
+        Node.audience_root_id == Node.id, Node.deleted_at.is_(None),
+        ~db.exists().where(ThreadOfTwo.node_id == Node.id)).all()
+    for node in openings:
+        _wipe(node)
+    if openings:
+        forget_circle_access()
+    return len(openings)
+
+
+def _wipe(node):
+    """The opening *node* loses its text, and nobody reads it any more."""
+    from backend.models import NodeEmbedding
+    from backend.tasks.node_cleanup import _wipe_content_and_versions
+    from backend.utils.circles import node_rows_filters
+    _wipe_content_and_versions(node)
+    node.set_privacy_level(PrivacyLevel.PRIVATE.value)
+    node.deleted_at = node.deleted_at or datetime.utcnow()
+    NodeEmbedding.query.filter_by(node_id=node.id).delete(
+        synchronize_session=False)
+    for model, cond in node_rows_filters([node.id]):
+        model.query.filter(cond).delete(synchronize_session=False)
 
 
 def naming(user_id):

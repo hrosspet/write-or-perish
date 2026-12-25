@@ -275,6 +275,20 @@ def finalize_deleted_nodes(now=None):
     cutoff = (datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None)
               - timedelta(days=SOFT_DELETE_GRACE_DAYS))
 
+    # Introductions: what Loore wrote about a person whose account an older
+    # version of Loore deleted.
+    try:
+        from backend.utils.thread_of_two import forget_unnamed
+        unnamed = forget_unnamed()
+        db.session.commit()
+        if unnamed:
+            logger.info("cleanup_deleted_nodes: %d opening(s) of deleted "
+                        "accounts wiped", unnamed)
+    except Exception as e:  # noqa: BLE001 - the clean-up goes on
+        db.session.rollback()
+        logger.error("cleanup_deleted_nodes: openings of deleted accounts: "
+                     "%s", type(e).__name__)
+
     # Circles: an AI reply a member asked for in someone else's shared
     # thread goes with the entry (it holds the thread's content in
     # derived form).

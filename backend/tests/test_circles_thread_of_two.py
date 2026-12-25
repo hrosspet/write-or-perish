@@ -212,6 +212,23 @@ def test_a_purged_account_takes_the_opening_with_it(app, left_before):
     assert two.forget_person(anna) == 0
 
 
+def test_an_account_an_older_version_deleted_takes_the_opening_too(app):
+    """While the release is taken back, the older version deletes an account
+    without this module, and the database takes only the row."""
+    from backend.tasks.node_cleanup import finalize_deleted_nodes
+    entry, other = _open(), _open("ben", "chidi")
+    his = _reply(app, "ben", entry, "BEN WROTE").get_json()["id"]
+    ThreadOfTwo.query.filter_by(node_id=entry).delete()
+    _db.session.commit()
+    assert _can_read(app, "ben", entry)
+    finalize_deleted_nodes()
+    node = _db.session.get(Node, entry)
+    assert node.content is None and node.deleted_at is not None
+    assert NodeReader.query.filter_by(node_id=entry).count() == 0
+    assert _get(app, "ben", entry).status_code == 404
+    assert _can_read(app, "ben", his) and _can_read(app, "ben", other)
+
+
 # ── Opening it ──────────────────────────────────────────────────────────
 
 def test_the_same_two_get_the_thread_that_is_open(app):
