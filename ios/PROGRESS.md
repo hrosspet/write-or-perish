@@ -2069,7 +2069,12 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
 - A writing form asks before a recording's text comes into its box, as the web's does (#389): `NodeFormModel.offer`,
   `takeRecording`, `dismissRecording`; `LeftRecording` makes the requests. It sends first what this phone still has of the
   recording. "Continue here" stops it on the other device. If the text does not come, the box is as before and the
-  recording is offered again. After a discard the typed draft that the recording hid is shown.
+  recording is offered again. After each answer the form asks once more: there may be another recording.
+- A typed text and a recording in one place (#1027): whichever is newer, the text stands in the box and the recording is
+  offered (`older_draft`, `interrupted`). `older_draft` comes only to a request with a `form_key`, so the form asks a second
+  time with one when a recording lies on top; its other requests stay without, as they mean the drafts without a key.
+  "Discard" at the offer leaves the text. Where both go into one entry, the stricter of what the form would show for each
+  alone holds, and the recording's own draft gets it too (`ChosenSettings.joined`).
 - The text of a recording, dictated or recovered, goes after what stands in the box and never replaces what was typed
   meanwhile (`SpokenText`); the draft is saved with both.
 - A form that loads the text of a finished recording keeps its session, so the entry gets the audio. When that session is

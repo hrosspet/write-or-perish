@@ -13,6 +13,21 @@ struct ChosenSettings: Equatable, Sendable {
     func after(_ before: ChosenSettings?) -> ChosenSettings {
         ChosenSettings(privacy: privacy ?? before?.privacy, aiUsage: aiUsage ?? before?.aiUsage)
     }
+
+    /// These are of a text that goes into one entry with the text a form has already: of what the
+    /// form would show for each alone, the stricter holds (#1027). nil where that is what it shows.
+    /// - Parameters:
+    ///   - shown: what the form shows for the text it has.
+    ///   - start: what it shows where nothing was chosen.
+    func joined(with shown: (privacy: PrivacyLevel, aiUsage: AIUsage),
+                start: (privacy: PrivacyLevel, aiUsage: AIUsage)) -> ChosenSettings {
+        func stricter<Level>(_ own: Level?, _ start: Level, _ shown: Level, _ openness: (Level) -> Int) -> Level? {
+            if openness(own ?? start) < openness(shown) { return own ?? start }
+            return own == nil ? nil : shown
+        }
+        return ChosenSettings(privacy: stricter(privacy, start.privacy, shown.privacy, \.openness),
+                              aiUsage: stricter(aiUsage, start.aiUsage, shown.aiUsage, \.openness))
+    }
 }
 
 /// `GET/POST /api/drafts/` (typed-text autosave).
@@ -30,8 +45,8 @@ struct Draft: Decodable, Identifiable, Sendable {
     /// Nobody has ended that recording: its text is still to come, and the form
     /// offers it (`recordingOnOffer`).
     var isUnfinishedRecording: Bool { recordingOnOffer?.sessionId == sessionId && sessionId != nil }
-    /// A recording of this place that waits for the person: this one, or one that
-    /// another tab or device holds (A.247).
+    /// A recording of this place that waits for the person: this one, else one beside
+    /// this text (#1027), else one that another tab or device holds (A.247).
     var recordingOnOffer: InterruptedDraft?
     /// What the server says about the recording: a part that came late, for one.
     var note: String?
@@ -44,6 +59,8 @@ struct Draft: Decodable, Identifiable, Sendable {
     var entryUpdatedAt: Date?
     /// An older edit kept beside this newer draft (#766): the person typed in
     /// the entry's text while it was offered, and has not used or discarded it.
+    /// Of a new entry or a reply: what was typed before the recording that this
+    /// is (#1027).
     var olderDraft: OlderEdit?
 
     /// An edit draft saved before its entry last changed (#761, #766).
@@ -52,10 +69,13 @@ struct Draft: Decodable, Identifiable, Sendable {
         var content: String
         var updatedAt: Date?
         var chosen: ChosenSettings
+        /// The finished recording whose text this is.
+        var sessionId: String?
 
         enum CodingKeys: String, CodingKey {
             case id, content
             case updatedAt = "updated_at"
+            case sessionId = "session_id"
             case privacyLevel = "privacy_level"
             case aiUsage = "ai_usage"
         }
@@ -73,11 +93,12 @@ struct Draft: Decodable, Identifiable, Sendable {
             content = c.tolerant(.content, default: "")
             updatedAt = c.tolerant(.updatedAt)
             chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+            sessionId = c.tolerant(.sessionId)
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, content, warning, note
+        case id, content, warning, note, interrupted
         case nodeId = "node_id"
         case parentId = "parent_id"
         case createdAt = "created_at"
@@ -105,12 +126,24 @@ struct Draft: Decodable, Identifiable, Sendable {
         warning = c.tolerant(.warning)
         sessionId = c.tolerant(.sessionId)
         recordingOnOffer = sessionId != nil && c.tolerant(.hasStoredChunks, default: false)
-            ? try InterruptedDraft(from: decoder) : InterruptedDraft(heldElsewhere: c.tolerant(.liveElsewhere))
+            ? try InterruptedDraft(from: decoder)
+            : c.tolerant(.interrupted) ?? InterruptedDraft(heldElsewhere: c.tolerant(.liveElsewhere))
         note = c.tolerant(.note)
         chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
         olderThanEntry = c.tolerant(.olderThanEntry, default: false)
         entryUpdatedAt = c.tolerant(.entryUpdatedAt)
         olderDraft = c.tolerant(.olderDraft)
+    }
+
+    /// What was typed before a recording, as the draft of its place.
+    init(typed: OlderEdit) {
+        id = typed.id
+        content = typed.content
+        updatedAt = typed.updatedAt
+        parentDeleted = false
+        sessionId = typed.sessionId
+        chosen = typed.chosen
+        olderThanEntry = false
     }
 }
 

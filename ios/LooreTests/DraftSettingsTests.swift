@@ -68,6 +68,8 @@ final class DraftServer: @unchecked Sendable {
             var body: [String: Any] = ["id": 5, "content": row.content, "updated_at": "2026-12-24T10:00:00Z",
                                        "privacy_level": row.privacy ?? NSNull(), "ai_usage": row.aiUsage ?? NSNull()]
             body.merge(locked { extra[asked] ?? [:] }) { $1 }
+            // Outside an edit only a form that names itself is told of it.
+            if !asked.hasPrefix("node_id"), !query.contains(where: { $0.name == "form_key" }) { body["older_draft"] = nil }
             return json(200, body)
         case "POST /api/drafts/":
             let sent = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]

@@ -170,6 +170,8 @@ final class NodeFormModel {
     /// form went away), or held by another tab or device that sends no audio. The person is asked
     /// first: its text comes into the box, or it is discarded, or left where it is.
     private var recordingOnOffer: InterruptedDraft?
+    /// Not offered again in this form ("Leave it there").
+    @ObservationIgnored private var leftThere: Set<String> = []
     /// What became of the last press there, when it did not work.
     private(set) var offerProblem: String?
     private(set) var isDiscardingRecording = false
@@ -450,15 +452,21 @@ final class NodeFormModel {
     }
 
     /// A draft comes into the form, and with it what was chosen for it (A.245), as if
-    /// it had been chosen here. A choice the person has already made here stays.
+    /// it had been chosen here. A choice the person has already made here stays. Where a
+    /// recording's text (`text` nil) goes after one in the box, the stricter holds.
     private func takeChoice(_ settings: ChosenSettings, with text: String?) {
         var settings = settings
         if !config.isEdit, config.parentId == nil {
             // The draft of a reply whose thread is gone goes on as a new entry's.
             settings.privacy = settings.privacy.map(Self.newEntryDefaultPrivacy)
         }
-        drafts.take(settings, with: text)
-        draftHasSettings = settings != ChosenSettings()
+        if text == nil, !content.jsTrimmed.isEmpty {
+            settings = settings.joined(with: (privacy, aiUsage), start: (startsAt.privacy, startsAt.aiUsage))
+            drafts.take(settings, with: nil, wins: true)
+        } else {
+            drafts.take(settings, with: text)
+        }
+        draftHasSettings = drafts.chosen != ChosenSettings()
         showChoice()
     }
 
@@ -1164,9 +1172,9 @@ final class NodeFormModel {
         if recording.liveElsewhere, let now = try? await drafts.find().recording, now.sessionId == recording.sessionId {
             chosen = now.chosen
         }
-        let chosenHere = drafts.chosen != ChosenSettings()
-        takeChoice(app.recordingSettings.newest(for: recording.sessionId, over: chosen), with: nil)
-        drafts.recordingStarts(recording.sessionId, unsaved: chosenHere ? drafts.chosen : nil)
+        chosen = app.recordingSettings.newest(for: recording.sessionId, over: chosen)
+        takeChoice(chosen, with: nil)
+        drafts.recordingStarts(recording.sessionId, unsaved: drafts.chosen == chosen ? nil : drafts.chosen)
     }
 
     private func recordingAnswered(_ recording: InterruptedDraft, _ outcome: LeftRecording.Outcome) async {
@@ -1176,10 +1184,15 @@ final class NodeFormModel {
         case .text(let text):
             streamingSessionId = recording.sessionId
             recordingNote = recording.note
-            if text.isEmpty { return offerProblem = LeftRecording.noWords }
-            put(text)
-            drafts.save(content)
-            hasDraft = true
+            if text.isEmpty {
+                offerProblem = LeftRecording.noWords
+            } else {
+                put(text)
+                drafts.save(content)
+                hasDraft = true
+            }
+            // Another one is offered once this one is sent or discarded.
+            await lookAgain()
         case .stays(let problem):
             content = spoken.without(in: content)
             offerProblem = problem
@@ -1197,7 +1210,12 @@ final class NodeFormModel {
     func dismissRecording() {
         guard let recording = recordingOnOffer, !isDiscardingRecording else { return }
         offerProblem = nil
-        if recording.liveElsewhere { return recordingOnOffer = nil }
+        if recording.liveElsewhere {
+            leftThere.insert(recording.sessionId)
+            recordingOnOffer = nil
+            offerTask = Task { await lookAgain() }
+            return
+        }
         isDiscardingRecording = true
         offerTask = Task {
             offerProblem = await leftRecording.discard(recording.sessionId)
@@ -1211,9 +1229,15 @@ final class NodeFormModel {
     /// The recording is not on offer here any more: what else waits in this place. It hid the draft
     /// of a typed text, which the next letter would be saved over. Text in the box stays.
     private func lookAgain() async {
+        let before = content
         guard let found = try? await drafts.find() else { return }
-        recordingOnOffer = found.recording
-        if let draft = found.draft, !draft.content.isEmpty, content.jsTrimmed.isEmpty {
+        recordingOnOffer = found.recording.flatMap {
+            leftThere.contains($0.sessionId) || $0.sessionId == streamingSessionId ? nil : $0
+        }
+        // An empty box: not one whose text was sent or discarded meanwhile, nor that of a
+        // recording without words.
+        if before.jsTrimmed.isEmpty, content.jsTrimmed.isEmpty, streamingSessionId == nil,
+           let draft = found.draft, !draft.content.isEmpty {
             drafts.hold(draft)
             show(draft)
         }
