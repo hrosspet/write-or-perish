@@ -23,7 +23,11 @@ jest.mock('../api', () => ({
   __esModule: true,
   default: {
     get: (...a) => mockGet(...a),
-    post: (...a) => mockPost(...a),
+    // mockPost: what is sent. A choice in a selector is also saved with the
+    // draft at once (A.245).
+    post: (url, body) => (url === '/drafts/'
+      ? Promise.resolve({ data: { id: 3, updated_at: '2026-11-24T10:00:00' } })
+      : mockPost(url, body)),
     put: jest.fn(() => Promise.resolve({ data: {} })),
     delete: jest.fn(() => Promise.resolve({ data: {} })),
   },

@@ -71,7 +71,7 @@ final class MarkdownFlowBuilder {
     /// Space owed above the next paragraph (margins and list gaps, added up as the nested SwiftUI paddings add up).
     private var pendingGap: CGFloat = 0
     /// A list item's marker, waiting for the item's first paragraph.
-    private var pendingMarker: (text: String, indent: CGFloat)?
+    private var pendingMarker: (text: String, indent: CGFloat, column: CGFloat)?
     private var previousLineSpacing: CGFloat = 0
 
     private init(context: MarkdownRenderContext, traits: UITraitCollection) {
@@ -116,10 +116,11 @@ final class MarkdownFlowBuilder {
                                                   ui: (traits, LooreColor.textPrimaryUI))
             append(builder.build(inlines), lineSpacing: 0, indent: indent, headingLevel: level)
         case .list(let list):
+            let column = MarkdownSpacing.markerColumn(list, depth: depth, style: style, traits: traits)
             for (index, item) in list.items.enumerated() {
                 if index > 0 { pendingGap += MarkdownSpacing.itemSpacing(list, style: style) }
-                pendingMarker = (MarkdownSpacing.marker(list, index: index, depth: depth), indent)
-                let itemIndent = indent + MarkdownSpacing.markerColumn + MarkdownSpacing.markerGap
+                pendingMarker = (MarkdownSpacing.marker(list, index: index, depth: depth), indent, column)
+                let itemIndent = indent + column + MarkdownSpacing.markerGap
                 if item.blocks.isEmpty {
                     append(AttributedString(), lineSpacing: style.lineSpacing, indent: itemIndent)
                 } else {
@@ -150,7 +151,7 @@ final class MarkdownFlowBuilder {
             // Right-aligned in the marker column, then a tab to the item's text (`ListBlockView`).
             let font = style.uiFont(traits: traits)
             let width = (marker.text as NSString).size(withAttributes: [.font: font]).width
-            paragraph.firstLineHeadIndent = max(0, marker.indent + MarkdownSpacing.markerColumn - width)
+            paragraph.firstLineHeadIndent = max(0, marker.indent + marker.column - width)
             paragraph.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
             paragraph.defaultTabInterval = 0
             line.append(NSAttributedString(string: marker.text + "\t",

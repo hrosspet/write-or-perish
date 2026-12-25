@@ -16,16 +16,19 @@ import { useToast } from '../contexts/ToastContext';
  * @param {string} privacyLevel - Privacy level for the node
  * @param {string} aiUsage - AI usage setting
  * @param {Function} onRecordingStart - Called when recording starts (before streaming init)
+ * @param {Function} onSession - Called with the session's id once the server has given it
  * @param {Function} onTranscriptUpdate - Called with updated transcript text
  * @param {Function} onComplete - Called when recording and transcription is complete
  * @param {Function} onError - Called on errors
- * @param {boolean} disabled - Whether the button is disabled
+ * @param {boolean} disabled - Whether no recording can be started; one that runs can
+ *   always be stopped
  */
 export default function StreamingMicButton({
   parentId = null,
   privacyLevel = 'private',
   aiUsage = 'none',
   onRecordingStart = null,
+  onSession = null,
   onTranscriptUpdate = null,
   onComplete = null,
   onError = null,
@@ -37,6 +40,7 @@ export default function StreamingMicButton({
   const stopRef = useRef(null);
   const {
     sessionState,
+    sessionId,
     duration,
     mediaBlob,
     isOffline,
@@ -58,6 +62,12 @@ export default function StreamingMicButton({
   });
   stopRef.current = stopStreaming;
 
+  const onSessionRef = useRef(onSession);
+  onSessionRef.current = onSession;
+  useEffect(() => {
+    if (sessionId) onSessionRef.current?.(sessionId);
+  }, [sessionId]);
+
   // #127: at 59 minutes, say that one recording is turned into text up to
   // two hours (useLongRecordingWarning). Fires once per recording, with a
   // sound as well as a toast — these sessions often run with the screen off,
@@ -68,6 +78,7 @@ export default function StreamingMicButton({
   const { addToast } = useToast();
   const isOnline = useOnlineStatus();
   const isIdleOffline = !isOnline && sessionState === 'idle';
+  const cannotStart = disabled && ['idle', 'complete'].includes(sessionState);
 
   // Preserve the recorded blob so the download button stays visible after auto-reset
   const [lastMediaBlob, setLastMediaBlob] = useState(null);
@@ -255,7 +266,7 @@ export default function StreamingMicButton({
             The span isn't disabled, so it receives hover and shows it (#62). */}
         <span
           title={
-            (disabled && disabledReason)
+            (cannotStart && disabledReason)
               ? disabledReason
               : isIdleOffline
               ? "You're offline — reconnect to record audio."
@@ -263,23 +274,23 @@ export default function StreamingMicButton({
           }
           style={{
             display: 'inline-flex',
-            cursor: disabled || isIdleOffline || sessionState === 'initializing' || sessionState === 'finalizing' ? 'not-allowed' : 'default',
+            cursor: cannotStart || isIdleOffline || sessionState === 'initializing' || sessionState === 'finalizing' ? 'not-allowed' : 'default',
           }}
         >
           <button
             type="button"
             onClick={handleClick}
-            disabled={disabled || isIdleOffline || sessionState === 'initializing' || sessionState === 'finalizing'}
+            disabled={cannotStart || isIdleOffline || sessionState === 'initializing' || sessionState === 'finalizing'}
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
               padding: '8px 16px',
-              cursor: disabled || isIdleOffline || sessionState === 'initializing' || sessionState === 'finalizing' ? 'not-allowed' : 'pointer',
-              opacity: disabled || isIdleOffline ? 0.35 : 1,
+              cursor: cannotStart || isIdleOffline || sessionState === 'initializing' || sessionState === 'finalizing' ? 'not-allowed' : 'pointer',
+              opacity: cannotStart || isIdleOffline ? 0.35 : 1,
               // Let hover events reach the wrapper span when disabled so the
               // tooltip can show.
-              pointerEvents: disabled || isIdleOffline ? 'none' : 'auto',
+              pointerEvents: cannotStart || isIdleOffline ? 'none' : 'auto',
             }}
           >
             {getButtonContent()}

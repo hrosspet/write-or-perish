@@ -78,6 +78,9 @@ final class VoiceTurnController {
     private(set) var gleanSession = false
     /// The thread has a recorded message (a continued thread has its messages).
     private(set) var hasRecordedMessage = false
+    /// The reply that ended without any audio: the Voice screen writes the first
+    /// question then (`VoiceView.prompt`).
+    private(set) var silentReplyId: Int?
     /// The node a glean starts under: the last finished reply, else the node the
     /// session opened on, or the turn's failed reply. Nil while a turn's reply is
     /// still coming, so the glean reads that reply too (web `gleanAnchor`).
@@ -94,6 +97,8 @@ final class VoiceTurnController {
     /// The gleaning finished, failed, or its wait gave up: the owner opens it in
     /// text mode (the thread page shows either and keeps watching). Never played.
     @ObservationIgnored var onGleaningReady: ((Int) -> Void)?
+    /// The server saved a recording as an entry, whatever becomes of its reply.
+    @ObservationIgnored var onEntrySaved: (() -> Void)?
     @ObservationIgnored private var gleanTask: Task<Void, Never>?
     /// The glean wait's limits, counted only while the app is active: a locked
     /// phone suspends the app after a lock-screen Glean, and that time must not
@@ -114,6 +119,8 @@ final class VoiceTurnController {
     private(set) var approvalDialogDue = false
     /// The list was asked for with the dialog to open: it opens when nothing plays.
     @ObservationIgnored private var approvalDialogWanted = false
+    /// The screen's reply has yet to start (`startNewConversation(replyFollows:)`).
+    @ObservationIgnored private var replyFollowing = false
     /// Bumped when the conversation changes: a list asked for an earlier one is dropped.
     @ObservationIgnored private var approvalsEpoch = 0
     /// A list arrived from the server for a node of the thread (the owner keeps
@@ -362,7 +369,9 @@ final class VoiceTurnController {
     /// A new Voice screen: whatever the last turn was doing (thinking, playing,
     /// done) is set aside, as when the web's Voice page unmounts; the server
     /// still finishes a reply it is writing. Not while recording.
-    func startNewConversation(parentId: Int?, glean: Bool = false, page: Int? = nil) {
+    /// `replyFollows`: `resumeReply` comes once the screen's checks are done; the
+    /// dialog of a waiting change opens after that reply, not before it.
+    func startNewConversation(parentId: Int?, glean: Bool = false, page: Int? = nil, replyFollows: Bool = false) {
         guard !recordingRuns else { return }
         self.page = page
         if state != .idle {
@@ -373,6 +382,8 @@ final class VoiceTurnController {
         }
         threadParentId = parentId
         lastReplyNodeId = nil
+        silentReplyId = nil
+        replyFollowing = replyFollows
         // A turn that ended in an error leaves its reply named: it belongs to
         // the last conversation, not to this one's Text Mode.
         textModeReplyId = nil
@@ -450,6 +461,7 @@ final class VoiceTurnController {
         textModeReplyId = nil
         generation += 1
         let gen = generation
+        replyFollowing = false
         state = .starting
         hasError = false
         isPaused = false
@@ -1011,6 +1023,7 @@ final class VoiceTurnController {
     func resumeReply(nodeId: Int, parentId: Int?) {
         guard state == .idle || state == .done else { return }
         generation += 1
+        replyFollowing = false
         initialResume = true
         threadParentId = parentId
         // A resumed reply belongs to a thread with messages; Glean waits for it.
@@ -1451,6 +1464,7 @@ final class VoiceTurnController {
                 playErrorSoundThenDeactivate()
             }
         } else {
+            silentReplyId = nodeId
             endTurnWithError(message, sound: true)
         }
     }
@@ -1629,6 +1643,7 @@ final class VoiceTurnController {
         hasRecordedMessage = true
         gleanAnchor = nil
         audio.refreshNowPlaying()
+        onEntrySaved?()
     }
 
     private func resetGlean(session: Bool) {
@@ -1862,7 +1877,7 @@ final class VoiceTurnController {
     /// audio ended (`done`), or between turns. A reply the user paused keeps
     /// the dialog closed (the screen's Review opens it).
     private func openApprovalDialogIfDue() {
-        guard approvalDialogWanted, approvalWaiting, state == .idle || state == .done else { return }
+        guard approvalDialogWanted, approvalWaiting, !replyFollowing, state == .idle || state == .done else { return }
         approvalDialogWanted = false
         approvalDialogDue = true
     }

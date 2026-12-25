@@ -378,6 +378,7 @@ struct ArtifactsPage: View {
         let signals = app.signals
         return VersionHistorySource(
             title: "\(active.title) History",
+            documentName: active.title,
             loadVersions: { try await (api.get(APIPath.artifactVersions(kind)) as VersionList).versions },
             loadContent: { version in
                 guard let id = version.id.rowId else { return "" }

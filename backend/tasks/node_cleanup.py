@@ -61,6 +61,7 @@ from backend.models import (
     Node, NodeVersion, NodeTranscriptChunk, TTSChunk, Draft,
     ReferenceAction, ShareDraft, Thread,
 )
+from backend.utils.draft_settings import settings_without_place
 from backend.utils.recording_pieces import forget_entry
 
 logger = get_task_logger(__name__)
@@ -96,21 +97,25 @@ def _full_purge(node):
     """
     audio = _delete_audio(node)
     NodeVersion.query.filter_by(node_id=node.id).delete()
-    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     forget_entry(node.id)
+    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
 
     # The draft keeps the person's unsaved text; the entry's own text it was
     # written on (base_content, #799) goes with the entry.
-    Draft.query.filter_by(node_id=node.id).update(
-        {"node_id": None, "base_content": None})
+    for draft in Draft.query.filter_by(node_id=node.id):
+        Draft.query.filter_by(id=draft.id).update({
+            "node_id": None, "base_content": None,
+            **settings_without_place(draft, node=node)})
     # A write call of the reply still waiting for approval goes with it
     # (utils/tool_approvals): with no reply there is nothing to approve.
     Draft.query.filter(
         Draft.parent_id == node.id,
         Draft.label.in_(("tool_pending", "tool_deciding")),
     ).delete(synchronize_session=False)
-    Draft.query.filter_by(parent_id=node.id).update({"parent_id": None})
+    for draft in Draft.query.filter_by(parent_id=node.id):
+        Draft.query.filter_by(id=draft.id).update({
+            "parent_id": None, **settings_without_place(draft, parent=node)})
     Draft.query.filter_by(llm_node_id=node.id).delete()
 
     # The node's pins (NodeContextArtifact) go with the db.session.delete
@@ -186,8 +191,8 @@ def _wipe_content_and_versions(node):
     for name in _KEPT_TEXT_COLUMNS:
         setattr(node, name, None)
     NodeVersion.query.filter_by(node_id=node.id).delete()
-    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     forget_entry(node.id)
+    NodeTranscriptChunk.query.filter_by(node_id=node.id).delete()
     TTSChunk.query.filter_by(node_id=node.id).delete()
     # Edit drafts' copies of the entry's text (#799); their own text stays.
     Draft.query.filter_by(node_id=node.id).update(

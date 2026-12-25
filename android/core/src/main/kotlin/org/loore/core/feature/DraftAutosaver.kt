@@ -112,6 +112,10 @@ class DraftAutosaver(
     /** What waits to be saved: the text and the settings chosen by hand for it (null: not chosen). */
     private data class Unsaved(val content: String, val privacy: PrivacyLevel?, val aiUsage: AIUsage?)
 
+    /** The server said at [load] that this place has no draft. False when it could not be asked. */
+    var hasNone = false
+        private set
+
     private var pending: Unsaved? = null
     private var debounceJob: Job? = null
     private var intervalJob: Job? = null
@@ -133,9 +137,9 @@ class DraftAutosaver(
 
     /**
      * What `GET /api/drafts/?…` said: text for the box (null: none), and a recording that waits for the person
-     * beside it; or there was no answer.
+     * beside it; or there was no answer. [none]: a 404, not even a recording's draft is there.
      */
-    internal class Answer(val draft: Draft?, val came: Boolean, val recording: InterruptedDraft? = null)
+    internal class Answer(val draft: Draft?, val came: Boolean, val recording: InterruptedDraft? = null, val none: Boolean = false)
 
     /**
      * What the server has for this place now (404: nothing). The text so far of a recording that nobody ended is
@@ -154,7 +158,7 @@ class DraftAutosaver(
         val none = (e as? ApiError)?.isNotFound == true
         refused = !none && isRefusal(e)
         val body = (e as? ApiError)?.body?.extra?.let(::JsonObject)
-        Answer(null, came = none, recording = if (none) body?.let(Draft::offered) else null)
+        Answer(null, came = none, recording = if (none) body?.let(Draft::offered) else null, none = none)
     }
 
     /**
@@ -199,6 +203,7 @@ class DraftAutosaver(
             entryRead?.join()
             if (goesOnWith(before, answer)) draft = goOn(before, left, draft)
         }
+        hasNone = answer.none && draft == null
         _state.update { it.copy(draft = draft, lastSaved = draft?.updatedAt ?: it.lastSaved, isLoaded = true) }
     }
 

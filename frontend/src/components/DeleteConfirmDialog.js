@@ -81,8 +81,11 @@ const buttonBaseStyle = {
  *     private session, the public page for a public one (the Log
  *     doesn't list alive public roots).
  *
+ *   - "draft": text typed in a form and not sent, about to be thrown
+ *     away (NodeForm's "Discard draft"). "Discard" or "Keep it".
+ *
  * onConfirm receives { withDescendants: boolean }, or for "prompt"
- * { includePrompt: boolean }.
+ * { includePrompt: boolean }, or for "draft" nothing.
  */
 function DeleteConfirmDialog({
   open,
@@ -200,6 +203,26 @@ function DeleteConfirmDialog({
           style={{ ...buttonBaseStyle, color: "var(--text-secondary)" }}
         >
           Cancel
+        </button>
+      </>
+    );
+  } else if (mode === "draft") {
+    // Text typed and not sent (A.241): nothing keeps a copy of it.
+    title = "Discard this text?";
+    body = <>It can't be brought back.</>;
+    buttons = (
+      <>
+        <button
+          onClick={() => onConfirm()}
+          style={{ ...buttonBaseStyle, color: "var(--accent)" }}
+        >
+          Discard
+        </button>
+        <button
+          onClick={onClose}
+          style={{ ...buttonBaseStyle, color: "var(--text-secondary)" }}
+        >
+          Keep it
         </button>
       </>
     );

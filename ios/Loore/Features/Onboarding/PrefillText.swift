@@ -13,7 +13,7 @@ enum PrefillText {
     static let accountLabel = "Fill your account from your tweets"
     /// The small progress state while Loore looks (a few seconds at most).
     static let looking = "Looking for your public tweets…"
-    /// After the wait, above the first question: the tweets are in and the
+    /// After the wait, on Home until the first entry: the tweets are in and the
     /// existing Batch seed drafts the profile ("yes, this"), or the wait ended
     /// before the load did, or it failed.
     static let profileLater = "Your profile is being drafted from your tweets. It will be ready later today."
@@ -37,7 +37,7 @@ enum PrefillText {
     /// them on the Account page"), on Home, once (web `PreparedAccountNotice`,
     /// `utils/tweetSeed.js`).
     private static let preparedStart = "Loore started your account from your public tweets"
-    private static let preparedRest = "so that you begin with your own words. Only you can read them. If you do "
+    private static let preparedRest = "so that you begin with your own words. No other user can read them. If you do "
         + "not want them, \"Delete all my content\" on the Account page removes them."
     static let preparedLink = "Account"
     static let preparedDismiss = "Got it"
@@ -54,7 +54,7 @@ enum PrefillText {
     }
 
     private static let start = "Loore can start from them. Your tweets come into your account as private "
-        + "entries that only you can read"
+        + "entries that no other user can read"
     private static let ask = "Should Loore fill your account with them?"
 
     /// The body for what a Yes brings in (web `prefillQuestionBody`).
@@ -87,10 +87,11 @@ enum PrefillText {
         }
     }
 
-    /// What the wait left to say above the first question (web `afterWaitLine`);
-    /// with no starting point, why a Yes brought nothing in (`prefill_refused`).
-    static func afterWait(_ point: StartingPoint?, user: CurrentUser? = nil) -> String? {
-        guard let point else {
+    /// What the wait left to say on Home, until the person has written something
+    /// (web `afterWaitLine`); with no starting point, why a Yes brought nothing
+    /// in (`prefill_refused`).
+    static func afterWait(_ user: CurrentUser?) -> String? {
+        guard let point = user?.startingPoint else {
             return user?.prefillConsent == .yes ? refused(user?.prefillRefused) : nil
         }
         if point.isUnderWay && point.waitedOut { return stillPreparing }

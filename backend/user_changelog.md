@@ -27,6 +27,18 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: changed-after-send -->
+## 2026-12-25 — Write on while Loore saves what you sent
+
+You can change your text on the web while Loore is still saving what you sent. The changed text stays in the form as a draft, and Send saves it as a new entry. If Loore can't load an earlier draft, it tells you and tries again. What you write in the meantime is kept beside it.
+
+If the connection drops, you can go on writing, close the form and open it again: your text is still there, and Loore saves it when you are back online. Keep the tab open until then.
+
+<!-- id: send-once -->
+## 2026-12-24 — Send is safe to press again
+
+If the connection drops while you send an entry on the web, press Send again: the entry is saved once, with one reply.
+
 <!-- id: beta-opens -->
 ## 2026-12-22 — Loore enters its Beta
 
@@ -43,6 +55,11 @@ As a thank-you for being an early user, please accept an extra month of free use
 Thank you for helping to shape Loore.
 
 [Sage](https://twitter.com/hrosspet), the creator of Loore
+
+<!-- id: who-can-read-private-entries -->
+## 2026-12-24 — Who can read your private entries
+
+The Account page said that only you can read the private entries Loore makes from your public tweets. The right words are that no other user can read them. Loore's operator could technically decrypt your entries; the rule is that nobody reads them, and the [Privacy Policy](/privacy) says so. Who can read them has not changed.
 
 <!-- id: voice-opened-from-another-conversation -->
 ## 2026-12-24 — iPhone app: Voice stays in its conversation

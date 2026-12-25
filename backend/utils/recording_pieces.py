@@ -39,8 +39,8 @@ of the new one goes to a model before the person takes it up.
 **What is remembered** of a recording that ended is a row with its label,
 place and settings and its pieces' numbers, digests and stream headers, no
 sound and no words (models.StreamingRecording), for MEMORY_KEPT_FOR. It is
-written when the draft is deleted, whichever route does it (install), and
-goes with the account and with an entry that is deleted for good.
+written when the draft is deleted, whichever route does it (install, ending),
+and goes with the account and with an entry that is deleted for good.
 
 The numbers are read in one order everywhere: the transcript, the list of
 interrupted recordings, the finalize and playback sort by them.
@@ -50,6 +50,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import event, inspect, select, update
+from sqlalchemy.orm.attributes import flag_modified
 
 from backend.extensions import db
 
@@ -70,6 +71,11 @@ MAX_NUMBER = 100_000 * STRETCH_STEP
 MEMORY_KEPT_FOR = timedelta(days=45)
 # Recordings forgotten in one run of the daily clean-up.
 FORGOTTEN_PER_RUN = 1000
+# INTRODUCED HEURISTIC: how long the technical headers of its audio streams
+# are kept (StreamingPiece.header: about 1 KB each, no sound). Without them
+# what still comes of the recording is stored, but nobody can read it. More
+# than a year: a phone that is only taken along on holidays.
+HEADER_KEPT_FOR = timedelta(days=400)
 
 # How a recording ended (StreamingRecording.ended_how).
 SAVED = "saved"            # its text became an entry, or waits as a draft
@@ -297,9 +303,12 @@ def is_open(draft):
 
 def close(draft, now=None):
     """From here on *draft* takes no more pieces. With its row locked; the
-    caller commits."""
+    caller commits. Its time stays as it is: that says when the text was
+    written, for the order of the drafts of a place and for a save that
+    comes in this moment (draft_forms.seen)."""
     if draft.streaming_closed_at is None:
         draft.streaming_closed_at = now or datetime.utcnow()
+        flag_modified(draft, "updated_at")
 
 
 def announced_end(draft):
@@ -395,20 +404,31 @@ def _place_still_there(user_id, parent_id):
     return parent_id
 
 
+class Left(NamedTuple):
+    """What holds for what comes late of a recording (_left_by)."""
+    held: bool          # nothing of it goes out before it is taken up
+    recorded: str       # AI usage: whether it may be turned into text
+    ai_usage: str       # of the entry it becomes
+    privacy_level: str
+
+
 def _left_by(first, memory):
-    """(held, ai_usage, privacy_level) for what comes late of a recording,
-    as things are now: from its draft *first*, its *memory* (None when they
-    are gone) and the entry it became. The settings are the stricter ones of
-    the recording and the entry; of a Voice turn, whose entry takes its
-    thread's, the thread's.
+    """What holds for what comes late of a recording, as things are now
+    (Left): from its draft *first*, its *memory* (None when they are gone)
+    and the entry it became. The settings are the stricter ones of the
+    recording and the entry; of a Voice turn, whose entry takes its
+    thread's, the thread's. None as settings: forgotten, there are none to
+    give.
 
     *held*, so that nothing of it goes to a model before the person takes it
     up: they deleted the entry, or discarded the recording, or may have, or
     nobody knows (any more) what they chose for it."""
-    from backend.utils.recording_ai_usage import draft_entry_ai_usage
+    from backend.utils.recording_ai_usage import (
+        draft_entry_ai_usage, draft_recorded_ai_usage,
+    )
     source = first if first is not None else memory
     if source is None:
-        return True, None, None     # forgotten: no settings to give
+        return Left(True, None, None, None)
     entry = _entry_of(memory)
     if memory is not None and memory.node_id is not None:
         # Asked first: the draft of a Voice turn stays a while beside its
@@ -417,11 +437,13 @@ def _left_by(first, memory):
     else:
         held = first is None and memory.ended_how in (
             DISCARDED, DELETED, FORGOTTEN, None)
-    return (held,
-            strictest_ai_usage(draft_entry_ai_usage(source),
-                               entry.ai_usage if entry else None),
-            strictest_privacy(source.privacy_level,
-                              entry.privacy_level if entry else None))
+    entrys = entry.ai_usage if entry else None
+    return Left(
+        held,
+        strictest_ai_usage(draft_recorded_ai_usage(source), entrys),
+        strictest_ai_usage(draft_entry_ai_usage(source), entrys),
+        strictest_privacy(source.privacy_level,
+                          entry.privacy_level if entry else None))
 
 
 def _reason(draft, memory, why):
@@ -459,21 +481,27 @@ def allowed_now(draft):
     without another piece coming."""
     from backend.utils.llm_nodes import account_allows_requests
     from backend.utils.recording_ai_usage import (
-        draft_entry_ai_usage, may_transcribe,
+        draft_entry_ai_usage, draft_recorded_ai_usage, may_transcribe,
     )
-    held, ai_usage, _privacy = _from_first(draft)
-    ai_usage = strictest_ai_usage(draft_entry_ai_usage(draft), ai_usage)
+    left = _from_first(draft)
+    recorded = strictest_ai_usage(draft_recorded_ai_usage(draft),
+                                  left.recorded)
     return Allowed(
-        text=(not held and may_transcribe(ai_usage)
+        text=(not left.held and may_transcribe(recorded)
               and account_allows_requests(draft.user_id)),
-        held=held, ai_usage=ai_usage)
+        held=left.held,
+        ai_usage=strictest_ai_usage(draft_entry_ai_usage(draft),
+                                    left.ai_usage))
+
+
+_FOLLOWS_NONE = Left(False, None, None, None)
 
 
 def _from_first(draft):
-    """(held, ai_usage, privacy_level) that the recording whose late pieces
-    *draft* was made for lays on it now (_left_by). (False, None, None) for
-    any other recording, and once the person took *draft* up: a claim wrote
-    the settings into it (settle), and it is a recording like any other.
+    """What the recording whose late pieces *draft* was made for lays on it
+    now (Left). Nothing (_FOLLOWS_NONE) for any other recording, and once the
+    person took *draft* up: a claim wrote the settings into it (settle), and
+    it is a recording like any other.
 
     When the first recording is forgotten, *draft* is held, and the settings
     in its own row hold: the first one's, as they were in that moment
@@ -481,11 +509,11 @@ def _from_first(draft):
     memory = memory_of(draft.user_id, draft.session_id)
     if (memory is None or memory.recovered_from is None
             or _taken_up(memory)):
-        return False, None, None
-    held, ai_usage, privacy_level = _left_by(*first_of(memory))
+        return _FOLLOWS_NONE
+    left = _left_by(*first_of(memory))
     # Once its text is made there is nothing left to hold back.
-    return (held and draft.streaming_status == "recording",
-            ai_usage, privacy_level)
+    return left._replace(
+        held=left.held and draft.streaming_status == "recording")
 
 
 def _taken_up(memory):
@@ -507,9 +535,9 @@ def first_of(own_memory):
 def settings_now(draft):
     """(privacy_level, ai_usage) that the recording gives the entry it
     becomes, when the form names none."""
-    _held, ai_usage, privacy_level = _from_first(draft)
-    return (strictest_privacy(draft.privacy_level, privacy_level),
-            strictest_ai_usage(draft.ai_usage, ai_usage))
+    left = _from_first(draft)
+    return (strictest_privacy(draft.privacy_level, left.privacy_level),
+            strictest_ai_usage(draft.ai_usage, left.ai_usage))
 
 
 def settle(draft):
@@ -517,16 +545,22 @@ def settle(draft):
     now, because it stops following that one: the person takes it up (asked
     in a claim, before its stretch begins, with the row locked), or the
     first one is forgotten. Only ever stricter. The caller commits."""
-    _held, ai_usage, privacy_level = _from_first(draft)
-    if ai_usage is None:
+    from backend.utils.recording_ai_usage import draft_recorded_ai_usage
+    left = _from_first(draft)
+    if left.ai_usage is None:
         return
-    draft.ai_usage = strictest_ai_usage(draft.ai_usage, ai_usage)
+    draft.started_ai_usage = strictest_ai_usage(
+        draft_recorded_ai_usage(draft), left.recorded)
+    draft.ai_usage = strictest_ai_usage(draft.ai_usage, left.ai_usage)
     draft.privacy_level = strictest_privacy(draft.privacy_level,
-                                            privacy_level)
-    if draft.ai_usage == "none":
-        # A recording no model may read is no Voice turn, whose text would
-        # take the thread's setting.
-        draft.label = None
+                                            left.privacy_level)
+    draft.label = _label_with(draft.label, draft.ai_usage)
+
+
+def _label_with(label, ai_usage):
+    """The label of a recording of its own. One whose text no model may read
+    is no Voice turn, whose sound goes by the thread's setting."""
+    return label if ai_usage != "none" else None
 
 
 # ── A recording of its own ──────────────────────────────────────────────
@@ -558,10 +592,13 @@ def takes(draft, memory, piece):
         return False
     if piece.session_id == draft.session_id or not _taken_up(memory):
         return True
-    _held, ai_usage, privacy_level = _left_by(*first_of(memory))
-    return (strictest_ai_usage(draft.ai_usage, ai_usage) == draft.ai_usage
-            and strictest_privacy(draft.privacy_level, privacy_level)
-            == draft.privacy_level)
+    from backend.utils.recording_ai_usage import draft_recorded_ai_usage
+    left = _left_by(*first_of(memory))
+    has = (draft_recorded_ai_usage(draft), draft.ai_usage,
+           draft.privacy_level)
+    return has == (strictest_ai_usage(has[0], left.recorded),
+                   strictest_ai_usage(has[1], left.ai_usage),
+                   strictest_privacy(has[2], left.privacy_level))
 
 
 def own_recording(user, piece, draft, memory, why):
@@ -601,7 +638,7 @@ def own_recording(user, piece, draft, memory, why):
         return own, None
 
     now = datetime.utcnow()
-    _held, ai_usage, privacy_level = _left_by(draft, memory)
+    left = _left_by(draft, memory)
     stretches = max(memory.stretches, stretch_of(piece.number) + 1)
     own = Draft(
         user_id=user.id,
@@ -613,10 +650,12 @@ def own_recording(user, piece, draft, memory, why):
         streaming_audio_at=now,
         streaming_device_key=piece.writer_key,
         parent_id=parent_id,
-        # As in settle.
-        label=source.label if ai_usage != "none" else None,
-        ai_usage=ai_usage,
-        privacy_level=privacy_level,
+        label=_label_with(source.label, left.ai_usage),
+        ai_usage=left.ai_usage,
+        # Never empty: in Voice its own setting then counts beside the
+        # thread's (draft_settings.voice_turn_ai_usage).
+        started_ai_usage=left.recorded,
+        privacy_level=left.privacy_level,
     )
     own.set_content("")
     db.session.add(own)
@@ -774,20 +813,47 @@ def became_entry(draft, node_id):
     ensure_memory(draft).node_id = node_id
 
 
+def ending(draft_id, step):
+    """Run *step*, a statement that deletes the draft row or takes the
+    recording from it (utils/draft_forms: its text stays as a typed draft),
+    and that returns whether it did. If so, the recording's end is written
+    down, as _remember_draft does for a draft that the session deletes.
+    Returns what *step* returned; the caller commits."""
+    db.session.flush()      # what say_how_it_ended has just set
+    row = _row_of(db.session.connection(), draft_id)
+    done = step()
+    if done and row is not None:
+        _write_the_end(db.session.connection(), row)
+    return done
+
+
 def _remember_draft(mapper, connection, draft):
     """before_delete of a Draft: a recording's settings are kept for the
     pieces that still come. Reads the row itself, not the object, which may
     be expired inside the flush."""
-    from backend.models import Draft, NodeTranscriptChunk, StreamingRecording
-    drafts, table = Draft.__table__, StreamingRecording.__table__
-    row = connection.execute(select(
+    row = _row_of(connection, inspect(draft).identity[0])
+    if row is not None:
+        _write_the_end(connection, row)
+
+
+def _row_of(connection, draft_id):
+    """What is to be remembered of a recording's draft; None for a typed
+    draft."""
+    from backend.models import Draft
+    drafts = Draft.__table__
+    return connection.execute(select(
         drafts.c.user_id, drafts.c.session_id, drafts.c.parent_id,
         drafts.c.label, drafts.c.privacy_level, drafts.c.ai_usage,
-        drafts.c.streaming_status, drafts.c.streaming_device_key,
-        drafts.c.streaming_end_index,
-    ).where(drafts.c.id == inspect(draft).identity[0])).first()
-    if row is None or row.session_id is None:
-        return
+        drafts.c.started_ai_usage, drafts.c.streaming_status,
+        drafts.c.streaming_device_key, drafts.c.streaming_end_index,
+    ).where(drafts.c.id == draft_id,
+            drafts.c.session_id.isnot(None))).first()
+
+
+def _write_the_end(connection, row):
+    """The recording of the draft *row* (_row_of) has ended."""
+    from backend.models import NodeTranscriptChunk, StreamingRecording
+    table = StreamingRecording.__table__
     this = db.and_(table.c.user_id == row.user_id,
                    table.c.session_id == row.session_id)
     before = connection.execute(select(
@@ -795,7 +861,7 @@ def _remember_draft(mapper, connection, draft):
     values = {
         "ended_at": datetime.utcnow(), "parent_id": row.parent_id,
         "label": row.label, "privacy_level": row.privacy_level,
-        "ai_usage": row.ai_usage,
+        "ai_usage": row.ai_usage, "started_ai_usage": row.started_ai_usage,
     }
     if before is None or before.ended_how is None:
         values["ended_how"] = (
@@ -822,11 +888,12 @@ def install():
     event.listen(Draft, "before_delete", _remember_draft)
 
 
-def forget_recordings(*conditions):
+def forget_recordings(*conditions, keep_headers=False):
     """Delete what is remembered of the recordings that match, their pieces
-    first. A recording of its own that still follows one of them gets its
-    settings written down before (settle). The caller commits. Returns how
-    many recordings."""
+    first; *keep_headers*: all but the headers of their streams
+    (HEADER_KEPT_FOR). A recording of its own that still follows one of them
+    gets its settings written down before (settle). The caller commits.
+    Returns how many recordings."""
     from backend.models import Draft, StreamingPiece, StreamingRecording
     rows = db.session.query(
         StreamingRecording.id, StreamingRecording.user_id,
@@ -839,9 +906,11 @@ def forget_recordings(*conditions):
                     [r.session_id for r in rows])).all():
             settle(own)
     for _id, user_id, session_id in rows:
-        StreamingPiece.query.filter_by(
-            user_id=user_id, session_id=session_id,
-        ).delete(synchronize_session=False)
+        pieces = StreamingPiece.query.filter_by(
+            user_id=user_id, session_id=session_id)
+        if keep_headers:
+            pieces = pieces.filter(StreamingPiece.header.is_(None))
+        pieces.delete(synchronize_session=False)
     if rows:
         StreamingRecording.query.filter(
             StreamingRecording.id.in_([r.id for r in rows]),
@@ -851,18 +920,31 @@ def forget_recordings(*conditions):
 
 def forget_entry(node_id):
     """An entry is deleted for good: what is remembered of its recording
-    goes with it. The caller commits."""
-    from backend.models import StreamingRecording
+    goes with it, also what is left of a forgotten one, which is found by
+    the entry's chunk rows. So it is called before those are deleted. The
+    caller commits."""
+    from backend.models import (
+        NodeTranscriptChunk, StreamingPiece, StreamingRecording,
+    )
+    sessions = [s for (s,) in db.session.query(
+        NodeTranscriptChunk.session_id).filter(
+        NodeTranscriptChunk.node_id == node_id,
+        NodeTranscriptChunk.session_id.isnot(None)).distinct()]
+    if sessions:
+        StreamingPiece.query.filter(
+            StreamingPiece.session_id.in_(sessions),
+        ).delete(synchronize_session=False)
     return forget_recordings(StreamingRecording.node_id == node_id)
 
 
 def forget_ended(now=None, limit=None):
     """The daily clean-up (tasks/recording_cleanup): forget the recordings
-    that ended more than MEMORY_KEPT_FOR ago. One whose draft went in a bulk
-    deletion, with no end written down, ends now. A recording whose draft is
-    there is never forgotten, however old it is: its pieces may still come.
-    Returns how many were forgotten."""
-    from backend.models import Draft, StreamingRecording
+    that ended more than MEMORY_KEPT_FOR ago, and the headers of those
+    forgotten before that are older than HEADER_KEPT_FOR. One whose draft
+    went in a bulk deletion, with no end written down, ends now. A recording
+    whose draft is there is never forgotten, however old it is: its pieces
+    may still come. Returns how many were forgotten."""
+    from backend.models import Draft, StreamingPiece, StreamingRecording
     from backend.utils.hidden_rows import including_hidden_rows
     now = now or datetime.utcnow()
     limit = limit or FORGOTTEN_PER_RUN
@@ -877,7 +959,14 @@ def forget_ended(now=None, limit=None):
         old = [i for (i,) in db.session.query(StreamingRecording.id).filter(
             StreamingRecording.ended_at < now - MEMORY_KEPT_FOR, ~has_draft,
         ).order_by(StreamingRecording.id).limit(limit)]
-    forgotten = (forget_recordings(StreamingRecording.id.in_(old))
+    forgotten = (forget_recordings(StreamingRecording.id.in_(old),
+                                   keep_headers=True)
                  if old else 0)
+    remembered = db.exists().where(db.and_(
+        StreamingRecording.session_id == StreamingPiece.session_id,
+        StreamingRecording.user_id == StreamingPiece.user_id))
+    StreamingPiece.query.filter(
+        StreamingPiece.created_at < now - HEADER_KEPT_FOR, ~remembered,
+    ).delete(synchronize_session=False)
     db.session.commit()
     return forgotten

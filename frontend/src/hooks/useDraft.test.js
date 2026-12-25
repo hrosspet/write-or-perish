@@ -7,6 +7,7 @@ jest.mock('../api', () => ({
 
 import { renderHook, act } from '@testing-library/react';
 import api from '../api';
+import { forgetUnsavedForTests } from '../utils/unsavedDrafts';
 import { useDraft } from './useDraft';
 
 const flush = async () => { await act(async () => { await Promise.resolve(); }); };
@@ -16,6 +17,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   calls = [];
   jest.clearAllMocks();
+  forgetUnsavedForTests();
   api.get.mockRejectedValue({ response: { status: 404 } });
   api.delete.mockImplementation(async () => { calls.push('delete'); return {}; });
 });
@@ -91,6 +93,14 @@ test('a failed save in flight does not skip the DELETE', async () => {
 test('delete with nothing in flight sends the DELETE at once', async () => {
   const { result } = renderHook(() => useDraft({ parentId: 1 }));
   await flush();
+  act(() => { result.current.saveDraft('sent text'); });
   await act(async () => { await result.current.deleteDraft(); });
   expect(calls).toEqual(['delete']);
+});
+
+test('nothing written and nothing taken over: there is nothing to delete', async () => {
+  const { result } = renderHook(() => useDraft({ parentId: 1 }));
+  await flush();
+  await act(async () => { await result.current.deleteDraft(); });
+  expect(calls).toEqual([]);
 });

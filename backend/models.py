@@ -1250,6 +1250,12 @@ class Node(db.Model):
     # entry, for anything written in Loore, and for items imported
     # before this column existed. Says nothing about the content.
     split_item = db.Column(db.String(32), nullable=True, index=True)
+    # Which press of Send made this entry (utils/send_once, docs/SEND-ONCE.md):
+    # a SHA-256 of the form's random key, the text and its settings, so that
+    # Send pressed again after a lost answer finds the entry instead of
+    # making a second one (#1008). The key itself is not stored. NULL for
+    # every entry that no form with a key sent.
+    send_key = db.Column(db.String(64), nullable=True)
     # On a model-written node: "x_api" when the call that wrote it carried
     # posts Loore fetched through the X API (or text a model wrote from
     # them), so the text may repeat them (#689). The node is Chat at most,
@@ -1267,6 +1273,11 @@ class Node(db.Model):
             "human_owner_id", "source_key",
             name="uq_node_human_owner_source_key",
         ),
+        # One entry per press of Send (send_key above). Only the rows that
+        # have a key are in it.
+        db.Index("uq_node_human_owner_send_key", "human_owner_id",
+                 "send_key", unique=True,
+                 postgresql_where=db.text("send_key IS NOT NULL")),
         # The public listings (Commons feed, sitemap, a person's public
         # page) read the public nodes, newest first, and keep the tops of
         # threads (utils/public_threads). Public nodes are a small part
@@ -1653,9 +1664,19 @@ class Draft(db.Model):
     streaming_mime_type = db.Column(db.String(64), nullable=True, default='audio/webm')
     # Workflow label: 'Reflect', 'Orient', etc. Set on init for recovery UI.
     label = db.Column(db.String(20), nullable=True)
-    # Privacy settings for when this draft becomes a node
+    # The settings for when this draft becomes a node. A recording's: the ones
+    # it was started with, or chosen since. A typed draft's (A.245): each only
+    # once the person chose it by hand in the form, else NULL; read them
+    # through utils/draft_settings.
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
+    # A recording for whose text an AI usage was chosen since it began (A.245),
+    # also the same one: the one it was started with, by which its audio is
+    # turned into text (utils/recording_ai_usage). NULL: none was chosen, and
+    # ``ai_usage`` is the one it was started with. A recording made for late
+    # pieces (A.247) has it from its start: the one of the recording they
+    # belong to.
+    started_ai_usage = db.Column(db.String(20), nullable=True)
 
     # Server-side LLM generation: stores the LLM node ID when the finalize
     # task kicks off LLM + TTS server-side (lock-screen workflow).
@@ -1713,6 +1734,14 @@ class Draft(db.Model):
     # the older text over a newer one. NULL for new-entry drafts and for
     # drafts saved by clients that don't send it.
     base_content = db.Column(db.Text, nullable=True)
+
+    # The writing form that wrote this draft last (a random key of its own)
+    # and the revision of its text then (A.246). No key: a client that
+    # doesn't name its form wrote it, or was given it. No revision: no form
+    # has written there since A.246, only a recording's transcription has.
+    # See backend/utils/draft_forms.py.
+    form_key = db.Column(db.String(64), nullable=True)
+    form_revision = db.Column(db.Integer, nullable=True)
 
     # Relationships
     user = db.relationship("User", backref="drafts")
@@ -2370,9 +2399,11 @@ class StreamingRecording(db.Model):
     device_key = db.Column(db.String(64), nullable=True)
     finished = db.Column(db.Boolean, nullable=True)
     parent_id = db.Column(db.Integer, nullable=True)
+    # The next four as its draft had them (the same names).
     label = db.Column(db.String(20), nullable=True)
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
+    started_ai_usage = db.Column(db.String(20), nullable=True)
 
     __table_args__ = (
         db.UniqueConstraint("user_id", "session_id",

@@ -36,10 +36,17 @@ const wordsOf = (err) => {
   return status < 500 || data?.code ? data?.error : null;
 };
 
-/** The recording a form offers, of what useDraft found for its place: one
- * left behind there, before one that is held elsewhere; or null. */
-export function recordingOnOffer({ draft, elsewhere }) {
-  return draft?.session_id && draft.has_stored_chunks ? draft : elsewhere;
+/** What the server has for a writing form (GET /drafts/, or the body of its
+ * 404), taken apart: { draft, recording }, each null when there is none.
+ * *recording* is the one the form offers: the draft if it was left behind,
+ * else the one that is held elsewhere. The answer names that one in
+ * `live_elsewhere`; in Voice's list the same field marks it. */
+export function draftAndRecording({ live_elsewhere: held, ...found } = {}) {
+  const draft = 'content' in found ? found : null;
+  const left = draft?.session_id && draft.has_stored_chunks ? draft : null;
+  return {
+    draft, recording: left || (held ? { ...held, live_elsewhere: true } : null),
+  };
 }
 
 /** Discard the recording. Resolves to null once it is gone, else to a
@@ -67,14 +74,15 @@ async function takeFromElsewhere(sessionId) {
 
 /**
  * The text of a recording for the form that takes it over, which ends it.
- * *onText*: called with the text so far. *isOver*: the form is gone; the
- * recording then stays where it is, and is offered again.
+ * *onStart*: called when the server begins to make it. *onText*: called with
+ * the text so far. *isOver*: the form is gone; the recording then stays where
+ * it is, and is offered again.
  *
  * Resolves to { text, problem, stays }. *text*: null when the form doesn't
  * get the recording; *stays*: it can still be offered here. *problem*: a
  * sentence for the person, or null.
  */
-export async function recordingText(recording, { onText, isOver }) {
+export async function recordingText(recording, { onStart, onText, isOver }) {
   const { session_id: sessionId } = recording;
   const notHere = (problem) => ({ text: null, problem, stays: false });
   try {
@@ -86,6 +94,7 @@ export async function recordingText(recording, { onText, isOver }) {
     if (why) return notHere(why);
     return { text: null, problem: wordsOf(err) || TEXT_FAILED, stays: true };
   }
+  onStart();
   let seen = null;
   let newAt = Date.now();
   while (!isOver() && Date.now() - newAt < NOTHING_NEW_MS) {

@@ -114,6 +114,15 @@ enum LooreFont {
     static let hero = serif(28.8, .light, relativeTo: .largeTitle)
     /// Dialog titles: serif 400, 1.4rem.
     static let dialogTitle = serif(22.4, .regular, relativeTo: .title2)
+    /// `dialogTitle` with lining figures, for a title that carries a number.
+    static var dialogTitleLiningFigures: Font {
+        let base = LooreUIFont.serif(22.4, .regular)
+        let descriptor = base.fontDescriptor.addingAttributes([.featureSettings: [[
+            UIFontDescriptor.FeatureKey.type: kNumberCaseType,
+            UIFontDescriptor.FeatureKey.selector: kUpperCaseNumbersSelector,
+        ]]])
+        return Font(UIFontMetrics(forTextStyle: .title2).scaledFont(for: UIFont(descriptor: descriptor, size: 22.4)))
+    }
     /// Card titles (Home cards): serif 1.5rem.
     static let cardTitle = serif(24, .regular, relativeTo: .title2)
     /// Body: sans 300, .92rem.

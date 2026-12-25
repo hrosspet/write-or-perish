@@ -88,21 +88,22 @@ TTS_COST_TYPE = "cohort_tts"
 DRAFTING_WITH_QUESTION = (
     "Write the first message of this conversation. A short welcome in one "
     "or two sentences that fits this person and this moment, then that "
-    "this conversation is private (nobody else can read it, {founder_name} "
-    "included), then that a question was prepared for them from their "
-    "public tweets (the word is \"tweets\"), one they might benefit from "
-    "asking themselves. End by asking whether they are ready for the "
-    "question now. Do not ask the question itself, and do not hint at "
-    "what it is about. Nothing after that. It will be spoken aloud: plain "
-    "sentences, no headings, no lists.")
+    "this conversation is private (no other user can read it, and "
+    "{founder_name} doesn't read it), then that a question was prepared "
+    "for them from their public tweets (the word is \"tweets\"), one they "
+    "might benefit from asking themselves. End by asking whether they are "
+    "ready for the question now. Do not ask the question itself, and do "
+    "not hint at what it is about. Nothing after that. It will be spoken "
+    "aloud: plain sentences, no headings, no lists.")
 DRAFTING_DEFAULT = (
     "Write the first message of this conversation. A short welcome in one "
     "or two sentences that fits this person and this moment, then that "
-    "this conversation is private (nobody else can read it, {founder_name} "
-    "included), then that a question was prepared for them. End by asking "
-    "whether they are ready for the question now. Do not ask the question "
-    "itself, and do not hint at what it is about. Nothing after that. It "
-    "will be spoken aloud: plain sentences, no headings, no lists.")
+    "this conversation is private (no other user can read it, and "
+    "{founder_name} doesn't read it), then that a question was prepared "
+    "for them. End by asking whether they are ready for the question now. "
+    "Do not ask the question itself, and do not hint at what it is about. "
+    "Nothing after that. It will be spoken aloud: plain sentences, no "
+    "headings, no lists.")
 
 # The first message a form starts with (Peter, 2026-12-08), [handle]
 # replaced by the X handle as written, without the @ the letter has: this

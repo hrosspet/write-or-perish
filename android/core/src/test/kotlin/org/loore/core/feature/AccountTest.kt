@@ -125,7 +125,7 @@ class AccountSettingsTest : StubbedAppTest() {
         val prefilled = USER.copy(twitterLogin = true, twitterHandle = "sw", prefilledHandle = "sw_tw")
         assertEquals(
             "With Yes, Loore fills your account with your public tweets as @sw_tw from the Community " +
-                "Archive, as private entries that only you can read, and drafts your profile from them. " +
+                "Archive, as private entries that no other user can read, and drafts your profile from them. " +
                 "With No, it brings in no more of them " +
                 "and leaves the ones it brought in out whenever it reads through your writing. What it " +
                 "already made stays: those tweets, which you can delete, and your profile and intentions, " +

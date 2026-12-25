@@ -46,9 +46,9 @@ from backend.models import (  # noqa: E402
     ExternalItemEmbedding, FeedPick, FeedRender, Node, NodeContextArtifact,
     NodeEmbedding, NodeTranscriptChunk, NodeVersion, Poll,
     PollDraftBatchJob, PollResponse, ProfileBatchJob, RecentContextBatchJob,
-    ReferenceAction, ShareDraft, TTSChunk, Thread, User, UserArtifact,
-    UserDataPurge, UserFeedback, UserNotification, UserProfile, UserPrompt,
-    UserRecentContext, UserTodo,
+    ReferenceAction, ShareDraft, StreamingPiece, StreamingRecording,
+    TTSChunk, Thread, User, UserArtifact, UserDataPurge, UserFeedback,
+    UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
 )
 from backend.utils import user_purge as up  # noqa: E402
 from backend.utils.system_accounts import (  # noqa: E402
@@ -193,7 +193,8 @@ def world(app, stubs):
                         default_privacy_level="public", craft_mode=True))
     w.bob = _add(User(username="bob", email="bob@example.com",
                       twitter_id="1002", approved=True, plan="alpha",
-                      prefilled_handle="bobhandle"))
+                      prefilled_handle="bobhandle",
+                      default_privacy_level="public"))
     w.admin = _add(User(username="admin", approved=True, is_admin=True))
     w.llm = _add(User(username="claude-opus", twitter_id="llm-claude-opus"))
     a, b, llm = w.alice, w.bob, w.llm
@@ -252,6 +253,14 @@ def world(app, stubs):
     _add(NodeTranscriptChunk(session_id="sess-a", chunk_index=0, text="t",
                              status="processing", task_id="t-chunk"))
     _add(NodeTranscriptChunk(session_id="sess-b", chunk_index=0, text="t"))
+    # Recordings remembered beside their drafts (A.247): Alice's without a
+    # draft, and Bob's.
+    for user, session in ((a, "sess-over"), (b, "sess-b")):
+        _add(StreamingRecording(user_id=user.id, session_id=session))
+        _add(StreamingPiece(user_id=user.id, session_id=session,
+                            chunk_index=0, sha256="d", stored_in=session))
+    _add(NodeTranscriptChunk(session_id="sess-over", chunk_index=0,
+                             text="t"))
     _add(TTSChunk(node_id=w.A2.id, chunk_index=0, audio_url="/media/a"))
     _add(TTSChunk(node_id=w.L1.id, chunk_index=0, audio_url="/media/b"))
     _add(TTSChunk(profile_id=w.P2.id, chunk_index=0))
@@ -278,7 +287,7 @@ def world(app, stubs):
     _add(Draft(user_id=a.id, parent_id=w.A1.id, content="draft",
                session_id="sess-a", llm_node_id=w.L1.id))
     w.DB1 = _add(Draft(user_id=b.id, parent_id=w.A2.id, content="bob draft",
-                       updated_at=T0))
+                       ai_usage="none", updated_at=T0))
     w.DB2 = _add(Draft(user_id=b.id, parent_id=w.A1.id, content="bob draft 2"))
     _add(ShareDraft(user_id=a.id, content="share", source_node_id=w.A2.id,
                     public_node_id=w.A1.id))
@@ -391,6 +400,8 @@ def _bob_snapshot(w):
         "thread": rows(Thread, Thread.root_node_id == w.ids["B3"]),
         "embeddings": rows(NodeEmbedding, NodeEmbedding.user_id == b),
         "chunks": rows(NodeTranscriptChunk, NodeTranscriptChunk.session_id == "sess-b"),
+        "recordings": rows(StreamingRecording, StreamingRecording.user_id == b),
+        "pieces": rows(StreamingPiece, StreamingPiece.user_id == b),
         "tts": rows(TTSChunk, TTSChunk.id.in_(
             [t.id for t in TTSChunk.query.filter(
                 (TTSChunk.node_id == w.ids["LB"]) |
@@ -522,10 +533,12 @@ def test_all_of_alices_data_is_gone(world, stubs):
                   ArtifactView, UserPrompt, UserFeedback, UserNotification,
                   PollResponse, ExternalItem, ExternalItemEmbedding,
                   ExternalAccount, Draft, ShareDraft, FeedPick,
-                  ReferenceAction, NodeEmbedding, APICostLog):
+                  ReferenceAction, NodeEmbedding, APICostLog,
+                  StreamingRecording, StreamingPiece):
         assert model.query.filter_by(user_id=a).count() == 0, model.__name__
     assert NodeTranscriptChunk.query.filter(
-        NodeTranscriptChunk.session_id == "sess-a").count() == 0
+        NodeTranscriptChunk.session_id.in_(["sess-a", "sess-over"])
+    ).count() == 0
     assert NodeVersion.query.filter(NodeVersion.node_id.in_(
         [world.ids["A1"], world.ids["A2"]])).count() == 0
     assert Thread.query.filter_by(root_node_id=world.ids["A1"]).count() == 0
@@ -592,6 +605,9 @@ def test_other_users_data_is_untouched(world, stubs):
     for row in before["drafts"]:
         if row["id"] == world.DB1.id:
             row["parent_id"] = None
+            # Written under alice's Private entry, which is gone: not Public
+            # as bob's new entries (utils/draft_settings).
+            row["privacy_level"] = "private"
     for row in before["shares"]:
         if row["id"] == world.SB.id:
             row["source_node_id"] = None

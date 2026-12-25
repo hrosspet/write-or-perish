@@ -355,6 +355,8 @@ class TestAttachStreamingAudio:
     def test_voice_session_attaches_the_users_own_session(
             self, app, data, fake_tasks):
         draft, chunk = _session(data.alice, "ALICE TRANSCRIPT")
+        draft.label = "Voice"
+        _db.session.commit()
         _write(app,
                f"drafts/{data.alice.id}/{draft.session_id}/chunk_0000.webm")
         resp = _call(app, data.alice, "POST", "/api/voice/", json={

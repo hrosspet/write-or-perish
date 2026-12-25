@@ -102,6 +102,9 @@ final class M4ScreensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["history.revert"].waitForExistence(timeout: 5))
         snapshot("m4-todo-history-v1")
         app.buttons["history.revert"].tap()
+        XCTAssertTrue(app.buttons["revert.confirm"].waitForExistence(timeout: 5))
+        snapshot("m4-todo-revert-question")
+        app.buttons["revert.confirm"].tap()
         sleep(3)
         snapshot("m4-todo-reverted")
     }
