@@ -850,7 +850,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
 
   // For user-typed nodes: owner must match current user
   // For LLM nodes: parent node's owner must match current user (they requested the response)
-  // "Only you see this reply": the viewer's own AI reply, private, under
+  // "No other user sees this reply": the viewer's own AI reply, private, under
   // a node other people can read.
   const privateNoteFor = (n, parentPrivacy) => onlyYouSeeReply(
     n, parentPrivacy, ownedByMe(n));

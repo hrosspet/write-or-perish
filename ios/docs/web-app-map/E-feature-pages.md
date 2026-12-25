@@ -597,7 +597,7 @@ There are four entry points. `ImportPage` renders them inline as labelled file p
   - "Estimated tokens: **{…}** ({count} tweets)". For the archive file the numbers depend on the checkbox "Include replies ({reply_count})", off by default; one's own tweets from the Community Archive have no checkbox and count all tweets.
   - Import Type radios: "… (one node per tweet)" / "… (all tweets connected sequentially)".
 - All four include **PrivacySelector**:
-  - "PRIVACY LEVEL" select: "🔒 Private · Only I can see this" / "👥 Circles · Shared with specific groups (coming soon)" / "🌐 Public · Anyone can see this", with descriptions "This note is private and only visible to you." / "…shared with your selected circles (feature coming soon)." / "This note will be visible to all users.".
+  - "PRIVACY LEVEL" select: "🔒 Private · No other user can see this" / "👥 Circles · Shared with specific groups (coming soon)" / "🌐 Public · Anyone can see this", with descriptions "This note is private. No other user can see it." / "Circles is coming soon. Until then no other user can see this note." / "This note will be visible to all users.".
   - "AI USAGE" select: "🚫 None · No AI access" / "💬 Chat · AI can use for responses" / "🧠 Train · AI can use for training", with descriptions "AI will not access this note." / "AI can read this note to generate responses, but won't use it for training." / "AI can use this note for training data to improve the model.".
   - **Import defaults: privacy `private`, AI usage `none`.** These are not the account defaults.
 - Buttons **Confirm Import** (the spinner shows `{done} / {total}` during a Twitter import) / **Cancel**. A backdrop tap or Esc cancels, except while importing or while a nested prompt is open.
