@@ -392,21 +392,25 @@ class Said:
     def went_back_to(self, version_id, new_id, text, known=None):
         """The profile, now ``new_id``, is as it was at ``version_id``:
         what was saved after it is put aside. ``known``, for a version from
-        before the repair, which has no list of what waited then: the marks
-        and the versions it holds or that are known now. Whether one of
-        these from before it waited then, or was put aside, nobody can
-        tell: it may stay."""
+        before the repair, which has no list of what waited then: what it
+        holds or is known now (``World._known``). Whether an edit from
+        before it waited then or was put aside, nobody can tell: what they
+        wrote there may be there, and what they removed there may not."""
         kept, gone, versions, written, aside = self.at.get(
             version_id, self.now())
-        self.kept, self.versions = kept, versions
+        self.kept, self.versions, there = kept, versions, all_marks(text)
         if known is not None:
-            self.kept, self.versions = kept & known[0], versions & known[1]
-            gone -= known[0]
+            in_texts, ids, in_edits = known
+            self.kept = kept & in_texts - {
+                mark for i in ids - versions if i in self.changes
+                for mark in self.changes[i][0]}
+            self.versions = versions & ids
+            gone, there = gone - in_texts, there | in_edits
         self.past.update({mark: (new_id, self.wrote[mark])
                           for mark in self.written - written})
         self.aside = aside | {i for i in self.changes if i > version_id}
         self.gone = (gone | (self.written - written) | (kept - self.kept)
-                     ) - all_marks(text)
+                     ) - there
 
 
 class World:
@@ -988,15 +992,19 @@ class World:
         self.said.at[row_id] = self.said.now()
 
     def _known(self, version):
-        """The marks and the ids that ``version`` holds, or that the
-        profile in use and the versions waiting there hold."""
+        """What ``version`` holds, or the profile in use and the versions
+        waiting there: the marks in their texts, the ids, and the marks in
+        the texts of the person's versions among these."""
         from backend.tasks import exports
         rows = self._rows()
         known = [version, *exports.waiting_user_versions(self.user())]
         if self.profile() is not None:
             known.append(self.profile())
+        ids = frozenset().union(*(self._held(rows, v.id) for v in known))
         return (frozenset().union(*(marks(v.get_content()) for v in known)),
-                frozenset().union(*(self._held(rows, v.id) for v in known)))
+                ids, frozenset().union(*(
+                    marks(rows[i].get_content()) for i in ids
+                    if rows[i].generated_by == "user")))
 
     def _rows(self):
         from backend.models import UserProfile
