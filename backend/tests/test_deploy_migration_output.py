@@ -49,6 +49,7 @@ flask() {
         migrate)
             echo "INFO  [alembic.runtime.migration] Context impl PostgresqlImpl."
             echo "DETAIL:  Key (email)=($VALUE) is duplicated." >&2
+            if [ -n "$MIGRATE_SAYS" ]; then echo "$MIGRATE_SAYS"; fi
             return "$MIGRATE_EXIT" ;;
         heads) echo "bbbb2222 (head)" ;;
         current)
@@ -71,7 +72,7 @@ flask() {
 
 
 def _run(tmp_path, migrate_exit=0, upgrade_exit=0, at_head=False,
-         no_database=False):
+         no_database=False, migrate_says=""):
     (tmp_path / "migrations").mkdir()
     script = _FAKES + _deploy_block() + '\necho "the deploy went on"'
     result = subprocess.run(
@@ -80,6 +81,7 @@ def _run(tmp_path, migrate_exit=0, upgrade_exit=0, at_head=False,
         env={"PATH": os.environ.get("PATH", ""), "VALUE": VALUE,
              "PROJECT_DIR": str(tmp_path), "BACKEND_DIR": str(tmp_path),
              "MIGRATE_EXIT": str(migrate_exit),
+             "MIGRATE_SAYS": migrate_says,
              "AT_HEAD": "1" if at_head else "0",
              "NO_DATABASE": "1" if no_database else "0",
              "UPGRADE_EXIT": str(upgrade_exit)})
@@ -162,6 +164,42 @@ def test_a_failed_migrate_with_a_migration_still_to_apply_goes_on(tmp_path):
     assert "services stopped" in printed
     assert "Database now at bbbb2222" in printed
     assert "the deploy went on" in printed
+    assert VALUE not in printed
+
+
+def test_what_the_migration_kept_is_named_in_one_line_and_the_deploy_goes_on(
+        tmp_path):
+    """After a change was taken back: utils/migrations_keep_data.py says
+    which tables and columns it left in the database."""
+    result, _ = _run(tmp_path, at_head=True, migrate_says=(
+        "Kept in the database: user.hidden\n"
+        "Kept in the database: letter"))
+
+    printed = result.stdout + result.stderr
+    assert result.returncode == 0, printed
+    lines = [ln for ln in printed.splitlines() if "Kept with" in ln]
+    assert len(lines) == 1
+    assert "this version does not use it: letter user.hidden. " in lines[0]
+    assert "docs/RUNBOOKS.md" in lines[0]
+    assert "No model changes detected" in printed
+    assert "services stopped" not in printed
+    assert "the deploy went on" in printed
+
+
+def test_a_change_the_migration_does_not_make_ends_the_deploy_with_its_reason(
+        tmp_path):
+    result, _ = _run(tmp_path, migrate_exit=1, at_head=True, migrate_says=(
+        "ERROR [flask_migrate] Error: Refused: user.kind is no longer in "
+        "the models, but every row must have a value in it."))
+
+    printed = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "ERROR:" in printed
+    assert "user.kind is no longer in the models, but every row must have " \
+        "a value in it. Nothing was changed, stopped or restarted." in printed
+    assert "exited with status" not in printed
+    assert "services stopped" not in printed
+    assert "the deploy went on" not in printed
     assert VALUE not in printed
 
 

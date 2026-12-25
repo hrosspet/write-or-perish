@@ -230,8 +230,22 @@ if [ -d "migrations" ]; then
         if [ -n "$PENDING_CURRENT" ] && [ -n "$PENDING_HEAD" ] && [ "$PENDING_CURRENT" != "$PENDING_HEAD" ]; then
             warn "flask db migrate exited with status $MIGRATE_STATUS while an earlier migration is not applied yet; it is applied below. Model changes of this deploy were not checked: deploy once more after this one. Its output is in deployment.log on the VM"
         else
+            # A change the migration does not make by itself, with the
+            # reason (backend/utils/migrations_keep_data.py).
+            REFUSED=$(echo "$MIGRATION_OUTPUT" | sed -n 's/^.*Refused: //p' | head -1)
+            if [ -n "$REFUSED" ]; then
+                error "$REFUSED Nothing was changed, stopped or restarted. What to do: docs/RUNBOOKS.md, \"Deleting a column or a table\""
+            fi
             error "flask db migrate exited with status $MIGRATE_STATUS, so no migration was generated for this code. Nothing was stopped, restarted or reloaded by this deploy; its output is in deployment.log on the VM"
         fi
+    fi
+
+    # The automatic migration never deletes: what the database has and the
+    # models of this version don't know stays, with everything in it. After
+    # a change was taken back, that is what the change had added.
+    KEPT=$(echo "$MIGRATION_OUTPUT" | sed -n 's/^Kept in the database: //p' | sort | tr '\n' ' ')
+    if [ -n "$KEPT" ]; then
+        warn "Kept with everything in it, though this version does not use it: ${KEPT% }. After going back to an older version there is nothing to do. To delete it on purpose: docs/RUNBOOKS.md, \"Deleting a column or a table\""
     fi
 
     if echo "$MIGRATION_OUTPUT" | grep -q "Generating"; then

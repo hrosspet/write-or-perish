@@ -583,7 +583,10 @@ def create_app():
 
     # Initialize extensions:
     db.init_app(app)
-    migrate = Migrate(app, db)
+    # A deploy's automatic migration adds and changes, and never deletes a
+    # table or a column.
+    from backend.utils.migrations_keep_data import options as keep_data
+    Migrate(app, db, **keep_data(db.metadata))
     login_manager = LoginManager(app)
     login_manager.login_view = "auth_bp.login"
     # Each sign-in gets an id of its own in its session, so what it made
