@@ -352,9 +352,8 @@ def test_with_circles_off_the_route_is_as_before(app, asked, monkeypatch):  # no
         r = _from_node(app, "anna", nid)
         assert r.status_code == 202, r.get_json()
         out = r.get_json()
-        assert set(out) == {"prompt_node_id", "user_node_id",
-                            "audience_set"}
-        assert out["audience_set"] is True    # nothing to share afterwards
+        # Nothing is said about sharing, and nothing is left to share.
+        assert set(out) == {"prompt_node_id", "user_node_id"}
         prompt = _db.session.get(Node, out["prompt_node_id"])
         msg = _db.session.get(Node, out["user_node_id"])
         # anna's default level is not Public: her prompt entry is Private

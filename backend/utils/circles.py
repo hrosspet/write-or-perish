@@ -344,6 +344,14 @@ def audience_set(entry) -> bool:
             or entry.audience_root_id is not None)
 
 
+def audience_set_fields(entry):
+    """``audience_set`` for the answer to whoever saved *entry*. No key
+    while Circles is off for everybody: then no form shares anything."""
+    from backend.utils.privacy import circles_on_anywhere
+    return ({"audience_set": audience_set(entry)}
+            if circles_on_anywhere() else {})
+
+
 def shared_entry_of(node):
     """The shared entry whose audience reads *node*, while it is shared
     (alive and still "circles"); None for anything else."""

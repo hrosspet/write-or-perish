@@ -1015,7 +1015,7 @@ def _transcribe_upload(node, file, auto_reply_model, send_key):
     # is encrypted: its seconds count toward the account's usage at a
     # start until its cost is recorded
     # (utils/recording_limits.pending_audio_seconds).
-    from backend.utils.circles import audience_set
+    from backend.utils.circles import audience_set_fields
     from backend.utils.recording_limits import finalized_upload_seconds
     send_once.hold(send_key)
     if node.audio_original_url is None:
@@ -1064,14 +1064,14 @@ def _transcribe_upload(node, file, auto_reply_model, send_key):
         "created_at": iso_utc(node.created_at),
         "transcription_status": node.transcription_status,
         "transcription_task_id": node.transcription_task_id,
-        "audience_set": audience_set(node),
+        **audience_set_fields(node),
     }
 
 
 def _created_entry(node, parts):
     """The answer for a text entry saved as *node* and, above the
     per-entry cap, the further *parts* under it."""
-    from backend.utils.circles import audience_set
+    from backend.utils.circles import audience_set_fields
     return jsonify({
         "id": node.id,
         "content": node.get_content(),
@@ -1083,7 +1083,7 @@ def _created_entry(node, parts):
         "privacy_level": node.privacy_level,
         "permalink": permalink_for(node),
         "ai_usage": node.ai_usage,
-        "audience_set": audience_set(node),
+        **audience_set_fields(node),
         "split_into": 1 + len(parts),
         "tip_id": parts[-1].id if parts else node.id
     }), 201

@@ -1,11 +1,16 @@
 """With the switches of the new features off, the server answers as it did
 before they were built: the account's data has no key of theirs, the Share
-page's list says nothing new, and Save on the edit form goes by #799 and
-#1008 alone, without the rules that came with Circles.
+page's list says nothing new, a saved entry's answer says nothing of who
+reads it, and Save on the edit form goes by #799 and #1008 alone, without the
+rules that came with Circles. Their scheduled jobs ask the database nothing,
+and a worker loads nothing for them.
 
 The whole app and the people of test_circles_review; no model is called.
 """
+import sys
+
 import pytest
+from sqlalchemy import event
 
 from backend.extensions import db as _db
 from backend.models import Node, ShareDraft
@@ -109,3 +114,43 @@ def test_a_second_save_goes_by_the_rules_of_circles_only_where_there_are_any(
     _db.session.expire_all()
     assert _db.session.get(Node, entry).ai_usage == (
         "chat" if circles else "none")
+
+
+@pytest.mark.parametrize("circles", [False, True])
+def test_the_answer_to_a_new_entry_speaks_of_sharing_only_with_circles(
+        off, circles):
+    off.config["CIRCLES_V1"] = circles
+    answer = _client(off, "anna").post("/api/nodes/", json={
+        "content": "A note.", "privacy_level": "private",
+        "ai_usage": "chat"}).get_json()
+    assert ("audience_set" in answer) is circles
+
+
+def test_the_new_scheduled_jobs_ask_the_database_nothing(off, monkeypatch):
+    from backend.tasks import errands, introductions
+    asked = []
+
+    def record(conn, cursor, statement, *_):
+        asked.append(statement)
+    event.listen(_db.engine, "before_cursor_execute", record)
+    try:
+        for tasks, job in ((errands, "poll_errands"),
+                           (introductions, "next_requests")):
+            monkeypatch.setattr(tasks, "flask_app", off)
+            assert not getattr(tasks, job)()
+    finally:
+        event.remove(_db.engine, "before_cursor_execute", record)
+    assert asked == []
+
+
+def test_a_worker_loads_the_providers_ahead_only_where_there_are_calls(
+        monkeypatch):
+    from backend import celery_app
+    config = celery_app.flask_app.config
+    # From here on an import of it fails.
+    monkeypatch.setitem(sys.modules, "anthropic.resources", None)
+    monkeypatch.setitem(config, "LIVE_CALL_V1", False)
+    celery_app._load_provider_clients()
+    monkeypatch.setitem(config, "LIVE_CALL_V1", True)
+    with pytest.raises(ImportError):
+        celery_app._load_provider_clients()

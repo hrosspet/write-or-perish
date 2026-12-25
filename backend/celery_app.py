@@ -344,7 +344,10 @@ celery_signals.worker_process_init.connect(
 def _load_provider_clients(**_):
     """The providers' libraries load most of their modules at the first
     call (OpenAI's take 0.4 s), and each new pool process would make a
-    person wait for that. Loaded once, before the processes are forked."""
+    person in a live call wait for that. Loaded once, before the processes
+    are forked, where there are calls (LIVE_CALL_V1): it takes 22 MB."""
+    if not flask_app.config.get("LIVE_CALL_V1"):
+        return
     import anthropic.resources  # noqa: F401
     import openai.resources  # noqa: F401
 

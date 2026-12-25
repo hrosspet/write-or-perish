@@ -4,7 +4,7 @@ from backend.utils.error_privacy import describe_exception
 from backend.models import Node
 from backend.extensions import db
 from backend.utils import send_once
-from backend.utils.circles import audience_set
+from backend.utils.circles import audience_set_fields
 from backend.utils.serialization import serialize_node_status
 from backend.utils.timefmt import iso_utc
 from backend.utils.cohort import by_loore_fields
@@ -74,7 +74,7 @@ def _saved_before(entry, data, **ids):
     from backend.utils.node_split import split_chain_tip
     tip = split_chain_tip(entry)
     response = {**ids, "user_node_id": entry.id, "tip_id": tip.id,
-                "audience_set": audience_set(entry)}
+                **audience_set_fields(entry)}
     if data.get("auto_generate", True):
         response.update(
             send_once.reply_to_saved_entry(tip, data.get("model")))
@@ -208,7 +208,7 @@ def start_conversation():
         "conversation_id": system_node.id,
         "user_node_id": user_node.id,
         "tip_id": tip_node.id,
-        "audience_set": audience_set(user_node),
+        **audience_set_fields(user_node),
     }
 
     # Spend cap: keep the system + user nodes (the user's writing is never
@@ -678,7 +678,7 @@ def continue_from_node(node_id):
     response = {
         "prompt_node_id": prompt_node.id if prompt_node is not None else None,
         "user_node_id": user_node.id,
-        "audience_set": audience_set(user_node),
+        **audience_set_fields(user_node),
     }
     if auto_off is not None:
         response.update(llm_error=auto_off.message,

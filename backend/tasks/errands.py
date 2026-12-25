@@ -908,9 +908,9 @@ def _say(errand_id, words):
 @celery.task(name="backend.tasks.errands.poll_errands")
 def poll_errands():
     with flask_app.app_context():
-        errands.count_lost()
         if not flask_app.config.get("ERRANDS_V1"):
             return 0
+        errands.count_lost()
         return pick_up()
 
 

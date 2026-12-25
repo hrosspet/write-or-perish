@@ -1881,7 +1881,7 @@ def _finish_session_entry(session_id, node, data, send_key, root_id,
     answer. *root_id* is the prompt entry put above it, or None. A step
     that an earlier request of the same press of Send did is not done
     again (utils/send_once)."""
-    from backend.utils.circles import audience_set
+    from backend.utils.circles import audience_set_fields
     from backend.utils.node_split import split_chain_tip
 
     # Move the session's audio files and transcript chunk rows to the node
@@ -1913,7 +1913,7 @@ def _finish_session_entry(session_id, node, data, send_key, root_id,
         "privacy_level": node.privacy_level,
         "ai_usage": node.ai_usage,
         "created_at": node.created_at.isoformat() + "Z",
-        "audience_set": audience_set(node),
+        **audience_set_fields(node),
     }
     if root_id is not None:
         response["conversation_id"] = root_id

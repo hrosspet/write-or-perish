@@ -123,7 +123,7 @@ After "Stop" nothing more is paid than what has already run.
 
 ## The cost rows
 
-Every request has its row in `api_cost_log` before it goes out. While it runs, the row holds an estimate in `running_microdollars` (raised with every search and page) and a cost of 0: it counts for the errand's own ceiling, and nobody is refused anything because of an estimate. When the request ends, the provider's numbers go in, the date is set to that moment and the estimate is cleared. A request that was cut off after the provider had begun is booked by its steps; one that never began costs nothing. The row of a worker that was killed is settled at its estimate after 70 minutes, longer than any request runs (`errands.count_lost`).
+Every request has its row in `api_cost_log` before it goes out. While it runs, the row holds an estimate in `running_microdollars` (raised with every search and page) and a cost of 0: it counts for the errand's own ceiling, and nobody is refused anything because of an estimate. When the request ends, the provider's numbers go in, the date is set to that moment and the estimate is cleared. A request that was cut off after the provider had begun is booked by its steps; one that never began costs nothing. The row of a worker that was killed is settled at its estimate after 70 minutes, longer than any request runs (`errands.count_lost`, while errands are switched on).
 
 ## Turning it on
 

@@ -96,7 +96,7 @@ of it.
 | Answer | What it means | What the form does |
 |---|---|---|
 | 2xx | The entry is saved, now or by an earlier press. Same fields as always; the settings are the entry's present ones. | Goes on as after a first answer; forgets the key. |
-| 2xx with `audience_set: false` | The entry is for circles and nobody is chosen yet (a route that takes no readers). | Sends its choice (`PUT /api/nodes/<id>/audience` with `if_unset: true`), then forgets the key. With `audience_set: true` it sends none. Then, and when the answer has `already_set: true`, it says so if the entry's readers aren't the ones it shows. |
+| 2xx with `audience_set: false` | The entry is for circles and nobody is chosen yet (a route that takes no readers). | Sends its choice (`PUT /api/nodes/<id>/audience` with `if_unset: true`), then forgets the key. With `audience_set: true` it sends none. Then, and when the answer has `already_set: true`, it says so if the entry's readers aren't the ones it shows. While Circles is off the key isn't there: nothing is shared. |
 | 503 `still_saving` | The first request is still running. The server waited up to 3 seconds for it. | Shows `error`. Keeps the text and the key. |
 | 409 `recording_closed` (save-as-node) | The recording is no longer open and this press saved nothing: the text or a setting was changed after the first press, or the entry was deleted. | Shows `error` and lets go of the recording. The next Send goes as typed text. |
 | any other error | As without a key. | As today. |
