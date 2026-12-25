@@ -992,8 +992,10 @@ class AppState(
 }
 
 /**
- * What the recording upload queue does when the sign-in changes (the
- * iPhone's `ChunkUploader.resumePending`, `reset`, `hold`, `accountDeleted`).
+ * The phone's recordings, for the rest of the app: what the upload queue does
+ * when the sign-in changes (the iPhone's `ChunkUploader.resumePending`,
+ * `reset`, `hold`, `accountDeleted`), and what it still has of a recording
+ * that waits for the person (A.247).
  */
 interface RecordingHooks {
     /** An account signed in: its queued recordings upload again. */
@@ -1010,4 +1012,19 @@ interface RecordingHooks {
 
     /** Whether this phone holds recorded audio of [account] not yet on the server (any account's when null, #763). */
     fun holdsUnsentAudio(account: Int?): Boolean = false
+
+    /** This install's recording key (#388): which recordings are this phone's. */
+    val deviceKey: String? get() = null
+
+    /** Whether this phone records [sessionId], is stopping it, or sends the rest of it now: it is not offered here meanwhile. */
+    fun hasInHand(sessionId: String): Boolean = false
+
+    /** Sends what waits here of a recording nobody records here any more; true once nothing of it does. */
+    suspend fun sendRest(sessionId: String): Boolean = true
+
+    /** The person discarded the recording: its audio leaves this phone, too. */
+    fun forget(sessionId: String) = Unit
+
+    /** Returns once the server knows which recordings this phone has let go of. */
+    suspend fun awaitReleases() = Unit
 }

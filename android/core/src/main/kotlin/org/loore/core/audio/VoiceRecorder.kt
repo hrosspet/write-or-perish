@@ -94,7 +94,8 @@ object AacConfig {
  * (port of the iPhone's `VoiceRecorder`). Used by Voice and by dictation.
  * Stop, leave and cancel end a recording: Stop queues everything and settles
  * the uploads for finalize; leave queues everything for recovery (#753);
- * cancel drops the segment not yet cut.
+ * cancel drops the segment not yet cut. What is not finalized then is let go
+ * ([letGo]): sent to the end, and offered to the person.
  *
  * Pauses keep the capture running and drop the samples (the microphone
  * stays open, so a lock-screen resume works); a system interruption stops
@@ -113,6 +114,7 @@ class VoiceRecorder(
     private val notes: RecordingNotes = RecordingNotes { },
     /** Seconds per segment (tests shorten it). */
     private val segmentSeconds: Double = 15.0,
+    private val signs: SignsOfLife? = null,
 ) : org.loore.core.voice.VoiceRecording {
     companion object {
         /**
@@ -131,6 +133,7 @@ class VoiceRecorder(
 
     override var onSourceEnded: (() -> Unit)? = null
     override var onFatal: ((String) -> Unit)? = null
+    override var onElsewhere: ((String) -> Unit)? = null
     override var onLimit: ((String) -> Unit)? = null
     override var onRefused: (() -> Unit)? = null
     override var onSourceFailed: (() -> Unit)? = null
@@ -179,6 +182,8 @@ class VoiceRecorder(
         val first = uploader.open(sid, url, firstChunkIndex)
         indexShift = first - heldFirstIndex
         notes.note("claim answered: chunks from $firstChunkIndex" + if (first == firstChunkIndex) "" else "; this phone still holds earlier ones, so from $first")
+        signs?.begin(sid)
+        if (!gateOpen) signs?.paused()
         drainInbox()
     }
 
@@ -196,6 +201,7 @@ class VoiceRecorder(
         heldFirstIndex = firstChunkIndex
         indexShift = 0
         uploader.onFatal = { sid, message -> if (sid == this.sessionId) onFatal?.invoke(message) }
+        uploader.onElsewhere = { sid, sentence -> if (sid == this.sessionId && isRecording) onElsewhere?.invoke(sentence) }
         uploader.onLimit = { sid, message -> if (sid == this.sessionId) onLimit?.invoke(message) }
         uploader.onRefusedRecording = { sid ->
             val mine = sid == this.sessionId && ownerToken != null
@@ -226,10 +232,14 @@ class VoiceRecorder(
         } catch (e: Exception) {
             gateOpen = false
             writer = null
+            holdingChunks = false
+            // Nothing was recorded: a new session is of no use here (the caller discards it).
+            if (!holdChunks) uploader.finished(sessionId)
             releaseOwnership()
             throw e
         }
         this.source = source
+        if (!holdChunks) signs?.begin(sessionId)
     }
 
     private fun releaseOwnership() {
@@ -264,6 +274,7 @@ class VoiceRecorder(
         gateOpen = false
         writer?.flush()
         if (source is FileLike) source?.pause()
+        signs?.paused()
     }
 
     override fun resume() {
@@ -277,6 +288,7 @@ class VoiceRecorder(
         source.resume()
         gateOpen = true
         notes.note("recorder resume")
+        signs?.resumed()
     }
 
     /** System interruption: flush what was captured and hold. */
@@ -285,51 +297,54 @@ class VoiceRecorder(
         gateOpen = false
         writer?.flush()
         source?.pause()
+        signs?.paused()
     }
 
     /** Stops capture, uploads everything, reports what the server stored. */
     override suspend fun stop(): UploadOutcome {
-        gateOpen = false
-        source?.stop()
-        source = null
-        writer?.finish()
         if (holdingChunks) {
             cancel()
             return UploadOutcome(0, 0, emptyList(), CLAIM_FAILED_MESSAGE, prior = heldFirstIndex)
         }
-        drainInbox()
-        val sid = sessionId ?: return UploadOutcome(0, 0, emptyList())
-        val outcome = uploader.settle(sid)
-        notes.note("recorder stop: ${outcome.produced} chunks produced, ${outcome.stored} stored, failed ${outcome.failed}")
-        writer = null
-        releaseOwnership()
-        return outcome
-    }
-
-    /** Abandons the recording: uploads already stored stay; the segment not yet cut is dropped. */
-    override fun cancel() {
-        if (source != null) notes.note("recorder cancel")
         gateOpen = false
         source?.stop()
         source = null
-        writer = null
-        if (holdingChunks) {
-            inbox.popAll()
-            holdingChunks = false
+        writer?.let {
+            it.finish()
+            secondsBeforeWriter += it.secondsWritten
         }
-        sessionId?.let(uploader::close)
+        writer = null
+        drainInbox()
+        val sid = sessionId ?: return UploadOutcome(0, 0, emptyList())
+        signs?.stopping()
+        // A new recording may begin with this recorder while the last chunks go: it is left alone.
+        val token = ownerToken
+        val outcome = uploader.settle(sid)
+        notes.note("recorder stop: ${outcome.produced} chunks produced, ${outcome.stored} stored, failed ${outcome.failed}")
+        if (owners[sid] == token) owners.remove(sid)
+        if (ownerToken == token) {
+            ownerToken = null
+            signs?.end()
+        }
+        return outcome
+    }
+
+    override fun cancel() {
+        val source = source ?: return
+        notes.note("recorder cancel")
+        gateOpen = false
+        source.stop()
+        this.source = null
+        writer = null
+        signs?.end()
+        inbox.popAll()
+        holdingChunks = false
+        sessionId?.let(uploader::letGo)
         releaseOwnership()
     }
 
-    /**
-     * Leaving mid-recording (#753): capture stops, the unfinished segment is
-     * cut and queued with the others, nothing is finalized. The recorder is
-     * free at once; the returned deferred finishes this recording and says
-     * what became of it, then (unless a recorder on this phone opened the
-     * session again) forgets it and calls [discard] (too short, nothing
-     * earlier) or [release] (the server has every piece).
-     */
-    override fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft> {
+    /** As the interface says; the returned deferred also waits for the release of a recording the server has in full. */
+    override fun leave(discard: suspend (String) -> Unit): Deferred<RecordingLeft> {
         val sid = sessionId
         val token = ownerToken
         if (source == null || holdingChunks || sid == null || token == null) {
@@ -349,17 +364,14 @@ class VoiceRecorder(
         this.inbox = ChunkInbox()
         sessionId = null
         ownerToken = null
+        signs?.end()
         return scope.async {
             val left: RecordingLeft = if (keep) {
                 writer?.finish()
                 for (c in inbox.popAll()) uploader.enqueue(sid, RecordedChunk(c.index + shift, c.data, c.duration))
                 val outcome = uploader.settle(sid)
                 notes.note("recorder left: ${outcome.produced} chunks produced, ${outcome.stored} stored, failed ${outcome.failed}")
-                when {
-                    outcome.fatalMessage != null || outcome.produced == 0 -> RecordingLeft.Nothing
-                    outcome.failed.isEmpty() -> RecordingLeft.Stored(sid)
-                    else -> RecordingLeft.Pending(sid)
-                }
+                if (outcome.stored == outcome.produced) RecordingLeft.Stored(sid) else RecordingLeft.Pending(sid)
             } else {
                 notes.note("recorder left: ${"%.1f".format(recorded)} s, not kept")
                 RecordingLeft.Empty(sid)
@@ -369,19 +381,25 @@ class VoiceRecorder(
                 return@async RecordingLeft.Reopened(sid)
             }
             owners.remove(sid)
-            when (left) {
-                is RecordingLeft.Empty -> { uploader.forget(sid); discard(sid) }
-                is RecordingLeft.Stored -> { uploader.forget(sid); release(sid) }
-                else -> Unit
+            if (left is RecordingLeft.Empty) {
+                uploader.forget(sid)
+                discard(sid)
+            } else {
+                uploader.letGo(sid)
+                if (left is RecordingLeft.Stored) uploader.awaitRelease(sid)
             }
             left
         }
     }
 
-    /** The session is finished: forget its local upload state. */
-    override fun forget(sessionId: String) {
-        uploader.forget(sessionId)
-        if (this.sessionId == sessionId) this.sessionId = null
+    override fun letGo(sessionId: String) = uploader.letGo(sessionId)
+
+    override fun forget(sessionId: String) = uploader.finished(sessionId)
+
+    override suspend fun beforeClaim(sessionId: String) = uploader.beforeClaim(sessionId)
+
+    override fun continuedElsewhere() {
+        sessionId?.let { uploader.heard(it, RecordingState.CONTINUED, null) }
     }
 
     private fun level(pcm: ShortArray, count: Int): Float {

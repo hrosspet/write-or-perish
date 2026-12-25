@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.LeftRecording
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.GleanSourceRow
@@ -25,11 +26,11 @@ interface VoiceScreenChecks {
     /** `GET /api/voice/availability?parent=<id>`: null when there is no answer (not a block). */
     suspend fun availability(threadId: Int): VoiceAvailability?
 
-    /** `GET /api/drafts/interrupted`, newest first; empty when there is no answer. */
+    /**
+     * `GET /api/drafts/interrupted`, newest first, then those that another tab or device holds (A.247); empty when
+     * there is no answer.
+     */
     suspend fun interruptedDrafts(): List<InterruptedDraft>
-
-    /** `DELETE /api/drafts/streaming/<sid>/discard`. Never throws. */
-    suspend fun discard(sessionId: String)
 }
 
 /** What only the app can do for the Voice screen (the iPhone's `AudioCenter` and permission prompts). */
@@ -46,12 +47,6 @@ interface VoiceScreenHost {
 
     /** The Voice screen shows (true) or went away (false): the mini-player hides meanwhile. */
     fun voiceScreenVisible(visible: Boolean)
-
-    /** A discarded recording's chunks still queued on this phone go too (M2). */
-    fun forgetLocalChunks(sessionId: String)
-
-    /** Right after a launch: a recording a killed app left is listed only once it is released. */
-    suspend fun awaitAbandonedReleased()
 }
 
 /**
@@ -77,13 +72,20 @@ class VoiceScreenModel(
     val glean: Boolean = false,
 ) {
     data class ScreenState(
-        /** The newest unfinished recording, offered with Continue recording / Discard. */
-        val interrupted: InterruptedDraft? = null,
+        /** Recordings that were left unfinished, offered one after the other. */
+        val unfinished: List<InterruptedDraft> = emptyList(),
+        /** A Discard waits for the server's answer. */
+        val discarding: Boolean = false,
+        /** Why the last one did not work. */
+        val discardProblem: String? = null,
         val recoveryChecked: Boolean = false,
         val availabilityChecked: Boolean = false,
         /** The server's answer for the route's thread (`GET /api/voice/availability`). */
         val threadAvailability: VoiceAvailability? = null,
     ) {
+        /** The one on offer now. */
+        val interrupted: InterruptedDraft? get() = unfinished.firstOrNull()
+
         /** The screen stays blank until both checks have answered. */
         val ready: Boolean get() = recoveryChecked && availabilityChecked
     }
@@ -237,9 +239,13 @@ class VoiceScreenModel(
     suspend fun checkInterrupted() {
         try {
             if (voice.state != VoiceTurnController.State.IDLE) return
-            host.awaitAbandonedReleased()
-            val first = checks.interruptedDrafts().firstOrNull() ?: return
-            _screen.update { it.copy(interrupted = first) }
+            // Right after a launch: a recording a killed app left is listed only once it is released.
+            app.recordingHooks?.awaitReleases()
+            // Not one that this phone still sends, and of those elsewhere only what it could go on recording (A.247).
+            val unfinished = checks.interruptedDrafts()
+                .filter { app.recordingHooks?.hasInHand(it.sessionId) != true && (!it.liveElsewhere || it.canContinueHere) }
+            if (unfinished.isEmpty()) return
+            _screen.update { it.copy(unfinished = unfinished) }
             if (player.isPlaying) {
                 player.pause()
                 resumeAfterRecovery = true
@@ -314,9 +320,10 @@ class VoiceScreenModel(
         return false
     }
 
-    /** Recovery banner: "Continue recording" (the microphone first, before the claim, #388). */
+    /** Recovery banner: "Continue recording" or "Continue here" (the microphone first, before the claim, #388). */
     fun continueRecording(draft: InterruptedDraft) {
-        _screen.update { it.copy(interrupted = null) }
+        if (_screen.value.discarding) return
+        _screen.update { it.copy(unfinished = emptyList(), discardProblem = null) }
         scope.launch {
             if (host.ensureMicrophone()) voice.resumeInterrupted(draft)
             // It could not go on here: the reply the screen was opened for plays.
@@ -324,12 +331,26 @@ class VoiceScreenModel(
         }
     }
 
-    /** Recovery banner: "Discard". A reply the banner paused plays on. */
-    fun discard(draft: InterruptedDraft) {
-        _screen.update { it.copy(interrupted = null) }
-        scope.launch { checks.discard(draft.sessionId) }
-        host.forgetLocalChunks(draft.sessionId)
-        if (resumeAfterRecovery) {
+    /**
+     * Recovery banner: "Discard", or "Leave it there" at one that another device holds, which deletes nothing. A
+     * Discard that is refused (another device records it meanwhile) or gets no answer is said, and the offer stays,
+     * with what this phone still holds of the recording (A.247).
+     */
+    fun dismiss(draft: InterruptedDraft) {
+        if (_screen.value.discarding) return
+        if (draft.liveElsewhere) return offerNext(draft)
+        _screen.update { it.copy(discarding = true, discardProblem = null) }
+        scope.launch {
+            val problem = LeftRecording(app.api, app.recordingHooks).discard(draft.sessionId)
+            _screen.update { it.copy(discarding = false, discardProblem = problem) }
+            if (problem == null) offerNext(draft)
+        }
+    }
+
+    /** After the last one a reply that the banner paused plays on. */
+    private fun offerNext(after: InterruptedDraft) {
+        _screen.update { s -> s.copy(unfinished = s.unfinished.filter { it.sessionId != after.sessionId }, discardProblem = null) }
+        if (_screen.value.unfinished.isEmpty() && resumeAfterRecovery) {
             resumeAfterRecovery = false
             player.play()
         }

@@ -42,6 +42,8 @@ class SpokenRefusalTest {
         assertEquals("Your last payment didn't go through, so Loore doesn't reply. Your recording is saved.", SpokenRefusal.PAYMENT_FAILED.text)
         assertEquals("Your free month has ended, so Loore doesn't reply. Your recording is saved.", SpokenRefusal.FREE_MONTH_ENDED.text)
         assertEquals("Loore doesn't reply on an account without a subscription. Your recording is saved.", SpokenRefusal.NO_SUBSCRIPTION.text)
+        // This phone's own (#1032), as the web's.
+        assertEquals("Recording didn't start. Loore can't be reached.", SpokenRefusal.NOT_REACHED.text)
         for (refusal in SpokenRefusal.entries) {
             assertFalse(refusal.code, refusal.text.any { it.isDigit() })
             val words = if (refusal.isAccessEnded) {
@@ -129,6 +131,14 @@ class SpokenRefusalTest {
     fun noClipMeansTheDevicesSpeech() = runTest {
         voice.say(SpokenRefusal.APPROVAL_WAITING)
         assertEquals(listOf("device ${SpokenRefusal.APPROVAL_WAITING.text}"), said)
+    }
+
+    /** Loore can't be reached (#1032): it isn't asked for a clip first. */
+    @Test
+    fun whatTheServerHasNoClipOfIsSaidAtOnce() = runTest {
+        voice.say(SpokenRefusal.NOT_REACHED)
+        assertEquals(listOf("device ${SpokenRefusal.NOT_REACHED.text}"), said)
+        assertTrue(log.none { it.startsWith("fetch") })
     }
 
     @Test

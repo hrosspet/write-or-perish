@@ -91,20 +91,12 @@ class LostConnectionTest {
     /** The uploader sends a chunk again after an [IOException] (`ChunkUploader.attemptUpload`); an [ApiError] would pass it. */
     @Test
     fun aChunksAnswerCutShortIsTheUploadersIOException(): Unit = runBlocking {
-        val file = File(directory, "chunk_0.body").apply { writeText("body") }
         backend.enqueue(cut(202))
-        backend.enqueue(cut(202))
-        val uploads = listOf<suspend () -> Unit>(
-            { backend.client.uploadFile("/api/drafts/streaming/s1/audio-chunk", "text/plain", file) },
-            { backend.client.uploadBytes("/api/drafts/streaming/s1/audio-chunk", "text/plain", ByteArray(3)) },
-        )
-        uploads.forEach { upload ->
-            try {
-                upload()
-                fail("nothing was thrown")
-            } catch (e: IOException) {
-                assertTrue("$e", ApiError.fromTransport(e).isOffline)
-            }
+        try {
+            backend.client.uploadBytes("/api/drafts/streaming/s1/audio-chunk", "text/plain", ByteArray(3))
+            fail("nothing was thrown")
+        } catch (e: IOException) {
+            assertTrue("$e", ApiError.fromTransport(e).isOffline)
         }
     }
 
@@ -115,12 +107,11 @@ class LostConnectionTest {
      */
     @Test
     fun cancellingInTheMiddleOfTheBodyIsACancellation(): Unit = runBlocking {
-        val file = File(directory, "chunk_0.body").apply { writeText("body") }
         val target = File(directory, "export.txt")
         val requests = mapOf<String, suspend (ApiClient) -> Any>(
             "execute" to { it.execute(ApiRequest("GET", "/api/dashboard/")) },
             "download" to { it.download(ApiRequest("GET", "/api/export/threads"), target) },
-            "uploadFile" to { it.uploadFile("/api/drafts/streaming/s1/audio-chunk", "text/plain", file) },
+            "uploadBytes" to { it.uploadBytes("/api/drafts/streaming/s1/audio-chunk", "text/plain", ByteArray(3)) },
         )
         for ((name, send) in requests) {
             backend.enqueue(MockResponse().setBody("x".repeat(1000)).throttleBody(1, 500, TimeUnit.MILLISECONDS))
