@@ -267,6 +267,21 @@ describe('a new entry', () => {
     console.error.mockRestore();
   });
 
+  test('an account at None: None stands, whatever the draft was begun with', async () => {
+    // The server answers the None that stands (test_draft_settings.py).
+    mockUser = { ...mockUser, default_ai_usage: 'none' };
+    mockServer.drafts['under null'] = {
+      id: 5, content: 'From another day.', privacy_level: 'private', ai_usage: 'none',
+    };
+    await openForm();
+    expect(pickers()).toEqual(['private', 'none']);
+    expect(mockMic.disabledReason).toBe(AUDIO_NEEDS_AI_ACCOUNT);
+    await send();
+    expect(mockServer.sent).toEqual([expect.objectContaining({
+      privacy_level: 'private', ai_usage: 'none',
+    })]);
+  });
+
   test('the simplified form shows the pickers for a draft that brings a setting', async () => {
     mockServer.drafts['under null'] = {
       id: 5, content: 'From another day.', privacy_level: null, ai_usage: 'none',
