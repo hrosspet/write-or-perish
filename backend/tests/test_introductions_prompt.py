@@ -79,3 +79,12 @@ def test_the_paragraph_names_the_page_as_it_is():
     assert text.startswith("## Introductions\n\n")
     # One paragraph, without a placeholder in it.
     assert text.count("\n") == 2 and "{" not in text
+    # Everybody's prompt says that nobody else can read their intentions
+    # (prompts/agentic.txt, "Who can read what"). A published one is the
+    # exception, and only this paragraph tells of it.
+    everybodys = (web.parents[1] / "backend" / "prompts" / "agentic.txt"
+                  ).read_text()
+    assert "no other user can read the user's" in everybodys
+    assert "published on the Intentions page" not in everybodys
+    assert ("exactly as they were published; what was added to such an "
+            "intention later, and its notes, no other user can read") in text
