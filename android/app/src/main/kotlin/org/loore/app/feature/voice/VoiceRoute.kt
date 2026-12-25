@@ -28,7 +28,7 @@ import org.loore.core.voice.VoiceScreenModel
  * the iPhone; refusing either leaves the app usable.
  */
 @Composable
-fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionModels) {
+fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int, container: AppContainer, models: SessionModels) {
     val context = LocalContext.current
     val audio = container.audio
     val pending = remember { arrayOfNulls<CompletableDeferred<Boolean>>(2) }
@@ -91,6 +91,7 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
             parentId = route.parentId,
             resumeLLMId = route.resumeLLMId,
             glean = route.glean,
+            page = models.voicePage(tab, index, route),
         )
     }
     DisposableEffect(model) {
@@ -100,6 +101,9 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
     LaunchedEffect(model) { model.load() }
     VoiceScreen(model, audio.inputLevel, proposal = { content, nodeId, meta ->
         VoiceProposal(container, models, audio.voice, content, nodeId, meta)
+    }, errand = { content, nodeId, meta ->
+        // The session goes on: the note is a link, not the next page (A.240).
+        org.loore.app.feature.errand.ErrandOffer(nodeId, content, meta, container.app, models, stay = true)
     })
 }
 

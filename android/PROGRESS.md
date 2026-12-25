@@ -2078,6 +2078,54 @@ The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
 - **To look at it without a microphone, a model or a payment:** README, "A live
   call on the emulator" (`scripts/call_walk.py`).
 
+## Errands (2026-12-23)
+
+The web's errands (A.240; `docs/ERRANDS.md`, "Android"): the offer under a
+reply and in Voice, the errand's page `/errands/<id>` in all its states, Loore's
+words directly under the answer in the session, the judgement, the line on
+Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`;
+`app/.../feature/errand/`. The server is as the web has it.
+
+- `ErrandModel` is kept for the session under the errand's id, so a note that
+  couldn't be saved stays on its sheet through a tab switch, a rotation and a
+  lost connection. It is not kept when Android ends the app.
+- `ErrandOffers` holds what was pressed under a reply until the server's own
+  record of that reply is read again.
+- A field is described to TalkBack by its question only while it is empty: a
+  description is read in place of the text, and nobody could hear the note
+  before sending it.
+- The models run on `Dispatchers.Main.immediate`: what is launched begins
+  within the launch. A job that clears the variable it is about to be kept in
+  leaves itself there; a change was then never saved after the phone was
+  turned without a connection. `ErrandModel.saveAfter` keeps the job first,
+  and `ErrandsTest` runs the models on a dispatcher that behaves the same.
+- The sheet: `written` says that the person wrote since the last save that
+  reached the server; only without it does the server's text come onto the
+  sheet, and only when it is another one than before (`kept`, as the server
+  has it, without the spaces at the ends of lines). `epoch` grows when a save
+  begins and when it ends, so an answer to an earlier question is dropped, and
+  a question waits for the save under way.
+- **Changed for Voice as a whole:** the Voice screen is made anew after a page
+  over it, another tab or a turned phone, and began its conversation again each
+  time: the reply that was being heard was gone, and the next recording went
+  under the entry the page was opened from. Now it goes on, but only when all
+  of this holds (`VoicePage`, `SessionModels.voicePage`): no other Voice page
+  was opened since, nor the same one again (`Router.voiceOpenings`); the
+  conversation is the one this page began (`VoiceTurnController.conversation`
+  grows when one begins or ends); and a recording, the wait for a reply or a
+  reply stands on the screen. In every other case the page begins as it was
+  opened, as before. A conversation that was ended under an open page (half an
+  hour in the background) no longer makes the next recording a new thread: it
+  goes where the page was opened.
+- Tests: `ErrandsTest`, `ErrandScreensTest`; for Voice `VoiceScreenTest`
+  (which thread each recording goes into) and `VoiceScreenModelTest`.
+- On the emulator, against a server with played providers (nothing was
+  paid): one errand from the offer to the judgement and a second one that is
+  stopped and deleted; every state in dark and light, on a small phone, with
+  the largest text and on a wide screen; the note changed without a
+  connection, also with the phone turned meanwhile; the offer in Voice; the
+  whole thing switched off. TalkBack and a real keyboard were not tried.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |

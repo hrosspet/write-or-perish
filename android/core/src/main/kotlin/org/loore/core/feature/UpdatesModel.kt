@@ -72,6 +72,13 @@ class UpdatesModel(payload: UpdatesPayload, private val api: ApiClient, private 
             "x_disconnected" to "Action needed",
         )
 
+        /**
+         * The line about an errand's end only says that something waits behind
+         * its link: there "Take a look" is the main button, in the last place
+         * (web `UpdatesModal`).
+         */
+        fun looksFirst(n: UpdateNotification): Boolean = n.type == "errand" && !n.link.isNullOrEmpty()
+
         /** "v7 · Aug 9, 2026" for `profile_ready`. */
         fun stamp(n: UpdateNotification): String? {
             val version = n.version ?: return null

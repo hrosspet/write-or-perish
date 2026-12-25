@@ -45,6 +45,10 @@ data class LooreColors(
     /** The page glow is the dark accent in both themes. */
     val pageGlow: Color get() = Color(0xC4, 0x95, 0x6A).copy(alpha = 0.06f)
 
+    /** An errand's sheet and what is written on it (web `errand.css`): the one lit thing on its page. */
+    val sheet: Color get() = if (isLight) Color(0xFF, 0xFD, 0xF8) else Color(0xDD, 0xD6, 0xC8)
+    val ink: Color get() = if (isLight) Color(0x1F, 0x1C, 0x17) else Color(0x1D, 0x1A, 0x15)
+
     /** Dialog backdrop `rgba(0,0,0,0.7)`. */
     val dialogBackdrop: Color get() = Color.Black.copy(alpha = 0.7f)
 }

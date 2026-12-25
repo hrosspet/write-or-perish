@@ -1,5 +1,6 @@
 package org.loore.app
 
+import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -21,15 +22,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.voice.VoiceScreen
 import org.loore.app.feature.voice.VoiceScreenContent
 import org.loore.app.feature.voice.VoiceScreenState
+import org.loore.app.state.SessionModels
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.QueueChapter
 import org.loore.core.audio.QueueEngine
@@ -45,6 +50,10 @@ import org.loore.core.model.CurrentUser
 import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.LLMStatus
 import org.loore.core.model.Plan
+import org.loore.core.model.TaskStatus
+import org.loore.core.model.ThreadLength
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
 import org.loore.core.net.ApiClient
 import org.loore.core.net.ApiError
 import org.loore.core.net.SseMessage
@@ -59,6 +68,7 @@ import org.loore.core.voice.SpokenRefusal
 import org.loore.core.voice.StreamingClaimResponse
 import org.loore.core.voice.StreamingInitResponse
 import org.loore.core.voice.StreamingSessionStatus
+import org.loore.core.voice.StreamingStatus
 import org.loore.core.voice.TTSStatus
 import org.loore.core.voice.TTSTriggerOutcome
 import org.loore.core.voice.VoiceAIBlock
@@ -74,7 +84,9 @@ import org.loore.core.voice.VoiceScreenHost
 import org.loore.core.voice.VoiceScreenModel
 import org.loore.core.voice.VoiceSessionResponse
 import org.loore.core.voice.VoiceTurnController
+import org.loore.core.voice.VoiceTurnController.Phase
 import org.loore.core.voice.VoiceTurnController.State
+import java.time.Duration
 
 /**
  * The Voice screen under Robolectric (no emulator, no audio, no network):
@@ -92,16 +104,27 @@ class VoiceScreenTest {
     private class Backend : VoiceBackend {
         private fun offline(): Nothing = throw ApiError.Transport(ApiError.TransportKind.OFFLINE, "offline")
         val inits = mutableListOf<Int?>()
+
+        /** The reply's node that each recording gets (one without anything to be read aloud); empty: no server. */
+        val replies = ArrayDeque<Int>()
         override suspend fun startSession(parentId: Int?, aiUsage: String): StreamingInitResponse {
             inits += parentId
-            offline()
+            return if (replies.isEmpty()) offline() else StreamingInitResponse("sid-${inits.size}")
         }
         override suspend fun claimSession(sessionId: String): StreamingClaimResponse = offline()
         override fun uploadUrl(sessionId: String) = "/api/drafts/streaming/$sessionId/audio-chunk"
-        override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) = offline()
-        override suspend fun sessionStatus(sessionId: String): StreamingSessionStatus = offline()
+        override suspend fun finalize(sessionId: String, totalChunks: Int, parentId: Int?, model: String?, entry: String?) {
+            if (replies.isEmpty()) offline()
+        }
+        override suspend fun sessionStatus(sessionId: String): StreamingSessionStatus {
+            val reply = replies.removeFirstOrNull() ?: offline()
+            return StreamingSessionStatus(streamingStatus = StreamingStatus.COMPLETED, content = "Spoken.", llmNodeId = reply, userNodeId = reply - 1)
+        }
         override suspend fun legacyVoice(content: String, model: String?, aiUsage: String?, parentId: Int?, sessionId: String?, entry: String?): VoiceSessionResponse = offline()
-        override suspend fun llmStatus(nodeId: Int): LLMStatus = offline()
+        /** The replies that are never finished. */
+        val awaited = mutableSetOf<Int>()
+        override suspend fun llmStatus(nodeId: Int): LLMStatus =
+            if (nodeId in awaited) LLMStatus(nodeId, TaskStatus.PROCESSING) else LLMStatus(nodeId, TaskStatus.COMPLETED, content = "")
         override suspend fun startGlean(nodeId: Int, source: String?): GleanStartResponse = offline()
         override suspend fun requestTTS(nodeId: Int): TTSTriggerOutcome = offline()
         override suspend fun ttsStatus(nodeId: Int): TTSStatus = offline()
@@ -114,7 +137,7 @@ class VoiceScreenTest {
         override suspend fun postTiming(nodeId: Int, marks: Map<String, Double>, offsetMs: Double, rttMs: Double) = Unit
     }
 
-    private class Recorder : VoiceRecording {
+    private class Recorder(private val chunks: Int = 0) : VoiceRecording {
         override val elapsed = 0.0
         override var onSourceEnded: (() -> Unit)? = null
         override var onFatal: ((String) -> Unit)? = null
@@ -127,7 +150,7 @@ class VoiceScreenTest {
         override fun pause() = Unit
         override fun resume() = Unit
         override fun interrupt() = Unit
-        override suspend fun stop() = UploadOutcome(produced = 0, stored = 0, failed = emptyList())
+        override suspend fun stop() = UploadOutcome(produced = chunks, stored = chunks, failed = emptyList())
         override fun cancel() = Unit
         override fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft> =
             CompletableDeferred(RecordingLeft.Nothing)
@@ -352,6 +375,24 @@ class VoiceScreenTest {
         compose.onNodeWithTag("voice.continue").assertIsDisplayed().assertIsEnabled()
     }
 
+    /** An errand's offer (A.240) stands between the player and Continue, for the reply that was just heard. */
+    @Test
+    fun anErrandsOfferStandsUnderThePlayer() {
+        val turn = VoiceTurnController.Snapshot(state = State.DONE, lastReplyNodeId = 101, replyContent = "Yes.\n\n### Errand\nI could look.")
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                VoiceScreenContent(
+                    state(turn = turn), model(), level = 0f,
+                    proposal = { _, _, _ -> error("the reply has no proposal") },
+                    errand = { content, nodeId, _ -> androidx.compose.material3.Text("offer of $nodeId: ${content.substringAfterLast('\n')}") },
+                )
+            }
+        }
+        val offer = compose.onNodeWithText("offer of 101: I could look.").fetchSemanticsNode().positionInRoot.y
+        assertTrue(offer > compose.onNodeWithTag("voice.playPause").fetchSemanticsNode().positionInRoot.y)
+        assertTrue(offer < compose.onNodeWithTag("voice.continue").fetchSemanticsNode().positionInRoot.y)
+    }
+
     @Test
     fun playbackAtTheThreadsLimitOffersANewThread() {
         show(state(turn = VoiceTurnController.Snapshot(state = State.DONE, aiBlock = VoiceAIBlock.threadTooLong())))
@@ -449,6 +490,185 @@ class VoiceScreenTest {
         compose.onNodeWithText("Voice mode needs AI").assertIsDisplayed()
         compose.onNodeWithTag("voice.record").assertDoesNotExist()
         assertEquals(emptyList<Int?>(), backend.inits)
+    }
+
+    // Which thread a recording goes into, when the screen is made again for its page (review of PR 999).
+
+    /** The stacks, the conversation, and a screen for the page on top, made as `MainTabs` and `VoiceRoute` make it. */
+    private inner class Phone {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        private val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
+        val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope)
+            .apply { useForTesting(USER) }
+        val router get() = app.router
+        val models = SessionModels(app)
+        val voice = VoiceTurnController(backend, Recorder(chunks = 1), Audio(), Notices(), scope).apply { aiUsage = { "chat" } }
+        lateinit var screen: VoiceScreenModel
+
+        /** The Voice page on top is drawn. */
+        fun draw() {
+            val path = router.path(router.selectedTab.value)
+            val route = path.last() as AppRoute.Voice
+            models.prune(router.paths.value)
+            screen = VoiceScreenModel(
+                app, voice, VoiceApprovals(api, voice, scope), Checks(), player, Host(), models.prefetch, scope,
+                route.parentId, route.resumeLLMId, route.glean, page = models.voicePage(router.selectedTab.value, path.size - 1, route),
+            )
+            screen.appear()
+            kotlinx.coroutines.runBlocking { screen.load() }
+        }
+
+        /** Another page, another tab or no app at all is there instead. */
+        fun gone() {
+            screen.disappear()
+            models.prune(router.paths.value)
+        }
+
+        /** Record, or Continue under a reply: the thread the recording went into. */
+        fun speaks(reply: Int): Int? {
+            backend.replies += reply
+            if (voice.phase == Phase.PLAYBACK) screen.continueConversation() else screen.startRecording()
+            until(State.RECORDING)
+            voice.stop()
+            until(if (reply in backend.awaited) State.AWAITING_AUDIO else State.DONE)
+            return backend.inits.last()
+        }
+
+        fun until(state: State) {
+            repeat(100) {
+                if (voice.state != state) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            }
+            assertEquals(state, voice.state)
+        }
+    }
+
+    /** An errand's note, or another tab, and back: the reply is still there, and Continue goes on under it. */
+    @Test
+    fun aPageOverVoiceLeavesTheConversationAsItWas() {
+        val phone = Phone()
+        phone.app.open(AppRoute.Voice(12))
+        phone.draw()
+        assertEquals(12, phone.speaks(reply = 40))
+        phone.router.push(AppRoute.Errand(7))
+        phone.gone()
+        assertTrue(phone.models.voiceShowsBelow(40))
+        assertFalse("the errand of another session", phone.models.voiceShowsBelow(30))
+        phone.router.pop()
+        phone.draw()
+        assertEquals(State.DONE, phone.voice.state)
+        assertEquals(40, phone.speaks(reply = 42))
+        phone.voice.noteThreadLength(ThreadLength.LIMIT)
+        phone.router.select(AppTab.LOG)
+        phone.gone()
+        phone.router.select(AppTab.REFLECT)
+        phone.draw()
+        assertTrue("a thread that is full stays so", phone.screen.aiBlock()!!.isThreadTooLong)
+    }
+
+    /** "Voice Mode" on the same entry again, from the Log: the stack is the same list as before, the conversation is a new one. */
+    @Test
+    fun voiceModeAgainOnTheSameEntryAnswersThatEntry() {
+        val phone = Phone()
+        phone.router.select(AppTab.LOG)
+        phone.router.push(AppRoute.Thread(12))
+        phone.app.open(AppRoute.Voice(12))
+        phone.draw()
+        assertEquals(12, phone.speaks(reply = 40))
+        val stack = phone.router.path(AppTab.REFLECT)
+        phone.router.select(AppTab.LOG)
+        phone.gone()
+        phone.app.open(AppRoute.Voice(12))
+        assertEquals(stack, phone.router.path(AppTab.REFLECT))
+        phone.draw()
+        assertEquals("nothing of the last conversation is shown", State.IDLE, phone.voice.state)
+        assertEquals(12, phone.speaks(reply = 50))
+    }
+
+    /** The app swiped away, or half an hour in the background: the conversation is over, the page is still there. */
+    @Test
+    fun aConversationThatWasEndedBeginsAsItsPageWasOpened() {
+        val phone = Phone()
+        phone.router.push(AppRoute.Thread(12))
+        phone.app.open(AppRoute.Voice(12))
+        phone.draw()
+        assertEquals(12, phone.speaks(reply = 40))
+        phone.voice.tearDown()
+        phone.gone()
+        phone.draw()
+        assertEquals(12, phone.speaks(reply = 50))
+        // The same with the page left open.
+        phone.voice.tearDown()
+        assertEquals(12, phone.speaks(reply = 60))
+        assertEquals(60, phone.speaks(reply = 62))
+        // Over, also when the lock screen began something new meanwhile.
+        phone.voice.tearDown()
+        phone.gone()
+        phone.voice.startNewConversation(77)
+        assertFalse(phone.models.voicePage(AppTab.REFLECT, 1, AppRoute.Voice(12)).goesOn)
+    }
+
+    /** Voice, a thread, Voice on that thread, and back twice: the first page doesn't show the other's conversation. */
+    @Test
+    fun anotherVoicePageAboveLeavesNothingOnTheFirst() {
+        val phone = Phone()
+        phone.app.open(AppRoute.Voice())
+        phone.draw()
+        assertNull(phone.speaks(reply = 40))
+        phone.router.push(AppRoute.Thread(99))
+        phone.gone()
+        phone.app.open(AppRoute.Voice(99))
+        phone.draw()
+        assertEquals(99, phone.speaks(reply = 140))
+        phone.router.pop()
+        phone.gone()
+        phone.router.pop()
+        phone.draw()
+        assertEquals(State.IDLE, phone.voice.state)
+        assertNull(phone.speaks(reply = 150))
+    }
+
+    /** A recording that runs is kept on whatever Voice page opens, and goes where it was begun; the next one goes where that page was opened. */
+    @Test
+    fun aRunningRecordingIsKeptAndTheNextOneIsThePagesOwn() {
+        val phone = Phone()
+        phone.app.open(AppRoute.Voice(12))
+        phone.draw()
+        backend.replies += 40
+        phone.screen.startRecording()
+        phone.until(State.RECORDING)
+        phone.router.push(AppRoute.Thread(99))
+        phone.gone()
+        phone.app.open(AppRoute.Voice(99))
+        phone.draw()
+        assertEquals(State.RECORDING, phone.voice.state)
+        assertEquals(12, phone.voice.threadParentId)
+        backend.awaited += 40
+        phone.voice.stop()
+        phone.until(State.AWAITING_AUDIO)
+        phone.voice.cancelProcessing()
+        assertEquals(99, phone.speaks(reply = 140))
+    }
+
+    /** After ✕ the page shows only Record; made again, it begins as it was opened, as it always did. */
+    @Test
+    fun aPageThatShowsNothingBeginsAnew() {
+        val phone = Phone()
+        phone.app.open(AppRoute.Voice(12))
+        phone.draw()
+        assertEquals(12, phone.speaks(reply = 40))
+        backend.awaited += 42
+        assertEquals(40, phone.speaks(reply = 42))
+        phone.router.push(AppRoute.Errand(7))
+        phone.gone()
+        phone.router.pop()
+        phone.draw()
+        assertEquals("a reply that is awaited is still awaited", State.AWAITING_AUDIO, phone.voice.state)
+        phone.voice.cancelProcessing()
+        phone.router.select(AppTab.LOG)
+        phone.gone()
+        phone.router.select(AppTab.REFLECT)
+        phone.draw()
+        assertEquals(12, phone.speaks(reply = 50))
     }
 
     companion object {

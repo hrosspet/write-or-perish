@@ -534,6 +534,10 @@ class VoiceTurnController(
 
     private fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
 
+    /** Grows whenever a conversation begins or ends: a page knows by it whether the one it began is still the one here ([VoicePage]). */
+    var conversation = 0
+        private set
+
     // MARK: Record
 
     /** The Voice screen opened with `?parent=`: the next recording replies there. */
@@ -549,6 +553,7 @@ class VoiceTurnController(
      */
     fun startNewConversation(parentId: Int?, glean: Boolean = false, replyFollows: Boolean = false) {
         if (phase == Phase.RECORDING) return
+        conversation += 1
         if (state != State.IDLE) {
             timing.endTurn()
             resetTurn(keepQueue = false)
@@ -2100,6 +2105,7 @@ class VoiceTurnController(
 
     /** Leaving the Voice screen (the web's unmount cleanup). */
     fun tearDown(): Deferred<RecordingLeft>? {
+        conversation += 1
         timing.endTurn()
         // Left mid-recording (#753): the recorder queues the unfinished segment
         // with the others, so the recovery banner has everything said, and is
@@ -2477,7 +2483,8 @@ class VoiceTiming(private val backend: VoiceBackend, private val scope: Coroutin
  * The route's `parent` / `resume`, applied once per Voice screen (the web reads
  * them from the URL at mount, M10). The screen appears again after a tab
  * switch or after Text Mode is closed; re-applying would fork the conversation
- * back to the route's parent, or replay the resumed reply.
+ * back to the route's parent, or replay the resumed reply. On Android the
+ * screen is made again each time; what it goes on with, [VoicePage] says.
  */
 class VoiceRouteParameters(
     val parentId: Int?,
@@ -2497,14 +2504,16 @@ class VoiceRouteParameters(
      * aside first. Otherwise "Voice Mode" on an earlier node showed the old
      * session instead of branching there, and a Voice screen without `parent`
      * replied to the last thread. A recording in progress is kept: it is the
-     * person's live audio.
+     * person's live audio. So is a conversation that this very page began and
+     * still shows ([page]).
      */
-    fun applyOnce(voice: VoiceTurnController, gleanEnabled: Boolean = false) {
+    fun applyOnce(voice: VoiceTurnController, gleanEnabled: Boolean = false, page: VoicePage? = null) {
         if (applied) return
         applied = true
-        if (voice.phase == VoiceTurnController.Phase.RECORDING) return
+        if (page?.goesOn == true || voice.phase == VoiceTurnController.Phase.RECORDING) return
         voice.startNewConversation(parentId, glean && gleanEnabled, replyFollows = resumeLLMId != null)
         pendingReplyId = resumeLLMId
+        page?.began(voice)
     }
 
     /**
@@ -2516,4 +2525,31 @@ class VoiceRouteParameters(
         pendingReplyId = null
         voice.resumeReply(nodeId, parentId)
     }
+}
+
+/**
+ * One opened Voice page and the conversation it began, across the screens that
+ * are made for it: a page over it (an errand's note, A.240), another tab or a
+ * turned phone makes the screen again. The conversation goes on only when it is
+ * the page's own and something of it stands on the screen; in every other case
+ * the page begins as it was opened. So a recording never goes into a thread
+ * that the page doesn't show.
+ */
+class VoicePage {
+    private var voice: VoiceTurnController? = null
+    private var conversation = 0
+
+    fun began(voice: VoiceTurnController) {
+        this.voice = voice
+        conversation = voice.conversation
+    }
+
+    /** The conversation here is the one this page began: it has not ended, and no other one began since. */
+    val isItsOwn: Boolean get() = voice?.let { it.conversation == conversation } ?: false
+
+    /** What the page began is still there to be seen: a recording, the wait for a reply, the reply. */
+    val goesOn: Boolean get() = isItsOwn && voice?.state != VoiceTurnController.State.IDLE
+
+    /** The conversation goes on, and [nodeId] is the reply on the screen. */
+    fun shows(nodeId: Int): Boolean = goesOn && voice?.lastReplyNodeId == nodeId
 }

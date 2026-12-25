@@ -78,6 +78,8 @@ class VoiceScreenModel(
     val parentId: Int?,
     val resumeLLMId: Int?,
     val glean: Boolean = false,
+    /** The opened page this screen is made for, with the conversation it began. */
+    private val page: VoicePage = VoicePage(),
 ) {
     data class ScreenState(
         /** The newest unfinished recording, offered with Continue recording / Discard. */
@@ -195,7 +197,7 @@ class VoiceScreenModel(
 
     /** The route's `parent` / `resume` / `glean`, once per screen. */
     private fun applyRoute() {
-        route.applyOnce(voice, app.capabilities.gleanEnabled)
+        route.applyOnce(voice, app.capabilities.gleanEnabled, page)
         playPendingReply()
     }
 
@@ -218,7 +220,8 @@ class VoiceScreenModel(
         val firstCheck = !_screen.value.availabilityChecked
         try {
             if (_screen.value.availabilityChecked && aiBlock() == null) return
-            voice.clearAIBlock()
+            // A conversation that goes on keeps its thread's limit: nothing new was asked.
+            if (!page.goesOn) voice.clearAIBlock()
             val threadId = routeThreadId ?: return
             val answer = checks.availability(threadId)
             _screen.update { it.copy(threadAvailability = answer) }
@@ -273,7 +276,13 @@ class VoiceScreenModel(
             return
         }
         if (refusedForAccess(SpendCap.Action.RECORD)) return
-        afterMicrophone { voice.start() }
+        afterMicrophone {
+            // The conversation was ended under the open page (half an hour in the
+            // background), or a recording from another page ran out on this one:
+            // the next one goes where the page was opened.
+            if (!page.isItsOwn) begin(parentId)
+            voice.start()
+        }
     }
 
     /**
@@ -282,11 +291,11 @@ class VoiceScreenModel(
      * first question, `/voice?resume=`). Refused, nothing starts and a reply
      * plays on.
      */
-    private fun afterMicrophone(begin: () -> Unit) {
+    private fun afterMicrophone(turn: () -> Unit) {
         scope.launch {
             if (!host.ensureMicrophone()) return@launch
             host.requestNotificationPermission()
-            begin()
+            turn()
         }
     }
 
@@ -351,9 +360,14 @@ class VoiceScreenModel(
     /** "Start a new thread" where the thread is too long for another reply (#648): a fresh conversation, as the Voice tab opens one. */
     fun startNewThread() {
         voice.clearAIBlock()
-        voice.startNewConversation(null, glean && app.capabilities.gleanEnabled)
+        begin(null)
         // A new screen without the thread: its route check finds no block.
         if (routeThreadId != null) app.router.replaceTop(AppRoute.Voice(null, null, glean))
+    }
+
+    private fun begin(parentId: Int?) {
+        voice.startNewConversation(parentId, glean && app.capabilities.gleanEnabled)
+        page.began(voice)
     }
 
     /** "Account settings" under the AI usage block: the Default AI usage row. */
