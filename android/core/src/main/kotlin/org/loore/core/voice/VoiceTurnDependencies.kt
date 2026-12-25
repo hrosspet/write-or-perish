@@ -22,9 +22,10 @@ interface VoiceBackend {
 
     /**
      * `POST …/claim` before "Continue recording" (#388): this phone becomes the
-     * session's writer, and the device that recorded it before is refused.
+     * session's writer, and recording stops at the device that had it before.
+     * [takeOver]: also while that device still holds it (A.247).
      */
-    suspend fun claimSession(sessionId: String): StreamingClaimResponse
+    suspend fun claimSession(sessionId: String, takeOver: Boolean = false): StreamingClaimResponse
 
     /** The session's chunk upload address, as a path (`/api/drafts/streaming/<sid>/audio-chunk`). */
     fun uploadUrl(sessionId: String): String
@@ -77,13 +78,6 @@ interface VoiceBackend {
     suspend fun discard(sessionId: String)
 
     /**
-     * `POST …/release`: this phone no longer records the session, so the
-     * server offers it for recovery now (the web's pagehide beacon, #320).
-     * Never throws.
-     */
-    suspend fun release(sessionId: String)
-
-    /**
      * `GET /api/tool-approvals?node=<id>`: the write tool calls waiting for the
      * person's approval in that node's thread (Peter, 2026-11-12).
      */
@@ -113,8 +107,15 @@ interface VoiceRecording {
     /** Debug file source reached its end (acts as "stop and send"). */
     var onSourceEnded: (() -> Unit)?
 
-    /** An upload failed fatally (`init_parse_failed`): the session is dead. */
+    /** The server could not read the recording's beginning (`init_parse_failed`): it stops here. The audio stays on the phone. */
     var onFatal: ((String) -> Unit)?
+
+    /**
+     * Another device went on with the recording, or it has ended (A.247), with
+     * the sentence for the person: recording stops here, what is left is sent,
+     * and nothing is finalized. Not while [stop] runs: its outcome has it.
+     */
+    var onElsewhere: ((String) -> Unit)?
 
     /**
      * The server refused a chunk as past what one recording may hold (the
@@ -168,23 +169,38 @@ interface VoiceRecording {
     suspend fun stop(): UploadOutcome
 
     /**
-     * Abandons the recording (uploads already stored stay on the server; the
-     * segment not yet cut is dropped).
+     * A continued recording whose claim failed ends: what was recorded while it
+     * waited is dropped. Any other recording that runs is left as by [leave],
+     * without the segment not yet cut.
      */
     fun cancel()
 
     /**
      * Leaving mid-recording (#753): capture stops, the unfinished segment is
      * queued with the others, nothing is finalized. Free for a new recording at
-     * once; the result says what became of the session. When its uploads have
-     * settled, and only if no recorder on this phone opened the session again
-     * meanwhile, its upload state is forgotten and [discard] (nothing worth
-     * keeping) or [release] (the server has every piece) is called.
+     * once; the result says what became of the session, which is let go
+     * ([letGo]) unless a recorder on this phone opened it again meanwhile.
+     * One with nothing worth keeping goes to [discard] instead.
      */
-    fun leave(release: suspend (String) -> Unit, discard: suspend (String) -> Unit): Deferred<RecordingLeft>
+    fun leave(discard: suspend (String) -> Unit): Deferred<RecordingLeft>
 
-    /** The session is finished: forget its local upload state. */
+    /**
+     * Stopped, but not finalized: what is left is sent, then the session is
+     * released on the server, so that it is offered to the person at once.
+     */
+    fun letGo(sessionId: String)
+
+    /** The session is finalized or discarded: forgotten here once nothing of it is left to send. */
     fun forget(sessionId: String)
+
+    /**
+     * Before the claim of a continued recording: a release of it that is still
+     * on its way is waited for, and none is sent until the claim has answered.
+     */
+    suspend fun beforeClaim(sessionId: String)
+
+    /** The recording's transcription stream said that another device went on with it (#388). */
+    fun continuedElsewhere()
 }
 
 /** The queue player as the turn sees it (live: the app's chunk queue player). */

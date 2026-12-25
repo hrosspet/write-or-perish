@@ -66,12 +66,6 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
             }
 
             override fun voiceScreenVisible(visible: Boolean) = audio.setVoiceScreenVisible(visible)
-
-            override fun forgetLocalChunks(sessionId: String) = container.uploads.uploader.forget(sessionId)
-
-            override suspend fun awaitAbandonedReleased() {
-                container.uploads.releasing?.join()
-            }
         }
     }
     val scope = rememberCoroutineScope()

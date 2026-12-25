@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.loore.core.audio.SignsOfLife
 import org.loore.core.feature.ToolApproval
 import org.loore.core.json.double
 import org.loore.core.json.string
@@ -37,7 +38,7 @@ object VoicePaths {
  * [VoiceBackend] over the app's [ApiClient] and [SseClient] (port of
  * `LiveVoiceBackend`). [deviceKey] is this install's recording device key
  * (`RecordingDevice.key` on the iPhone: one random id kept on the phone),
- * sent with init, claim, finalize and release (#388). Nothing here logs.
+ * sent with every request about a recording (#388, A.247). Nothing here logs.
  */
 class LiveVoiceBackend(
     private val api: () -> ApiClient,
@@ -57,8 +58,32 @@ class LiveVoiceBackend(
         return api().post(ApiPath.STREAMING_INIT, body, StreamingInitResponse::from)
     }
 
-    override suspend fun claimSession(sessionId: String): StreamingClaimResponse =
-        api().post(ApiPath.streamingClaim(sessionId), buildJsonObject { put("device_key", deviceKey()) }, StreamingClaimResponse::from)
+    override suspend fun claimSession(sessionId: String, takeOver: Boolean): StreamingClaimResponse {
+        val body = buildJsonObject {
+            put("device_key", deviceKey())
+            if (takeOver) put("take_over", true)
+        }
+        return api().post(ApiPath.streamingClaim(sessionId), body, StreamingClaimResponse::from)
+    }
+
+    /**
+     * `POST …/alive` ([SignsOfLife]): null without an answer. A server from
+     * before A.247 (404 without a code) wants no such word, and says nothing.
+     */
+    suspend fun alive(sessionId: String, resumed: Boolean, asleep: Boolean): SignsOfLife.Answer? {
+        val body = buildJsonObject {
+            put("device_key", deviceKey())
+            if (resumed) put("resumed", true)
+            if (asleep) put("asleep", true)
+        }
+        return try {
+            api().post(ApiPath.streamingAlive(sessionId), body, SignsOfLife.Answer::from)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     override fun uploadUrl(sessionId: String): String = ApiPath.streamingChunk(sessionId)
 
@@ -121,11 +146,7 @@ class LiveVoiceBackend(
     }
 
     override suspend fun discard(sessionId: String) {
-        quietly { api().send(ApiRequest("DELETE", ApiPath.streamingDiscard(sessionId))) }
-    }
-
-    override suspend fun release(sessionId: String) {
-        quietly { api().send(streamingRelease(sessionId)) }
+        quietly { api().send(streamingDiscard(sessionId)) }
     }
 
     override suspend fun pendingApprovals(nodeId: Int): List<ToolApproval> =
@@ -156,9 +177,9 @@ class LiveVoiceBackend(
         null
     }
 
-    /** `GET /api/drafts/interrupted`, newest first; empty when there is no answer. */
+    /** The key says that this app knows recordings another device holds (A.247). */
     override suspend fun interruptedDrafts(): List<InterruptedDraft> = try {
-        val response = api().execute(ApiRequest("GET", ApiPath.INTERRUPTED_DRAFTS))
+        val response = api().execute(ApiRequest("GET", ApiPath.INTERRUPTED_DRAFTS, query = listOf("device_key" to deviceKey())))
         InterruptedDraft.list(response.body)
     } catch (e: CancellationException) {
         throw e
@@ -184,10 +205,27 @@ class LiveVoiceBackend(
             }
         }
 
-    /** `POST …/release` for a recording this phone left mid-way (#753), with its device key. */
-    fun streamingRelease(sessionId: String): ApiRequest =
-        ApiRequest.json("POST", ApiPath.streamingRelease(sessionId), buildJsonObject { put("device_key", deviceKey()) })
-            .copy(timeoutSeconds = RELEASE_TIMEOUT_SECONDS)
+    /** `DELETE …/discard`. With the device key: what this phone still sends of the recording is not kept either (A.247). */
+    fun streamingDiscard(sessionId: String): ApiRequest =
+        ApiRequest("DELETE", ApiPath.streamingDiscard(sessionId), query = listOf("device_key" to deviceKey()))
+
+    /**
+     * `POST …/release` for a recording this phone makes no more (#753), with
+     * its device key ([org.loore.core.audio.ChunkUploader.release]). Returns
+     * whether that is settled: another device has it, or it is gone, settles
+     * it too; no answer, no sign-in and the server's own trouble do not.
+     */
+    suspend fun release(sessionId: String): Boolean = try {
+        api().send(
+            ApiRequest.json("POST", ApiPath.streamingRelease(sessionId), buildJsonObject { put("device_key", deviceKey()) })
+                .copy(timeoutSeconds = RELEASE_TIMEOUT_SECONDS),
+        )
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ApiError) {
+        e.status?.let { it != 401 && it < 500 } ?: false
+    }
 
     private suspend fun quietly(block: suspend () -> Unit) {
         try {
