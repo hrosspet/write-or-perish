@@ -417,9 +417,9 @@ class World:
         self.paragraphs = bool(seed % 2)
         self.said, self.model = Said(), Model(seed, self.paragraphs)
         self.before_repair = frozenset()
-        self.subjects, self.texts = {}, {}
-        self.n_batches = self.n_tasks = self.n_users = 0
-        self.points = self.commits = None
+        self.subjects = {}   # mark -> the subject of its sentence
+        self.n_batches = self.n_tasks = 0
+        self.points = self.commits = self.fault = None
         self.asides, self.dead, self.depth = {}, False, 0
         self.clock.now = START
         self.set_way(way)
@@ -529,8 +529,9 @@ class World:
         out = self.model.answer(messages)
         read = self.model.calls[-1][1] & self.said.unread
         if read:
-            raise Failure(f"a model was sent words written under AI usage "
-                          f"None: {sorted(read)}")
+            self.fault = Failure(f"a model was sent words written under AI "
+                                 f"usage None: {sorted(read)}")
+            raise self.fault    # the job may catch it; ``check`` does not
         return out
 
     def _complete(self, model_id, messages, api_keys, **_kw):
@@ -929,7 +930,8 @@ class World:
                              held)
             self.saved(new_id)
         else:
-            self.said.unread |= marks(after) - marks(before)
+            self.said.unread |= (marks(after) - marks(before)
+                                 - self.said.written)
         added = " ".join(sorted(marks(after) - marks(before)))
         return f"{version_id} -> {new_id} {added}{'' if readable else ' None'}"
 
@@ -1007,6 +1009,8 @@ class World:
     def check(self, at_rest=False):
         """The sentence at the top of this file, read from the database."""
         from backend.tasks import exports
+        if self.fault is not None:
+            raise self.fault
         with self.process():
             profile = self.profile()
             if profile is None:

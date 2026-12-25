@@ -3,7 +3,8 @@ import or an update (#619). In a small world (profile_world): the stories
 that once lost something, random ones, and the rules by themselves
 (utils/profile_edits). After every step of a story the world checks that
 each version the person saved is contained in the profile or waits to be
-merged, and that their words are in the text of the one or the other.
+merged, that their words are in the text of the one or the other, and that
+none they removed came back.
 """
 import os
 import sys
