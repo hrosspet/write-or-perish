@@ -19,6 +19,10 @@ const EVENT = 'loore:subscription-required';
 let _paymentsEnabled = false;
 let _required = false;
 let _message = null;
+// The waiting list's sentence, from the user object (null for everybody
+// else): what a refused press says before any answer of the server's has
+// said it.
+let _waitingMessage = null;
 
 if (typeof window !== 'undefined') {
   window.addEventListener(EVENT, (e) => {
@@ -41,6 +45,12 @@ export function rememberSubscription(user) {
   // the replies of their first reflection; the server keeps them there.
   _required = !!(_paymentsEnabled && sub && sub.ai_replies === false
     && !freePeriodNotStarted(user));
+  // An account on the waiting list reads the same sentence at a refused
+  // press (Voice's Record, Glean) as on the Account page. Whoever leaves
+  // the list doesn't keep it.
+  const waiting = (onWaitingList(user) && sub.waiting_list_message) || null;
+  if (_waitingMessage && _message === _waitingMessage) _message = null;
+  _waitingMessage = waiting;
 }
 
 // Payments on and the account was never let in (no subscription yet, or
@@ -89,7 +99,7 @@ export function isSubscriptionRequired() {
 }
 
 export function subscriptionMessage() {
-  return _message || DEFAULT_SUBSCRIPTION_MESSAGE;
+  return _message || _waitingMessage || DEFAULT_SUBSCRIPTION_MESSAGE;
 }
 
 // Raise the banner (and set the flag): a refused press, a 402, or a 2xx
@@ -127,6 +137,7 @@ export function resetSubscriptionForTests() {
   _paymentsEnabled = false;
   _required = false;
   _message = null;
+  _waitingMessage = null;
 }
 
 // ── Display ──────────────────────────────────────────────────────────
