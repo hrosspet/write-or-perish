@@ -120,6 +120,21 @@ class CirclesFormTest : StubbedAppTest() {
         assertEquals(listOf("anna", "seowriter"), another.sharedReplyReaders)
     }
 
+    /** Everybody else has left the thread: the form says so, and there is nobody to name before Send. */
+    @Test
+    fun aThreadThatEverybodyElseHasLeftNamesNobody() = test {
+        circlesOn()
+        stub("""{"entry_id":3,"author":"seowriter","is_author":true,"readers":[],"is_entry":false}""")
+        val model = reply()
+        assertTrue(model.repliesInSharedThread)
+        assertEquals("No other user can read this now.", model.circlesNote)
+        model.content = "Thank you."
+        model.submit()
+        assertNull(model.dialog)
+        assertEquals("circles", sentLevel)
+        assertEquals("No other user can read this now.", edit().also { it.start() }.circlesNote)
+    }
+
     /** The parent can't be read just now: the question comes all the same, without the names. */
     @Test
     fun withoutTheNamesTheQuestionStillComes() = test {

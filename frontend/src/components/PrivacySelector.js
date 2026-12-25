@@ -1,6 +1,6 @@
 import React from 'react';
 import { useUser } from '../contexts/UserContext';
-import { joinNames } from '../utils/circles';
+import { replyReadersNote } from '../utils/circles';
 import { ACCOUNT_AI_OFF_TEXT, TRAIN_REFUSED_MESSAGE } from '../utils/aiUsage';
 import { whenShown } from '../utils/whenOpened';
 
@@ -156,11 +156,7 @@ const PrivacySelector = ({
     privacyPart = (
       <div style={{ marginBottom: '12px' }}>
         <label style={labelStyle}>Who can read this</label>
-        <div style={descStyle}>
-          {joinNames(threadAudience)
-            ? `${joinNames(threadAudience)} will see it, with your name. No other user can.`
-            : 'The people this thread is shared with.'}
-        </div>
+        <div style={descStyle}>{replyReadersNote(threadAudience)}</div>
       </div>
     );
   } else if (lockPrivacy) {
@@ -201,9 +197,7 @@ const PrivacySelector = ({
         </div>
         {privacyLevel === 'circles' && allowCircles && (
           threadAudience ? (
-            <div style={descStyle}>
-              {`${joinNames(threadAudience)} can read this reply. No other user can.`}
-            </div>
+            <div style={descStyle}>{replyReadersNote(threadAudience, true)}</div>
           ) : (
             <CircleAudiencePicker
               key={pickerKey}

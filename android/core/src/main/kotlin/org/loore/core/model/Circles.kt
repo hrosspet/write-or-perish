@@ -44,6 +44,8 @@ object CirclesWording {
     /** The entry's readers are not known here (its answer hasn't come): never that nobody can see it. */
     const val CHOSEN_PEOPLE = "The people you chose can see this note."
     const val THREADS_PEOPLE = "The people this thread is shared with"
+    /** A reply in a thread that everybody else has left, or was taken out of. */
+    const val NOBODY_LEFT = "No other user can read this now."
 
     /** "@ben"; a name that already has its "@" keeps the one. */
     fun at(name: String): String = name.trimStart('@').let { if (it.isEmpty()) "" else "@$it" }
@@ -61,16 +63,18 @@ object CirclesWording {
         else -> "${joinNames(readers)} can read this entry and reply to it. No other user can."
     }
 
-    /** In place of the level of a reply in a shared thread: its people read it. */
-    fun threadNote(readers: List<String>): String =
-        if (readers.isEmpty()) "$THREADS_PEOPLE." else "${joinNames(readers)} will see it, with your name. No other user can."
+    /** In place of the level of a reply in a shared thread: its people read it. [readers] null: not known yet. */
+    fun threadNote(readers: List<String>?): String = when {
+        readers == null -> "$THREADS_PEOPLE."
+        readers.isEmpty() -> NOBODY_LEFT
+        else -> "${joinNames(readers)} will see it, with your name. No other user can."
+    }
 
     /** Under the level of a reply in a shared thread that is being edited. */
     fun replyNote(readers: List<String>): String =
-        if (readers.isEmpty()) "$THREADS_PEOPLE can read this reply. No other user can."
-        else "${joinNames(readers)} can read this reply. No other user can."
+        if (readers.isEmpty()) NOBODY_LEFT else "${joinNames(readers)} can read this reply. No other user can."
 
-    /** "Send this reply?", before a reply goes into a shared thread. */
-    fun replyQuestion(readers: List<String>): String =
-        "${if (readers.isEmpty()) THREADS_PEOPLE else joinNames(readers)} will see it, with your name."
+    /** "Send this reply?", before a reply goes into a shared thread; [readers] null: not known. */
+    fun replyQuestion(readers: List<String>?): String =
+        "${if (readers == null) THREADS_PEOPLE else joinNames(readers)} will see it, with your name."
 }

@@ -105,6 +105,16 @@ export function replyAudienceNames(audience, myUsername) {
     .filter((name) => name && name !== myUsername);
 }
 
+// Under "Who can read this" for a reply in a shared thread, before it is
+// sent and afterwards. No names: everybody else has left the thread, or was
+// taken out of it.
+export function replyReadersNote(names, sent = false) {
+  const who = joinNames(names);
+  if (!who) return 'No other user can read this now.';
+  return sent ? `${who} can read this reply. No other user can.`
+    : `${who} will see it, with your name. No other user can.`;
+}
+
 export const READS_ONLY_THREAD = 'Loore reads only this thread.';
 
 // The banner over a shared entry, for a reader.

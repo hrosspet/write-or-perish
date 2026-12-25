@@ -528,6 +528,11 @@ final class CirclesWordingTests: XCTestCase {
         XCTAssertEqual(PrivacySelectorView.choices(allowCircles: false).map(\.1), ["Only me", "Everyone"])
         XCTAssertEqual(PrivacySelectorView.threadNote(["anna", "ben"]),
                        "@anna and @ben will see it, with your name. No other user can.")
+        XCTAssertEqual(PrivacySelectorView.threadNote(["anna", "ben"], sent: true),
+                       "@anna and @ben can read this reply. No other user can.")
+        // Everybody else has left the thread, or was taken out of it.
+        XCTAssertEqual(PrivacySelectorView.threadNote([]), "No other user can read this now.")
+        XCTAssertEqual(PrivacySelectorView.threadNote([], sent: true), "No other user can read this now.")
         // An AI reply in a shared thread: Only me or the thread's people, never Everyone.
         XCTAssertEqual(PrivacySelectorView.choices(allowCircles: true, allowPublic: false).map(\.1), ["Only me", "Circles"])
     }
@@ -935,6 +940,27 @@ final class CirclesFormTests: StubbedAppTestCase {
         again.content = "second reply"
         await again.submit()
         XCTAssertNil(again.dialog)
+    }
+
+    /// The last reader has left, or was taken out of the circle: "Send this reply?" would name nobody.
+    func testAReplyInAThreadThatEverybodyElseHasLeftIsSentWithoutTheQuestion() async {
+        StubURLProtocol.install { [self] request in
+            switch (request.httpMethod ?? "", path(request)) {
+            case ("GET", "/api/nodes/40"):
+                return .json(200, #"{"id":40,"content":"Mine","user":{"id":5,"username":"seowriter"},"user_id":5,"privacy_level":"circles","ai_usage":"chat","audience":{"entry_id":40,"author":"seowriter","readers":[],"is_author":true,"is_entry":true}}"#)
+            case ("POST", "/api/nodes/"): return .json(201, #"{"id":50,"parent_id":40}"#)
+            default: return .json(200, "{}")
+            }
+        }
+        let (model, result) = form(NodeFormConfig(parentId: 40, hidePowerFeatures: true))
+        await model.start()
+        XCTAssertEqual(model.threadAudienceNames, [])
+        XCTAssertTrue(model.lockPrivacy)
+        model.content = "A reply."
+        await model.submit()
+        XCTAssertNil(model.dialog)
+        XCTAssertEqual(result()?.id, 50)
+        XCTAssertEqual(body(of: "POST /api/nodes/")?["privacy_level"] as? String, "circles")
     }
 
     func testEditingASharedEntrySeedsThePickerAndSendsTheAudience() async {

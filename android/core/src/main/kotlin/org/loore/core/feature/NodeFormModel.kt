@@ -497,8 +497,8 @@ class NodeFormModel(
         get() = !config.isEdit && circlesOn && parentPrivacy == PrivacyLevel.CIRCLES &&
             _state.value.run { audience != null || !audienceRead }
 
-    /** Who will see a reply in the shared thread, without the one writing it. Empty: not known yet, or nobody. */
-    val sharedReplyReaders: List<String> get() = _state.value.audience?.replyReaders(app.user.value?.username).orEmpty()
+    /** Who will see a reply in the shared thread, without the one writing it. Null: not known yet. Empty: all have left. */
+    val sharedReplyReaders: List<String>? get() = _state.value.audience?.replyReaders(app.user.value?.username)
 
     /** Under the level Circles: who can read the entry. Null while Circles is off, when "coming soon" is true. */
     val circlesNote: String?
@@ -507,17 +507,17 @@ class NodeFormModel(
             val audience = _state.value.audience
             return when {
                 repliesInSharedThread -> CirclesWording.threadNote(sharedReplyReaders)
-                config.isEdit && audience?.isEntry == false -> CirclesWording.replyNote(sharedReplyReaders)
+                config.isEdit && audience?.isEntry == false -> CirclesWording.replyNote(sharedReplyReaders.orEmpty())
                 else -> CirclesWording.entryNote(audience?.readers ?: if (_state.value.audienceRead) emptyList() else null)
             }
         }
 
     /**
      * "Send this reply?" names the people who will see it, once per thread after "Don't ask again" (web
-     * `CircleReplyDialog`): also without craft mode, where no level is shown.
+     * `CircleReplyDialog`): also without craft mode, where no level is shown. Not when nobody is left to name.
      */
     private val asksSharedReply: Boolean
-        get() = repliesInSharedThread && _state.value.audience?.let { prefs.string(sharedReplyKey(it)) } != "true"
+        get() = repliesInSharedThread && sharedReplyReaders?.isEmpty() != true && _state.value.audience?.let { prefs.string(sharedReplyKey(it)) } != "true"
 
     private fun sharedReplyKey(audience: NodeAudience) =
         "${PrefKey.CIRCLE_REPLY_ACK}_${app.user.value?.id}_${audience.entryId}"

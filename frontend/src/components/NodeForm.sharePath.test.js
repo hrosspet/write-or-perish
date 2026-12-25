@@ -263,4 +263,19 @@ describe('a new entry under the user\'s own node', () => {
       .toBeInTheDocument();
     expect(screen.queryByLabelText(BOX)).toBeNull();
   });
+
+  // The last reader has left, or was taken out of the circle: "Send this
+  // reply?" would name nobody.
+  test('a reply in a thread that everybody else has left is sent without the question', async () => {
+    parent = {
+      ...parent, privacy_level: 'circles',
+      audience: { entry_id: 40, author: 'anna', readers: [], is_author: true },
+    };
+    const { ref } = renderReply();
+    expect(await screen.findByText('No other user can read this now.')).toBeInTheDocument();
+    fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'A reply.' } });
+    const body = await createdBody(ref);
+    expect(body).toEqual(expect.objectContaining({ parent_id: 40, privacy_level: 'circles' }));
+    expect(screen.queryByText('Send this reply?')).toBeNull();
+  });
 });

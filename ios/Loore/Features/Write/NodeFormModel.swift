@@ -952,8 +952,9 @@ final class NodeFormModel {
             return
         }
         // Replying in a shared thread (Circles): name the people who will see
-        // the reply, unless "Don't ask again in this thread".
-        if edit == nil, let threadAudience, !circleConfirmed,
+        // the reply, unless "Don't ask again in this thread". Nobody is left
+        // to name when the others have left the thread.
+        if edit == nil, let threadAudience, !circleConfirmed, threadAudienceNames?.isEmpty == false,
            defaults.string(forKey: DefaultsKey.circleReplyAck(entryId: threadAudience.entryId,
                                                               userId: app.user?.id)) != "true" {
             dialog = .circleReply

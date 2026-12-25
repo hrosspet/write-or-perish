@@ -73,9 +73,12 @@ struct PrivacySelectorView: View {
         return sentence
     }
 
-    static func threadNote(_ names: [String]) -> String {
+    /// Under "Who can read this" for a reply in a shared thread, before it is sent and afterwards.
+    /// No names: everybody else has left the thread, or was taken out of it.
+    static func threadNote(_ names: [String], sent: Bool = false) -> String {
         let who = CirclesWording.joinNames(names)
-        return who.isEmpty ? "The people this thread is shared with."
+        if who.isEmpty { return "No other user can read this now." }
+        return sent ? "\(who) can read this reply. No other user can."
             : "\(who) will see it, with your name. No other user can."
     }
     /// An entry Loore fetched through the X API (`train_refused`, #689): Train
@@ -227,7 +230,7 @@ extension PrivacySelectorView {
         switch privacy {
         case .circles where allowCircles:
             if let threadAudience {
-                FieldDescription(text: "\(CirclesWording.joinNames(threadAudience)) can read this reply. No other user can.")
+                FieldDescription(text: Self.threadNote(threadAudience, sent: true))
             } else if let audience {
                 CircleAudiencePicker(state: audience, disabled: disabled, onEditCircles: onEditCircles)
             }

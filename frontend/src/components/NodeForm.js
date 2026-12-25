@@ -942,9 +942,11 @@ const NodeForm = forwardRef(
       }
 
       // Replying in a shared thread (Circles): name the people who will
-      // see the reply, once per thread unless "Don't ask again".
+      // see the reply, once per thread unless "Don't ask again". Nobody is
+      // left to name when the others have left the thread.
       if (
-        !editMode && threadAudience && !circleConfirmed
+        !editMode && !circleConfirmed
+        && replyAudienceNames(threadAudience, user?.username).length > 0
         && localStorage.getItem(
           replyAckKey(threadAudience.entry_id, user?.id)) !== "true"
       ) {
