@@ -340,12 +340,13 @@ Each flow lists: what the iPhone app does, the Swift files, the routes (methods 
 
 ### 3.13 Recording limits and refusal codes
 
-**Server limits** (`backend/utils/recording_limits.py`): 15 s per chunk; a chunk at most 8 MiB; **transcribed up to 2 h** per recording (past that, the text ends with a note and the rest is kept as audio); **at most 960 chunks** (4 h) and about 346 MB per recording; 6 open recordings counted over 24 h; an empty recording expires after 15 min, at most 30 empty starts in that time.
+**Server limits** (`backend/utils/recording_limits.py`): 15 s per chunk; a chunk at most 8 MiB; **transcribed up to 2 h** per recording (past that, the text ends with a note and the rest is kept as audio); **at most four hours of audio**, counted by its length and not by the number of chunks, and about 346 MB per recording; 6 open recordings counted over 24 h; an empty recording expires after 15 min, at most 30 empty starts in that time.
 
 **App behaviour at each bound**
 - **59 minutes** (Voice and dictation): a rising two-note sound, a 10 s toast and the notification "You've been recording for 59 minutes" / "One recording is turned into text up to two hours; for longer, continue in a new recording." Nothing stops.
-- **2 hours** (text): dictation shows once "This recording is longer than two hours. The rest of it is saved as audio, but not turned into text." (from `chunk_error` `recording_too_long` on the transcription stream); Voice shows nothing while recording; the entry ends with the server's note.
+- **2 hours** (text): when the recording has that much audio (the time spent paused does not count), Voice and dictation say it once: "This recording is longer than two hours. The rest of it is saved as audio, but not turned into text. For more text, continue in a new recording." As a toast (Voice: until it is dismissed; dictation: 10 s) with the 59-minute warning's sound and a notification. Recording goes on, and the entry ends with the server's note.
 - **4 hours, or the size bounds:** the server's words in a 10 s toast ("This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."), then Stop; finalize runs with the stored chunks and the reply is made. Dictation plays the error sound and stops; "Save audio" still holds everything.
+- **The sign-in ends** while a recording runs or is still being sent (a 401): recording stops, the chunks stay on the phone and are sent after signing in again, and the error sound, a toast that stays and a notification say so: "You’ve been signed out, so recording stopped here. What you recorded is kept on this phone; sign in again to send it to Loore."
 
 **Refusals at `POST /api/drafts/streaming/init`** (`backend/routes/drafts.py`)
 
