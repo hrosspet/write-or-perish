@@ -483,7 +483,8 @@ class TestSecondTabTextDraft:
         client, alice = _setup(app)
         done = _make_session(alice, heartbeat_age=STALE, status="completed")
 
-        saved = client.post("/api/drafts/", json={"content": "edited"})
+        saved = client.post("/api/drafts/",
+                            json={"content": "words so far, edited"})
         assert saved.get_json()["id"] == done.id
         assert client.delete("/api/drafts/").status_code == 200
         _db.session.expire_all()
