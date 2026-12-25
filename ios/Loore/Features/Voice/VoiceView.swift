@@ -665,7 +665,8 @@ struct VoiceView: View {
             // Both checks run again, the one for an unfinished recording before the reply.
             availabilityChecked = false
             recoveryChecked = false
-            interrupted = nil
+            unfinished = []
+            discardProblem = nil
             resumeAfterRecovery = false
             renewed += 1
         }
@@ -718,7 +719,7 @@ struct VoiceView: View {
     /// The route's `resume` reply, once the recovery check found nothing or its
     /// banner was answered: it never plays over the banner, nor on another page.
     private func playPendingReply() {
-        guard ours, recoveryChecked, interrupted == nil else { return }
+        guard ours, recoveryChecked, unfinished.isEmpty else { return }
         route.playReplyOnce(on: voice)
     }
 
