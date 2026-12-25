@@ -47,6 +47,9 @@ enum PrivacyLevel: OpenEnum {
         case .unknown(let s): return s
         }
     }
+
+    /// The strictest first; so is one this version doesn't know.
+    var openness: Int { self == .public ? 2 : self == .circles ? 1 : 0 }
 }
 
 /// `ai_usage`: `chat` and `train` let the AI read the content.
@@ -75,6 +78,9 @@ enum AIUsage: OpenEnum {
 
     /// Whether the AI may read content with this setting (web `utils/aiUsage.js`).
     var allowsAI: Bool { self == .chat || self == .train }
+
+    /// As `PrivacyLevel.openness`.
+    var openness: Int { self == .train ? 2 : self == .chat ? 1 : 0 }
 }
 
 /// `node_type`. The backend says to treat an unknown type as `user`.

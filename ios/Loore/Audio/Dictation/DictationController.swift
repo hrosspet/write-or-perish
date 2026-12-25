@@ -33,12 +33,17 @@ final class DictationController {
     struct Callbacks {
         /// Before recording starts (the form keeps its current text).
         var started: () -> Void = {}
+        /// The server has the recording's session: its id.
+        var session: (String) -> Void = { _ in }
         /// The whole transcript so far.
         var transcript: (String) -> Void = { _ in }
         /// Transcription finished: the session id (for `save-as-node`) and the transcript.
         var finished: (String, String) -> Void = { _, _ in }
         /// Failed or refused; `spendCapped` = the cap refused the start (a toast was shown).
         var failed: (String?, Bool) -> Void = { _, _ in }
+        /// All of a recording left behind (`leave`) is on the server, which offers it from now
+        /// on: a setting chosen for it that is still here goes first (A.245).
+        var left: () async -> Void = {}
     }
 
     @ObservationIgnored var callbacks = Callbacks()
@@ -138,6 +143,7 @@ final class DictationController {
                 return
             }
             self.sessionId = sid
+            self.callbacks.session(sid)
             do {
                 try app.audio.session.activateForRecording(microphone: !app.audio.usesDebugAudioFile)
                 let recorder = self.makeRecorder()
@@ -450,8 +456,12 @@ final class DictationController {
             }
             generation += 1
             let api = app.api
+            let callbacks = callbacks
             let left = recorder.leave(
-                release: { sid in _ = try? await api.data(for: .streamingRelease(sid)) },
+                release: { sid in
+                    await callbacks.left()
+                    _ = try? await api.data(for: .streamingRelease(sid))
+                },
                 discard: { sid in _ = try? await api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid))) })
             [sseTask, flowTask, tickTask].forEach { $0?.cancel() }
             app.audio.session.deactivate()
