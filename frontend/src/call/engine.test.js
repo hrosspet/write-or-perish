@@ -1,0 +1,1796 @@
+import { RULES, SILENT_REPLY_TEXT, createEngine } from './engine';
+
+// A call without a browser: a clock the test moves, a person who speaks in
+// segments, and a server and player the test plays the part of.
+function call({ parentId = null } = {}) {
+  let time = 1000000;
+  let position = null;
+  const all = [];
+  const said = new Map(); // the words the transcription has for each segment
+  const again = new Map(); // the segments whose sound was sent again with it
+  const engine = createEngine({
+    clock: () => time, position: () => position, keyPrefix: 'k', parentId,
+  });
+  const api = {
+    all,
+    engine,
+    send(type, data = {}) {
+      const commands = engine.handle({ type, ...data });
+      all.push(...commands);
+      commands.forEach((c) => { if (c.type === 'again') again.set(c.segment, c.segments); });
+      return commands;
+    },
+    // The transcription's words of a segment. *text* is what the person
+    // says in it; the sound that was sent again before it is heard with it.
+    words(segment, text, data = {}) {
+      const before = (again.get(segment) || []).map((n) => said.get(n) || '');
+      const whole = [...before, text].filter(Boolean).join(' ');
+      said.set(segment, text);
+      return api.send('words', { segment, text: whole, ...data });
+    },
+    // Time passes, ten ticks a second.
+    wait(ms) {
+      const from = all.length;
+      const until = time + ms;
+      while (time < until) {
+        time = Math.min(until, time + 50);
+        api.send('tick');
+      }
+      return all.slice(from);
+    },
+    pass(ms) { time += ms; },
+    at(part, share = 0) { position = { part, share }; },
+    nowhere() { position = null; },
+    segment: 1,
+    // The person says something: sound, its words while they speak, and
+    // the last words after the commit, as the transcription sends them.
+    say(text, { ms = 1200, final = true, pause = 0 } = {}) {
+      const from = all.length;
+      const number = api.segment;
+      api.send('sound', { since: 80 });
+      api.wait(ms / 2);
+      const words = text.split(' ');
+      if (words.length > 1) {
+        api.words(number, words.slice(0, -1).join(' '));
+      }
+      api.wait(ms / 2);
+      api.send('silence', { since: 0 });
+      let committed = false;
+      for (let i = 0; i < 20 && !committed; i += 1) {
+        committed = api.wait(50).some((c) => c.type === 'commit' && c.segment === number);
+      }
+      expect(committed).toBe(true);
+      api.segment = number + 1;
+      if (final) {
+        api.wait(100);
+        api.words(number, text, { final: true });
+      }
+      if (pause) api.wait(pause);
+      return all.slice(from);
+    },
+    // A sound without a word: a cough, a door.
+    noise(ms = 300) {
+      const from = all.length;
+      const number = api.segment;
+      api.send('sound', { since: 80 });
+      api.wait(ms);
+      api.send('silence', { since: 0 });
+      let committed = false;
+      for (let i = 0; i < 20 && !committed; i += 1) {
+        committed = api.wait(50).some((c) => c.type === 'commit' && c.segment === number);
+      }
+      api.segment = number + 1;
+      api.wait(100);
+      api.words(number, '', { final: true });
+      return all.slice(from);
+    },
+    turns: () => all.filter((c) => c.type === 'turn'),
+    count: (type) => all.filter((c) => c.type === type).length,
+    last: (type) => [...all].reverse().find((c) => c.type === type),
+    // The server takes the last turn.
+    answer(entryId, replyId) {
+      return api.send('answered', { key: api.last('turn').key, entryId, replyId });
+    },
+    // Loore answers: its first part comes and is heard.
+    speak(replyId, text, { parts = [text], done = false } = {}) {
+      api.send('text', { replyId, text });
+      parts.forEach((part, index) => {
+        api.send('part', { replyId, index, url: `/p${index}`, seconds: 3, text: part });
+      });
+      if (done) api.send('done', { replyId });
+      api.at(0, 0);
+      return api.send('sounding', { replyId });
+    },
+    state: () => engine.view().state,
+    view: () => engine.view(),
+    now: () => time,
+  };
+  return api;
+}
+
+const REPLY = 'A free evening, and the kitchen got it instead of your brother. '
+  + 'Kitchens are good for that. A letter never tells you when it is done.';
+
+// One exchange up to Loore's voice.
+function untilSpeaking(options) {
+  const c = call(options);
+  c.say('I cleaned the kitchen instead of writing');
+  c.wait(1000);
+  c.answer(11, 12);
+  c.speak(12, REPLY);
+  expect(c.state()).toBe('speaking');
+  c.wait(1500);
+  c.at(0, 0.3);
+  return c;
+}
+
+describe('a pause is a question', () => {
+  test('the last word came and the sentence is closed: that it was the last is not waited for', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.wait(250);
+    c.words(1, 'I had a free evening.');
+    c.wait(50);
+    expect(c.turns()).toHaveLength(0);
+    c.wait(50);
+    expect(c.turns()).toMatchObject([{ text: 'I had a free evening.', missing: false }]);
+    c.answer(11, 12);
+    c.words(1, 'I had a free evening.', { final: true });
+    c.wait(500);
+    expect(c.state()).toBe('thinking');
+    expect(c.count('stop')).toBe(0);
+  });
+
+  test('a last word without a full stop is waited for a little longer; more words after all '
+    + 'drop the reply', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.wait(250);
+    c.words(1, 'I had a free evening and');
+    c.wait(450);
+    expect(c.turns()).toHaveLength(0);
+    c.wait(50);
+    expect(c.turns()).toHaveLength(1);
+    c.answer(11, 12);
+    c.words(1, 'I had a free evening and slept.', { final: true });
+    expect(c.last('stop')).toMatchObject({ replyId: 12, heard: 0 });
+    c.wait(100);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I had a free evening and slept.', replaces: 11,
+    });
+  });
+
+  test.each([['I had a free evening.', 350], ['I had a free evening', 600]])(
+    'after "%s" a pause of %i ms is enough', (text, pause) => {
+      const c = call();
+      c.send('sound');
+      c.wait(1000);
+      c.send('silence');
+      const quietBefore = c.now();
+      c.wait(RULES.COMMIT_MS);
+      c.send('words', { segment: 1, text, final: true });
+      while (!c.turns().length) c.wait(10);
+      expect(c.now() - quietBefore).toBe(pause);
+    },
+  );
+
+  test('after 0.6 s what was said is sent, not earlier', () => {
+    const c = call({ parentId: 5 });
+    expect(c.say('I had a free evening')).not.toContainEqual(expect.objectContaining({ type: 'turn' }));
+    const quietBefore = c.now();
+    c.wait(200);
+    expect(c.turns()).toHaveLength(1);
+    expect(c.now() - quietBefore).toBeLessThanOrEqual(200);
+    expect(c.turns()[0]).toMatchObject({
+      text: 'I had a free evening', parentId: 5, replaces: null, silent: false,
+      segments: [1], missing: false,
+    });
+    expect(c.state()).toBe('listening');
+  });
+
+  test('an unfinished sentence: "Listening" while the reply is made, until the model answers', () => {
+    const c = call();
+    c.say('He stopped coming in the spring, and');
+    const states = new Set();
+    const look = (ms) => { for (let t = 0; t < ms; t += 100) { c.wait(100); states.add(c.state()); } };
+    look(1000);
+    expect(c.turns()).toHaveLength(1);
+    c.answer(11, 12);
+    look(1500);
+    c.send('listening', { replyId: 12 });
+    look(2000);
+    expect([...states]).toEqual(['listening']);
+    // After eight seconds without a word the turn is over: it answers now.
+    c.wait(4000);
+    expect(c.last('turn')).toMatchObject({ silent: true });
+    expect(c.state()).toBe('thinking');
+  });
+
+  test('the model answers the unfinished sentence: from its first words on the turn is over', () => {
+    const c = call();
+    c.say('He stopped coming in the spring, and');
+    c.wait(1500);
+    c.answer(11, 12);
+    c.wait(500);
+    expect(c.state()).toBe('listening');
+    c.send('text', { replyId: 12, text: 'Then' });
+    expect(c.state()).toBe('thinking');
+  });
+
+  test('the first sound of the person brings back "Listening", and so it stays while they speak', () => {
+    const c = call();
+    c.say('He stopped coming in the spring.');
+    c.wait(500);
+    expect(c.state()).toBe('listening'); // as long as between two sentences
+    c.wait(500);
+    expect(c.state()).toBe('thinking');
+    c.answer(11, 12);
+    c.send('text', { replyId: 12, text: 'Then' });
+    expect(c.state()).toBe('thinking');
+    c.send('sound', { since: 100 });
+    expect(c.state()).toBe('listening');
+    c.wait(900);
+    expect(c.state()).toBe('listening');
+    c.words(2, 'And I');
+    c.wait(500);
+    expect(c.state()).toBe('listening');
+    expect(c.count('stop')).toBe(1);
+  });
+
+  test('a door that bangs while Loore thinks: "Thinking" again when no word came', () => {
+    const c = call();
+    c.say('He stopped coming in the spring.');
+    c.wait(1000);
+    c.answer(11, 12);
+    c.noise();
+    c.wait(RULES.TURN_OVER_MS);
+    expect(c.state()).toBe('thinking');
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('a shorter pause inside a sentence sends nothing', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(800);
+    c.send('silence', { since: 200 });
+    c.wait(50);
+    c.send('sound');
+    c.wait(600);
+    expect(c.turns()).toHaveLength(0);
+    expect(c.count('commit')).toBe(0);
+  });
+
+  test('it waits for the last words, and sends what it has when they do not come', () => {
+    const c = call();
+    c.say('I had a free evening yesterday', { final: false });
+    c.wait(1500);
+    expect(c.turns()).toHaveLength(0);
+    c.wait(1200);
+    expect(c.turns()).toHaveLength(1);
+    expect(c.turns()[0].text).toBe('I had a free evening');
+    // They come after all, and the voice has not begun: sent again, whole.
+    c.answer(11, 12);
+    c.words(1, 'I had a free evening yesterday', { final: true });
+    c.wait(100);
+    expect(c.turns()[1]).toMatchObject({ text: 'I had a free evening yesterday', replaces: 11 });
+  });
+
+  test('going on before the voice begins drops the reply; the entry is sent again whole', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    expect(c.last('follow')).toMatchObject({ replyId: 12 });
+    const said = c.say('and I meant to write to my brother');
+    expect(said).toContainEqual({ type: 'stop', replyId: 12, heard: 0 });
+    expect(said).toContainEqual({ type: 'unfollow', replyId: 12 });
+    c.wait(300);
+    expect(c.turns()).toHaveLength(2);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I had a free evening and I meant to write to my brother',
+      replaces: 11, parentId: null, segments: [1, 2],
+    });
+    expect(c.turns()[1].key).not.toBe(c.turns()[0].key);
+  });
+
+  test('going on while the turn is on its way: the next one waits for its answer', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.say('and I meant to write to my brother');
+    c.wait(1000);
+    expect(c.turns()).toHaveLength(1);
+    const answered = c.answer(11, 12);
+    expect(answered).toContainEqual({ type: 'stop', replyId: 12, heard: 0 });
+    expect(answered.some((x) => x.type === 'follow')).toBe(false);
+    expect(c.turns()).toHaveLength(2);
+    expect(c.turns()[1]).toMatchObject({ replaces: 11 });
+  });
+
+  test('a part of a dropped reply is never heard', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.say('and I meant to write', { ms: 600 });
+    const from = c.all.length;
+    c.send('text', { replyId: 12, text: 'What kept you?' });
+    c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 1, text: 'What kept you?' });
+    c.send('done', { replyId: 12 });
+    c.send('listening', { replyId: 12 });
+    c.send('failed', { replyId: 12, error: 'x' });
+    c.wait(300);
+    c.answer(11, 14);
+    c.send('part', { replyId: 12, index: 1, url: '/p1', seconds: 1, text: 'Late.' });
+    c.wait(500);
+    expect(c.all.slice(from).filter((x) => ['load', 'begin'].includes(x.type))).toEqual([]);
+    expect(c.view().note).toBeNull();
+    // The new one is.
+    c.speak(14, 'You meant to write.');
+    expect(c.all.slice(from).filter((x) => ['load', 'begin'].includes(x.type)))
+      .toEqual([{ type: 'load', replyId: 14, index: 0, url: '/p0', seconds: 3 }, { type: 'begin', replyId: 14 }]);
+  });
+
+  test('a part that comes while the person makes a sound waits; with words it is dropped unheard', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.send('sound', { since: 80 });
+    c.wait(200);
+    c.send('text', { replyId: 12, text: 'What kept you?' });
+    c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 1, text: 'What kept you?' });
+    c.wait(400);
+    expect(c.count('load')).toBe(1);
+    expect(c.count('begin')).toBe(0);
+    c.words(2, 'and I');
+    expect(c.last('stop')).toMatchObject({ replyId: 12, heard: 0 });
+    expect(c.count('silence')).toBe(1);
+    expect(c.count('begin')).toBe(0);
+  });
+
+  test('a cough while Loore thinks only delays its voice', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.send('sound', { since: 80 });
+    c.send('text', { replyId: 12, text: 'What kept you?' });
+    c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 1, text: 'What kept you?' });
+    c.wait(300);
+    c.send('silence', { since: 0 });
+    c.wait(500);
+    expect(c.count('begin')).toBe(0);
+    c.words(2, '', { final: true });
+    expect(c.count('begin')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('"um" keeps the voice back a little longer, and is sent with what follows', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.say('Um', { ms: 300 });
+    c.send('text', { replyId: 12, text: 'What kept you?' });
+    c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 1, text: 'What kept you?' });
+    c.wait(800);
+    expect(c.count('begin')).toBe(0);
+    c.say('and I meant to write');
+    c.wait(300);
+    expect(c.turns()[1].text).toBe('I had a free evening Um and I meant to write');
+  });
+
+  test('"um" alone is not sent', () => {
+    const c = call();
+    c.say('Hmm.', { ms: 300 });
+    c.wait(20000);
+    expect(c.turns()).toHaveLength(0);
+  });
+
+  test('sound that is no speech (a fan) does not keep the pause from being noticed', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(500);
+    c.words(1, 'I had a free evening');
+    // The fan goes on: no silence ever comes.
+    c.wait(2000);
+    expect(c.turns()).toHaveLength(0);
+    c.wait(1500);
+    expect(c.last('commit')).toMatchObject({ segment: 1 });
+    c.words(1, 'I had a free evening', { final: true });
+    c.wait(100);
+    expect(c.turns()).toHaveLength(1);
+    // ...and Loore's voice begins in spite of it.
+    c.answer(11, 12);
+    c.speak(12, REPLY);
+    expect(c.count('begin')).toBe(1);
+  });
+});
+
+describe('a sentence with a breath in it', () => {
+  const again = (c) => c.all.filter((x) => x.type === 'again')
+    .map(({ segment, segments, seconds }) => [segment, segments, seconds]);
+  // The person goes on; *whole* is understood of the sound sent again and
+  // of the new one.
+  const goOn = (c, whole, { ms = 1200, final = true } = {}) => {
+    const number = c.segment;
+    c.send('sound', { since: 80 });
+    c.wait(ms);
+    c.send('silence');
+    while (!c.all.some((x) => x.type === 'commit' && x.segment === number)) c.wait(50);
+    c.segment = number + 1;
+    c.send('words', { segment: number, text: whole, final });
+  };
+
+  test('its sound is sent again when the person goes on, and is understood as a whole', () => {
+    const c = call();
+    c.say('The water was so low.');
+    c.wait(200);
+    expect(c.turns()[0].text).toBe('The water was so low.');
+    c.answer(11, 12);
+    c.send('sound', { since: 80 });
+    expect(again(c)).toEqual([[2, [1], null]]);
+    c.wait(600);
+    // What is shown stays until there is more of it.
+    c.send('words', { segment: 2, text: 'The water' });
+    expect(c.view().words).toBe('The water was so low.');
+    c.send('words', { segment: 2, text: 'The water was so low that I could' });
+    expect(c.view().words).toBe('The water was so low that I could');
+    expect(c.last('stop')).toMatchObject({ replyId: 12, heard: 0 });
+    c.send('silence');
+    c.wait(400);
+    c.send('words', {
+      segment: 2, text: 'The water was so low that I could hear the stones.', final: true,
+    });
+    c.wait(200);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'The water was so low that I could hear the stones.', replaces: 11, segments: [1, 2],
+    });
+  });
+
+  test('a sentence that still ends there when both were heard is not sent a third time', () => {
+    const c = call();
+    c.say('I was at the river.');
+    goOn(c, 'I was at the river. The water was so low.');
+    goOn(c, 'The water was so low that I could hear it.');
+    expect(again(c)).toEqual([[2, [1], null], [3, [2], null]]);
+    expect(c.view().words).toBe('I was at the river. The water was so low that I could hear it.');
+  });
+
+  test('one that did not end there is sent from its beginning', () => {
+    const c = call();
+    c.say('The water');
+    goOn(c, 'The water was so low.', { ms: 600 });
+    goOn(c, 'The water was so low that I could hear it.', { ms: 600 });
+    expect(again(c)).toEqual([[2, [1], null], [3, [1, 2], null]]);
+    expect(c.view().words).toBe('The water was so low that I could hear it.');
+  });
+
+  test('only the end of a long one, also when a word alone came after it', () => {
+    const c = call();
+    const words = 'one two three four five six seven eight nine ten eleven twelve'.split(' ');
+    c.send('sound');
+    words.forEach((_, i) => {
+      c.wait(600);
+      c.send('words', { segment: 1, text: words.slice(0, i + 1).join(' ') });
+    });
+    c.send('silence');
+    c.wait(400);
+    c.send('words', { segment: 1, text: words.join(' '), final: true });
+    c.segment = 2;
+    goOn(c, 'eight nine ten eleven twelve thirteen', { ms: 400 });
+    goOn(c, 'nine ten eleven twelve thirteen fourteen', { ms: 400 });
+    expect(again(c)).toEqual([[2, [1], 4], [3, [1, 2], 4]]);
+    expect(c.view().words).toBe('one two three four five six seven eight nine ten eleven '
+      + 'twelve thirteen fourteen');
+  });
+
+  test.each([
+    ['nothing', '', 'I was at the river'],
+    ['only what is new', 'and swam.', 'I was at the river and swam.'],
+    ['less than before', 'I was at the', 'I was at the river'],
+  ])('%s comes of it: the words from before stay', (_, whole, text) => {
+    const c = call();
+    c.say('I was at the river');
+    goOn(c, whole);
+    expect(c.view().words).toBe(text);
+  });
+
+  test('its words come when Loore has begun to speak: only the new ones are the next entry\'s', () => {
+    const c = call();
+    c.say('The water was so low.');
+    c.wait(200);
+    c.answer(11, 12);
+    c.send('sound');
+    c.wait(400);
+    c.send('silence');
+    c.wait(2000); // no word: Loore begins
+    c.speak(12, REPLY);
+    expect(c.state()).toBe('speaking');
+    c.wait(3000);
+    c.send('words', { segment: 2, text: 'The water was so low. Wait a moment.', final: true });
+    expect(c.view().words).toBe('Wait a moment.');
+    c.wait(500);
+    expect(c.last('turn')).toMatchObject({ text: 'Wait a moment.', parentId: 12, replaces: null });
+  });
+
+  test('the words of the first come from its recording meanwhile: only the new ones are added', () => {
+    const c = call();
+    c.say('The water was so low.');
+    c.answer(11, 12);
+    c.send('sound');
+    c.wait(300);
+    c.send('offline');
+    c.wait(1200);
+    c.send('silence');
+    c.wait(RULES.OFFLINE_MS + 500); // no word of the second: its recording is used
+    expect(c.last('turn')).toMatchObject({ missing: true, segments: [1, 2] });
+    c.send('online');
+    c.send('sound'); // nothing is sent again: these words are still to come
+    c.wait(400);
+    expect(c.last('again')).toMatchObject({ segment: 2 });
+    c.send('answered', { key: c.last('turn').key, entryId: 11, replyId: 14, text: 'The water was low today' });
+    c.send('words', { segment: 3, text: 'and I swam' });
+    expect(c.view().words).toBe('The water was low today and I swam');
+  });
+
+  // The connection has stopped and nothing says so, while the person speaks on.
+  test.each([
+    ['nothing', null, 'The water was so low today.'],
+    ['its beginning', 'The water was', 'The water was so low today.'],
+    ['something else', 'Then I', 'The water was so low today.'],
+  ])('its words come from its recording, %s was known: they are not said again', (_, known, text) => {
+    const c = call();
+    c.send('sound');
+    c.wait(1500);
+    if (known) c.send('words', { segment: 1, text: known });
+    c.send('silence');
+    c.wait(400);
+    c.send('sound'); // the first one's sound is sent again
+    expect(again(c)).toEqual([[2, [1], null]]);
+    c.wait(RULES.NOISE_MS + 100); // no word: taken for a noise
+    expect(c.last('turn')).toMatchObject({ missing: true, segments: [1] });
+    c.send('answered', { key: c.last('turn').key, entryId: 11, replyId: 12, text });
+    c.send('silence');
+    c.wait(2000);
+    c.speak(12, REPLY, { done: true });
+    c.at(0, 1);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('words', { segment: 2, text: 'The water was so low today.' });
+    c.wait(1000);
+    expect(c.turns()).toHaveLength(1);
+    c.send('words', { segment: 2, text: 'The water was so low today. I could hear the stones.', final: true });
+    c.wait(1000);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I could hear the stones.', parentId: 12, replaces: null,
+    });
+  });
+
+  test('after [listening] too', () => {
+    const c = call();
+    c.say('What I would like to do is');
+    c.wait(300);
+    c.answer(11, 12);
+    c.send('listening', { replyId: 12 });
+    c.wait(3000);
+    c.send('sound');
+    expect(again(c)).toEqual([[2, [1], null]]);
+  });
+
+  test('not after Loore\'s answer, not over its voice, not without a connection', () => {
+    const c = untilSpeaking();
+    c.send('sound');
+    c.wait(400);
+    c.words(2, 'No wait', {});
+    c.send('silence');
+    c.wait(400);
+    c.words(2, 'No wait', { final: true });
+    expect(again(c)).toEqual([]);
+    c.segment = 3;
+    c.send('offline');
+    c.send('sound');
+    expect(again(c)).toEqual([]);
+  });
+
+  test('sounds without a word: after three nothing is sent again, until there is a word', () => {
+    const c = call();
+    c.say('I was at the river');
+    for (let i = 0; i < 5; i += 1) c.noise();
+    expect(again(c)).toHaveLength(3);
+    c.say('and swam');
+    c.send('sound');
+    expect(again(c)).toHaveLength(4);
+  });
+});
+
+describe('the model decides whether they are finished', () => {
+  function listening() {
+    const c = call();
+    c.say('I had a free evening and');
+    c.wait(300);
+    c.answer(11, 12);
+    c.wait(1200);
+    c.send('listening', { replyId: 12 });
+    return c;
+  }
+
+  test('[listening]: nothing is said, the entry stays open', () => {
+    const c = listening();
+    expect(c.state()).toBe('listening');
+    expect(c.count('begin')).toBe(0);
+    expect(c.view().words).toBe('I had a free evening and');
+    c.wait(500);
+    c.say('I cleaned the kitchen');
+    c.wait(300);
+    expect(c.turns()).toHaveLength(2);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I had a free evening and I cleaned the kitchen', replaces: 11, silent: false,
+    });
+  });
+
+  test('after 8 s of silence it is sent once more, and only once', () => {
+    const c = listening();
+    c.wait(5000);
+    expect(c.turns()).toHaveLength(1);
+    c.wait(1800);
+    expect(c.turns()).toHaveLength(2);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I had a free evening and', replaces: 11, silent: true,
+    });
+    c.answer(11, 14);
+    c.send('listening', { replyId: 14 });
+    c.wait(30000);
+    expect(c.turns()).toHaveLength(2);
+    // New words open it again.
+    c.say('I cleaned the kitchen');
+    c.wait(300);
+    expect(c.turns()[2]).toMatchObject({ silent: false, replaces: 11 });
+    c.answer(11, 16);
+    c.send('listening', { replyId: 16 });
+    c.wait(9000);
+    expect(c.turns()[3]).toMatchObject({ silent: true });
+  });
+
+  test('muted, the eight seconds do not run', () => {
+    const c = listening();
+    c.send('mute');
+    c.wait(20000);
+    expect(c.turns()).toHaveLength(1);
+    c.send('unmute');
+    c.wait(7000);
+    expect(c.turns()).toHaveLength(1);
+    c.wait(1200);
+    expect(c.turns()).toHaveLength(2);
+  });
+});
+
+describe('speaking over Loore', () => {
+  test('quieter at a sound, stopped at a word; the words are a new entry under the reply', () => {
+    const c = untilSpeaking();
+    expect(c.send('sound', { since: 80 })).toEqual([{ type: 'quieter' }]);
+    c.wait(400);
+    expect(c.count('silence')).toBe(0);
+    const at = c.words(2, 'Wait');
+    expect(at.map((x) => x.type)).toEqual(['silence', 'unfollow', 'stop', 'recording']);
+    const { heard } = c.last('stop');
+    expect(REPLY.slice(0, heard)).toMatch(/^A free evening/);
+    expect(heard).toBeLessThan(REPLY.length * 0.35);
+    expect(c.last('recording')).toEqual({ type: 'recording', entryId: 11, segments: [1] });
+    c.wait(600);
+    c.send('silence');
+    c.wait(600);
+    c.words(2, 'Wait, that is not it.', { final: true });
+    c.wait(100);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'Wait, that is not it.', parentId: 12, replaces: null,
+    });
+  });
+
+  test('parts of the interrupted reply that come later are not heard', () => {
+    const c = untilSpeaking();
+    c.say('Wait, that is not it');
+    const from = c.all.length;
+    c.send('part', { replyId: 12, index: 1, url: '/p1', seconds: 3, text: 'More.' });
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('done', { replyId: 12 });
+    expect(c.all.slice(from).filter((x) => x.type !== 'turn')).toEqual([]);
+    c.wait(300);
+    expect(c.last('turn')).toMatchObject({ text: 'Wait, that is not it', parentId: 12 });
+  });
+
+  test('sounds without a word again and again: Loore hears itself, and becomes less sensitive', () => {
+    const c = untilSpeaking();
+    c.noise();
+    expect(c.count('lessSensitive')).toBe(0);
+    c.wait(500);
+    c.noise();
+    expect(c.count('lessSensitive')).toBe(1);
+    expect(c.state()).toBe('speaking');
+  });
+
+  test('a cough does not stop it: loud again', () => {
+    const c = untilSpeaking();
+    const noise = c.noise();
+    expect(noise.filter((x) => ['quieter', 'louder', 'silence', 'stop'].includes(x.type)).map((x) => x.type))
+      .toEqual(['quieter', 'louder']);
+    expect(c.state()).toBe('speaking');
+    c.wait(10000);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test.each(['Mhm.', 'Yeah.', 'right', 'ok', 'Okay, okay.', 'Yeah, right.', 'Uh-huh.', 'I see.'])(
+    '%s on its own does not stop it', (text) => {
+      const c = untilSpeaking();
+      const said = c.say(text, { ms: 400 });
+      expect(said[0].type).toBe('quieter');
+      expect(said.map((x) => x.type).sort()).toEqual(['commit', 'louder', 'quieter']);
+      c.wait(5000);
+      expect(c.turns()).toHaveLength(1);
+      expect(c.state()).toBe('speaking');
+    },
+  );
+
+  test('"yeah, but" stops it, with both words in the entry', () => {
+    const c = untilSpeaking();
+    c.send('sound', { since: 80 });
+    c.wait(300);
+    c.words(2, 'Yeah');
+    expect(c.count('silence')).toBe(0);
+    c.words(2, 'Yeah, but');
+    expect(c.count('silence')).toBe(1);
+    expect(c.view().words).toBe('Yeah, but');
+  });
+
+  test('"yeah" and, a moment later, the rest: one entry', () => {
+    const c = untilSpeaking();
+    c.say('Yeah.', { ms: 400 });
+    c.say('But I did want to write.');
+    c.wait(300);
+    expect(c.turns()[1].text).toBe('Yeah. But I did want to write.');
+  });
+
+  // Voice for so long, and what became of it.
+  const over = (c, ms, text) => {
+    const number = c.segment;
+    c.send('sound');
+    c.wait(ms);
+    c.send('silence');
+    c.wait(RULES.COMMIT_MS + 50);
+    c.segment = number + 1;
+    c.words(number, text, { final: true });
+  };
+
+  test('"yes" over its last words is an answer', () => {
+    const c = untilSpeaking();
+    c.send('done', { replyId: 12 });
+    c.at(0, 0.7);
+    c.say('Yes.', { ms: 400 });
+    c.wait(300);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ text: 'Yes.', parentId: 12 });
+  });
+
+  test('also when Loore waited for the word and then said the rest again', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('done', { replyId: 12 });
+    c.at(0, 0.6);
+    c.segment = 2;
+    over(c, 900, 'Yes, sure.');
+    expect(c.count('hold')).toBe(1);
+    expect(c.count('louder')).toBe(1);
+    c.at(0, 0.3);
+    c.wait(2100);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ text: 'Yes, sure.', parentId: 12 });
+  });
+
+  test('what was left counts over all parts, not only the one that is heard', () => {
+    const c = call();
+    c.say('I cleaned the kitchen instead of writing');
+    c.wait(1000);
+    c.answer(11, 12);
+    c.speak(12, REPLY, { parts: [REPLY.slice(0, 63), REPLY.slice(63)], done: true });
+    c.wait(1500);
+    c.at(0, 0.9);
+    c.say('Yes.', { ms: 400 });
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('heard', { replyId: 12, index: 1 });
+    c.wait(1000);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('"yes" said well before the end is not', () => {
+    const c = untilSpeaking();
+    c.send('done', { replyId: 12 });
+    c.say('Yes.', { ms: 400 });
+    c.wait(4000);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.wait(3000);
+    expect(c.turns()).toHaveLength(1);
+    expect(c.state()).toBe('listening');
+  });
+
+  test('its own voice from the loudspeaker does not stop it, and the microphone is told', () => {
+    const c = untilSpeaking();
+    c.send('sound', { since: 80 });
+    c.wait(400);
+    c.words(2, 'the kitchen got it');
+    expect(c.count('silence')).toBe(0);
+    c.send('silence');
+    c.wait(300);
+    c.words(2, 'the kitchen got it instead', { final: true });
+    expect(c.count('silence')).toBe(0);
+    expect(c.count('lessSensitive')).toBe(1);
+    c.wait(100);
+    expect(c.last('louder')).toBeTruthy();
+  });
+
+  test('the person after its own voice: only their words are sent', () => {
+    const c = untilSpeaking();
+    c.send('sound', { since: 80 });
+    c.wait(300);
+    c.words(2, 'the kitchen got it');
+    c.words(2, 'the kitchen got it no wait listen');
+    expect(c.count('silence')).toBe(1);
+    expect(c.view().words).toBe('no wait listen');
+  });
+
+  test('both start at the same moment: the person goes on, Loore has not interrupted', () => {
+    const c = call();
+    c.say('I cleaned the kitchen');
+    c.wait(1000);
+    c.answer(11, 12);
+    c.speak(12, REPLY);
+    c.wait(200);
+    c.say('and then I slept');
+    expect(c.last('stop')).toEqual({ type: 'stop', replyId: 12, heard: 0 });
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I cleaned the kitchen and then I slept', replaces: 11,
+    });
+  });
+
+  test('0.7 s of voice hold it, and what is said decides: "mhm, sure" lets it go on', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(600);
+    expect(c.count('hold')).toBe(0);
+    c.wait(100);
+    expect(c.count('hold')).toBe(1);
+    c.wait(400);
+    c.words(2, 'M');
+    c.wait(500);
+    expect(c.count('louder')).toBe(0);
+    c.send('silence');
+    c.wait(RULES.COMMIT_MS + 50);
+    c.words(2, 'M H M, sure.', { final: true });
+    c.wait(50);
+    expect(c.count('louder')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+    expect(c.count('hold')).toBe(1);
+    expect(c.state()).toBe('speaking');
+  });
+
+  test('held, a word that is no agreement stops it, a long cough does not', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(1000);
+    c.words(2, 'No');
+    expect(c.count('stop')).toBe(1);
+    const d = untilSpeaking();
+    d.wait(1000);
+    d.segment = 2;
+    over(d, 900, '');
+    d.wait(50);
+    expect(d.count('hold')).toBe(1);
+    expect(d.count('stop')).toBe(0);
+    expect(d.count('louder')).toBe(1);
+  });
+
+  test('while it is held only a word ends the answer', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(2500);
+    expect(c.count('hold')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+    expect(c.state()).toBe('speaking');
+    c.words(2, 'No wait');
+    expect(c.last('stop')).toMatchObject({ replyId: 12 });
+    expect(c.last('stop').heard).toBeGreaterThan(0);
+    expect(c.view().words).toBe('No wait');
+    expect(c.count('stop')).toBe(1);
+  });
+
+  test('music over Loore: it waits for a word, and goes on when none comes', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(RULES.NOISE_MS);
+    expect(c.count('louder')).toBe(0);
+    c.wait(100);
+    expect(c.count('louder')).toBe(1);
+    c.wait(10000);
+    expect(c.count('hold')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+    expect(c.state()).toBe('speaking');
+  });
+
+  describe('a sound that may be a key or a whisper', () => {
+    const notSure = (c, ms, text) => {
+      c.wait(1000);
+      c.send('sound', { since: 100, sure: false });
+      c.wait(ms);
+      c.send('silence', { since: 200 });
+      c.wait(RULES.COMMIT_MS);
+      c.words(2, text, { final: true });
+      c.wait(1000);
+    };
+    test('changes nothing while there is no word, however long it goes on', () => {
+      const c = untilSpeaking();
+      notSure(c, 5000, '');
+      expect(['quieter', 'hold', 'louder', 'stop', 'lessSensitive'].map(c.count))
+        .toEqual([0, 0, 0, 0, 0]);
+      expect(c.state()).toBe('speaking');
+    });
+    test('"Stop." stops it, an "Okay" that a knock is heard as does not', () => {
+      const c = untilSpeaking();
+      notSure(c, 300, 'Stop.');
+      expect(c.last('stop')).toMatchObject({ replyId: 12 });
+      expect(c.last('turn')).toMatchObject({ text: 'Stop.', parentId: 12 });
+      const d = untilSpeaking();
+      notSure(d, 300, 'Okay');
+      expect(d.count('stop')).toBe(0);
+      expect(d.state()).toBe('speaking');
+    });
+    test('when it becomes sure, it counts from there', () => {
+      const c = untilSpeaking();
+      c.wait(1000);
+      c.send('sound', { since: 100, sure: false });
+      c.wait(4000);
+      expect(c.count('quieter')).toBe(0);
+      c.send('sound', { since: 100, sure: true });
+      expect(c.count('quieter')).toBe(1);
+      c.wait(500);
+      expect(c.count('hold')).toBe(0);
+      c.wait(100);
+      expect(c.count('hold')).toBe(1);
+      c.words(2, 'No');
+      expect(c.count('stop')).toBe(1);
+    });
+    test('typing after "mhm" does not keep Loore waiting', () => {
+      const c = untilSpeaking();
+      c.wait(1000);
+      c.send('sound');
+      c.wait(900);
+      c.send('silence');
+      c.wait(RULES.COMMIT_MS + 50);
+      expect(c.count('hold')).toBe(1);
+      c.send('sound', { since: 100, sure: false });
+      c.wait(100);
+      c.words(2, 'Mhm, sure.', { final: true });
+      c.wait(50);
+      expect(c.count('louder')).toBe(1);
+      expect(c.count('stop')).toBe(0);
+    });
+    test('without a connection it does not stop Loore, a voice does', () => {
+      const c = untilSpeaking();
+      c.send('offline');
+      c.send('sound', { since: 100, sure: false });
+      c.wait(3000);
+      expect(c.count('stop')).toBe(0);
+      c.send('sound', { since: 100, sure: true });
+      c.wait(RULES.UNHEARD_SPEECH_MS);
+      expect(c.count('stop')).toBe(1);
+    });
+  });
+
+  test('not when the sound is just fading: a cough counts as voice until it was quiet for 0.2 s', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(550);
+    [50, 100, 150].forEach((dip) => { c.pass(50); c.send('tick', { dip }); });
+    expect(c.count('hold')).toBe(0);
+    c.send('silence', { since: 200 });
+    c.wait(500);
+    expect(c.count('stop')).toBe(0);
+  });
+
+  test('not while the words so far are its own, nor before the microphone proved not to hear it', () => {
+    const c = untilSpeaking();
+    c.send('sound'); // 1.5 s after it began to speak
+    c.wait(1800);
+    expect(c.count('hold')).toBe(0);
+    expect(c.count('stop')).toBe(0);
+    const d = untilSpeaking();
+    d.wait(1000);
+    d.send('sound');
+    d.wait(400);
+    d.words(2, 'the kitchen got it');
+    d.wait(1300);
+    expect(d.count('hold')).toBe(0);
+    expect(d.count('stop')).toBe(0);
+  });
+
+  test('not any more after three times when it was no speech', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.segment = 2;
+    [1, 2, 3, 3].forEach((count) => {
+      over(c, 1700, '');
+      c.wait(500);
+      expect(c.count('hold')).toBe(count);
+    });
+    expect(c.count('stop')).toBe(0);
+    expect(c.state()).toBe('speaking');
+  });
+
+  test('nor after it was its own voice once', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.segment = 2;
+    over(c, 1700, 'the kitchen got it instead');
+    expect(c.count('hold')).toBe(1);
+    expect(c.view().words).toBe(null);
+    c.wait(500);
+    over(c, 1700, '');
+    expect(c.count('hold')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+  });
+
+  test('"M H M" is written down as the word it was', () => {
+    const c = untilSpeaking();
+    c.say('M H M, sure, but I never asked him.');
+    c.wait(500);
+    expect(c.last('turn').text).toBe('Mhm, sure, but I never asked him.');
+  });
+
+  test('60 s after the last false alarm the microphone is as sensitive as before', () => {
+    const c = untilSpeaking();
+    c.send('sound');
+    c.wait(400);
+    c.words(2, 'the kitchen got it');
+    c.send('silence');
+    c.wait(400);
+    c.words(2, 'the kitchen got it', { final: true });
+    expect(c.count('lessSensitive')).toBe(1);
+    c.wait(RULES.SENSITIVE_AGAIN_MS - 1000);
+    expect(c.count('asSensitive')).toBe(0);
+    c.wait(1100);
+    c.wait(5000);
+    expect(c.count('asSensitive')).toBe(1);
+  });
+
+  test('a noise that goes on: loud again after a while', () => {
+    const c = untilSpeaking();
+    c.send('sound');
+    c.wait(2500);
+    expect(c.count('louder')).toBe(0);
+    c.wait(1000);
+    expect(c.count('louder')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+  });
+
+  test('a gap between two parts is still Loore speaking', () => {
+    const c = untilSpeaking();
+    c.send('heard', { replyId: 12, index: 0 });
+    expect(c.state()).toBe('speaking');
+    c.send('part', { replyId: 12, index: 1, url: '/p1', seconds: 3, text: 'More.' });
+    expect(c.last('load')).toMatchObject({ replyId: 12, index: 1 });
+    c.send('done', { replyId: 12 });
+    expect(c.state()).toBe('speaking');
+    c.send('heard', { replyId: 12, index: 1 });
+    expect(c.state()).toBe('listening');
+  });
+});
+
+describe('three dropped replies in one entry', () => {
+  test('after the third a pause of 2.5 s is needed; the next entry starts anew', () => {
+    const c = call();
+    c.say('One thing');
+    c.wait(300);
+    for (let i = 0; i < 3; i += 1) {
+      c.answer(11, 20 + i);
+      c.wait(300);
+      c.say('and another');
+      c.wait(300);
+    }
+    // Two were sent again after 0.6 s, the third drop waits.
+    expect(c.turns()).toHaveLength(3);
+    c.wait(1400);
+    expect(c.turns()).toHaveLength(3);
+    c.wait(500);
+    expect(c.turns()).toHaveLength(4);
+    c.answer(11, 30);
+    c.speak(30, REPLY, { done: true });
+    c.wait(4000);
+    c.send('heard', { replyId: 30, index: 0 });
+    c.say('Something new');
+    c.wait(200);
+    expect(c.turns()).toHaveLength(5);
+    expect(c.last('turn')).toMatchObject({ text: 'Something new', parentId: 30, replaces: null });
+  });
+});
+
+describe('silence', () => {
+  test('after 3 minutes without a word the call ends by itself', () => {
+    const c = call();
+    c.wait(179000);
+    expect(c.count('finish')).toBe(0);
+    c.wait(1100);
+    expect(c.last('finish')).toMatchObject({ reason: 'quiet', text: null });
+    expect(c.state()).toBe('ended');
+    expect(c.view().over).toMatchObject({ reason: 'quiet' });
+  });
+
+  test('sounds without words do not keep it going, words and replies do', () => {
+    const c = untilSpeaking();
+    c.wait(200000); // a long reply
+    expect(c.count('finish')).toBe(0);
+    c.send('done', { replyId: 12 });
+    c.send('heard', { replyId: 12, index: 0 });
+    c.wait(170000);
+    c.noise();
+    c.wait(11000);
+    expect(c.last('finish')).toMatchObject({ reason: 'quiet' });
+  });
+});
+
+describe('ending', () => {
+  test('in the middle of a sentence: the last words are waited for and saved', () => {
+    const c = call({ parentId: 5 });
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a free');
+    const end = c.send('end', { reason: 'person' });
+    expect(end).toEqual([{ type: 'commit', segment: 1 }]);
+    c.wait(400);
+    expect(c.count('finish')).toBe(0);
+    c.words(1, 'I had a free evening', { final: true });
+    expect(c.last('finish')).toMatchObject({
+      reason: 'person', text: 'I had a free evening', parentId: 5, segments: [1],
+    });
+    expect(c.turns()).toHaveLength(0);
+  });
+
+  test('the last words do not come: what is known is saved', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a free');
+    c.send('end');
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.last('finish')).toMatchObject({ text: 'I had a free' });
+  });
+
+  test('while Loore speaks: it stops, and the server learns what was heard', () => {
+    const c = untilSpeaking();
+    const end = c.send('end');
+    expect(end.map((x) => x.type)).toEqual(['silence', 'unfollow', 'stop', 'recording', 'finish']);
+    expect(c.last('stop').heard).toBeGreaterThan(0);
+    expect(c.last('finish')).toMatchObject({ text: null, parentId: 12 });
+    expect(c.view().node).toBe(12);
+  });
+
+  test('while Loore thinks: the reply is written all the same', () => {
+    const c = call();
+    c.say('Good night');
+    c.wait(300);
+    c.answer(11, 12);
+    const end = c.send('end');
+    expect(end.map((x) => x.type)).toEqual(['silence', 'unfollow', 'recording', 'finish']);
+    expect(c.last('finish')).toMatchObject({ text: null });
+    expect(c.view().node).toBe(12);
+  });
+
+  test('while the turn is on its way: its answer is waited for', () => {
+    const c = call();
+    c.say('Good night');
+    c.wait(300);
+    c.send('end');
+    c.wait(300);
+    expect(c.count('finish')).toBe(0);
+    c.answer(11, 12);
+    expect(c.last('finish')).toMatchObject({ text: null });
+    expect(c.count('follow')).toBe(0);
+    expect(c.last('recording')).toMatchObject({ entryId: 11 });
+  });
+
+  test('the server hangs: the end comes after its answer, with what was said since', () => {
+    const c = call({ parentId: 5 });
+    c.say('I had a free evening');
+    c.wait(300);
+    c.say('and I slept');
+    c.send('trouble', { key: 'k1' });
+    c.send('end');
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.last('finish')).toMatchObject({
+      after: 'k1', text: 'and I slept', segments: [2], unsaved: 'I had a free evening and I slept',
+    });
+  });
+
+  test('after a dropped reply only the new words are saved, under the entry', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.send('sound');
+    c.wait(500);
+    c.words(2, 'and I');
+    c.send('leave');
+    expect(c.last('finish')).toMatchObject({
+      reason: 'leave', text: 'and I', parentId: 11, segments: [2],
+    });
+  });
+
+  test('the page closes: at once, with the words so far', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a free');
+    const left = c.send('leave');
+    expect(left.map((x) => x.type)).toEqual(['finish']);
+    expect(left[0]).toMatchObject({ reason: 'leave', text: 'I had a free' });
+    expect(c.send('leave')).toEqual([]);
+    expect(c.wait(1000)).toEqual([]);
+  });
+
+  test('a turn whose sending has failed so far is saved with the page', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.send('trouble', { key: c.last('turn').key });
+    expect(c.state()).toBe('reconnecting');
+    c.send('leave');
+    expect(c.last('finish')).toMatchObject({ text: 'I had a free evening' });
+  });
+
+  test('the turn answered after the call: its recording still goes', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.send('leave');
+    expect(c.last('finish')).toMatchObject({ text: null });
+    expect(c.answer(11, 12)).toEqual([{ type: 'recording', entryId: 11, segments: [1] }]);
+    expect(c.view().node).toBe(12);
+  });
+});
+
+describe('muting', () => {
+  test('in the middle of a sentence: what was said is sent, nothing is heard until unmuted', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a free');
+    c.send('mute');
+    expect(c.state()).toBe('muted');
+    c.wait(500);
+    expect(c.last('commit')).toMatchObject({ segment: 1 });
+    c.words(1, 'I had a free evening', { final: true });
+    c.wait(200);
+    expect(c.turns()[0].text).toBe('I had a free evening');
+    c.answer(11, 12);
+    c.send('sound');
+    c.speak(12, REPLY);
+    expect(c.count('begin')).toBe(1);
+    expect(c.count('quieter')).toBe(0);
+    c.send('unmute');
+    c.wait(100);
+    c.send('sound');
+    expect(c.count('quieter')).toBe(1);
+  });
+
+  test('while the person speaks over Loore: loud again', () => {
+    const c = untilSpeaking();
+    c.send('sound');
+    expect(c.count('quieter')).toBe(1);
+    c.send('mute');
+    expect(c.count('louder')).toBe(1);
+  });
+});
+
+describe('the connection', () => {
+  test('it breaks in the middle of a sentence and comes back: nothing is lost', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a');
+    c.send('offline');
+    expect(c.state()).toBe('listening');
+    c.wait(2000);
+    expect(c.state()).toBe('reconnecting');
+    c.send('silence');
+    c.wait(3000);
+    expect(c.turns()).toHaveLength(0);
+    c.send('online');
+    expect(c.state()).toBe('listening');
+    c.wait(1000);
+    expect(c.turns()).toHaveLength(0);
+    c.words(1, 'I had a free evening', { final: true });
+    c.wait(100);
+    expect(c.turns()[0]).toMatchObject({ text: 'I had a free evening', missing: false });
+  });
+
+  test('it stays broken: the recording is used', () => {
+    const c = call();
+    c.send('offline');
+    c.wait(1000);
+    c.send('sound');
+    c.wait(1500);
+    c.send('silence');
+    c.wait(5000);
+    expect(c.turns()).toHaveLength(0);
+    c.wait(1000);
+    expect(c.turns()[0]).toMatchObject({ text: '', missing: true, segments: [1] });
+    // The next entry doesn't wait that long again.
+    c.answer(11, 12);
+    c.speak(12, REPLY, { done: true });
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('sound');
+    c.wait(1500);
+    c.send('silence');
+    c.wait(1200);
+    expect(c.turns()[1]).toMatchObject({ missing: true, segments: [2], parentId: 12 });
+  });
+
+  test('back, but it stops again in the middle of the words: the recording is used', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(1500);
+    c.send('offline');
+    c.wait(1500);
+    c.send('silence');
+    c.wait(1000);
+    c.send('online'); // the kept sound is sent, and its words come once more
+    c.wait(300);
+    c.words(1, 'I had a');
+    c.wait(300);
+    c.words(1, 'I had a free evening');
+    c.wait(RULES.LAST_WORDS_MS - 100); // there may be more
+    expect(c.turns()).toHaveLength(0);
+    c.wait(300);
+    expect(c.turns()).toMatchObject([{
+      text: 'I had a free evening', missing: true, segments: [1],
+    }]);
+  });
+
+  test('back for a moment again and again: the patience is not begun anew', () => {
+    const c = call();
+    c.send('offline');
+    c.send('sound');
+    c.wait(1500);
+    c.send('silence');
+    for (let i = 0; i < 3; i += 1) {
+      c.wait(1500);
+      c.send('online');
+      c.wait(500);
+      c.send('offline');
+    }
+    expect(c.turns()).toHaveLength(0);
+    c.wait(700);
+    expect(c.turns()).toMatchObject([{ missing: true, segments: [1] }]);
+  });
+
+  test('the transcription gives up on a sentence: the recording is used', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.words(1, 'I had', { final: true, lost: true });
+    c.wait(300);
+    expect(c.turns()[0]).toMatchObject({ text: 'I had', missing: true, segments: [1] });
+    c.answer(11, 12);
+    c.wait(5000);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('the words from the recording are the entry\'s from then on', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.words(1, 'I had', { final: true, lost: true });
+    c.wait(300);
+    c.send('answered', {
+      key: c.last('turn').key, entryId: 11, replyId: 12, text: 'I had a free evening',
+    });
+    expect(c.view().words).toBe('I had a free evening');
+    c.wait(3000);
+    expect(c.turns()).toHaveLength(1);
+    c.say('and cleaned the kitchen');
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I had a free evening and cleaned the kitchen', replaces: 11, missing: false,
+    });
+  });
+
+  test('nothing was understood in the recording: said so, and the entry is gone on with', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.words(1, '', { final: true, lost: true });
+    c.wait(300);
+    c.send('refused', { key: c.last('turn').key, entryId: 11, message: 'Once more?', ends: false });
+    expect(c.view()).toMatchObject({ state: 'listening', note: 'Once more?', node: 11 });
+    c.wait(3000);
+    expect(c.turns()).toHaveLength(1);
+    c.say('I had a free evening');
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ text: 'I had a free evening', replaces: 11 });
+  });
+
+  test('a door slams without a connection: no turn', () => {
+    const c = call();
+    c.send('offline');
+    c.wait(9000);
+    c.send('sound');
+    c.wait(150);
+    c.send('silence');
+    c.wait(5000);
+    expect(c.turns()).toHaveLength(0);
+  });
+
+  test('without a connection speech over Loore stops it by its length', () => {
+    const c = untilSpeaking();
+    c.send('offline');
+    c.send('sound');
+    c.wait(1000);
+    expect(c.count('silence')).toBe(0);
+    c.wait(400);
+    expect(c.count('silence')).toBe(1);
+    expect(c.last('stop')).toMatchObject({ replyId: 12 });
+  });
+
+  test('ending without a connection: the words so far, and the recording', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a');
+    c.send('offline');
+    c.wait(500);
+    c.send('leave');
+    expect(c.last('finish')).toMatchObject({ text: 'I had a', missing: true, segments: [1] });
+  });
+
+  test('the microphone is blocked: what to do is shown until it is back', () => {
+    const c = call();
+    c.send('microphone', { ok: false });
+    expect(c.view()).toMatchObject({ state: 'no-microphone', blocked: null });
+    c.send('microphone', { ok: false, blocked: 'Allow it.' });
+    expect(c.view()).toMatchObject({ state: 'no-microphone', blocked: 'Allow it.' });
+    c.send('microphone', { ok: true });
+    expect(c.view()).toMatchObject({ state: 'listening', blocked: null });
+  });
+
+  test('it says whether only the recording has some words', () => {
+    const c = call();
+    c.say('I had a free evening');
+    expect(c.engine.hasUnheard()).toBe(false);
+    c.send('offline');
+    c.send('sound');
+    c.wait(800);
+    expect(c.engine.hasUnheard()).toBe(true);
+    c.send('silence');
+    c.wait(500);
+    expect(c.engine.hasUnheard()).toBe(true);
+    c.send('online');
+    c.send('words', { segment: 2, text: 'and slept', final: true });
+    expect(c.engine.hasUnheard()).toBe(false);
+  });
+
+  test('the microphone is lost and comes back', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(900);
+    c.words(1, 'I had a free evening');
+    c.send('microphone', { ok: false });
+    expect(c.state()).toBe('no-microphone');
+    c.wait(500);
+    c.words(1, 'I had a free evening', { final: true });
+    c.wait(200);
+    expect(c.turns()).toHaveLength(1);
+    c.send('microphone', { ok: true });
+    expect(c.state()).toBe('listening');
+  });
+});
+
+describe('what goes wrong with a reply', () => {
+  test('it fails: said so, the entry stays open and goes with the next words', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.send('failed', { replyId: 12, error: 'Loore could not answer.' });
+    expect(c.view()).toMatchObject({ state: 'listening', note: 'Loore could not answer.' });
+    c.wait(20000);
+    expect(c.turns()).toHaveLength(1);
+    c.say('Are you there');
+    expect(c.view().note).toBeNull();
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ text: 'I had a free evening Are you there', replaces: 11 });
+  });
+
+  test('it fails after its voice began: what came is heard to its end', () => {
+    const c = untilSpeaking();
+    c.send('failed', { replyId: 12, error: 'The rest did not come.' });
+    expect(c.state()).toBe('speaking');
+    c.send('heard', { replyId: 12, index: 0 });
+    expect(c.view()).toMatchObject({ state: 'listening', note: 'The rest did not come.' });
+    c.say('Go on');
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ parentId: 12, replaces: null });
+  });
+
+  test('it has no speech: its text is there to read', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.answer(11, 12);
+    c.send('text', { replyId: 12, text: 'And then?' });
+    c.send('done', { replyId: 12 });
+    expect(c.view()).toMatchObject({ state: 'listening', loore: 'And then?' });
+  });
+
+  test('the server refuses the turn for good: the call ends and the words are saved', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.send('refused', { key: c.last('turn').key, message: 'Limit reached.', ends: true });
+    expect(c.last('finish')).toMatchObject({
+      reason: 'refused', message: 'Limit reached.', text: 'I had a free evening',
+    });
+  });
+
+  test('a refusal that kept the entry: nothing is saved twice, its recording goes', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.send('refused', {
+      key: c.last('turn').key, message: 'Limit reached.', ends: true, entryId: 11,
+    });
+    expect(c.last('finish')).toMatchObject({ reason: 'refused', text: null, segments: [] });
+    expect(c.last('recording')).toEqual({ type: 'recording', entryId: 11, segments: [1] });
+    expect(c.view().node).toBe(11);
+  });
+
+  test('the server cannot take it now: said so, and the next words bring all of it', () => {
+    const c = call();
+    c.say('I had a free evening');
+    c.wait(300);
+    c.send('refused', { key: c.last('turn').key, message: 'Loore can not be reached.', ends: false });
+    expect(c.view()).toMatchObject({ state: 'listening', note: 'Loore can not be reached.' });
+    c.say('Hello again');
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I had a free evening Hello again', replaces: null,
+    });
+    c.send('leave');
+  });
+});
+
+test('a reply that could not be read aloud is shown, and said so', () => {
+  const c = call();
+  c.say('I had a free evening');
+  c.wait(300);
+  c.answer(11, 12);
+  c.send('text', { replyId: 12, text: REPLY });
+  c.send('done', { replyId: 12, speech: false });
+  expect(c.view()).toMatchObject({ state: 'listening', loore: REPLY, note: SILENT_REPLY_TEXT });
+  c.say('Go on');
+  expect(c.view().note).toBe(null);
+  c.wait(300);
+  expect(c.turns()[1]).toMatchObject({ text: 'Go on', parentId: 12, replaces: null });
+});
+
+describe('nothing spoken is lost, nothing is taken twice', () => {
+  // One exchange, heard to its end.
+  function heardAll(reply) {
+    const c = call();
+    c.say('I cleaned the kitchen');
+    c.wait(300);
+    c.answer(11, 12);
+    c.speak(12, reply, { done: true });
+    c.wait(3000);
+    c.at(0, 1);
+    c.send('heard', { replyId: 12, index: 0 });
+    return c;
+  }
+  // Speech without a connection, and the turn that asks for its recording.
+  function unheard() {
+    const c = call();
+    c.send('offline');
+    c.send('sound');
+    c.wait(3000);
+    c.send('silence');
+    c.wait(6000);
+    expect(c.last('turn')).toMatchObject({ text: '', missing: true, segments: [1] });
+    c.segment = 2;
+    return c;
+  }
+
+  test.each([
+    ['Was it relief or guilt?', 'Guilt.', 200],
+    ['Do you want to write to him?', 'I want to write to him.', 300],
+    ['Do you want to call him, or to write to him?', 'To write to him, I think.', 300],
+  ])('%s - %s: an answer in its own words is an answer', (asked, said, after) => {
+    const c = heardAll(asked);
+    c.wait(after);
+    c.say(said);
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ text: said, parentId: 12 });
+  });
+
+  test('the end of its own voice from the loudspeaker is still none', () => {
+    const c = call();
+    c.say('I cleaned the kitchen');
+    c.wait(300);
+    c.answer(11, 12);
+    c.speak(12, 'Was it relief or guilt?', { done: true });
+    c.wait(2500);
+    c.at(0, 0.8);
+    c.send('sound', { since: 80 });
+    c.wait(450);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.wait(200);
+    c.send('silence', { since: 100 });
+    c.wait(500);
+    c.words(2, 'or guilt?', { final: true });
+    c.wait(5000);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('the last words are confirmed when its voice has begun: it goes on', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.wait(200);
+    c.words(1, 'I had a free evening.');
+    c.wait(300);
+    c.answer(11, 12);
+    c.speak(12, REPLY);
+    c.wait(800);
+    c.words(1, 'I had a free evening.', { final: true });
+    expect(c.state()).toBe('speaking');
+    expect(c.count('stop')).toBe(0);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('the turn with the recording did not arrive, then the page closes: it goes with the end', () => {
+    const c = unheard();
+    c.send('trouble', { key: c.last('turn').key });
+    c.send('leave');
+    expect(c.last('finish')).toMatchObject({ missing: true, segments: [1], after: null });
+  });
+
+  test.each(['end', 'three minutes'])(
+    'the turn with the recording did not arrive, then %s: the end waits for it', (how) => {
+      const c = unheard();
+      c.send('trouble', { key: c.last('turn').key });
+      if (how === 'three minutes') c.wait(RULES.NOBODY_SPOKE_MS);
+      else c.send(how);
+      c.wait(RULES.ENDING_MS + 100);
+      expect(c.last('finish')).toMatchObject({
+        text: null, missing: false, segments: [], after: c.last('turn').key,
+      });
+    },
+  );
+
+  test('the turn with the recording arrived at last, then End: its words are not saved twice', () => {
+    const c = unheard();
+    c.send('trouble', { key: c.last('turn').key });
+    c.send('taken', { key: c.last('turn').key });
+    c.send('end');
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.last('finish')).toMatchObject({ text: null, missing: false, segments: [] });
+  });
+
+  test('the turn with the recording was not taken: the next one asks for it again, not at once', () => {
+    const c = unheard();
+    c.send('refused', { key: c.last('turn').key, message: 'x', ends: false });
+    c.wait(20000);
+    expect(c.turns()).toHaveLength(1);
+    c.send('online');
+    c.say('Hello again');
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ missing: true, segments: [1, 2] });
+  });
+
+  test('the transcription is back after the recording was used: its words are not doubled', () => {
+    const c = call();
+    c.say('I had a free evening', { pause: 0 });
+    c.send('offline');
+    c.send('sound');
+    c.wait(2000);
+    c.send('silence');
+    c.wait(9000);
+    expect(c.last('turn')).toMatchObject({ missing: true, segments: [1, 2] });
+    const text = 'I had a free evening and cleaned the kitchen.';
+    c.send('answered', { key: c.last('turn').key, entryId: 11, replyId: 12, text });
+    c.send('online');
+    c.wait(300);
+    c.words(2, 'and cleaned the kitchen.', { final: true });
+    c.wait(500);
+    expect(c.view().words).toBe(text);
+    expect(c.count('stop')).toBe(0);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test.each(['end', 'leave'])('the last words do not come in time at the %s: the recording is used', (how) => {
+    const c = call();
+    c.send('sound');
+    c.wait(2000);
+    c.words(1, 'And I');
+    c.send(how);
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.last('finish')).toMatchObject({ text: 'And I', missing: true, segments: [1] });
+  });
+
+  test('no word comes and nothing says that the connection has stopped: the recording is used', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(2000);
+    c.send('silence');
+    c.wait(RULES.LAST_WORDS_MS + 600);
+    expect(c.turns()).toMatchObject([{ text: '', missing: true, segments: [1] }]);
+  });
+
+  test('speaking on without a connection for more than three minutes: the call does not end', () => {
+    const c = call();
+    c.send('offline');
+    c.send('sound');
+    c.wait(RULES.NOBODY_SPOKE_MS + 5000);
+    expect(c.count('finish')).toBe(0);
+  });
+});
+
+test('events in the wrong order or for nothing do no harm', () => {
+  const c = call();
+  c.send('silence');
+  c.words(7, 'nobody said this', { final: true });
+  c.send('answered', { key: 'other', entryId: 1, replyId: 2 });
+  c.send('part', { replyId: undefined, index: 0, url: '/x' });
+  c.send('heard', { replyId: 2, index: 0 });
+  c.send('listening', { replyId: 2 });
+  c.send('unmute');
+  c.send('online');
+  c.send('no such event');
+  c.wait(1000);
+  expect(c.all).toEqual([]);
+  // Parts out of order are played in order, one that comes twice once.
+  c.say('I had a free evening');
+  c.wait(300);
+  c.answer(11, 12);
+  c.send('part', { replyId: 12, index: 1, url: '/p1', seconds: 1, text: 'Two.' });
+  expect(c.count('load')).toBe(0);
+  c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 1, text: 'One.' });
+  c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 1, text: 'One.' });
+  expect(c.all.filter((x) => x.type === 'load').map((x) => x.index)).toEqual([0, 1]);
+  expect(c.count('begin')).toBe(1);
+});
+
+test('what the page shows: the words, then the sentence being said, then the last one', () => {
+  const c = call();
+  c.say('I cleaned the kitchen.');
+  expect(c.view()).toMatchObject({ words: 'I cleaned the kitchen.', loore: null });
+  c.wait(1000);
+  c.answer(11, 12);
+  expect(c.view()).toMatchObject({ state: 'thinking', words: 'I cleaned the kitchen.' });
+  c.speak(12, REPLY, { done: true });
+  expect(c.view()).toMatchObject({
+    words: null, loore: 'A free evening, and the kitchen got it instead of your brother.',
+  });
+  c.at(0, 0.5);
+  expect(c.view().loore).toBe('Kitchens are good for that.');
+  c.wait(3000);
+  c.send('heard', { replyId: 12, index: 0 });
+  expect(c.view()).toMatchObject({
+    state: 'listening', words: null, loore: 'A letter never tells you when it is done.',
+  });
+  c.wait(1000);
+  c.send('sound');
+  c.wait(500);
+  c.words(2, 'That');
+  expect(c.view()).toMatchObject({ words: 'That', loore: null });
+});

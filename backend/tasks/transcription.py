@@ -169,7 +169,7 @@ def _log_transcription_cost(user_id, seconds):
 
 @celery.task(base=TranscriptionTask, bind=True)
 def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = None,
-                     auto_reply_model: str = None):
+                     auto_reply_model: str = None, keep_words: bool = False):
     """
     Asynchronously transcribe an audio file.
 
@@ -179,6 +179,9 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
         filename: Original filename of the audio file
         auto_reply_model: When set (a Text-mode upload with auto-generate
             on, #342), create the LLM reply once the transcript is written.
+        keep_words: An entry of a live call (routes/call.py): what it
+            already says stays, joined with the transcript
+            (utils/live_call.heard_words).
     """
     logger.info(f"Starting transcription task for node {node_id}")
 
@@ -395,6 +398,12 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
 
             # Step 4: Update node with transcript (100% progress)
             self.update_state(state='PROGRESS', meta={'progress': 100, 'status': 'Complete'})
+
+            if keep_words:
+                from backend.utils.live_call import heard_words
+                from backend.utils.node_deletion import lock_node
+                transcript = heard_words(lock_node(node_id) or node,
+                                         transcript)
 
             # Only add title for top-level nodes, not replies
             final_content = voice_note_content(node, filename, transcript)

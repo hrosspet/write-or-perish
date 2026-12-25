@@ -1333,6 +1333,7 @@ def _tombstone(ids, now):
     return Node.query.filter(Node.id.in_(ids)).update({
         Node.content: None,
         Node.streaming_content: None,
+        Node.heard_chars: None,
         Node.tool_calls_meta: None,
         Node.public_slug: None,
         Node.source_key: None,

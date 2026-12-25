@@ -1,0 +1,325 @@
+/* A live call (pages/CallPage.js), in the look of the Voice page: above the
+   sound what is said, below it what the call does and the round buttons. The
+   words above the sound have their room whether they are there or not, and
+   grow upwards in it, so that neither the sound nor the buttons move: not
+   while somebody speaks, and not when the call begins. */
+.call {
+  --call-link: var(--accent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: calc(100vh - 120px);
+  min-height: calc(100dvh - 120px);
+  padding: 0 24px;
+  background: radial-gradient(ellipse at 50% 40%, rgba(196, 149, 106, 0.06) 0%, transparent 70%);
+  text-align: center;
+}
+/* On light paper the accent is too faint for text. */
+[data-theme="light"] .call { --call-link: var(--accent-hover); }
+/* Written out: the build shortens "flex: 1 1 0" to "flex: 1 1", whose 0% counts
+   as the content's height here, and the sound would move with every line. */
+.call-above,
+.call-below {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  width: 100%;
+}
+
+/* What is said. Longer than its room, it makes the page longer. */
+.call-above {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.call-room {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  width: 100%;
+  max-width: 640px;
+  min-height: 13rem;
+  padding: 14px 0 12px;
+}
+.call-room > * { flex: none; }
+/* Of the person's own words the newest matter: the oldest go out of sight. */
+.call-room > .call-newest {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  justify-content: flex-end;
+  width: 100%;
+  min-height: 5.5rem;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.6rem);
+  mask-image: linear-gradient(to bottom, transparent, #000 1.6rem);
+}
+.call-newest > * { flex: none; }
+.call-title,
+.call-said {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: clamp(1.2rem, 2.5vw, 1.6rem);
+  font-weight: 300;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.call-title {
+  font-style: italic;
+  color: var(--text-muted);
+  text-wrap: balance;
+}
+.call-said { font-weight: 400; }
+/* The person's words have the accent of their line; its stronger step, for
+   the contrast that text needs. */
+.call-said[data-who="you"] { color: var(--accent-hover); }
+.call-said[data-who="loore"] {
+  color: var(--text-primary);
+  text-wrap: balance;
+  white-space: pre-line;
+  transition: color 0.6s ease;
+  animation: call-said 0.5s ease;
+}
+/* Loore's last sentence once it was said: still there, no longer now. */
+.call-said[data-who="loore"][data-now="false"] { color: var(--text-secondary); }
+.call-said[data-long="true"] { font-size: clamp(1.05rem, 2vw, 1.3rem); }
+@keyframes call-said {
+  from { opacity: 0; }
+}
+.call-text {
+  max-width: 560px;
+  font-family: var(--sans);
+  font-size: 0.95rem;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-wrap: balance;
+}
+.call-text p { margin: 0; }
+.call-text p + p { margin-top: 0.3rem; }
+/* The explanation goes when the call starts, and leaves its room. */
+.call-explained {
+  margin-bottom: 8px;
+  transition: opacity 0.4s ease, visibility 0.4s;
+}
+.call[data-phase="starting"] .call-explained {
+  opacity: 0;
+  visibility: hidden;
+}
+.call-text .call-unsaved {
+  margin: 14px auto 0;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--serif);
+  font-size: 1.2rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  user-select: all;
+}
+
+/* The sound, no wider than the page's other parts. Old sound goes at the left. */
+.call-sound {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 440px;
+  height: 168px;
+}
+/* The drawn pulse brings a margin for the Voice page. */
+.call-sound > div { flex: none; margin-bottom: 0 !important; }
+.call-line {
+  --call-glow: 1;
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 168px;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 30%);
+  mask-image: linear-gradient(to right, transparent, #000 30%);
+}
+/* On paper a glow is a shadow: less of it. */
+[data-theme="light"] .call-line { --call-glow: 0.5; }
+
+/* What the call does. */
+.call-below {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.call-state {
+  box-sizing: border-box;
+  min-height: 3.1rem;
+  margin: 0;
+  padding-bottom: 6px;
+  font-family: var(--sans);
+  font-size: 1.2rem;
+  font-weight: 300;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  color: var(--text-secondary);
+}
+.call-starting {
+  font-size: 0.95rem;
+  letter-spacing: normal;
+  text-wrap: balance;
+}
+
+/* The buttons. */
+.call-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 16px 24px;
+}
+.call-round,
+.call-round:hover,
+.call-round:active,
+.call-round:disabled:hover {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 88px;
+  padding: 0;
+  border: none;
+  background: none;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+.call-ring {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  font-size: 22px;
+  color: var(--accent);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+.call-round[data-quiet="true"] .call-ring { border-color: var(--border-hover); }
+.call-round:not(:disabled):hover .call-ring { background: var(--accent-subtle); }
+.call-round:not(:disabled):active .call-ring { background: var(--accent-glow); }
+.call-name {
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.call-button,
+.call-button:link,
+.call-button:visited {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 24px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--call-link);
+}
+.call-button:hover { background: var(--accent-subtle); }
+.call-link,
+.call-link:link,
+.call-link:visited,
+button.call-link:hover {
+  display: inline-block;
+  padding: 8px 0 2px;
+  border: none;
+  border-bottom: 1px solid var(--border-hover);
+  border-radius: 0;
+  background: none;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 300;
+  color: var(--call-link);
+}
+.call-round:focus-visible { outline: none; }
+.call-round:focus-visible .call-ring,
+.call-button:focus-visible,
+.call-link:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 4px;
+}
+
+/* Small text needs more contrast than the question has at its full size. */
+@media (max-width: 959px) {
+  .call-title { color: var(--text-secondary); }
+}
+/* A phone upright: the explanation and the question fill the words' room. */
+@media (max-width: 559px) {
+  .call-room { min-height: 15.75rem; }
+}
+/* A short one: all of it a little smaller, so that the buttons are in view. */
+@media (max-width: 559px) and (max-height: 640px) {
+  .call-room { gap: 10px; min-height: 13.75rem; padding: 8px 0 16px; }
+  .call-text { font-size: 0.9rem; line-height: 1.4; }
+  .call-explained { margin-bottom: 0; }
+  .call-state { min-height: 2.75rem; }
+  .call-starting { font-size: 0.85rem; }
+  .call-sound { height: 124px; }
+}
+/* A phone on its side: the words left, the sound and the buttons right. */
+@media (max-height: 480px) and (min-width: 560px) {
+  .call {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-content: center;
+    align-items: stretch;
+    justify-items: center;
+    column-gap: 40px;
+    min-height: calc(100vh - 60px);
+    min-height: calc(100dvh - 60px);
+    padding: 8px 24px;
+  }
+  .call-above { grid-area: 1 / 1 / 3 / 2; }
+  .call-room {
+    justify-content: center;
+    min-height: 0;
+    padding: 0;
+  }
+  .call-newest::before,
+  .call-newest::after { content: ''; flex-grow: 1; }
+  .call-sound { grid-area: 1 / 2; height: 124px; }
+  .call-below { grid-area: 2 / 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .call-said[data-who="loore"] { animation: none; transition: none; }
+  .call-explained { transition: none; }
+}
+
+/* "Start a call" on the Voice page. */
+.start-a-call {
+  min-height: 44px;
+  margin-top: 20px;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  font-size: 0.9rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-hover);
+  text-underline-offset: 5px;
+}
+.start-a-call:not(:disabled):hover { color: var(--text-primary); }
+.start-a-call:disabled { opacity: 0.5; }
+.start-a-call:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

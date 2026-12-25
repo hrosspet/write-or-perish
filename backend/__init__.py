@@ -826,6 +826,9 @@ def create_app():
     from backend.routes.voice import voice_bp
     app.register_blueprint(voice_bp, url_prefix="/api/voice")
 
+    from backend.routes.call import call_bp
+    app.register_blueprint(call_bp, url_prefix="/api/call")
+
     from backend.routes.read import read_bp
     app.register_blueprint(read_bp, url_prefix="/api/read")
 

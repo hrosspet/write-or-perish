@@ -375,6 +375,10 @@ ALLOWED = {
         "todo.apply_todo_draft", "tool_approvals.approve",
         "tool_approvals.reject", "updates_bp.request_draft",
         "import_bp.rebuild_profile_after_import",
+        # A live call: its start is refused, and nothing else works
+        # without the call the start gives out.
+        "call.start", "call.secret", "call.turn", "call.stop",
+        "call.entry_audio", "call.end",
     },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.

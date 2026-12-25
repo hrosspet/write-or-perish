@@ -532,6 +532,22 @@ class TestUploadTask:
         assert node.transcription_status == "completed"
         assert node.get_content() == "# talk\n\nspoken words"
 
+    def test_a_call_entry_keeps_its_words(self, tasks):
+        """A live call's entry (docs/LIVE-CALL.md): its longer recording
+        is transcribed after its first part's words are in."""
+        node = _upload_node(tasks.user, "chat",
+                            content="What I said before that.")
+        node.parent_id = _upload_node(tasks.user, "chat", content="p").id
+        _db.session.commit()
+        path = _write(tasks.root / "entry.wav", b"fake audio")
+
+        tasks.tr.transcribe_audio(MagicMock(), node.id, str(path),
+                                  "entry.wav", keep_words=True)
+
+        _db.session.refresh(node)
+        assert node.transcription_status == "completed"
+        assert node.get_content() == "What I said before that. spoken words"
+
 
 class TestBatchTask:
     def test_none_session_is_not_sent(self, tasks):

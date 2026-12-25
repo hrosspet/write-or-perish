@@ -34,6 +34,7 @@ from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
+from backend.utils.live_call import live_call_allowed
 from backend.utils.news_glean import news_glean_available
 from backend.utils.glean_sources import (
     parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
@@ -187,6 +188,8 @@ def _serialize_current_user():
         # an admin, and with NEWS_GLEAN_FOR_ALL for every account inside
         # Glean's rollout gate (news_glean.source_granted).
         "news_glean_available": news_glean_available(current_user),
+        # A live voice call with Loore (LIVE_CALL_V1, docs/LIVE-CALL.md).
+        "live_call": live_call_allowed(current_user),
         # Glean's sources (NEWS_GLEAN_V1): the enabled ones, the chosen
         # one and the Account page's tick boxes; none of it with the
         # experiment off (utils/glean_sources.py).

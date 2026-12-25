@@ -583,7 +583,11 @@ class StreamListener:
     - on_restart(): a mid-stream failure is about to be retried from
       scratch, so the text sent so far will be written again. Return
       False to refuse (e.g. it has already been spoken); the call then
-      raises ProviderUnavailableError instead of retrying."""
+      raises ProviderUnavailableError instead of retrying.
+    - on_event(event): every event of the provider's stream, as it came,
+      before the calls above (optional: a listener need not have it). A
+      listener ends the call by raising here (a live call that was
+      stopped, utils/live_call_reply): the connection is closed."""
 
     def on_text(self, text):
         pass
@@ -598,6 +602,13 @@ class StreamListener:
 class CallDeadlinePassed(Exception):
     """A call given a deadline (get_completion's *deadline*) was still
     streaming when it passed: it stops at its next stream event."""
+
+
+def _tell_event(listener, event):
+    """StreamListener.on_event, for a listener that has it."""
+    on_event = getattr(listener, "on_event", None)
+    if on_event is not None:
+        on_event(event)
 
 
 def _past(deadline):
@@ -653,6 +664,7 @@ def _openai_final_response(client, kwargs, listener=None, deadline=None):
             if _past(deadline):
                 raise CallDeadlinePassed()
             if listener is not None:
+                _tell_event(listener, event)
                 if event.type == "response.output_text.delta":
                     listener.on_text(event.delta)
                 elif (event.type == "response.output_item.added"
@@ -1333,6 +1345,7 @@ class LLMProvider:
                             if _past(deadline):
                                 raise CallDeadlinePassed()
                             if listener is not None:
+                                _tell_event(listener, event)
                                 _anthropic_event_to_listener(event, listener)
                     return stream.get_final_message()
 
