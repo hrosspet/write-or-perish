@@ -2088,13 +2088,6 @@ together while Loore's reply is awaited, a glean runs or the phone is offline. W
 - Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).
 - Tests: `SendOnceTests`.
 
-## "Revert to this version" asks first (2026-12-23, #893)
-
-As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
-words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
-Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
-uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
-
 ## An older answer on an entry's page (2026-12-25, A.252)
 
 The entry's page no longer goes back to the state before an edit when an older answer arrives late.
@@ -2108,7 +2101,15 @@ The entry's page no longer goes back to the state before an edit when an older a
 - The proposal card on the page saves its ticks through the page's `ContentEditQueue`, as on Android, so the page knows
   of them, and they go in one order with the ticks in the entry's text. On the Voice page the card keeps its own.
 - Not covered: the marks on quoted items, which a request of their own brings (`resolve-quotes`).
-- Tests: `LateAnswerTests` (8), with the answer held back.
+- Tests: `LateAnswerTests` (8), with the answer held back. And one in `SignOutUnsentAudioTests`: the recording log goes
+  when the server ends the sign-in and when the account is deleted.
+
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
+words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
+Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
+uses lining figures. Android does the same. Tests: `RevertQuestionTests`.
 
 ## A form opened again keeps the settings chosen with its draft (2026-12-25, A.245)
 

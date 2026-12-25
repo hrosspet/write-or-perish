@@ -1879,6 +1879,9 @@ answer arrives late.
 - Not covered: the marks on quoted items, which a request of their own brings
   (`resolve-quotes`).
 - Tests: `LateAnswerTest` (8), with the answer held back.
+- With it: the recording log (no audio, no words) is deleted at every sign-out,
+  also when the server ends the sign-in or the account is deleted, as on the
+  iPhone (`RecordingUploads.signedOutBySystem`; `RecordingLogTest`, 2).
 
 ## The Terms screen's ways out (A.250, 2026-12-25)
 
