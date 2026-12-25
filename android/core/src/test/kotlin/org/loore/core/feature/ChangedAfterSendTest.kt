@@ -446,6 +446,31 @@ class ChangedAfterSendTest : DraftFormsTest() {
         }
     }
 
+    /** A form opens while the text is being sent; the server's answer to it, from before, comes in after the Send's. */
+    @Test
+    fun theSentTextDoesNotComeBackWithALateAnswer() = test {
+        val first = open(newEntry)
+        first.type(SENT)
+        first.drafts.flush()
+        val late = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        server.instead["GET /api/drafts/"] = { r ->
+            server.now(r).also {
+                asked.countDown()
+                late.await(20, TimeUnit.SECONDS)
+            }
+        }
+        val second = form(newEntry.config)
+        val opens = session.launch { second.start() }
+        assertTrue(eventually { asked.count == 0L })
+        send(first).reaches(first)
+        assertEquals(emptyList<String>(), server.texts())
+        server.instead.remove("GET /api/drafts/")
+        late.countDown()
+        opens.join()
+        assertEquals("" to "", first.content to second.content)
+    }
+
     @Test
     fun aFormWithATextOfItsOwnFollowsNoOther() = test {
         val behind = open(textMode)

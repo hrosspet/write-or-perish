@@ -419,6 +419,15 @@ class UnsavedDrafts(
 
     // On the way
 
+    /** Counts the texts that were sent or discarded at a place, in any form. */
+    private val deletions = mutableMapOf<FormPlace, Int>()
+
+    internal fun deletionsAt(place: FormPlace): Int = deletions[place] ?: 0
+
+    internal fun deletedAt(place: FormPlace) {
+        deletions[place] = deletionsAt(place) + 1
+    }
+
     private val underWay = mutableMapOf<FormPlace, MutableSet<Job>>()
 
     /** A form that opens at the [place] asks for its draft after this [request]. */
