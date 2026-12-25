@@ -53,7 +53,7 @@ const privacyLineStyle = {
 
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentReplyAiUsage, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -127,9 +127,10 @@ const NodeForm = forwardRef(
       || (NEW_ENTRY_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null)
       || "private"
     );
-    // AI usage: the entry's own (edit), else the account's default, the
-    // person's standing AI-interaction consent (a reply then takes the
-    // parent's from the form's request for it), else None.
+    // AI usage: the entry's own (edit), else what the page holds for replies
+    // under the parent (the server's reply_ai_usage; the form's request for
+    // the parent updates it), else the account's default, the person's
+    // standing AI-interaction consent, else None.
     // While the account's Default AI usage is None a new thread starts at
     // None (Peter, 2026-12-14: "account ai usage None means no AI requests
     // go out"). A reply keeps its thread's setting and an edit the entry's
@@ -139,6 +140,7 @@ const NodeForm = forwardRef(
     const [aiUsage, setAiUsage] = useState(
       (accountOff && !editMode && !parentId ? 'none' : null)
       || initialAiUsage
+      || (!editMode && parentId && parentReplyAiUsage)
       || user?.default_ai_usage
       || "none"
     );
@@ -336,6 +338,15 @@ const NodeForm = forwardRef(
       startRef.current = { ...startRef.current, privacy_level: parentPrivacyLevel };
       showSettings();
     }, [parentPrivacyLevel, parentId, editMode, showSettings]);
+
+    // The same for the AI usage of replies under the parent: set to None, or
+    // back to Chat, while this form is open, the reply follows. In a Glean
+    // thread it is the thread's, not the read's own mark (reply_ai_usage).
+    useEffect(() => {
+      if (editMode || !parentId || !parentReplyAiUsage) return;
+      startRef.current = { ...startRef.current, ai_usage: parentReplyAiUsage };
+      showSettings();
+    }, [parentReplyAiUsage, parentId, editMode, showSettings]);
 
     // Replies under someone else's public node are public (#228): pin the
     // STATE, not just the display — a 'private' from the account's
