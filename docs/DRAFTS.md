@@ -84,6 +84,8 @@ sound is still there. `/status` answers it with its own words, if it has any.
    same app has just closed here, it first waits for that one's last save and
    deletion, at most five seconds. The draft becomes its text, with its `version`
    and its settings. An `older_draft` is offered below it, to copy or to discard.
+   A setting that the person chose before the draft was in was meant for an empty
+   box: it counts where it is stricter than the draft's, or the draft has none.
    If the draft is a recording whose text is still to come, the `older_draft`
    becomes the text, and the recording is offered above Send; else `interrupted`
    is, else `live_elsewhere`. Not while the form holds the text of another
@@ -156,15 +158,22 @@ discarded there: another one can be at the place.
 
 **The words of a recording keep its settings.** They never stand in a form, or in
 its draft, with a more open privacy level or AI usage than the recording's. A
-recording has the settings it began with and what was chosen for it since; where
-the answer says null, what the form starts with at that moment.
+recording has the settings it began with and what was chosen for it since. Each
+answer about one names both as they are now, never null: `recorded`
+(`{"privacy_level", "ai_usage"}`), in `GET /drafts/` beside the draft's
+`session_id`, also in `older_draft`, `interrupted` and `live_elsewhere`, and in
+`/streaming/<session>/status`. The form takes the recording's settings from there.
+Where `privacy_level` or `ai_usage` is null beside it, they are no stricter than
+what a form starts with by the server's account and entry; what this one starts
+with can be older.
 
 - From the moment the form's own text has words of the recording in it, the
   stricter one holds for the whole, of the recording's settings and the form's.
   The form shows it, without craft mode too, and each save names both. In a
   dictation that is from the first words on, because the box can be changed while
-  they come. After "Recover" it is when the text is whole: nobody can change the
-  box before.
+  they come. After "Recover" it is when the text is whole, with the `recorded` of
+  the `/status` that brings it: nobody can change the box before, and the settings
+  can have been changed elsewhere since the recording was offered.
 - It holds also when what the form starts with becomes more open later: the entry
   above is made public, for one.
 - What the person chooses after the recording began, or after "Recover" was
@@ -172,7 +181,8 @@ the answer says null, what the form starts with at that moment.
   draft at once (`/streaming/<session>/settings`). A choice from before was made
   for something else: it counts where it is stricter, and goes there when
   "Recover" begins, so that it holds also when the form closes before the text is
-  in.
+  in. As long as a choice hasn't arrived there, the next form of the same page or
+  app counts it when it takes the recording.
 - Once none of the words are in the form, because the text didn't come or was
   discarded, the form has its own settings again.
 - On the server, null clears neither setting of a recording's draft, and a text

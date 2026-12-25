@@ -33,7 +33,7 @@ import {
 import { accountAiOff } from "../utils/aiUsage";
 import { WORDS_AT_THE_END, withLateWords } from "../utils/lateWords";
 import { discardRecording, recordingText } from "../utils/leftRecording";
-import { strictestOf } from "../utils/recordingSettings";
+import { choiceOnTheWay, strictestOf } from "../utils/recordingSettings";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
 import { addForm, formsAt, moment, placeOf } from "../utils/openForms";
@@ -359,21 +359,30 @@ const NodeForm = forwardRef(
       showSettings();
     }, [showSettings]);
 
+    // The settings of a recording as the server names it (*found*), with a
+    // choice made on this page that is still on its way there. `recorded`, and
+    // not what the form starts with where the draft's own say null: this page's
+    // copy of the account, or of the entry above, can be older than the server's.
+    const settingsOfRecording = useCallback((found) => ({
+      ...startRef.current, ...ownSettings(found), ...found.recorded,
+      ...choiceOnTheWay(found.session_id),
+    }), []);
+
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
-    // in this form meanwhile wins, and is saved with the draft; for the text of
-    // a recording only where it is stricter.
+    // in this form meanwhile was for an empty box: it counts where it is
+    // stricter or where the draft has no choice, and is saved with the draft.
     const takeSettings = useCallback((loaded) => {
-      const here = chosenRef.current;
-      const draftsOwn = ownSettings(loaded);
-      chosenRef.current = { ...draftsOwn, ...here };
+      const draftsOwn = { ...ownSettings(loaded), ...choiceOnTheWay(loaded.session_id) };
+      chosenRef.current = ownSettings(strictestOf(chosenRef.current, draftsOwn));
       recordedRef.current = null;
-      if (loaded.session_id) takeRecorded({ has: { ...startRef.current, ...draftsOwn } });
+      if (loaded.session_id) takeRecorded({ has: settingsOfRecording(loaded) });
       else showSettings();
       setDraftHasSettings(Object.keys(draftsOwn).length > 0);
-      if (Object.keys(here).some((name) => here[name] !== draftsOwn[name])) saveChosen(here);
-    }, [showSettings, takeRecorded, saveChosen]);
+      const chosen = chosenRef.current;
+      if (Object.keys(chosen).some((name) => chosen[name] !== draftsOwn[name])) saveChosen(chosen);
+    }, [showSettings, takeRecorded, settingsOfRecording, saveChosen]);
 
     // The dictation that runs or is being finished: the text that was in the
     // box before it, its own text as it came last, and whether some of it is
@@ -529,11 +538,8 @@ const NodeForm = forwardRef(
     const [offerProblem, setOfferProblem] = useState(null);
     useEffect(() => {
       if (!isDraftLoaded) return;
-      // Null in the answer: no stricter than what the form starts with now.
-      setOffer(recording && {
-        ...recording, has: { ...startRef.current, ...ownSettings(recording) },
-      });
-    }, [isDraftLoaded, recording]);
+      setOffer(recording && { ...recording, has: settingsOfRecording(recording) });
+    }, [isDraftLoaded, recording, settingsOfRecording]);
     // Closed meanwhile: the recording stays at its place, with its text.
     const goneRef = React.useRef(false);
     useEffect(() => {
@@ -603,7 +609,7 @@ const NodeForm = forwardRef(
       const withTyped = (transcript) =>
         typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
-      const { text, problem, stays } = await recordingText(left, {
+      const { text, recorded, problem, stays } = await recordingText(left, {
         // What was chosen here before counts for the recording too.
         onStart: () => saveForIt(chosenRef.current, { beside: true }),
         onText: (soFar) => setContent(withTyped(soFar)),
@@ -626,9 +632,13 @@ const NodeForm = forwardRef(
         }
         return;
       }
-      // Its settings come with it. Not before: nobody can change the box
+      // Its settings come with it, as they are now: somebody may have changed
+      // them since it was offered here. Not before: nobody can change the box
       // until then, and what was typed there has its own.
-      takeRecorded(recordingRef.current);
+      takeRecorded({
+        ...recordingRef.current,
+        ...(recorded && { has: settingsOfRecording({ ...left, recorded }) }),
+      });
       endRecording();
       // From now on in the recording's own draft, also what was typed beside
       // one without words.
@@ -641,7 +651,7 @@ const NodeForm = forwardRef(
       // Another recording can be there too.
       if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
-      endRecording, recordingRef, takeRecorded, askAgain, saveDraftNow]);
+      endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.

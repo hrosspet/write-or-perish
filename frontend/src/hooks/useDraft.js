@@ -3,7 +3,7 @@ import api from '../api';
 import { draftAndRecording } from '../utils/leftRecording';
 import { placeOf, putUnderWay, underWayAt } from '../utils/openForms';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
-import { isOnTheWay, saveForRecording, stricterThan } from '../utils/recordingSettings';
+import { choiceOnTheWay, saveForRecording, stricterThan } from '../utils/recordingSettings';
 import {
   change, enter, isUnsaved, leave, newWriting, save, saveNow, settle,
 } from '../utils/unsavedDrafts';
@@ -240,7 +240,7 @@ export function useDraft(options = {}) {
       saveForIt(recording.chosen);
     // Once the text is in, only an earlier choice that is still on its way
     // there is followed by this one: it must not be the last to arrive.
-    } else if (isOnTheWay(held)) saveForRecording(held, chosen);
+    } else if (choiceOnTheWay(held)) saveForRecording(held, chosen);
   }, [saveDraftNow, saveForIt, sessionRef]);
 
   // A recording begins with the settings `has`, or one left behind is turned

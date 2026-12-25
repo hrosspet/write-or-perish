@@ -23,7 +23,8 @@ from backend.utils.audio_storage import (
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
 from backend.utils.draft_settings import (
-    chosen_settings, settings_for_form, store_settings,
+    chosen_settings, settings_for_form, settings_of_recording,
+    store_settings,
 )
 from backend.utils.recording_files import piece_name
 from backend.utils.recording_finish import (
@@ -266,13 +267,15 @@ def _offered(draft, form, node=None, parent=None):
 
 
 def _as_recording(draft):
-    """Which recording the text of *draft* is of, and the sentence shown
-    with one made for pieces that came late; {} for a typed text."""
+    """Which recording the text of *draft* is of, its settings (``recorded``),
+    and the sentence shown with one made for pieces that came late; {} for a
+    typed text."""
     if draft.session_id is None:
         return {}
     note = recording_pieces.notes_for(
         current_user.id, [draft.session_id]).get(draft.session_id)
     return {"session_id": draft.session_id,
+            "recorded": settings_of_recording(draft),
             **({"recovered": True, "note": note} if note else {})}
 
 
@@ -369,7 +372,8 @@ def get_draft():
     recording as ``interrupted``. ``live_elsewhere``: a recording that
     another tab or device holds, also in the 404's body.
     ``privacy_level`` and ``ai_usage``: what the form takes over, null where
-    nothing was chosen by hand (utils/draft_settings).
+    nothing was chosen by hand (utils/draft_settings). ``recorded``, with a
+    recording: what that has, never null.
     Drafts are private - only the owner can access them.
     """
     form = draft_forms.of_query(request.args)
@@ -2344,6 +2348,9 @@ def get_streaming_status(session_id):
                     else draft.get_content()),
         "live": live and not recording_pieces.text_is_awaited(
             recording_pieces.memory_of(current_user.id, session_id)),
+        # Asked anew with the text: they can have become stricter since the
+        # form was offered the recording.
+        "recorded": settings_of_recording(draft),
     }
     if draft.llm_node_id:
         status_data["llm_node_id"] = draft.llm_node_id
