@@ -126,7 +126,8 @@ struct NoSubscriptionView: View {
         Task {
             defer { exporting = false }
             do {
-                exportFile = ExportFile(url: try await DataExport.download(app.api))
+                guard let file = try await DataExport.download(app) else { return }
+                exportFile = ExportFile(url: file)
             } catch {
                 app.toasts.show(DataExport.failedMessage)
             }

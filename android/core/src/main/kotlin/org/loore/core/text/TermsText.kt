@@ -104,7 +104,7 @@ object TermsText {
         TermsBlock.Paragraph("New content is **private by default**: no other user can see it. Unless you change it, AI may read it, so that Loore can reply to you."),
         TermsBlock.Paragraph("**Who can see it:**"),
         TermsBlock.PlainList(listOf(
-            "Private (default): only you",
+            "Private (default): no other user can see it",
             "Circles: shared with specific groups *(coming soon, not yet available)*",
             "Public: anyone",
         )),

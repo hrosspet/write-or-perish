@@ -765,7 +765,10 @@ class AppState(
     suspend fun handle(event: ApiEvent) {
         when (event) {
             is ApiEvent.Unauthorized -> {
+                // Signed out already, or while a sign-in is under way: what the
+                // answer says about a deleted account still applies (#777).
                 if (_phase.value == Phase.SignedIn) signOutLocally(event.deleted)
+                else event.deleted?.let { recordingHooks?.accountDeleted(it) }
             }
             is ApiEvent.SpendCapped -> {
                 _spendCapped.value = true
@@ -1003,6 +1006,9 @@ interface RecordingHooks {
 
     /** A sign-out the person did not ask for: the queue is held for the same account; a deleted account's audio gets an end. */
     fun signedOutBySystem(deleted: DeletedAccount?)
+
+    /** The phone learned that [deleted] is deleted while nobody is signed in: that account's audio gets an end. */
+    fun accountDeleted(deleted: DeletedAccount) {}
 
     /** Whether this phone holds recorded audio of [account] not yet on the server (any account's when null, #763). */
     fun holdsUnsentAudio(account: Int?): Boolean = false

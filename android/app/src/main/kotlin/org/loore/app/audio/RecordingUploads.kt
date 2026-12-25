@@ -100,6 +100,8 @@ class RecordingUploads(context: Context, private val app: AppState, private val 
         deleted?.let(uploader::accountDeleted)
     }
 
+    override fun accountDeleted(deleted: DeletedAccount) = uploader.accountDeleted(deleted)
+
     /** The app went to the background with no audio service running: pending chunks become WorkManager work. */
     fun handOffToBackground() {
         uploader.sessionsWithPendingChunks().forEach { UploadWorker.enqueue(appContext, it) }

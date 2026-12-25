@@ -27,6 +27,8 @@ struct StubResponse {
     var chunkDelay: TimeInterval = 0
     /// End with a network error instead of finishing normally.
     var failWith: URLError?
+    /// The body waits for this signal (at most 30 s): an answer that is on its way while the test goes on.
+    var held: DispatchSemaphore?
 
     static func json(_ status: Int, _ body: String, headers: [String: String] = [:]) -> StubResponse {
         var h = ["Content-Type": "application/json"]
@@ -103,6 +105,7 @@ final class StubURLProtocol: URLProtocol {
         let delay = stub.chunkDelay
         let failure = stub.failWith
         DispatchQueue.global().async {
+            _ = stub.held?.wait(timeout: .now() + 30)
             for chunk in chunks {
                 if self.stopped { return }
                 if delay > 0 { Thread.sleep(forTimeInterval: delay) }

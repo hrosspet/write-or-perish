@@ -385,3 +385,18 @@ test('an arrival on the prices is forgotten there, so the next load is not sent 
   renderAt('/pricing');
   expect(kept()).toBeNull();
 });
+
+// The Terms and the Privacy Policy too: the acceptance dialog opens them in
+// a tab of their own, and does not show over them. The clipper's privacy page
+// stands without the app around it as well.
+test.each(['/terms', '/privacy', '/clipper-privacy'])('an arrival on %s is forgotten there, so the next load is not sent back to it', (path) => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  const first = renderAt(path);
+  expect(where()).toBe(path);
+  expect(kept()).toBeNull();
+  first.unmount();
+  window.sessionStorage.setItem(KEY, JSON.stringify(
+    { path, load: 'an-earlier-load', at: Date.now() }));
+  renderAt(path);
+  expect(kept()).toBeNull();
+});
