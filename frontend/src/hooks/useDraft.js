@@ -117,9 +117,12 @@ export function useDraft(options = {}) {
     let closed = false;
     let timer = null;
     let wait = FIRST_RETRY_MS;
+    // The connection came back while a question was on its way.
+    let isBack = false;
     const ask = async () => {
       clearTimeout(timer);
       timer = null;
+      isBack = false;
       const earlier = underWayAt(place);
       if (earlier) await earlier;
       if (closed) return;
@@ -142,7 +145,7 @@ export function useDraft(options = {}) {
           console.error('Error loading draft:', err);
           setLoadError(worthAsking(err));
           if (worthAsking(err)) {
-            timer = setTimeout(ask, wait);
+            timer = setTimeout(ask, isBack ? 0 : wait);
             wait = Math.min(wait * 2, LONGEST_RETRY_MS);
           }
         }
@@ -150,7 +153,7 @@ export function useDraft(options = {}) {
         if (!closed) setIsLoaded(true);
       }
     };
-    const askNow = () => { if (timer) ask(); };
+    const askNow = () => { if (timer) ask(); else isBack = true; };
     window.addEventListener('online', askNow);
     askRef.current = ask;
     ask();
