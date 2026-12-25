@@ -36,10 +36,12 @@ struct PrivacySelectorView: View {
         "Posts fetched from X can't be used for training, under X's rules for developers."
 
     /// The toast after "apply to my replies" left replies off Train (web
-    /// `keptFromTrainRepliesNote`, #689).
-    static func keptFromTrainRepliesNote(_ count: Int) -> String? {
+    /// `keptFromTrainRepliesNote`, #689), and those written from an errand's pages
+    /// (A.240). `reason`: the server's sentence on it.
+    static func keptFromTrainRepliesNote(_ count: Int, reason: String? = nil) -> String? {
         guard count > 0 else { return nil }
-        return "\(count) \(count == 1 ? "reply stays" : "replies stay") at Chat. \(trainRefusedMessage)"
+        let why = reason.flatMap { $0.isEmpty ? nil : $0 } ?? trainRefusedMessage
+        return "\(count) \(count == 1 ? "reply stays" : "replies stay") at Chat. \(why)"
     }
 
     /// The AI usage options offered: all three, or None and Chat for an X API entry.

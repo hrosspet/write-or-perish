@@ -44,6 +44,28 @@ struct ThreadView: View {
     }
 }
 
+/// The page of a thread is a plain stack, not one lazy stack as until 2026-12-24:
+///
+/// - The app hung: a reply that had come while its thread lay under another page was drawn on
+///   Back, and with VoiceOver on, or while a UI test read the screen, SwiftUI laid the lazy
+///   stack out without end. Seen on an iPhone SE, at some lengths of the entry only;
+///   which part of the page does it was not found (`ThreadHangTests`).
+/// - A lazy stack guesses the height of the rows it has not drawn from those it has. At the
+///   end of a long entry the page jumped back to the entry's beginning (`ThreadOpensTests`).
+///
+/// The replies below are a lazy stack of their own: with two or more side by side drawn at
+/// once, some texts made SwiftUI lay the whole page out again at every letter typed in the
+/// reply form (iPhone SE, 47 to 280 ms a letter).
+///
+/// With many entries above, the page is the one lazy stack it was. All of them drawn at once
+/// take too long, and a lazy stack of their own moved the page when it corrected its guess.
+/// So the hang is still possible there.
+enum ThreadRows {
+    /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
+    /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
+    static let mostAbove = 30
+}
+
 private struct ThreadContent: View {
     @Bindable var model: ThreadModel
     @Binding var autoGenerate: Bool
@@ -61,6 +83,69 @@ private struct ThreadContent: View {
         model.openThread(id, awaitLLM: nil)
     }
 
+    /// The page's rows (`ThreadRows`). The long page has to stay what it was: every row of it a
+    /// child of the one lazy stack.
+    @ViewBuilder
+    private func rows(_ node: NodeDetail) -> some View {
+        if model.isLong {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                header(node)
+                rowsAbove(node)
+                focalLine(node)
+                approvalsLine
+                focalSection(node)
+                HairlineDivider().padding(.vertical, 8)
+                rowsBelow(node)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                header(node)
+                rowsAbove(node)
+                focalLine(node)
+                approvalsLine
+                focalSection(node)
+                HairlineDivider().padding(.vertical, 8)
+                LazyVStack(alignment: .leading, spacing: 0) { rowsBelow(node) }
+            }
+        }
+    }
+
+    private func rowsAbove(_ node: NodeDetail) -> some View {
+        ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
+            BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
+                       userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
+                       deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
+                openNode(ancestor.id)
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func focalLine(_ node: NodeDetail) -> some View {
+        HairlineDivider().padding(.top, node.ancestors.isEmpty ? 0 : 2)
+            .id("focal")
+    }
+
+    private var approvalsLine: some View {
+        ToolApprovalsLine(model: model.approvals)
+            .padding(.leading, 8)
+            .padding(.top, 8)
+    }
+
+    private func rowsBelow(_ node: NodeDetail) -> some View {
+        ForEach(ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)) { row in
+            ChildRowView(row: row) { child in
+                AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
+                                   actions: actions(model.target(child), userId: child.userId,
+                                                    parentUserId: child.parentUserId, nodeType: child.nodeType,
+                                                    deleted: child.deleted,
+                                                    isSystemPrompt: child.systemPrompt.isSystemPrompt)) {
+                    openNode(child.id)
+                })
+            }
+        }
+    }
+
     var body: some View {
         if model.loading {
             LoadingLine(text: "Loading node...")
@@ -69,35 +154,7 @@ private struct ThreadContent: View {
         } else if let node = model.node {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        header(node)
-                        ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
-                            BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
-                                       userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
-                                       deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
-                                openNode(ancestor.id)
-                            }
-                            .padding(.vertical, 8)
-                        }
-                        HairlineDivider().padding(.top, node.ancestors.isEmpty ? 0 : 2)
-                            .id("focal")
-                        ToolApprovalsLine(model: model.approvals)
-                            .padding(.leading, 8)
-                            .padding(.top, 8)
-                        focalSection(node)
-                        HairlineDivider().padding(.vertical, 8)
-                        ForEach(ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)) { row in
-                            ChildRowView(row: row) { child in
-                                AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
-                                                   actions: actions(model.target(child), userId: child.userId,
-                                                                    parentUserId: child.parentUserId, nodeType: child.nodeType,
-                                                                    deleted: child.deleted,
-                                                                    isSystemPrompt: child.systemPrompt.isSystemPrompt)) {
-                                    openNode(child.id)
-                                })
-                            }
-                        }
-                    }
+                    rows(node)
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                     .padding(.bottom, 48)
@@ -322,6 +379,7 @@ private struct ThreadContent: View {
                                     placeholder: model.isReadReply ? "Ask about these picks, or say what you make of them…"
                                         : "Type what's on your mind…")
         config.parentOwned = model.isOwner
+        config.showsCaretAgain = !model.isLong
         if model.isReadReply {
             config.submitOverride = { [model, autoGenerate] submission in
                 try await model.submitReadReply(submission, autoGenerate: autoGenerate)
@@ -605,6 +663,14 @@ private struct FocalCard: View {
                 WorldRisksWindowLine(window: window)
             }
             content
+            // An offer of an errand stands under the reply; under what an errand brought
+            // back, Loore's words on it and the rest (A.240).
+            if model.hasErrandOffer {
+                ErrandOfferView(nodeId: node.id, content: node.content, toolCallsMeta: node.toolCallsMeta)
+            }
+            if let errandId = model.errandOfResult {
+                ErrandUnderResult(errandId: errandId, sections: model.errandParts?.sections ?? [])
+            }
             if model.isReadReply && node.llmTaskStatus == .cancelled {
                 ReadCancelledLine(reason: node.llmTaskError)
             }
@@ -630,6 +696,7 @@ private struct FocalCard: View {
             UnevenRoundedRectangle(topLeadingRadius: LooreRadius.card, bottomLeadingRadius: LooreRadius.card)
                 .fill(LooreColor.accent).frame(width: 3)
         }
+        .accessibilityElement(children: .contain) // its parts keep their own identifiers
         .accessibilityIdentifier("thread.focal")
     }
 
@@ -655,10 +722,11 @@ private struct FocalCard: View {
                                : "To try again, choose “\(ThreadModel.gleanMenuLabel)” in your entry's ⋯ menu.")
         } else {
             let showProposal = model.showProposal
-            let split = showProposal ? ProposalParser.splitProposalText(node.content, shareOnly: !model.isLLMNode) : nil
-            let display = split?.before ?? node.content
-            // A tick above the card edits the whole entry, so it counts over it.
-            let displayOffset = split.flatMap { ProposalParser.beforeOffset($0.before, in: node.content) }
+            let text = model.replyText
+            let split = showProposal ? ProposalParser.splitProposalText(text, shareOnly: !model.isLLMNode) : nil
+            let display = split?.before ?? text
+            // A tick above the card (or an errand's parts) edits the whole entry, so it counts over it.
+            let displayOffset = display == node.content ? nil : ProposalParser.beforeOffset(display, in: node.content)
             if !showProposal || !display.isEmpty {
                 QuotedContentView(
                     content: display, quotes: model.quotes, contextArtifacts: node.systemPrompt.contextArtifacts,
@@ -866,6 +934,12 @@ private struct ToolCallsDisclosure: View {
             Text("Feedback proposed" + (apply == "completed" ? " (sent)" : apply == "failed" ? " (failed)" : ""))
         case "propose_share":
             Text("Share proposed" + (apply == "completed" ? " (saved as draft)" : apply == "failed" ? " (failed)" : ""))
+        case ErrandText.offerTool:
+            errandLabel("Errand offered", tc, after: apply == "dismissed" ? " (set aside)" : "")
+        case ErrandText.applyTool:
+            if tc.status == "success" { errandLabel("Note for the errand", tc) } else {
+                Text("Note for the errand not written")
+            }
         case "apply_todo_changes":
             Text(tc.status != "success" ? "Todo apply failed"
                  : apply == "completed" ? "Todo changes applied"
@@ -930,6 +1004,18 @@ private struct ToolCallsDisclosure: View {
         }
     }
 
+    private func errandLabel(_ text: String, _ tc: ToolCallMeta, after: String = "") -> some View {
+        HStack(spacing: 0) {
+            if let id = tc["errand_id"]?.intValue {
+                Text(text + ", ")
+                linkButton("open it") { app.open(.errand(id: id)) }
+            } else {
+                Text(text)
+            }
+            Text(after)
+        }
+    }
+
     private func linkButton(_ title: String, mono: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -952,6 +1038,8 @@ extension ToolCallMeta {
         case "propose_github_issue": return "Issue proposed"
         case "propose_feedback": return "Feedback proposed"
         case "propose_share": return "Share proposed"
+        case ErrandText.offerTool: return "Errand offered"
+        case ErrandText.applyTool: return ok ? "Note for the errand" : "Note for the errand not written"
         case "apply_todo_changes": return ok ? "Todo changes confirmed" : "Todo apply failed"
         case "apply_github_issue": return ok ? "Issue creation confirmed" : "Issue creation failed"
         case "apply_feedback": return ok ? "Feedback sent" : "Feedback send failed"

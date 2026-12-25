@@ -552,11 +552,14 @@ struct NodeUpdateResponse: Decodable, Sendable {
     /// Replies written from posts fetched from X that "apply to my replies"
     /// left at Chat (#689).
     var keptFromTrain: Int
+    /// Why, in the server's words.
+    var keptFromTrainMessage: String?
 
     enum CodingKeys: String, CodingKey {
         case message, node
         case descendantsUpdated = "descendants_updated"
         case keptFromTrain = "kept_from_train"
+        case keptFromTrainMessage = "kept_from_train_message"
     }
 
     init(from decoder: Decoder) throws {
@@ -565,6 +568,7 @@ struct NodeUpdateResponse: Decodable, Sendable {
         node = try c.decode(NodeDetail.self, forKey: .node)
         descendantsUpdated = c.tolerant(.descendantsUpdated, default: 0)
         keptFromTrain = c.tolerant(.keptFromTrain, default: 0)
+        keptFromTrainMessage = c.tolerant(.keptFromTrainMessage)
     }
 }
 

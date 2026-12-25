@@ -90,8 +90,9 @@ struct RouteDestination: View {
             HomeView()
         case .account(let anchor):
             AccountView(anchor: anchor)
-        case .voice(let parentId, let resumeLLMId, let glean):
-            VoiceView(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean)
+        case .voice(let parentId, let resumeLLMId, let glean, let opening):
+            // A new page per opening (`AppRoute.voice`).
+            VoiceView(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean, opening: opening).id(opening)
         case .thread(let id, let awaitLLM):
             // A new page per node: a route replaced by another node's (a failed reply,
             // a delete) would otherwise keep the old page and its model. Keyed by the
@@ -107,6 +108,8 @@ struct RouteDestination: View {
             ReferencesView(anchor: anchor)
         case .reference(let id, let fromNode):
             ReferenceDetailView(itemId: id, fromNode: fromNode)
+        case .errand(let id):
+            ErrandView(errandId: id).id(id)
         case .prompts:
             PromptsView()
         case .prompt(let key):

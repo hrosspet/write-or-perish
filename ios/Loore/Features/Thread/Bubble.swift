@@ -84,7 +84,11 @@ struct BubbleData: Identifiable, Equatable {
     /// under a node others can read).
     var privateReplyNote = false
 
-    var text: String? { (content ?? preview).map(BubblePreview.stripQuoteMarkers) }
+    var text: String? {
+        let plain = (content ?? preview).map(BubblePreview.stripQuoteMarkers)
+        // The heading over an errand's offer is left out, its sentence stays (A.240).
+        return llmModel == nil ? plain : plain.map(ErrandText.cardText)
+    }
     var isPlaceholder: Bool { deleted || inaccessible }
 }
 

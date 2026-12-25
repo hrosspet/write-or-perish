@@ -27,6 +27,9 @@ struct NodeFormConfig {
     var hidePowerFeatures = false
     var hideAudioUpload = false
     var compact = false
+    /// The caret is shown again once the text is laid out (`NodeFormBody.showCaretAgain`);
+    /// not in the reply form of a long thread, whose page is as it was (`ThreadRows`).
+    var showsCaretAgain = true
     var placeholder: String?
     /// The Write New Entry modal: Agentic Reply and Auto-generate toggles.
     var allowAgenticPrompt = false
@@ -63,6 +66,7 @@ struct NodeFormResult {
     var descendantsUpdated = 0
     /// Replies "apply to my replies" left at Chat: written from X posts (#689).
     var keptFromTrain = 0
+    var keptFromTrainMessage: String?
     var spendCapped = false
     /// The cap only the first payment lifts (#438), from the answer.
     var spendCapLiftsWithPayment = false
@@ -840,7 +844,8 @@ final class NodeFormModel {
             await clearAfterSend()
             return NodeFormResult(id: answer.node.id, editedNode: answer.node,
                                   descendantsUpdated: answer.descendantsUpdated,
-                                  keptFromTrain: answer.keptFromTrain, privacy: answer.node.privacyLevel)
+                                  keptFromTrain: answer.keptFromTrain,
+                                  keptFromTrainMessage: answer.keptFromTrainMessage, privacy: answer.node.privacyLevel)
         }
 
         if let file = uploadedFile {

@@ -1961,3 +1961,90 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## Errands (2026-12-23, A.240)
+
+The whole errand in the app; what it is and what a phone needed beyond the web: `docs/ERRANDS.md`, "iPhone".
+
+- `Core/Models/Errands.swift`: the errand as the server tells it, and the words that depend on it (`ErrandText`, a port
+  of `frontend/src/utils/errands.js`: the offer's line, the parts of what came back, the trail, how it ended).
+- `Features/Errands/ErrandModel.swift`: `ErrandModel` (one errand's page: reading, saving, sending), `ErrandDesk` (in
+  `AppState`: words that could not be saved yet with the texts the server may have, errands deleted here, which page of
+  an errand is up; emptied at sign-out), `ErrandPress` (a press and its answer). Words left out of the errand:
+  `ErrandModel.behind`, `ErrandWordsBehind`. `ErrandView.swift`: the page. `SheetText.swift`: the note's text view. `ErrandParts.swift`: the offer,
+  what stands under the answer, the judgement.
+- Elsewhere: `AppRoute.errand(id:)`; `ThreadView`'s focal card (the offer under a reply; under what came back Loore's
+  words, then the rest); `VoiceView` (`VoiceErrandSlot`); cards leave out the heading over an offer; "what an errand
+  brought back" among the reasons why a write waits for approval; the server's sentence why replies stay at Chat.
+- The focal card is now an accessibility container (`.contain`): before, its identifier replaced those of its parts.
+- `UpdatesSheet`: in the notice of an errand's end "Take a look" is the filled button, in the last place, and "Got it" the
+  plain one (`UpdateNotification.lookFirst`); every other notice is as before.
+- The thread's rows stand in a plain stack: "A thread's rows stand in a plain stack" below. It came out of this work.
+- Lists: the marker's column is as wide as the list's widest marker (`MarkdownSpacing.markerColumn(_:depth:style:traits:)`).
+  It was 18 points at every text size: a number that reached past it (any number at the largest sizes) left the rest of
+  the text run undrawn. Test: `SelectableTextTests/testEveryNumberedItemIsThereAtEveryTextSize`.
+- Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandNoteTests` (words taken back, saves and
+  sends whose answer was lost, changed, sent or deleted in another place, two tabs), `ErrandUITests` (README, "UI
+  tests").
+
+## Voice begins in the thread it was opened from (2026-12-24)
+
+"Voice Mode" on a reply in the Log, a turn in Voice, back to the Log, "Voice Mode" again (on the same reply or in
+another thread): the recording went under the last turn of the first conversation. `NavigationStack` keeps the page of a
+route that is replaced at the same place by an equal or another one, and the page had read its thread once. Back to the
+first of two Voice pages went on in the second one's conversation.
+
+- `AppRoute.voice` has a number, `opening`, which `Router` gives (`numbered`), another one each time: a new page per
+  opening, and two pages with the same thread are two.
+- The conversation knows its page (`VoiceTurnController.page`). `VoiceView.ours`: only that page shows the
+  conversation and records into it. A page that comes up and finds another's conversation, or none, begins anew
+  at its own entry, after the page's usual checks (`beginAnew`).
+- What stays: another tab and back, or Text Mode and back, goes on with the conversation, under its last turn.
+- Voice opens where it was pressed. The one exception (`AppState.returnToRecording`): while a recording runs or is
+  paused, Voice from anywhere leads to that recording's page, over its own thread; no reply is asked for the other
+  entry. When the page is in no stack any more ("Text Mode", then a tap on Home), `Router.showVoice` opens it again
+  with its number. That page says why it came up, beside Text Mode (`VoiceView.returnLine`: running, or paused), where
+  it neither covers nor moves Resume.
+- What is being sent, a reply awaited, read aloud or paused hold nothing. The server puts the recording and its reply
+  into their own thread.
+- What was finished with Stop goes on being sent whichever way Voice is left, also while the next recording runs
+  (`VoiceTurnController.send`: a task of its own per recording, with its thread, model and entry; `VoiceRecorder.stop`
+  leaves the recorder free). Leaving Voice or a new conversation ends the turn only. A failure is said without a sound,
+  and the recording is offered as unfinished. Out of the app iOS gives it about 30 seconds (`BackgroundTime`); it goes
+  on when the app is opened again. A sign-out ends it.
+- For the server a recording without a new piece for 45 s was left behind: it gives its draft to the form of that
+  place and lists it as unfinished, and a form that takes it has it closed, so the piece still on its way is refused.
+  Everything that takes or offers an open recording asks `VoiceRecorder.hasInHand` first (recorded, paused, left with
+  its last piece on the way, or being sent, in Voice and in dictation): `DraftAutosaver.load` (every form: reply,
+  Write, Text Mode, edit) and `VoiceView.checkInterrupted`.
+- Back from the Voice page, or Home tapped on it, still ends a recording that runs and keeps it (#753).
+- `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
+  `VoiceView` also follows the router (`isUp`).
+- Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
+  tone file as the microphone; the entry each recording is sent under). `VoiceThreadUITests` walks it with taps against
+  `scripts/voice_server.py`. Not tried on a phone.
+
+## A thread's rows stand in a plain stack (2026-12-24)
+
+- The app hung with VoiceOver on: a thread whose reply is still being written, another thread opened over it, the reply
+  arrives, Back. Seen on an iPhone SE's screen (simulator), at an entry of 4 lines and not at a shorter one. A UI test
+  that reads the screen brings it about too; without either the same walk is fine, at 1 to 14 lines. SwiftUI laid the
+  thread's `LazyVStack` out without end. It takes the reply's row and the reply form under the entry: with either one
+  left out it did not hang, nor did a small list with nothing of the app's in it. The part that does it was not found.
+- So the page of a thread with up to 30 entries above is a plain `VStack` (`ThreadRows`). The replies below are a
+  `LazyVStack` of their own, however few: with two or more side by side drawn at once, a letter typed in the reply form
+  took 47 to 280 ms on the SE with some texts, and 4 to 11 ms this way (review of #1012).
+- The lazy stack's guess of the page's height above the open entry is gone with it: at the end of a long entry the page
+  jumped back to the entry's beginning.
+- A thread with more than 30 entries above is laid out as before, one lazy stack, and scrolls as before: the entries
+  above in a lazy stack of their own moved the page by 140 to 410 points on the first scroll up. So the hang and the
+  jump are still possible there. How many were above when the page was opened decides (`ThreadModel.isLong`), for as long
+  as it is open. The number is a heuristic.
+- In a plain stack the reply form with a long draft stopped a line or two below the caret in 6 of 25 openings: the text
+  view's own guess of its height was too low when it scrolled to the caret. `NodeFormBody.showCaretAgain` lays the text
+  out in full 0.3 s (heuristic) after the focus and shows the caret again; then 0 of 25. This is in every writing form
+  but the reply form of a thread with more than 30 above.
+- Known and left: a thread that was covered can still say "[LLM response generation pending...]" after Back although the
+  reply is there, until it is opened anew (`onAppear` comes as the page is covered, not every time on Back).
+- Tests: `ThreadHangTests` (reads the screen as a UI test does; hangs without the change on an iPhone SE),
+  `ThreadOpensTests`, `ComposerLayoutTests/testAThreadsReplyForm`.

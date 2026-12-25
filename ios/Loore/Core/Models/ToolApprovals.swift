@@ -12,13 +12,14 @@ import Foundation
 
 /// Where the text the user didn't write came from (an item's `kinds`).
 enum ForeignTextKind: OpenEnum {
-    case otherUser, savedReference, glean, unknown(String)
+    case otherUser, savedReference, glean, errand, unknown(String)
 
     init(rawString: String) {
         switch rawString {
         case "other_user": self = .otherUser
         case "saved_reference": self = .savedReference
         case "glean": self = .glean
+        case "errand": self = .errand
         default: self = .unknown(rawString)
         }
     }
@@ -28,6 +29,7 @@ enum ForeignTextKind: OpenEnum {
         case .otherUser: return "other_user"
         case .savedReference: return "saved_reference"
         case .glean: return "glean"
+        case .errand: return "errand"
         case .unknown(let s): return s
         }
     }
@@ -278,6 +280,7 @@ struct ToolApprovalGroup: Identifiable, Equatable, Sendable {
             (.otherUser, "another person's writing"),
             (.savedReference, "a saved reference"),
             (.glean, "tweets from Glean"),
+            (.errand, "what an errand brought back"),
         ]
         let present = names.filter { kinds.contains($0.0) }.map(\.1)
         let list: String

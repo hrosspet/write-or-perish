@@ -90,6 +90,8 @@ final class AppState {
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
     let artifacts = ArtifactsStore()
+    /// What this phone holds of errands' pages until sign-out (A.240).
+    let errands = ErrandDesk()
     /// App-wide profile-generation poller (M4, web `ProfileGenerationWatcher`).
     let profileWatcher = ProfileGenerationWatcher()
     /// The share sheet's token, held while signed in (A.171).
@@ -652,7 +654,23 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
+        if case .voice = route, returnToRecording() { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
+    }
+
+    /// Voice opens where the person pressed. The one exception: while a recording runs or is
+    /// paused, Voice from anywhere leads to that recording's page, over its own thread, and
+    /// the page says so. False when there is no such recording.
+    func returnToRecording() -> Bool {
+        guard audio.hasVoiceController, audio.voice.recordingRuns, let page = audio.voice.page else { return false }
+        if router.path(for: router.selectedTab).last?.voiceOpening != page {
+            audio.voice.ledBack = true
+            router.showVoice(page)
+            if let line = VoiceView.returnLine(audio.voice) {
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
+        }
+        return true
     }
 
     /// `/@username/slug` (web `PermalinkRoute`): a signed-in member gets the thread
@@ -816,6 +834,7 @@ final class AppState {
         toasts.clear()
         nodeTitles.reset()
         artifacts.reset()
+        errands.reset()
         profileWatcher.stop()
     }
 
