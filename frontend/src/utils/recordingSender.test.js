@@ -476,6 +476,29 @@ describe('continued here, with audio that an earlier page left', () => {
     expect(kept()).toEqual([]);
   });
 
+  test('Stop while that is on its way already: each piece goes out once, and nobody hears that it stopped here', async () => {
+    await Promise.all([leave(1), leave(2)]);
+    // A slow connection. The server's sentence is for the page before.
+    mockServer.refuse = ({ what, body }) => {
+      const number = what === 'audio-chunk' ? Number(body.get('chunk_index')) : 10000;
+      return number >= 10000 ? undefined : new Promise((resolve) => {
+        setTimeout(() => resolve({
+          status: 202, data: { session_id: 's2', recording: 'continued_elsewhere', message: 'Recording stopped here.' },
+        }), 20000);
+      });
+    };
+    const sending = sendKept(7);
+    await pass(5);
+    goOn();
+    await speak(1);
+    sender.finish({});
+    await pass(60);
+    expect(mockServer.of('audio-chunk').map(({ body }) => body.get('chunk_index'))).toEqual(['1', '10000', '2']);
+    expect(mockServer.asked.at(-1).what).toBe('finalize');
+    expect((await sending).arrived).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
   test('taken over while that is being sent: the server says so, nothing is finalized twice', async () => {
     await leave(1);
     goOn();

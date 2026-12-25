@@ -135,9 +135,9 @@ test('what a recording of this page left unsent goes once the page let go of it'
   expect(mockServer.asked[0]).toBe('/drafts/streaming/s1/audio-chunk');
 });
 
-test('the server’s own sentence is said when it has one', async () => {
+test('the server’s own sentence is said when the audio became a recording of its own', async () => {
   await keep();
-  mockServer.answer = () => Promise.resolve({ status: 202, data: { message: 'Kept as a draft of its own.' } });
+  mockServer.answer = () => Promise.resolve({ status: 202, data: { session_id: 's9', message: 'Kept as a draft of its own.' } });
   page();
   await wait();
   expect(screen.getByText('Kept as a draft of its own.')).toBeInTheDocument();

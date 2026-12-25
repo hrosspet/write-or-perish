@@ -233,11 +233,24 @@ function alone(work, otherwise) {
 
 let sending = null;
 
+// By chunk, its request under way. A Stop asks for what an earlier page left
+// (sendRestOf) while sendKept may be at it: it waits for the same requests.
+const onItsWay = new Map();
+function sendOnce(row, bytes) {
+  if (!onItsWay.has(row.key)) {
+    onItsWay.set(row.key, sendPiece({
+      ...row, number: row.chunkIndex, blob: new Blob([bytes], { type: row.mimeType }),
+    }).finally(() => onItsWay.delete(row.key)));
+  }
+  return onItsWay.get(row.key);
+}
+
 /**
  * Send what earlier pages left for the signed-in account, recording by
  * recording, in order. Ends at the first chunk that finds no answer; the
  * next call goes on there. Resolves with
- * - arrived: a server's sentence, or null, per recording that got new audio;
+ * - arrived: per recording that got new audio, and isn't recorded here again:
+ *   the server's sentence when the audio became a recording of its own, or null;
  * - unreadable: the recordings with audio the server can't use, which stays
  *   here (unreadableAudio);
  * - waits: null, or why the last recording's audio is not all there:
@@ -286,13 +299,13 @@ async function send(userId, only) {
     for (const row of chunks) {
       const kept = await transact('readonly', (_, audio) => audio.get(row.key));
       if (!kept) continue;  // discarded meanwhile
-      const answer = await sendPiece({
-        ...row, number: row.chunkIndex, blob: new Blob([kept.bytes], { type: row.mimeType }),
-      });
+      const answer = await sendOnce(row, kept.bytes);
       if (answer.result === HELD) {
         await deleteRows([row.key]);
         if (answer.isNew) holders.add(answer.sessionId);
-        message = message || answer.message;
+        // Its sentence about this recording is for the page that recorded:
+        // "recording stopped here".
+        if (answer.sessionId !== sessionId) message = message || answer.message;
         continue;
       }
       if (answer.result === DISCARDED) {
@@ -312,7 +325,7 @@ async function send(userId, only) {
           + `?device_key=${encodeURIComponent(chunks[0].deviceKey)}`).catch(() => {});
       }
     }
-    if (holders.size > 0) arrived.push(message);
+    if (holders.size > 0 && (message || !recordedHere.has(sessionId))) arrived.push(message);
     if (waits?.reason === NO_ANSWER) break;
   }
   if (arrived.length > 0) window.dispatchEvent(new Event(AUDIO_ARRIVED));
