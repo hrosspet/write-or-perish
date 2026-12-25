@@ -336,6 +336,37 @@ class DraftNotLoadedTest : DraftFormsTest() {
         }
     }
 
+    /** It names the text of the form's own draft as another one than the form had when it asked. */
+    @Test
+    fun aTextDiscardedWhileTheFormAsksDoesNotComeBack() = test {
+        server.isOld = true
+        val asks = CountDownLatch(1)
+        val saved = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        val discarded = CountDownLatch(1)
+        server.instead[ASK] = { r ->
+            asks.countDown()
+            saved.await(10, TimeUnit.SECONDS)
+            server.now(r).also {
+                answered.countDown()
+                discarded.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val form = form(newEntry.config)
+        val opening = scope.launch { form.start() }
+        assertTrue(eventually { asks.count == 0L })
+        form.type("Today.")
+        form.drafts.flush()
+        saved.countDown()
+        assertTrue(eventually { answered.count == 0L })
+        form.discardDraft()
+        becomes(emptyList()) { server.texts() }
+        discarded.countDown()
+        opening.join()
+        assertEquals(2, asked)
+        assertEquals("" to null, form.content to form.older)
+    }
+
     /** What was chosen here before that was meant for what was typed: the stricter one counts for both. */
     @Test
     fun theDraftThatComesInLateIsNotOpenedByAChoiceMadeBefore() = test {

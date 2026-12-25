@@ -142,6 +142,9 @@ class DraftAutosaver(
 
     private var askedOffline = false
 
+    /** Counts the texts that were sent or discarded here. */
+    private var deletions = 0
+
     /** Waits for [ms], or until the phone has a network again; it can have got it while the last question failed. */
     private suspend fun untilOnline(ms: Long) {
         if (askedOffline && unsavedDrafts.online?.value == true) return
@@ -154,6 +157,7 @@ class DraftAutosaver(
         askedOffline = unsavedDrafts.online?.value == false
         // What this form knew when it asked: its own text isn't news.
         val known = Known(writing.version, writing.row, writing.text, hasPendingChanges)
+        val before = deletions
         val found = try {
             val more = listOfNotNull(recordings?.deviceKey?.let { "device_key" to it })
             val draft = api.get(ApiPath.DRAFTS, query(writing.key) + more, read = Draft::from)
@@ -173,6 +177,8 @@ class DraftAutosaver(
             }
             Found(null, error.body?.extra?.let { Draft.offered(JsonObject(it)) }?.takeUnless(::isHere), none = true)
         }
+        // Sent or discarded meanwhile, the text can still be in an answer from before that.
+        if (deletions != before) return ask()
         _state.update { it.copy(notChecked = false) }
         return found
     }
@@ -277,6 +283,7 @@ class DraftAutosaver(
         // Nothing was written here since the last deletion, or at all, and no draft or recording was taken over.
         if (revision == writing.deleted && version == null && row == null && recording == null) return null
         writing.deleted = revision
+        deletions += 1
         fun isUnchanged() = writing.revision == revision
         if (isUnchanged()) {
             debounce?.cancel()
