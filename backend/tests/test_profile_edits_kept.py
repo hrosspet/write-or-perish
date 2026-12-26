@@ -679,6 +679,8 @@ def test_a_line_they_wrote_reaches_the_merge_as_they_wrote_it(
      "Is getting over Jana. Works at dawn too.", "Works at dawn too."),
     ("Watches too much TV. Works at night too.",
      "Watches too much TV. Works at dawn too.", "", "Works at dawn too."),
+    ("Runs over 10 km. Works at night too.",
+     "Runs over 10 km. Works at dawn too.", "", "Works at dawn too."),
     ("Lost the job at age 42. Works at night too.",
      "Lost the job at age 42. Works at dawn too.", "", "Works at dawn too."),
     ("i like green tea. i sing in a choir. i work at night too.",
@@ -705,7 +707,7 @@ def test_a_sentence_deleted_in_one_form_and_changed_in_the_other(
     left = world.text().replace(there, "")
     assert not [word for word in (
         "Talks", "Nova", "Mondays", "Fridays", "hrs.", "Works", "too.",
-        "Jana", "TV", "Lost", "green", "choir") if word in left]
+        "Jana", "TV", "km", "Lost", "green", "choir") if word in left]
 
 
 def test_what_the_person_changed_stands_after_all_older_writing(world):

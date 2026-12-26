@@ -417,14 +417,18 @@ def changed_sentences(before, after):
         and any(key.lstrip("# ") in heading for heading in longer))]
 
 
+_UNITS = {"km", "kg", "cm", "mm"}   # written without a point
+
+
 def _after_a_short_form(line, sentence):
     """Whether ``sentence`` comes after a word of ``line`` that looks
     shortened: small Latin letters after the first, and no vowel ("Mjr.",
-    "hrs."). Not a name, a number, "TV" or a whole word."""
+    "hrs."). Not a name, a number, "TV", "km" or a whole word."""
     before = line[:sentence.start].rstrip()
     word = _LAST_WORD.search(before[:-1]).group()
     plain = unicodedata.normalize("NFD", word.lower())
     return (before.endswith(".") and plain[:1].isascii()
+            and plain not in _UNITS
             and word[1:].islower() and not set(plain) & set("aeiouy"))
 
 
