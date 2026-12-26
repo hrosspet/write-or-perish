@@ -44,11 +44,11 @@ class RecordingLogTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         // Pointed at a closed port: nothing here reaches a server.
         val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
-        val uploads = RecordingUploads(context, api, scope)
         val app = AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
             useForTesting(CurrentUser.from(LooreJson.parseObject("""{"id":5,"username":"ana","approved":true,"terms_up_to_date":true}""")))
-            recordingHooks = uploads
         }
+        val uploads = RecordingUploads(context, app, scope)
+        app.recordingHooks = uploads
         uploads.log.begin("record tap")
         assertEquals("a recording has its log", 1, logs().size)
         runBlocking { app.end() }
