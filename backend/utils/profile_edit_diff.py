@@ -48,7 +48,7 @@ stands in one of them only.
 import difflib
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # difflib.Differ's cutoff for two lines being versions of one line, applied
 # as Differ applies it, to characters (of the whitespace-collapsed lines).
@@ -415,6 +415,43 @@ def changed_sentences(before, after):
     return written, [key for key in was if key not in now and not (
         _HEADING.match(key)
         and any(key.lstrip("# ") in heading for heading in longer))]
+
+
+_UNITS = {"km", "kg", "cm", "mm"}   # written without a point
+
+
+def _after_a_short_form(line, sentence):
+    """Whether ``sentence`` comes after a word of ``line`` that looks
+    shortened: small Latin letters after the first, and no vowel ("Mjr.",
+    "hrs."). Not a name, a number, "TV", "km" or a whole word."""
+    before = line[:sentence.start].rstrip()
+    word = _LAST_WORD.search(before[:-1]).group()
+    plain = unicodedata.normalize("NFD", word.lower())
+    return (before.endswith(".") and plain[:1].isascii()
+            and plain not in _UNITS
+            and word[1:].islower() and not set(plain) & set("aeiouy"))
+
+
+def other_halves(text, own, alone=()):
+    """What is probably the other half of a sentence of ``own`` in
+    ``text``, since the point between them comes after a word that looks
+    shortened. Not one of ``alone``. A sentence the user deleted comes
+    back by this, so it asks for more than ``joined`` does."""
+    return {s.key for line in (text or "").splitlines()
+            for s in _with_other_half(
+                [replace(s, joined=s.joined and _after_a_short_form(line, s))
+                 for s in _sentences(line)], own, alone)} - own
+
+
+def removed_alone(before, after, written, removed):
+    """Of the sentences ``removed`` those whose other half the user left as
+    it was, so they are sentences of their own. ``written``, ``removed``:
+    ``changed_sentences`` of the two texts."""
+    if not removed:
+        return set()
+    left = set(_sentence_keys(before)).difference(
+        removed, other_halves(after, set(written)))
+    return other_halves(before, left).intersection(removed)
 
 
 def headings_in_place(before, after):

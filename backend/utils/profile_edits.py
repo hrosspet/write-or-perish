@@ -441,6 +441,12 @@ def contains(user, version, ids):
     return set(ids) <= _Now(user).versions.contained(version.id)
 
 
+def any_contains(user, version_ids, save):
+    """Whether one of the versions ``version_ids`` contains ``save``."""
+    versions = Versions(user.id)
+    return any(save in versions.contained(i) for i in version_ids)
+
+
 def ids_for_final(user, base, since):
     """The versions of the user's a window set's final stands for, oldest
     first, as (all of them, those it has to read): what the profile in use
