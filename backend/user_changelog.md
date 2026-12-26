@@ -27,22 +27,19 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
-<!-- id: recording-without-a-connection -->
-## 2026-12-25 — Keep talking when the connection drops
+<!-- id: words-stay -->
+## 2026-12-26 — Your words stay when the connection drops
 
-If the connection drops while you record on the web, or your sign-in ends, the recording goes on. What hasn't reached Loore is kept in your browser and sent once you are back online and signed in, also if you closed the tab in between. When something can't be saved or turned into text, or the text takes longer than usual, Loore tells you at that moment.
+Loore on the web now keeps what you write and say when the connection is gone or breaks off:
 
-<!-- id: changed-after-send -->
-## 2026-12-25 — Write on while Loore saves what you sent
+- **Recording** goes on, also when your sign-in ends. What hasn't reached Loore yet is kept in your browser and sent when you are back online and signed in.
+- **Writing** goes on too. Keep the tab open until you are online again, and Loore saves your text.
+- **Send** can be pressed again if it didn't get through. The entry is saved once, with one reply.
+- **After Send** you can go on changing the text. What you change stays in the form as a draft.
 
-You can change your text on the web while Loore is still saving what you sent. The changed text stays in the form as a draft, and Send saves it as a new entry. If Loore can't load an earlier draft, it tells you and tries again. What you write in the meantime is kept beside it.
+An edit of your profile that you make while Loore is updating it is kept as well.
 
-If the connection drops, you can go on writing, close the form and open it again: your text is still there, and Loore saves it when you are back online. Keep the tab open until then.
-
-<!-- id: send-once -->
-## 2026-12-24 — Send is safe to press again
-
-If the connection drops while you send an entry on the web, press Send again: the entry is saved once, with one reply.
+The phone apps follow with their next version.
 
 <!-- id: beta-opens -->
 ## 2026-12-22 — Loore enters its Beta
