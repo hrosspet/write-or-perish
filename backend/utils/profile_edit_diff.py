@@ -443,9 +443,11 @@ def removed_alone(before, after, written, removed):
     """Of the sentences ``removed`` those whose other half the user left as
     it was, so they are sentences of their own. ``written``, ``removed``:
     ``changed_sentences`` of the two texts."""
-    reworded = other_halves(after, set(written))
-    return {key for key in removed
-            if other_halves(before, {key}).difference(removed, reworded)}
+    if not removed:
+        return set()
+    left = set(_sentence_keys(before)).difference(
+        removed, other_halves(after, set(written)))
+    return other_halves(before, left).intersection(removed)
 
 
 def headings_in_place(before, after):
