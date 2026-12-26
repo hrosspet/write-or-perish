@@ -77,3 +77,16 @@ test('an untouched editor still follows a landing chunk', async () => {
   await chunkLands();
   await waitFor(() => expect(box.value).toBe('built text'));
 });
+
+test('the page says when an earlier edit is not in the version shown (#619)', async () => {
+  const line = /some of your edits are not in this version yet/i;
+  latest = { ...prof(1, 'the rebuild so far'), edits_waiting: true };
+  render(<ProfilePage />);
+  expect(await screen.findByText(line)).toBeInTheDocument();
+  await act(async () => {
+    latest = { ...prof(2, 'built, with my edit'), edits_waiting: false };
+    window.dispatchEvent(new CustomEvent('loore_profile_done'));
+  });
+  expect(await screen.findByText('built, with my edit')).toBeInTheDocument();
+  expect(screen.queryByText(line)).toBeNull();
+});

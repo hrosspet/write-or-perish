@@ -272,6 +272,12 @@ def _rows(user, gen_type):
             .order_by(UserProfile.source_data_cutoff).all())
 
 
+def _in_use(user):
+    """The profile the person and the AI see."""
+    from backend.utils.profile_versions import current_profile_query
+    return current_profile_query(user.id).first()
+
+
 def _haiku_window_units():
     from backend.utils.chunk_plan import max_units_for_cap
     return max_units_for_cap(100_000, ex.TOKENS_PER_UNIT_PRIOR["threads"][
@@ -1292,11 +1298,12 @@ def test_421c_a_rebuilds_final_merges_an_older_round_reduced(world):
     assert texts[7].endswith(f"\n\n{second.get_content()}")
     assert all(CELLO421 not in t for t in texts)
     final_item = _items("final")[0]
-    assert final_item["user_version_id"] == second.id
+    assert final_item["user_version_ids"] == [first.id, second.id]
     assert first.id in final_item["inputs"]
     _poll()
     final = _rows(u, "integration")[-1]
     assert final.window_set == "set1" and final.merged_profile_id == second.id
+    assert final.merged_profile_ids == [first.id, second.id]
     db.session.refresh(u)
     assert u.profile_pending_merge_id is None
 
@@ -1312,7 +1319,9 @@ def test_421c_a_rebuilds_final_leaves_out_a_round_with_nothing_left(world):
     assert [i for i, t in enumerate(texts)
             if "Written by the user" in t] == [6]
     assert all(CELLO421 not in t for t in texts)
+    # Not read, but recorded: the final stands for it (#619).
     assert first.id not in _items("final")[0]["inputs"]
+    assert _items("final")[0]["user_version_ids"] == [first.id, second.id]
 
 
 def test_421c_the_seeders_check_reads_no_profile_text(world, monkeypatch):
@@ -1329,8 +1338,7 @@ def test_421c_the_seeders_check_reads_no_profile_text(world, monkeypatch):
     tip = _rows(u, "window")[-1]
     assert pw.set_work_due(u, tip)
     plan = pw.merge_plan(u, pw.set_state(u, "set1", None))
-    assert plan.older_versions == [first.id]
-    assert plan.user_version.id == second.id
+    assert plan.user_versions == [first.id, second.id]
 
 
 # ── 13. spend ─────────────────────────────────────────────────────────────
@@ -1613,7 +1621,7 @@ def test_a_build_held_at_the_cap_resumes_when_the_cap_lifts(
     finals = [f for f in _rows(u, "integration") if f.window_set]
     assert len(finals) == 1
     assert len(_rows(u, "window")) == len(windows_sent)
-    assert pw._visible_profile(u.id).id == finals[0].id   # the profile
+    assert _in_use(u).id == finals[0].id   # the profile
 
 
 def test_a_window_build_waits_while_the_user_imports(world):
@@ -1983,7 +1991,7 @@ def test_an_import_during_a_first_build_in_flight_is_read_after_it(
         first[1]["cutoff"]}                   # windows 1-2 are kept
     final = _items("final")[-1]
     assert final["set"] != first[0]["set"]
-    assert pw._visible_profile(u.id).window_set == final["set"]
+    assert _in_use(u).window_set == final["set"]
     u = db.session.get(User, u.id)
     assert u.profile_import_retip_from is None
     assert u.profile_needs_full_regen is False
@@ -2037,7 +2045,7 @@ def test_a_first_builds_window_collected_after_an_import_leaves_it_read(
     assert finals
     final_set = finals[-1].window_set
     # The final in use merges windows that read the import.
-    assert final_set == pw._visible_profile(u.id).window_set
+    assert final_set == _in_use(u).window_set
     assert _covering([i for i in later if i["set"] == final_set], inside)
     assert db.session.get(User, u.id).profile_needs_full_regen is False
 
@@ -2085,7 +2093,7 @@ def test_a_second_import_during_a_partial_rebuild_retips_after_it(world):
                and pw._dt(i["start"]) >= rows[2].source_data_cutoff
                for i in later)            # what the first re-tip read stays
     assert action == "deferred"
-    final_set = pw._visible_profile(u.id).window_set
+    final_set = _in_use(u).window_set
     assert final_set not in ("set1", tip.window_set)
     kept = pw.set_windows(u.id, final_set)
     # The windows before the second import: the first re-tip's copies and
@@ -2346,7 +2354,7 @@ def test_an_edit_while_the_date_waits_is_merged_by_the_new_final(world):
     _build(world, u, rounds=8)
     later = _items("window")[before:]
     assert _covering(later, inside)
-    in_use = pw._visible_profile(u.id)
+    in_use = _in_use(u)
     assert in_use.window_set not in (None, "set1")
     assert in_use.merged_profile_id == edit.id
 

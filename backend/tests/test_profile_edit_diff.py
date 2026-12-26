@@ -2,9 +2,13 @@
 merges for an older round of the user's profile edits
 (utils/profile_edit_diff.older_edit). Pure text; every profile text here
 is invented."""
+import random
+
 import pytest
 
-from backend.utils.profile_edit_diff import older_edit
+from backend.utils.profile_edit_diff import (
+    REMOVED_BY_USER, changed_sentences, headings_in_place, older_edit,
+    only_changes, without_sentences)
 
 BASE = ("### SURFACE MAP\n"
         "Likes long walks.\n"
@@ -227,3 +231,220 @@ def test_a_moved_sentence_with_a_small_rewording_is_found():
                     "### SHADOW MAP", "Avoids crowds.")
     second = update.replace("Plays cello most weekends.\n", "")
     assert older_edit(BASE, first, [(update, second)]).text is None
+
+
+# ── by sentences: two edits that never saw each other (#619) ─────────────
+# A line of a profile is a paragraph. The user corrects its first sentence;
+# in a form that was open since before that, they correct its second.
+PARAGRAPH = _lines(
+    "### SURFACE MAP",
+    "Works as a night nurse. Walks by the river every day. Has a cat.",
+    "- Plays the cello.", "", "### SHADOW MAP", "An old quarrel.")
+STOPPED = PARAGRAPH.replace("Works as a night nurse.", "I stopped nursing.")
+SWIMS = PARAGRAPH.replace("Walks by the river every day.",
+                          "I swim in the river.").replace(
+                              "An old quarrel.", "")
+
+
+def test_what_an_edit_changed_is_its_sentences_not_its_paragraphs():
+    assert changed_sentences(PARAGRAPH, STOPPED) == (
+        ["I stopped nursing."], ["Works as a night nurse."])
+    assert only_changes(PARAGRAPH, SWIMS, {"I swim in the river."}) == _lines(
+        "### SURFACE MAP", "I swim in the river.", "", REMOVED_BY_USER,
+        "Walks by the river every day.", "An old quarrel.")
+
+
+def test_one_edit_is_read_whole_without_what_the_other_removed():
+    """The sentence they removed in the form is gone from the first edit's
+    text, and the correction in the same paragraph stays."""
+    _written, removed = changed_sentences(PARAGRAPH, SWIMS)
+    assert without_sentences(STOPPED, removed) == _lines(
+        "### SURFACE MAP", "I stopped nursing. Has a cat.",
+        "- Plays the cello.", "", "### SHADOW MAP")
+    # And the other way round: the old sentence in the form is not theirs.
+    _written, removed = changed_sentences(PARAGRAPH, STOPPED)
+    assert "nurse" not in without_sentences(SWIMS, removed)
+    assert "I swim in the river." in without_sentences(SWIMS, removed)
+
+
+def test_a_sentence_nearly_like_a_removed_one_stays():
+    """Only the very words the user removed are left out: "twelve" may be
+    their correction of "eleven"."""
+    text = "Has been a nurse for twelve years. Has a cat."
+    assert without_sentences(text, ["Has been a nurse for eleven years."]) \
+        is text
+
+
+def test_spacing_and_the_dates_above_a_profile_are_no_changes():
+    for same in (PARAGRAPH.replace("- Plays the", "*  Plays  the") + "\n\n",
+                 "[Covers data through 2026-03-01 (9K tokens)]\n" + PARAGRAPH,
+                 "[Covers 2026-01-01 to 2026-03-01]\n" + PARAGRAPH):
+        assert changed_sentences(PARAGRAPH, same) == ([], [])
+        assert only_changes(PARAGRAPH, same, set()) is None
+
+
+def _alone(before, after):
+    """The list of one edit: all it wrote stands, all it removed is gone."""
+    written, removed = changed_sentences(before, after)
+    return only_changes(before, after, set(written), set(removed))
+
+
+@pytest.mark.parametrize("before, after, alone", [
+    # What begins with "#" and is no heading, and words in a heading.
+    ("Tea.", "Tea.\n#1 thing: I am sober since May.",
+     "#1 thing: I am sober since May."),
+    ("#1 is work.", "#1 is my family.",
+     f"#1 is my family.\n\n{REMOVED_BY_USER}\n#1 is work."),
+    ("### LIGHT MAP\nTea.", "### LIGHT MAP (a father of two)\nTea.",
+     "### LIGHT MAP (a father of two)"),
+    ("### LIGHT MAP (a father of two)\nTea.", "### LIGHT MAP\nTea.",
+     f"### LIGHT MAP\n\n{REMOVED_BY_USER}\n### LIGHT MAP (a father of two)"),
+    # Beside the dates above a profile.
+    ("[Covers data through 2026-03-01]\nTea.",
+     "[Covers data through 2026-03-01] Not my divorce.\nTea.",
+     "[Covers data through 2026-03-01] Not my divorce."),
+    # An item's number, or a day's: the words after it are the same.
+    ("15. Brno was good. Tea.", "16. Brno was good. Tea.",
+     "16. Brno was good. Tea."),
+    ("1. Tea.\n2. Milk.", "1. Milk.\n2. Tea.", "1. Milk.\n2. Tea."),
+    # Moved to another place, and one of two equal ones taken out.
+    ("Tea is good. Milk is bad.", "Milk is bad. Tea is good.",
+     "Milk is bad. Tea is good."),
+    ("### A\nTea is good. Milk.\n### B\nTea is good. Beer.",
+     "### A\nTea is good. Milk.\n### B\nBeer.", "### B\nBeer."),
+    ("Tea is good.", "Tea is good. \U0001f642",
+     f"Tea is good. \U0001f642\n\n{REMOVED_BY_USER}\nTea is good."),
+    # They only added words, and turned it round.
+    ("Drinks coffee", "Never Drinks coffee",
+     f"Never Drinks coffee\n\n{REMOVED_BY_USER}\nDrinks coffee"),
+    # An abbreviation nobody listed: both halves are there.
+    ("Works for old Mjr. Brown on the weekends.",
+     "Works for old Mjr. Black on the weekends.",
+     "Works for old Mjr. Black on the weekends.\n\n"
+     f"{REMOVED_BY_USER}\nBrown on the weekends."),
+])
+def test_no_change_of_theirs_goes_unseen(before, after, alone):
+    assert _alone(before, after) == alone
+
+
+def test_no_word_they_write_is_missing():
+    """Whatever the lines look like: each word that is new is on the list,
+    and an edit has a list when a line of it says something else."""
+    pieces = ("tea Milk my Dr. Mjr. St. 15. 3. 1980 March b\u0159ezna hod. "
+              "e.g. # ### #1 - * 1. 2) [Covers (6K tokens)] end. End? so! "
+              "... \u2026 "
+              "\U0001f642 \u0434\u043e\u043c. \u0414\u043e\u043c "
+              "\u4ed6\u4f4f\u3002\u4f1a I. a. \"yes.\" (no.) **b.**").split()
+    rng = random.Random(619)
+    for _ in range(4000):
+        lines = [[rng.choice(pieces) for _ in range(rng.randint(1, 9))]
+                 for _ in range(rng.randint(1, 4))]
+        before = "\n".join(" ".join(words) for words in lines)
+        for k in range(rng.randint(1, 3)):
+            words = rng.choice(lines)
+            words[rng.randrange(len(words)):][:rng.randint(0, 1)] = []
+            words.insert(rng.randint(0, len(words)),
+                         f"new{k}" + rng.choice(["", ".", "?"]))
+        after = "\n".join(" ".join(words) for words in lines)
+        listed = _alone(before, after) or ""
+        told = listed.split(REMOVED_BY_USER)[0].split()
+        for word in after.split():
+            assert not word.startswith("new") or word in told, (
+                before, after, listed)
+
+
+def test_what_may_be_the_other_half_is_not_a_removed_sentence():
+    """Two edits of one text. They end the first sentence with a short name:
+    the point after it may stand inside a sentence. The first one's
+    correction is not undone by the list of the second."""
+    text = "On Sundays always meets Ann. Works all week as a nurse."
+    first = text.replace("On Sundays", "On Mondays")
+    second = text.replace("as a nurse", "as a cook")
+    assert _alone(text, second).startswith(second)
+    (new, new2), (old, old2) = (
+        [a + b for a, b in zip(changed_sentences(text, first),
+                               changed_sentences(text, second))])
+    assert only_changes(text, second, {new, new2}, {old, old2}) == _lines(
+        "Works all week as a cook.", "", REMOVED_BY_USER,
+        "Works all week as a nurse.")
+
+
+def test_a_heading_they_removed_goes_with_what_stood_under_it():
+    text = "### A\nTea is good.\n\n### B\nMilk is bad."
+    _written, gone = changed_sentences(text, "### A\nTea is good.")
+    assert gone == ["### B", "Milk is bad."]
+    assert without_sentences(text, gone) == "### A\nTea is good."
+    other = text + "\nBeer is worse."
+    assert without_sentences(other, gone) == \
+        "### A\nTea is good.\n\n### B\nBeer is worse."
+
+
+def test_a_heading_to_which_they_added_words_is_not_removed():
+    """A rebuilt profile keeps its own heading: their words reach it with
+    the edit, and the request is the one it was."""
+    text = "### A\nTea is good."
+    after = text.replace("### A", "### A (not mine)")
+    assert changed_sentences(text, after) == (["### A (not mine)"], [])
+    assert without_sentences(text, changed_sentences(text, after)[1],
+                             headings_in_place(text, after)) is text
+
+
+def test_words_they_took_out_of_a_heading_are_out():
+    text = "### A (not mine)\nTea is good.\n\n### B\nMilk is bad."
+    after = text.replace(" (not mine)", "")
+    _written, gone = changed_sentences(text, after)
+    instead = headings_in_place(text, after)
+    assert (gone, instead) == (["### A (not mine)"],
+                               {"### A (not mine)": "### A"})
+    assert without_sentences(text + "\nMore.", gone, instead) == \
+        after + "\nMore."
+
+
+def test_what_a_later_edit_took_back_is_no_change_any_more():
+    """They removed the second sentence again later, and wrote one they had
+    removed here again."""
+    twice = STOPPED.replace("Has a cat.", "Has two cats.")
+    stands = {"I stopped nursing.", "Has a cat."}
+    assert only_changes(PARAGRAPH, twice, stands) == _lines(
+        "### SURFACE MAP", "I stopped nursing.", "", REMOVED_BY_USER,
+        "Works as a night nurse.")
+    assert only_changes(PARAGRAPH, twice, stands, only_removed=True) == \
+        _lines(REMOVED_BY_USER, "Works as a night nurse.")
+
+
+@pytest.mark.parametrize("line, sentences", [
+    ('**Work.** A "good" one (they say.) For 3.5 years! Why? Yes',
+     ["**Work.**", 'A "good" one (they say.)', "For 3.5 years!", "Why?",
+      "Yes"]),
+    ("1. First. Second", ["First.", "Second"]),
+    ("* no full stop at the end", ["no full stop at the end"]),
+    ("\u4ed6\u4f4f\u5728\u8fd9\u91cc\u3002\u4ed6\u4f1a\u6e38\u6cf3\u3002",
+     ["\u4ed6\u4f4f\u5728\u8fd9\u91cc\u3002",
+      "\u4ed6\u4f1a\u6e38\u6cf3\u3002"]),
+    ("---", []),
+    ("Sees Dr. Brown every week. Has a cat.",
+     ["Sees Dr. Brown every week.", "Has a cat."]),
+    ("Born on 15. March 1980 in Brno. Has a cat.",
+     ["Born on 15. March 1980 in Brno.", "Has a cat."]),
+    ("15. b\u0159ezna 1980 doma.", ["15. b\u0159ezna 1980 doma."]),
+    ("Narozen 15. 3. 1980 v Brn\u011b. M\u00e1 malou ko\u010dku.",
+     ["Narozen 15. 3. 1980 v Brn\u011b.", "M\u00e1 malou ko\u010dku."]),
+    ("Vst\u00e1v\u00e1 ve 4 hod. r\u00e1no, tj. brzy, s J. Nov\u00e1kem.",
+     ["Vst\u00e1v\u00e1 ve 4 hod. r\u00e1no, tj. brzy, s J. Nov\u00e1kem."]),
+    ("Likes e.g. St. Ives, tea etc. Has a cat.",
+     ["Likes e.g. St. Ives, tea etc.", "Has a cat."]),
+    ("Has lived there since 1980. My sister left.",
+     ["Has lived there since 1980.", "My sister left."]),
+    ("i like the tea here. my sister likes milk.",
+     ["i like the tea here.", "my sister likes milk."]),
+    ("\u091a\u093e\u092f \u0905\u091a\u094d\u091b\u0940 \u0939\u0948"
+     "\u0964 \u0926\u0942\u0927 \u092c\u0941\u0930\u093e \u0939\u0948"
+     "\u0964",
+     ["\u091a\u093e\u092f \u0905\u091a\u094d\u091b\u0940 \u0939\u0948"
+      "\u0964",
+      "\u0926\u0942\u0927 \u092c\u0941\u0930\u093e \u0939\u0948\u0964"]),
+    ("#1 is my family. Has a cat.", ["#1 is my family.", "Has a cat."]),
+    ("### LIGHT MAP. Of me", ["### LIGHT MAP. Of me"]),
+])
+def test_where_a_sentence_ends(line, sentences):
+    assert changed_sentences("", line) == (sentences, [])
