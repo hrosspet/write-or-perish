@@ -229,9 +229,13 @@ class Versions:
 
     def known(self, user, profile):
         """What the user's rounds of edits are while ``profile`` (a row) is
-        in use: those it contains and those that wait, oldest first."""
-        return self.in_order(self.rounds(profile.id)
-                             + self.waiting(user, profile))
+        in use: those it contains and those that wait, oldest first. Not
+        one it contains in part only and that does not wait: the user went
+        back past that one too."""
+        waiting = self.waiting(user, profile)
+        contained = self.contained(profile.id)
+        return self.in_order([i for i in self.rounds(profile.id)
+                              if i in contained] + waiting)
 
 
 def _write(user, version, ids):

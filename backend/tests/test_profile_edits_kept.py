@@ -314,17 +314,104 @@ def test_the_world_notices_a_sentence_that_returns_at_an_old_version(
         pw.tell(world, 7, "chain", story)
 
 
+def writing(months_ago, units, months):
+    return "import_writing", {"months_ago": months_ago, "units": units,
+                              "months": months}
+
+
+# What the steered stories found, each by its seed, without the steps it
+# does not need.
+FOUND = {
+    # They go back past three edits of one sentence and save the page of a
+    # rebuild on which the second had taken the first one's place.
+    1505: [
+        writing(26, 6_000, 24), REST, ("write", {"units": 30_000}),
+        edit("clinic", "rewrite"), REST, ("go_back", {"to": 1}),
+        edit("cello", "reword"), edit("cello", "rewrite", 7, "cello"),
+        edit("clinic", "trim", 8, "cello"), ("write", {"units": 90_000}),
+        ("rebuild", {}), ("write", {"units": 90_000}), ("run", {}),
+        ("go_back", {"to": 5}), edit("river", "rewrite", 4),
+        edit("clinic", "trim", 8), REST],
+    # They delete a sentence with "Mjr. Parrot" inside, then change its end
+    # in a form from before that. Its first half was missing.
+    1650: FINISHED + [
+        edit("clinic", "rewrite"), edit("river", "trim", 8, "river"),
+        edit("river", "rewrite", 7), ("rebuild", {}),
+        edit("river", "rewrite", 2), edit("cello", "rewrite", 7), REST,
+        ("rebuild", {}), ("run", {"during": (2, *edit("river"))}),
+        edit("river", "trim", 3), ("rebuild", {}),
+        ("run", {"during": (2, *edit("river", "reword", 2))}), REST],
+    # They go back past an edit and save the page of a rebuild that had
+    # merged it without the sentence. That one came back for good.
+    1994: FINISHED + [
+        edit("clinic", "rewrite"), ("go_back", {"to": 1}),
+        ("go_back", {"to": 1}), edit("cello"), edit("cello", "rewrite"),
+        writing(6, 3_000, 2), ("go_back", {"to": 7}), ("go_back", {"to": 6}),
+        edit("river", "rewrite"), edit("river", "reword", 3), REST,
+        edit("river", "reword"), writing(40, 120_000, 2), REST,
+        ("go_back", {"to": 8}), edit("river", "trim"),
+        edit("clinic", "rewrite", 4), REST],
+}
+
+
+@pytest.mark.parametrize("seed", FOUND)
+def test_what_the_steered_stories_found(world, seed):
+    pw.tell(world, seed, "chain", FOUND[seed])
+
+
+def test_an_edit_that_gave_way_is_there_only_between_two_merges(
+        world, monkeypatch):
+    """The first story above. The rebuild merges the edits one after the
+    other, so the first one's sentence is there until the next merge, and
+    the page says that an edit waits. The world says so when the run ends
+    without that merge."""
+    from backend.tasks import exports
+    texts, check = [], world.check
+
+    def noted(*args, **kwargs):
+        with world.process():
+            texts.append((world.profile().get_content(), len(
+                exports.waiting_user_versions(world.user()))))
+        check(*args, **kwargs)
+    pw.tell(world, 1505, "chain", FOUND[1505][:-1])
+    with monkeypatch.context() as patched:
+        patched.setattr(world, "check", noted)
+        world.do(*REST)
+    there = ["{u2}" in text for text, _waiting in texts]
+    assert any(there) and not there[-1]
+    assert all(waiting for (_text, waiting), is_there in zip(texts, there)
+               if is_there)
+
+    due = exports.next_user_merge
+
+    def never_the_last(user, base, more_to_read):
+        version = due(user, base, more_to_read)
+        return version if version is None or (
+            "{u2}" not in base.get_content()) else None
+    pw.tell(world, 1505, "chain", FOUND[1505][:-1])
+    monkeypatch.setattr(exports, "next_user_merge", never_the_last)
+    with pytest.raises(pw.Failure, match="came back"):
+        world.do(*REST)
+
+
 # How many random stories each way of building gets here; many more run
 # with PROFILE_STORIES=<n> (and PROFILE_STORIES_FROM=<seed>).
+# PROFILE_STEERED=<n>: stories of 30 steps that are steered to where edits
+# meet. They find far more, story by story.
 RANDOM = int(os.environ.get("PROFILE_STORIES") or 6)
+STEERED = int(os.environ.get("PROFILE_STEERED") or 2)
 FIRST = int(os.environ.get("PROFILE_STORIES_FROM") or 1)
 
 
+@pytest.mark.parametrize("many, how", [
+    (RANDOM, {"length": 14}),
+    (STEERED, {"length": 30, "choose": pw.steered_step})],
+    ids=["any", "steered"])
 @pytest.mark.parametrize("way", WAYS)
-def test_random_stories_lose_nothing(world, way):
-    for seed in range(FIRST, FIRST + RANDOM):
+def test_random_stories_lose_nothing(world, way, many, how):
+    for seed in range(FIRST, FIRST + many):
         try:
-            pw.a_story(world, seed, way, length=14)
+            pw.a_story(world, seed, way, **how)
         except pw.Failure as failure:
             short = pw.shorten(world, seed, way, failure.story)
             pytest.fail(f"{failure}\n\nshortest: {short}")
@@ -516,6 +603,51 @@ def test_a_line_they_wrote_reaches_the_merge_as_they_wrote_it(
     changes = [text for text in asked if pw.ONLY_CHANGES in text]
     assert changes and all("Bakes" in text or after.strip() in text
                            for text in changes)
+
+
+# Two forms show ``line``. In the first they leave ``first`` of it, in the
+# second, which has not seen that, ``second``. ``there`` must be the end.
+@pytest.mark.parametrize("way", ["chain", "windows"])
+@pytest.mark.parametrize("line, first, second, there", [
+    # Nobody can tell from the text whether this point ends a sentence. They
+    # delete it, and change its end in the other form.
+    ("Talks to Mjr. Novak on Mondays.", "", "Talks to Mjr. Novak on Fridays.",
+     "Talks to Mjr. Novak on Fridays."),
+    # The other way round. The sentence they wrote is not the one they
+    # deleted, so it stays, as one without such a point does.
+    ("Talks to Mjr. Novak on Mondays.", "Talks to Mjr. Novak on Fridays.", "",
+     "Talks to Mjr. Novak on Fridays."),
+    ("Talks to Jana Nova on Mondays.", "Talks to Jana Nova on Fridays.", "",
+     "Talks to Jana Nova on Fridays."),
+    # Here they are two. One deleted alone stays deleted.
+    ("Sleeps about 5 hrs. Works at night too.", "Works at night too.",
+     "Sleeps about 5 hrs. Works at dawn too.", "Works at dawn too."),
+    ("Sleeps about 5 hrs. Works at night too.",
+     "Sleeps about 5 hrs. Works at dawn too.", "Works at night too.",
+     "Works at dawn too."),
+    ("Sleeps about 5 hrs. Works at night too.", "Sleeps about 5 hrs.",
+     "Sleeps about 6 hrs. Works at night too.", "Sleeps about 6 hrs."),
+])
+def test_a_sentence_deleted_in_one_form_and_changed_in_the_other(
+        world, way, line, first, second, there):
+    pw.tell(world, 1, way, FINISHED)
+    with world.process():
+        shown, text = world.profile().id, world.profile().get_content()
+
+    def saved(left):
+        world.later(1)
+        return world._request("PUT", f"/profile/{shown}", {
+            "content": text.replace("### SHADOW MAP\n",
+                                    f"### SHADOW MAP\n{left}\n")})
+    shown = saved(line)
+    saved(first)
+    saved(second)
+    world.do("rebuild")
+    world.do(*REST)
+    assert there in world.text()
+    left = world.text().replace(there, "")
+    assert not [word for word in ("Talks", "Nova", "Mondays", "Fridays",
+                                  "hrs.", "Works", "too.") if word in left]
 
 
 def test_what_the_person_changed_stands_after_all_older_writing(world):

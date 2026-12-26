@@ -417,6 +417,22 @@ def changed_sentences(before, after):
         and any(key.lstrip("# ") in heading for heading in longer))]
 
 
+def other_halves(text, own, alone=()):
+    """What may be the other half of a sentence of ``own`` in ``text``: a
+    point between two may stand inside a sentence. Not one of ``alone``."""
+    return {s.key for line in (text or "").splitlines()
+            for s in _with_other_half(_sentences(line), own, alone)} - own
+
+
+def removed_alone(before, after, written, removed):
+    """Of the sentences ``removed`` those whose other half the user left as
+    it was, so they are sentences of their own. ``written``, ``removed``:
+    ``changed_sentences`` of the two texts."""
+    reworded = other_halves(after, set(written))
+    return {key for key in removed
+            if other_halves(before, {key}).difference(removed, reworded)}
+
+
 def headings_in_place(before, after):
     """The headings an edit put in another's place: {the old one's key:
     the new one's line}."""

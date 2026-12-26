@@ -898,15 +898,25 @@ def _last_word(user, version_ids, texts):
     """The user's last word on each sentence they wrote or removed, in the
     saves that count now and in those the versions ``version_ids``
     contain: (those they wrote and did not remove after that, those they
-    removed and did not write again)."""
-    from backend.utils.profile_edit_diff import changed_sentences
-    stands, gone = set(), set()
+    removed and did not write again). Where a point may stand inside a
+    sentence, its two halves go together: one they wrote brings back the
+    other, unless they removed that one alone."""
+    from backend.utils.profile_edit_diff import (
+        changed_sentences, other_halves, removed_alone)
+    stands, gone, alone, wrote = set(), set(), set(), []
     for before, save in profile_edits.saves_that_count(user, version_ids):
-        written, removed = changed_sentences(
-            _diff_text(user.id, before, texts),
-            _diff_text(user.id, save, texts))
+        before, after = (_diff_text(user.id, i, texts)
+                         for i in (before, save))
+        written, removed = changed_sentences(before, after)
         stands = stands.difference(removed).union(written)
         gone = gone.difference(written).union(removed)
+        alone = alone.difference(written).union(
+            removed_alone(before, after, written, removed))
+        wrote.append((after, written))
+    for after, written in wrote:
+        halves = gone & other_halves(after, stands.intersection(written),
+                                     alone)
+        stands, gone = stands | halves, gone - halves
     return stands, gone
 
 

@@ -373,6 +373,8 @@ class Said:
         self.wrote = {}      # mark -> the words, each time they wrote it
         self.past = {}       # mark -> the return past it, the words
         self.unread = set()  # marks written under AI usage None
+        self.replaced = {}   # mark -> the save that changed it unseen
+        self.without = {}    # version id -> the subjects it deleted
 
     def now(self):
         return (self.kept, self.gone, self.versions, self.written,
@@ -395,6 +397,10 @@ class Said:
         replaced = {m for m in self.kept - had if any(
             m in left_out or subjects.get(m) in about
             for left_out, about in [(removed, changed), *again])}
+        self.replaced.update(dict.fromkeys(replaced, version_id))
+        self.without[version_id] = {
+            subject_of(line) for _s, line in read_lines(before)} - {
+            subject_of(line) for _s, line in read_lines(after)} - {None}
         # Sentences of an old text saved again unchanged, which the person
         # had replaced or deleted since.
         old = (has - added) & self.gone
@@ -482,6 +488,7 @@ class World:
         self.n_batches = self.n_tasks = 0
         self.points = self.commits = self.fault = None
         self.asides, self.dead, self.depth = {}, False, 0
+        self.broke_off, self.known = False, set()
         self.switched = False
         self.clock.now = START
         self.set_way(way)
@@ -756,6 +763,7 @@ class World:
                     db.session.rollback()
         finally:
             self.points = self.commits = None
+            self.broke_off = self.dead or self.failing
             self.dead = self.failing = False
             self.asides = {}
 
@@ -1140,7 +1148,40 @@ class World:
                     + (oldest.id < by or self._one_on_the_other(
                         rows, oldest))) > 1:
                 return True
+        return (self._between_two_merges(rows, waiting, mark)
+                or self._chosen_between(rows, mark))
+
+    def _between_two_merges(self, rows, waiting, mark):
+        """An edit they went back past counts again, because they saved a
+        page that a rebuild had made on it. On that page another edit of
+        the same sentence had taken its place already, one made on a text
+        that did not show it. A run merges the one, then the page they
+        saved: until then the sentence is there. Not once the run is over,
+        unless it broke off: then until the next one."""
+        if not (self.points is not None or self.pending() or self.broke_off):
+            return False
+        for version in waiting:
+            saves = self._saves(rows, version.id)
+            if (mark not in all_marks(version.get_content())
+                    and any(mark in all_marks(rows[i].get_content())
+                            for i in saves)
+                    and not any(mark in self.said.changes[i][0]
+                                for i in saves if i in self.said.changes)):
+                return True
         return False
+
+    def _chosen_between(self, rows, mark):
+        """A known limit: they changed one sentence in two forms, a merge
+        chose the later wording, and they deleted that one. The wording not
+        chosen may be back after a rebuild from scratch."""
+        by = self.said.replaced.get(mark)
+        wrote = min((i for i in self.said.changes
+                     if mark in all_marks(rows[i].get_content())), default=0)
+        return by is not None and any(
+            self.subjects.get(mark) in subjects
+            and {by, wrote} <= self._held(rows, i)
+            for i, subjects in self.said.without.items()
+            if i not in self.said.aside)
 
     def _one_on_the_other(self, rows, version):
         """Whether one of the person's edits that ``version`` contains was
@@ -1174,9 +1215,11 @@ class World:
             if lost:
                 self._fail(f"lost: {sorted(lost)}", profile, waiting)
             for _section, sentence in read_lines(text):
-                for mark in marks(sentence) & self.said.kept:
-                    # An earlier wording, while the save with the last waits.
-                    wrote = self.said.wrote[mark][0 if waiting else -1:]
+                for mark in marks(sentence) & set(self.said.wrote):
+                    # An earlier wording, while the save with the last waits
+                    # (or of a sentence that may stay or go).
+                    wrote = self.said.wrote[mark][
+                        -1 if mark in self.said.kept and not waiting else 0:]
                     if ("one could say:" not in sentence and not any(
                             _words(words) in sentence for words in wrote)):
                         self._fail(f"cut: {mark}, they wrote: {wrote[-1]}",
@@ -1202,6 +1245,10 @@ class World:
                 if twice:
                     self._fail(f"version {row.id} merged {sorted(twice)} "
                                f"again", profile, waiting)
+            if at_rest:
+                self.known |= {
+                    m for m in there & set(self.said.replaced)
+                    - self.said.kept if self._chosen_between(rows, m)}
             if at_rest and waiting:
                 self._fail("still waiting with nothing left to do",
                            profile, waiting)
@@ -1360,7 +1407,7 @@ def _an_import(rng):
         "months": rng.choice((1, 2, 6))}
 
 
-def next_step(world, rng):
+def next_step(world, rng, person=_a_person_step):
     """A step at random, among those that can do something now."""
     options = [(6, "person"), (2, "import"), (1.2, "write"), (0.8, "rebuild"),
                (3, "hour"), (0.3, "ai"), (0.25, "switch"), (0.25, "repair")]
@@ -1371,7 +1418,7 @@ def next_step(world, rng):
     kind = rng.choices([o[1] for o in options],
                        [o[0] for o in options])[0]
     if kind == "person":
-        return _a_person_step(rng)
+        return person(rng)
     if kind == "import":
         return _an_import(rng)
     if kind == "write":
@@ -1385,7 +1432,7 @@ def next_step(world, rng):
         kwargs = {}
         roll = rng.random()
         if roll < 0.35:
-            kwargs["during"] = (rng.randint(1, 5),) + _a_person_step(rng)
+            kwargs["during"] = (rng.randint(1, 5),) + person(rng)
         elif roll < 0.47:
             kwargs["kill"] = rng.randint(1, 8)
         elif roll < 0.55:
@@ -1396,7 +1443,53 @@ def next_step(world, rng):
     return kind, {}
 
 
-def a_story(world, seed, way, length):
+# Few subjects, many corrections and deletions: edits meet in one sentence.
+MEETING = ("river", "river", "clinic", "cello")
+MEETING_CHANGES = ("rewrite", "rewrite", "rewrite", "trim", "trim", "drop",
+                   "add", "reword", "again")
+
+
+def _a_meeting_step(rng):
+    roll = rng.random()
+    if roll < 0.72:
+        step = {"change": rng.choice(MEETING_CHANGES),
+                "subject": rng.choice(MEETING),
+                "of": 0 if rng.random() < 0.55 else rng.randint(1, 8)}
+        if rng.random() < 0.15:
+            step["also"] = rng.choice(MEETING)
+        return "edit", step
+    if roll < 0.97:
+        return "go_back", {"to": rng.randint(1, 8)}
+    return _an_import(rng)
+
+
+def steered_step(world, rng):
+    """As ``next_step``, but steered to where edits meet: old forms, going
+    back, rebuilds. Two losses that were in none of 6,160 stories of
+    ``next_step`` are in two of 750 of these, 30 steps long (#619)."""
+    options = [(7, "person"), (1.2, "import"), (1.2, "write"),
+               (1.6, "rebuild"), (3, "rest"), (1, "hour"), (0.6, "any")]
+    if world.queue:
+        options.append((5, "run"))
+    if world.pending():
+        options.append((4, "collect"))
+    kind = rng.choices([o[1] for o in options],
+                       [o[0] for o in options])[0]
+    if kind == "any":
+        return next_step(world, rng, _a_meeting_step)
+    if kind == "person":
+        return _a_meeting_step(rng)
+    if kind == "import":
+        return _an_import(rng)
+    if kind == "write":
+        return "write", {"units": rng.choice((30_000, 90_000, 90_000))}
+    if kind in ("run", "collect") and rng.random() < 0.4:
+        return kind, {
+            "during": (rng.randint(1, 5),) + _a_meeting_step(rng)}
+    return kind, {}
+
+
+def a_story(world, seed, way, length, choose=next_step):
     """A random story: an account with some writing, then ``length``
     steps, then rest. Returns the steps, so that it can be told again."""
     rng = random.Random(seed)
@@ -1412,9 +1505,8 @@ def a_story(world, seed, way, length):
         for step in list(story):
             world.do(*step)
         for _ in range(length):
-            step = next_step(world, rng)
-            story.append(step)
-            world.do(*step)
+            story.append(choose(world, rng))
+            world.do(*story[-1])
         story.append(("rest", {}))
         world.do("rest")
     except Failure as failure:
