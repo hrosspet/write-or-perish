@@ -19,6 +19,26 @@ final class PinnedFormActionsTests: StubbedAppTestCase {
                                        rowHeight: rowHeight, lineHeight: lineHeight)
     }
 
+    /// Below the last line the caret goes to the text's end (issue 1059). A tap on the text is the text view's own.
+    func testATapBelowTheLastLinePutsTheCaretAtTheEnd() {
+        let field = UITextView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        func caret(after y: CGFloat, in text: String, scrolledToTheEnd: Bool = false) -> Int {
+            field.text = text
+            field.layoutIfNeeded()
+            field.contentOffset.y = scrolledToTheEnd ? field.contentSize.height - field.bounds.height : 0
+            field.selectedRange = NSRange(location: min(3, text.utf16.count), length: 0)
+            field.looreCaretToEnd(tappedAt: y)
+            return field.selectedRange.location
+        }
+        XCTAssertEqual(caret(after: 150, in: "One line.\nAnother 🙂"), 20)
+        XCTAssertEqual(caret(after: 10, in: "One line.\nAnother 🙂"), 3)
+        XCTAssertEqual(caret(after: 150, in: ""), 0)
+        let long = String(repeating: "A line of a long text.\n", count: 60) + "Its end."
+        XCTAssertEqual(caret(after: 199, in: long), 3, "the last line isn't in view")
+        XCTAssertEqual(caret(after: 199, in: long, scrolledToTheEnd: true), long.utf16.count)
+        XCTAssertEqual(caret(after: 100, in: long, scrolledToTheEnd: true), 3)
+    }
+
     func testTheRowIsPinnedOnlyWhileTheTextHasFocusWhereTheScrollViewOffersIt() {
         XCTAssertTrue(pinned())
         XCTAssertFalse(pinned(focused: false), "in the form otherwise")
