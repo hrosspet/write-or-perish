@@ -6,8 +6,14 @@ import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
 import { accountDeleted } from "../utils/unsentAudio";
+import { INTRODUCTION_PAGE_PREFIX } from "../utils/introductionsPlace";
 import { isDue } from "../utils/accountDefaults";
 import { onPageReturn } from "../utils/pageReturn";
+
+// The page of somebody a Loore user wrote to (docs/INTRODUCTIONS.md). It
+// asks the server for its letter alone: no account is read there and no
+// time zone stored, whoever opens it. Its links load the app anew.
+const onIntroductionLetter = () => window.location.pathname.startsWith(INTRODUCTION_PAGE_PREFIX);
 
 const DEFAULTS = ["default_privacy_level", "default_ai_usage"];
 const defaultsOf = (user) => Object.fromEntries(DEFAULTS.map((name) => [name, user[name]]));
@@ -18,7 +24,7 @@ const UserContext = createContext(null);
 // Provider component
 export const UserProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !onIntroductionLetter());
   const [error, setError] = useState(null);
   const userRef = useRef(null);
   userRef.current = user;
@@ -60,6 +66,7 @@ export const UserProvider = ({ children }) => {
 
   // Fetch current user info when the provider mounts.
   useEffect(() => {
+    if (onIntroductionLetter()) return;
     askForUser()
       .then(({ fresh: fetchedUser }) => {
         // Before any form reads them: choices this browser remembers stay

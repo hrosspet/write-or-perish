@@ -14,6 +14,7 @@ from backend.utils.magic_link import (
     email_change_expiry_seconds, generate_email_change_token,
     verify_email_change_token, hash_token,
 )
+from backend.utils.share_looks import user_fields as share_suggest_fields
 from backend.utils.timefmt import iso_utc, is_valid_timezone
 from backend.utils.privacy import (
     VALID_PRIVACY_LEVELS, VALID_AI_USAGE, shown_ai_usage,
@@ -32,9 +33,15 @@ from backend.utils.own_tweets import offered_handle as own_tweets_offered_handle
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
+from backend.utils.introduction_jobs import introductions_user_fields
+from backend.utils.circles import circles_user_fields
+from backend.utils.year_page import user_fields as year_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
+from backend.utils.fix_requests import user_fields as fix_request_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
+from backend.utils.live_call import live_call_user_fields
 from backend.utils.news_glean import news_glean_available
+from backend.utils.own_home import user_fields as own_home_user_fields
 from backend.utils.glean_sources import (
     parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
     user_fields as glean_source_fields)
@@ -170,6 +177,9 @@ def _serialize_current_user():
             current_app.config.get("SHARE_V1", False)),
         "public_sharing_enabled": bool(
             current_user.public_sharing_enabled),
+        # Share suggestions (SHARE_SUGGEST_V1): whether the account has
+        # them; no key while the switch is off.
+        **share_suggest_fields(current_user),
         # Saved external references (#208/#329): available = the env
         # killswitch is on (decides whether Account shows the toggle);
         # enabled = the user's own opt-in. Own-archive search is on for
@@ -187,14 +197,30 @@ def _serialize_current_user():
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
         **glean_user_fields(current_user),
+        # Introductions (INTRODUCTIONS_V1): whether the account has them;
+        # no key while the switch is off.
+        **introductions_user_fields(current_user),
+        # Circles: every Circles screen and the Circles choice in the
+        # pickers key off this (CIRCLES_V1 / CIRCLES_USER_IDS; no key while
+        # both are off).
+        **circles_user_fields(current_user),
         # The news glean (NEWS_GLEAN_V1): true where the switch is on, for
         # an admin, and with NEWS_GLEAN_FOR_ALL for every account inside
         # Glean's rollout gate (news_glean.source_granted).
         "news_glean_available": news_glean_available(current_user),
+        # A live voice call with Loore (LIVE_CALL_V1, docs/LIVE-CALL.md;
+        # no key while the switch is off).
+        **live_call_user_fields(current_user),
         # Glean's sources (NEWS_GLEAN_V1): the enabled ones, the chosen
         # one and the Account page's tick boxes; none of it with the
         # experiment off (utils/glean_sources.py).
         **glean_source_fields(current_user),
+        # Their own Home page (OWN_HOME_V1; no key while it is off):
+        # whether Home shows it.
+        **own_home_user_fields(current_user, current_app.config),
+        # What the person asked for (FIX_REQUESTS_V1 only; no key while it
+        # is off): whether the menu shows it.
+        **fix_request_fields(current_user),
         # First letters (COHORT_V1 only; no key while it is off): the
         # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),
@@ -202,6 +228,9 @@ def _serialize_current_user():
         # no key while it is off): null, or its state, days, start, end,
         # whether it ends soon, and the price the web dialog names.
         **free_period_user_fields(current_user),
+        # Your year (YEAR_V1; no key while it is off): the menu's item, and
+        # Home's line between 26 December and 15 January.
+        **year_user_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).
@@ -742,13 +771,18 @@ def update_user():
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
+    from backend.utils.introduction_jobs import (
+        introductions_available, introductions_on, own_provider)
+    provider_changed = False
     if "preferred_model" in data:
         model_id = data["preferred_model"]
         # The default model drives replies and background work: never a
         # deprecated or read-only one.
         if model_id and not is_chat_model(model_id):
             return jsonify({"error": f"Model not offered: {model_id}"}), 400
+        provider = own_provider(current_user)
         current_user.preferred_model = model_id
+        provider_changed = own_provider(current_user) != provider
 
     # The user's own answer to the both-providers question (#599), from
     # the dialog or the Account page. Strictly true or false: no admin
@@ -771,6 +805,22 @@ def update_user():
         if val not in VALID_AI_USAGE:
             return jsonify({"error": f"Invalid AI usage value: {val}"}), 400
         current_user.default_ai_usage = val
+
+    # "Look for people whose intentions meet mine" (Introductions), on the
+    # Intentions page and in Settings. After the AI usage above, which it
+    # needs.
+    matching_saved = ("intention_matching" in data
+                      and introductions_available(current_user))
+    if matching_saved:
+        from backend.utils import intention_matching
+        val = data["intention_matching"]
+        if not isinstance(val, bool):
+            return jsonify({"error": "intention_matching must be true or "
+                                     "false."}), 400
+        refused = intention_matching.save(current_user, val)
+        if refused is not None:
+            db.session.rollback()
+            return jsonify({"error": refused, "code": "ai_off"}), 409
 
     said_yes = False
     if "prefill_consent" in data:
@@ -801,6 +851,17 @@ def update_user():
         if sharing_flipped or renamed_from:
             from backend.utils.public_cache import invalidate_for_user
             invalidate_for_user(current_user, former_handle=renamed_from)
+        if introductions_on() and (matching_saved or provider_changed
+                                   or "default_ai_usage" in data):
+            # What Introductions is doing for them ends when it is no
+            # longer allowed: another provider, AI usage None, the switch.
+            from backend.utils.intention_matching import after_save
+            after_save(current_user, provider_changed)
+        if "default_ai_usage" in data or "preferred_model" in data:
+            # A private copy made with AI, or for another company's model,
+            # does not outlive the setting (FIX_REQUESTS_V1).
+            from backend.utils.fix_requests import settings_changed
+            settings_changed(current_user)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
             # made some for their X id (#698), or fetches their tweets

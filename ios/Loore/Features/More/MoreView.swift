@@ -41,6 +41,11 @@ struct MoreView: View {
                         MenuRow(title: "My public page") { app.open(.webPage(path: "/@\(username)")) }
                             .accessibilityIdentifier("more.publicPage")
                     }
+                    // Circles: what people shared with the user.
+                    if caps.circlesEnabled {
+                        MenuRow(title: "Shared with you") { app.open(.sharedWithYou) }
+                            .accessibilityIdentifier("more.sharedWithYou")
+                    }
                 }
 
                 MenuGroup {

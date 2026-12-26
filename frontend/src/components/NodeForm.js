@@ -10,6 +10,11 @@ import RegenerateTtsDialog from "./RegenerateTtsDialog";
 import ApplyToRepliesDialog from "./ApplyToRepliesDialog";
 import SplitContentDialog, { NODE_CHAR_CAP } from "./SplitContentDialog";
 import PublicReplyDialog, { PUBLIC_REPLY_ACK_KEY } from "./PublicReplyDialog";
+import { CircleReplyDialog } from "./CircleDialogs";
+import {
+  NO_READERS_MESSAGE, READERS_CHANGED_MESSAGE, answeredByLoore, replyAckKey,
+  replyAudienceNames, sameNames, shareButtonLabel, splitNames,
+} from "../utils/circles";
 import QuotesNotPublicDialog from "./QuotesNotPublicDialog";
 import {
   AUTO_GENERATE_OFF_HINT, isSharedPrivacy, quotesNotPublicError,
@@ -31,14 +36,15 @@ import {
   DraftNotCheckedNotice, NewerVersionNotice, OlderDraftBox, SavedMeanwhileNotice,
 } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import { WORDS_AT_THE_END, withLateWords } from "../utils/lateWords";
 import { discardRecording, recordingText } from "../utils/leftRecording";
 import { choiceOnTheWay, strictestOf } from "../utils/recordingSettings";
 import { AUDIO_ARRIVED } from "../utils/unsentAudio";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
+import { keepReaders, keptReaders } from "../utils/draftReaders";
 import { addForm, formsAt, moment, placeOf } from "../utils/openForms";
-import DeleteConfirmDialog from "./DeleteConfirmDialog";
 
 // HEURISTIC (A.241): "Discard draft" asks first for a text longer than this.
 export const ASK_BEFORE_DISCARD_CHARS = 200;
@@ -80,7 +86,7 @@ const ownSettings = ({ privacy_level, ai_usage }) => ({
 // reply) and stays where it is.
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, onSavedMeanwhile, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentReplyAiUsage, parentEdits = 0, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, onSavedMeanwhile, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, aiReply = false, parentPrivacyLevel, parentReplyAiUsage, parentEdits = 0, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user, refreshAccountDefaults } = useUser();
@@ -130,6 +136,49 @@ const NodeForm = forwardRef(
       : !!parentOwnedByViewer;
     const [pendingPaste, setPendingPaste] = useState(null);
     const [splitAcknowledged, setSplitAcknowledged] = useState(false);
+
+    // Circles. `audience` is what the author picked for an entry of
+    // their own (circles + names for this entry only); `audienceInfo`
+    // is who that resolves to (CircleAudiencePicker reports it).
+    // `threadAudience` is set instead when the node is a reply in a
+    // shared thread: its readers are the thread's, named before sending.
+    const circlesOn = !!user?.circles_enabled;
+    const [audience, setAudience] = useState({ circleIds: [], namesText: '' });
+    const [savedAudienceKey, setSavedAudienceKey] = useState(null);
+    // Editing: the names the entry was shared with when the form opened.
+    // The save sends them, so a person who left since is not named again
+    // by a form that still lists them (the server leaves them off).
+    const [startedNames, setStartedNames] = useState(null);
+    const [audienceInfo, setAudienceInfo] = useState(
+      { readers: [], error: '', pending: false, circles: [] });
+    const [threadAudience, setThreadAudience] = useState(null);
+    // Raised to have the picker look the typed names up now (the check
+    // before sharing found readers its sentence did not name).
+    const [audienceCommitSignal, setAudienceCommitSignal] = useState(0);
+    // A reply under the user's own node that only they read, in a thread
+    // someone else shared (GET /nodes/<parent> reply_only_private).
+    const [replyOnlyPrivate, setReplyOnlyPrivate] = useState(false);
+    // An entry of the user's own that has something above it in its
+    // thread. Sharing the entry shares only the entry; `sharePath` is
+    // the box "Share also the discussion leading up to this node?",
+    // which shares everything from the start of the thread down to it.
+    // `threadPath` is { count, shared } from GET /nodes/<id>/audience
+    // when editing, { shared: false } for a new reply under the user's
+    // own node in a thread that is not shared, and null when there is
+    // nothing above the node (then the box is not offered).
+    const [threadPath, setThreadPath] = useState(null);
+    const myId = user?.id;
+    const myUsername = user?.username;
+    const [sharePath, setSharePath] = useState(false);
+    // "Loore reads only this thread": the tick now, and as it was saved.
+    const [threadOnly, setThreadOnly] = useState(false);
+    const [savedThreadOnly, setSavedThreadOnly] = useState(false);
+    // Editing an AI reply: what Loore wrote it with, in one sentence.
+    const [writtenWith, setWrittenWith] = useState(null);
+    const [pickerKey, setPickerKey] = useState(0);
+    const [showCircleReplyDialog, setShowCircleReplyDialog] = useState(false);
+    const audienceKey = (a) =>
+      `${[...(a.circleIds || [])].sort().join(',')}|${splitNames(a.namesText).map((n) => n.toLowerCase()).sort().join(',')}`;
 
     // A new top-level entry (a new thread) starts from the account's
     // defaults, with or without craft mode: the simplified form sends
@@ -346,19 +395,42 @@ const NodeForm = forwardRef(
     const takeKey = useCallback(() => {
       sendKeyRef.current = sendKeyRef.current || keyAtOpening;
     }, [keyAtOpening]);
+    // The people a draft is to be shared with, chosen in this browser
+    // (utils/draftReaders), as the form found them: the server keeps only the
+    // level with the draft. They were chosen for one text, and are forgotten
+    // with it: what comes into the form later is not for them.
+    const readersAtOpeningRef = useRef(undefined);
+    if (readersAtOpeningRef.current === undefined) {
+      readersAtOpeningRef.current = circlesOn && !editMode && !initialPrivacyLevel
+        ? keptReaders(parentId, myId) : null;
+    }
     const forgetKey = useCallback(() => {
       sendKeyRef.current = null;
-      // Another form's Send that is on the way may need the place's key.
+      readersAtOpeningRef.current = null;
       const others = formsAt(place).filter((form) => form !== formRef);
+      others.forEach((form) => form.current.forgetReaders());
+      // Another form's Send that is on the way may need the place's key, and
+      // the people kept with it.
       if (!editMode && !others.some((form) => form.current.needsKey())) {
         forgetSendKey(parentId);
+        keepReaders(parentId, myId, null);
       }
-    }, [editMode, parentId, place]);
+    }, [editMode, parentId, place, myId]);
     // Opened where no draft is: a key left there belongs to a text that is
     // gone. Not when Send was pressed before that answer came.
     useEffect(() => {
       if (noDraft && !sendKeyRef.current) forgetKey();
     }, [noDraft, forgetKey]);
+
+    // Whom the picker names while nothing was chosen here: nobody, or the
+    // people an edited entry is shared with (GET /audience).
+    const readersAtStartRef = useRef({ circleIds: [], namesText: '' });
+    const showReaders = useCallback((shown) => {
+      setAudience({ circleIds: shown.circleIds, namesText: shown.namesText });
+      setThreadOnly(!!shown.threadOnly);
+      setSharePath(!!shown.sharePath);
+      setPickerKey((k) => k + 1);
+    }, []);
 
     const choose = (setting) => {
       chosenRef.current = { ...chosenRef.current, ...setting };
@@ -387,26 +459,35 @@ const NodeForm = forwardRef(
     // not what the form starts with where the draft's own say null: this page's
     // copy of the account, or of the entry above, can be older than the server's.
     const settingsOfRecording = useCallback((found) => {
-      const has = { ...startRef.current, ...ownSettings(found), ...found.recorded };
-      return { ...has, ...choiceOnTheWay(found.session_id, has) };
-    }, []);
+      const own = { ...startRef.current, ...ownSettings(found), ...found.recorded };
+      const has = { ...own, ...choiceOnTheWay(found.session_id, own) };
+      if (has.privacy_level === "circles" && !circlesOn) has.privacy_level = "private";
+      return has;
+    }, [circlesOn]);
 
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
     // became stricter since (utils/draft_settings). What the user has chosen
     // in this form meanwhile was for an empty box: it counts where it is
     // stricter or where the draft has no choice, and is saved with the draft.
+    // Circles comes with the people chosen in this browser, else with nobody
+    // yet: then Send asks for them.
     const takeSettings = useCallback((loaded) => {
+      const here = chosenRef.current;
       const own = ownSettings(loaded);
       const draftsOwn = { ...own, ...choiceOnTheWay(loaded.session_id, own) };
-      chosenRef.current = ownSettings(strictestOf(chosenRef.current, draftsOwn));
+      if (draftsOwn.privacy_level === "circles" && !circlesOn) draftsOwn.privacy_level = "private";
+      chosenRef.current = ownSettings(strictestOf(here, draftsOwn));
+      if (chosenRef.current.privacy_level === "circles" && here.privacy_level !== "circles"
+        && readersAtOpeningRef.current) showReaders(readersAtOpeningRef.current);
       recordedRef.current = null;
       if (loaded.session_id) takeRecorded({ has: settingsOfRecording(loaded) });
       else showSettings();
       setDraftHasSettings(Object.keys(draftsOwn).length > 0);
       const chosen = chosenRef.current;
       if (Object.keys(chosen).some((name) => chosen[name] !== draftsOwn[name])) saveChosen(chosen);
-    }, [showSettings, takeRecorded, settingsOfRecording, saveChosen]);
+    }, [showSettings, takeRecorded, settingsOfRecording, saveChosen,
+      showReaders, circlesOn]);
 
     // The dictation that runs or is being finished: the text that was in the
     // box before it, its own text as it came last, and whether some of it is
@@ -433,9 +514,10 @@ const NodeForm = forwardRef(
       if (!isRecording()) {
         chosenRef.current = {};
         setDraftHasSettings(false);
+        showReaders(readersAtStartRef.current);
       }
       showSettings();
-    }, [showSettings, isRecording]);
+    }, [showSettings, showReaders, isRecording]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
@@ -447,6 +529,8 @@ const NodeForm = forwardRef(
 
     // Track if streaming is in progress (set by StreamingMicButton callbacks)
     const [isStreamingRecording, setIsStreamingRecording] = useState(false);
+    // Editing an entry that has an original recording (GET /audience).
+    const [editHasRecording, setEditHasRecording] = useState(false);
 
     // Transcription polling (for non-streaming mode)
     const {
@@ -464,6 +548,14 @@ const NodeForm = forwardRef(
     // itself: newer than the answer to that request.
     const pageSaidRef = useRef({});
 
+    // With Circles an edit of the parent saved on the page can also change who
+    // reads this thread: the form then asks for the parent again.
+    const editsToAsk = circlesOn ? parentEdits : 0;
+
+    // Goes up when an entry that was sent here has shared the discussion
+    // above it, and the form stays open: its next text is a reply in a
+    // shared thread.
+    const [parentShared, setParentShared] = useState(0);
     // Fetch parent node privacy settings when creating a child node
     useEffect(() => {
       // Only fetch parent if we have a parentId and we're not in edit mode
@@ -474,6 +566,22 @@ const NodeForm = forwardRef(
           .then((response) => {
             const parent = response.data;
             setParentPrivacy(pageSaidRef.current.privacy_level || parent.privacy_level || "private");
+            // A shared thread (Circles): the reply is read by its people.
+            setThreadAudience(parent.audience || null);
+            // The user's own node that only they read, in a thread
+            // someone else shared: a reply under it is Only me (the
+            // server refuses anything else there).
+            const onlyMe = !!parent.reply_only_private;
+            setReplyOnlyPrivate(onlyMe);
+            // The user's own node, in a thread that is not shared: a new
+            // entry under it can be shared together with what is above it.
+            const parentIsMine = myId != null && (
+              parent.user?.id === myId
+              || (parent.node_type === "llm" && (parent.human_owner_username
+                ? parent.human_owner_username === myUsername
+                : parent.parent_user_id === myId)));
+            setThreadPath(parentIsMine && !parent.audience && !onlyMe
+              ? { shared: false } : null);
             // An AI reply belongs to the user who asked for it.
             setParentOwnerId((parent.node_type === "llm"
               ? parent.parent_user_id : parent.user?.id) ?? null);
@@ -498,7 +606,7 @@ const NodeForm = forwardRef(
             // If we can't fetch parent, keep the defaults
           });
       }
-    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings]);
+    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings, myId, myUsername, editsToAsk, parentShared]);
 
     // The parent as the page holds it now: an edit of the parent while this
     // form is open (made public or private, set to None or back to Chat)
@@ -541,6 +649,70 @@ const NodeForm = forwardRef(
         setPrivacyLevel("public");
       }
     }, [publicParentLock, privacyLevel]);
+
+    // A reply in a shared thread is "circles", read by the thread's
+    // people (enforced server-side too): pin the state like the public
+    // case above.
+    useEffect(() => {
+      if (!editMode && threadAudience && privacyLevel !== "circles") {
+        setPrivacyLevel("circles");
+      }
+    }, [threadAudience, privacyLevel, editMode]);
+
+    // Under the user's own Only-me node in someone else's shared thread
+    // the reply is Only me: pinned like the cases above.
+    useEffect(() => {
+      if (!editMode && replyOnlyPrivate && privacyLevel !== "private") {
+        setPrivacyLevel("private");
+      }
+    }, [replyOnlyPrivate, privacyLevel, editMode]);
+
+    // Editing: what the entry is shared with now, to seed the picker; or,
+    // for a reply in a shared thread, the thread's people.
+    useEffect(() => {
+      if (!editMode || !nodeId || !circlesOn) return;
+      let alive = true;
+      api.get(`/nodes/${nodeId}/audience`)
+        .then((res) => {
+          if (!alive) return;
+          const path = res.data.thread_path || null;
+          setThreadPath(path);
+          setSharePath(!!path?.shared);
+          readersAtStartRef.current.sharePath = !!path?.shared;
+          setEditHasRecording(!!res.data.has_recording);
+          setWrittenWith(res.data.written_with || null);
+          const own = res.data.audience;
+          if (own && own.is_entry && own.is_author) {
+            const seeded = {
+              circleIds: own.circle_ids || [],
+              namesText: (own.usernames || []).map((n) => `@${n}`).join(', '),
+            };
+            setAudience(seeded);
+            setSavedAudienceKey(audienceKey(seeded));
+            setThreadOnly(!!own.reads_only_thread);
+            setSavedThreadOnly(!!own.reads_only_thread);
+            setStartedNames(own.usernames || []);
+            setPickerKey((k) => k + 1);
+            Object.assign(readersAtStartRef.current, seeded, {
+              threadOnly: !!own.reads_only_thread });
+          } else {
+            setThreadAudience(res.data.thread_audience || (own && !own.is_entry ? own : null));
+          }
+        })
+        .catch(() => { /* the picker starts empty */ });
+      return () => { alive = false; };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editMode, nodeId, circlesOn]);
+
+    // The "nobody could read this" refusal goes as soon as somebody can
+    // (or the entry is no longer for circles): it must not stand beside
+    // a button that says "Share with 3 people".
+    const hasReaders = (audienceInfo.readers || []).length > 0;
+    useEffect(() => {
+      if (hasReaders || privacyLevel !== "circles") {
+        setError((current) => (current === NO_READERS_MESSAGE ? "" : current));
+      }
+    }, [hasReaders, privacyLevel]);
 
     // A public (or circles) entry gets no automatic reply (Peter,
     // 2026-11-12): the toggle shows off and can't be turned on, and the
@@ -700,9 +872,15 @@ const NodeForm = forwardRef(
       const { chosen, ...taken } = recordingRef.current;
       const has = recorded ? settingsOfRecording({ ...left, recorded }) : taken.has;
       const both = recorded ? strictestOf(chosen, has) : chosen;
+      // One made for Circles comes with its people, as a draft does (takeSettings).
+      const here = chosenRef.current.privacy_level;
+      const forCircles = has.privacy_level === "circles" && !typedBefore.trim();
+      if (forCircles) chosenRef.current = { privacy_level: "circles", ...chosenRef.current };
       takeRecorded({
         has, chosen: Object.fromEntries(Object.keys(chosen).map((name) => [name, both[name]])),
       });
+      if (forCircles && here !== "circles" && chosenRef.current.privacy_level === "circles"
+        && readersAtOpeningRef.current) showReaders(readersAtOpeningRef.current);
       endRecording();
       // From now on in the recording's own draft, also what was typed beside
       // one without words.
@@ -715,7 +893,8 @@ const NodeForm = forwardRef(
       // Another recording can be there too.
       if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
-      endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow, user?.id]);
+      endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow,
+      showReaders, user?.id]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
@@ -753,6 +932,19 @@ const NodeForm = forwardRef(
       setOlderDraft(null);
     }, [olderDraft, discardOlder]);
 
+    // An entry of the author's own that is being shared with circles /
+    // named people (not a reply in a shared thread, whose readers are
+    // the thread's), and who these are.
+    const sharesEntry = circlesOn && privacyLevel === "circles" && !threadAudience;
+    const readers = sharesEntry ? { ...audience, threadOnly, sharePath } : null;
+    const sameReaders = (one, other) => audienceKey(one) === audienceKey(other)
+      && !!one.threadOnly === !!other.threadOnly && !!one.sharePath === !!other.sharePath;
+    // Chosen by hand: a change like one of the text.
+    const chooseReaders = (set) => (value) => {
+      changedRef.current = moment();
+      set(value);
+    };
+
     // The sent text leaves the box: the page can stay on screen until the
     // entry's node loads (NodeDetailWrapper, useNodePrefetch), and it must
     // not be sendable twice. An edit keeps its text.
@@ -771,6 +963,7 @@ const NodeForm = forwardRef(
       // Does its Send wait with a key? Once the entry is saved the key is
       // forgotten, though the automatic reply may still be asked for.
       needsKey: () => sendingRef.current && !!sendKeyRef.current,
+      forgetReaders: () => { readersAtOpeningRef.current = null; },
       // Does it hold something else: changed after `sent`, or a recording
       // that becomes text?
       holdsAnother: (sent) => {
@@ -780,7 +973,8 @@ const NodeForm = forwardRef(
         const text = content.trim();
         return !!text && (text !== sent.content.trim()
           || Object.entries(chosenRef.current)
-            .some(([name, value]) => value !== sent.settings[name]));
+            .some(([name, value]) => value !== sent.settings[name])
+          || !!(readers && sent.readers && !sameReaders(readers, sent.readers)));
       },
       // It does: its text and settings stay, for an entry (or an edit) of
       // their own, and it says what became of the first one. `stored`: an
@@ -795,6 +989,14 @@ const NodeForm = forwardRef(
           chosenRef.current = Object.fromEntries(Object.entries(chosenRef.current)
             .filter(([name, value]) => value !== sent.settings[name]));
           setNewerVersion(false);
+          // Circles: and whom that Send shared it with.
+          readersAtStartRef.current = sent.readers || { circleIds: [], namesText: '' };
+          setSavedAudienceKey(sent.readers && audienceKey(sent.readers));
+          setSavedThreadOnly(!!sent.readers?.threadOnly);
+          setStartedNames(sent.readers && splitNames(sent.readers.namesText));
+          setThreadPath((path) => path && { ...path, shared: !!sent.readers?.sharePath });
+        } else if (sent.readers?.sharePath) {
+          setParentShared((n) => n + 1);
         }
         setError("");
         setSavedMeanwhile({ id: entryId });
@@ -914,8 +1116,101 @@ const NodeForm = forwardRef(
       setContent("");
     };
 
-    const handleSubmit = async (event, regenerateTts, splitConfirmed, publicConfirmed, applyToReplies) => {
+    // Kept with the draft (utils/draftReaders), once the person has chosen
+    // who can read it and as long as there is a text or a recording. Kept
+    // again when they went with the text that was sent and the form stays
+    // open, and when they were chosen before the place said that it has no
+    // draft (forgetKey).
+    const hasDraftOfItsOwn = !!content.trim() || isStreamingRecording
+      || !!streamingSessionId;
+    useEffect(() => {
+      if (editMode || !chosenRef.current.privacy_level) return;
+      keepReaders(parentId, myId, sharesEntry && hasDraftOfItsOwn
+        ? { ...audience, threadOnly, sharePath } : null);
+    }, [editMode, parentId, myId, sharesEntry, hasDraftOfItsOwn, audience,
+      threadOnly, sharePath, content, savedMeanwhile, noDraft]);
+    // share_path goes along when the box is ticked (true), or when a
+    // path that was shared is unticked (false: the server takes it back
+    // to only the author). Otherwise it is left out.
+    const audienceFields = () => ({
+      circle_ids: audience.circleIds || [],
+      circle_usernames: splitNames(audience.namesText),
+      ...((threadOnly || savedThreadOnly)
+        && { circle_reads_only_thread: threadOnly }),
+      ...(editMode && startedNames && { circle_usernames_from: startedNames }),
+      ...(threadPath && (sharePath || threadPath.shared)
+        && { share_path: sharePath }),
+    });
+    const readersChanged = sharesEntry
+      && savedAudienceKey !== audienceKey(audience);
+
+    // An entry that an earlier press of Send shared stays shared as it is.
+    // Whether that is what the form shows now: after a reload the person may
+    // have chosen others, or have changed the entry elsewhere.
+    const sharedAsChosen = async (id) => {
+      try {
+        const { data } = await api.get(`/nodes/${id}/audience`);
+        const now = data.audience;
+        return !!now && audienceKey(audience) === audienceKey({
+          circleIds: now.circle_ids, namesText: (now.usernames || []).join(', ') })
+          && !!now.reads_only_thread === threadOnly
+          && !!data.thread_path?.shared === !!(threadPath && sharePath);
+      } catch {
+        return false;
+      }
+    };
+
+    // The second step for entries created on a path that carries no
+    // audience (a recording, an upload, a Text-mode start): until this
+    // lands the entry is "circles" with nobody chosen, which only its
+    // author reads. A refusal leaves it that way and says so; without
+    // Loore's own answer the entry may be shared, and the form says that.
+    // `saved` is the answer to the first step: its `audience_set` says that
+    // nothing is left to share, as for an entry that an earlier press of
+    // Send saved and shared (docs/SEND-ONCE.md). The key of the press is
+    // forgotten only after this step: a page closed in between keeps the
+    // draft and the key, and the next press finds the entry and shares it.
+    const shareCreated = async (saved, createdId = saved?.id) => {
+      if (!sharesEntry || !createdId) return;
+      try {
+        // This sets who reads the entry. An AI reply under a shared
+        // entry is read by the same people (the server applies that).
+        // `if_unset`: two forms can hold the entry of one press (closed and
+        // opened again, Send), and only the first of them shares it.
+        const before = saved?.audience_set || (await api.put(
+          `/nodes/${createdId}/audience`, { ...audienceFields(), if_unset: true },
+        )).data?.already_set;
+        if (before && !(await sharedAsChosen(createdId))) {
+          addToast('The entry is saved and was shared before. Open it to '
+            + 'see who can read it.', 12000);
+        }
+      } catch (err) {
+        const quotesErr = quotesNotPublicError(err);
+        if (quotesErr) {
+          // It quotes an entry not all of the chosen people can read:
+          // the entry stays Only me, and the dialog names the quote.
+          setQuotesRefusal({
+            ...quotesErr,
+            message: `The entry is saved and no other user can read it. ${quotesErr.message}`,
+          });
+          return;
+        }
+        if (!answeredByLoore(err)) {
+          addToast('The entry is saved. Loore got no answer about sharing '
+            + 'it. Open the entry to see who can read it.', 12000);
+          return;
+        }
+        addToast(
+          'The entry is saved and no other user can read it. Sharing it did '
+          + `not work: ${err.response.data.error || err.message}`, 12000);
+      }
+    };
+
+    const handleSubmit = async (event, regenerateTts, splitConfirmed, publicConfirmed, applyToReplies, circleConfirmed) => {
       event && event.preventDefault();
+      // The moment of the press: what is changed while the readers are
+      // checked, below, is changed after it.
+      const pressed = { at: moment(), ...presentDraft() };
       // Validate: require content or audio
       if (!editMode && uploadedFile) {
         // Submit uploaded audio file
@@ -936,6 +1231,51 @@ const NodeForm = forwardRef(
         return;
       }
 
+      // Circles: the readers are checked before anything is saved. A
+      // name nobody has, or nobody in the audience, is refused with a
+      // plain message (the server refuses it too).
+      if (sharesEntry && !(editMode && !readersChanged
+                           && entryPrivacy === "circles"
+                           && savedAudienceKey !== null)) {
+        try {
+          const res = await api.post('/circles/audience-preview', {
+            circle_ids: audience.circleIds || [],
+            usernames: splitNames(audience.namesText),
+            ...(editMode && nodeId && { node_id: nodeId }),
+            // The text is checked too: it may not quote an entry one of
+            // these people cannot read (409 quotes_not_shared); with the
+            // discussion leading up to it, that discussion as well.
+            ...(!uploadedFile && { content }),
+            ...(!editMode && parentId && { parent_id: parentId }),
+            ...(threadPath && sharePath && { share_path: true }),
+          });
+          const fresh = res.data.readers || [];
+          if (!fresh.length) {
+            setError(NO_READERS_MESSAGE);
+            return;
+          }
+          // Nobody is shared with unless the sentence on the screen names
+          // them: when the readers differ from the ones it names (a name
+          // typed and not yet looked up, a lookup not back yet) the save
+          // stops, and the sentence is brought up to date to be checked.
+          if (!sameNames(audienceInfo.readers || [], fresh)) {
+            setAudienceCommitSignal((n) => n + 1);
+            setError(READERS_CHANGED_MESSAGE);
+            return;
+          }
+        } catch (err) {
+          const quotesErr = quotesNotPublicError(err);
+          if (quotesErr) {
+            // Nothing was saved: the form keeps its text and settings.
+            setQuotesRefusal(quotesErr);
+            return;
+          }
+          setError(err.response?.data?.error
+            || "The readers could not be worked out. Try again.");
+          return;
+        }
+      }
+
       // Changing privacy / AI usage on a node that has replies: ask whether
       // the change is for this node only or also for the user's replies.
       // `applyToReplies` is undefined on the initial submit (→ open the
@@ -945,6 +1285,7 @@ const NodeForm = forwardRef(
         && (
           (entryPrivacy != null && privacyLevel !== entryPrivacy)
           || (entryAiUsage != null && aiUsage !== entryAiUsage)
+          || readersChanged
         )
       ) {
         pendingResumeRef.current = { regenerateTts };
@@ -989,6 +1330,19 @@ const NodeForm = forwardRef(
         return;
       }
 
+      // Replying in a shared thread (Circles): name the people who will
+      // see the reply, once per thread unless "Don't ask again". Nobody is
+      // left to name when the others have left the thread.
+      if (
+        !editMode && !circleConfirmed
+        && replyAudienceNames(threadAudience, user?.username).length > 0
+        && localStorage.getItem(
+          replyAckKey(threadAudience.entry_id, user?.id)) !== "true"
+      ) {
+        setShowCircleReplyDialog(true);
+        return;
+      }
+
       setLoading(true);
       setError("");
       setNewerVersion(false);
@@ -996,11 +1350,10 @@ const NodeForm = forwardRef(
       // What is sent now: the answer is for this, whatever the form holds by
       // then.
       const sent = {
-        at: moment(), content, file: uploadedFile,
+        ...pressed, content, file: uploadedFile,
         // A file took the place of the recording's text.
         sessionId: uploadedFile ? null : streamingSessionId,
-        settings: { privacy_level: privacyLevel, ai_usage: aiUsage },
-        ...presentDraft(),
+        settings: { privacy_level: privacyLevel, ai_usage: aiUsage }, readers,
       };
       sendingRef.current = true;
       try {
@@ -1028,6 +1381,7 @@ const NodeForm = forwardRef(
             form_key: sent.form_key,
             revision: sent.revision,
           });
+          await shareCreated(data, data && (data.user_node_id || data.id));
           forgetKey();
           const entryId = data?.user_node_id || data?.id;
           deleteDraft(sent, entryId);
@@ -1067,6 +1421,7 @@ const NodeForm = forwardRef(
             auto_generate: autoGenerateOn,
             send_key: sendKey,
           });
+          await shareCreated(res.data, res.data.user_node_id);
           forgetKey();
           deleteDraft(sent, res.data.user_node_id);
           // Spend cap: backend kept the system + user nodes but skipped the
@@ -1121,6 +1476,7 @@ const NodeForm = forwardRef(
             form_key: sent.form_key,
             revision: sent.revision,
           });
+          await shareCreated(response.data);
           forgetKey();
           deleteDraft(sent, response.data.id);
           if (response.data.spend_capped) {
@@ -1153,6 +1509,9 @@ const NodeForm = forwardRef(
             ...(typeof entryText === "string" && { base_content: entryText }),
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
+            // Circles: who reads the entry (only when it is the author's
+            // to choose; a reply in a shared thread sends none).
+            ...(sharesEntry && audienceFields()),
             // Detaching the pinned prompt only makes sense when the text was
             // actually edited; a privacy/AI-usage-only save keeps it.
             ...(detachPrompt && content !== entryText && { detach_prompt: true }),
@@ -1209,6 +1568,7 @@ const NodeForm = forwardRef(
 
               // uploadFileInChunks returns data directly (not axios response)
               const nodeId = uploadResult.id;
+              await shareCreated(uploadResult);
               setUploadedNodeId(nodeId);
               // Keep loading state active while transcription is in progress
               // Polling will start automatically via useEffect
@@ -1234,10 +1594,11 @@ const NodeForm = forwardRef(
             response = await api.post("/nodes/", formData, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
-            forgetKey();
 
             // Set the node ID to trigger polling via useEffect
             const nodeId = response.data.id;
+            await shareCreated(response.data);
+            forgetKey();
             setUploadedNodeId(nodeId);
             // Keep loading state active while transcription is in progress
             // Polling will start automatically via useEffect
@@ -1250,8 +1611,12 @@ const NodeForm = forwardRef(
             parent_id: parentId,
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
+            ...(sharesEntry && audienceFields()),
             send_key: sendKey,
           });
+          // The readers went along, and are part of what makes it the same
+          // press: with others chosen it is another entry.
+          if (!response.data.audience_set) await shareCreated(response.data);
           forgetKey();
         }
         // Delete draft after successful save: this form's own. Another
@@ -1479,8 +1844,31 @@ const NodeForm = forwardRef(
             onPrivacyChange={(level) => choose({ privacy_level: level })}
             onAIUsageChange={(usage) => choose({ ai_usage: usage })}
             disabled={loading}
-            lockPrivacy={publicParentLock}
+            lockPrivacy={publicParentLock || (!!threadAudience && !editMode)}
+            audience={audience}
+            onAudienceChange={chooseReaders(setAudience)}
+            onAudienceResolved={setAudienceInfo}
+            threadAudience={threadAudience
+              ? replyAudienceNames(threadAudience, user?.username) : null}
+            lockPublic={editMode && !!threadAudience && !threadAudience.is_author}
+            // An AI reply in a shared thread: Only me, or the thread's
+            // people. Never Everyone, and no other circle.
+            hidePublic={editMode && !!threadAudience && aiReply}
+            onlyMe={replyOnlyPrivate && !editMode}
+            audienceNodeId={editMode ? nodeId : null}
+            audienceCommitSignal={audienceCommitSignal}
+            pathShare={threadPath && !threadAudience
+              ? { checked: sharePath, onChange: chooseReaders(setSharePath) } : null}
+            threadOnly={threadAudience
+              ? null : { checked: threadOnly, onChange: chooseReaders(setThreadOnly) }}
+            writtenWith={editMode && aiReply ? writtenWith : null}
+            pickerKey={pickerKey}
             trainRefused={trainRefused}
+            // Readers of a shared entry can play its original recording,
+            // also after the text is edited; the share step says so
+            // (Peter, 2026-11-23: "keep & say so").
+            hasRecording={editMode ? editHasRecording
+              : !!uploadedFile || !!streamingSessionId || isStreamingRecording}
             accountAiOff={accountOff}
           />
         )}
@@ -1779,6 +2167,13 @@ const NodeForm = forwardRef(
                 ? "Waiting to transcribe..."
                 : loading
                 ? "Sending..."
+                : sharesEntry && !hidePowerFeatures
+                ? shareButtonLabel({
+                  circles: audienceInfo.circles,
+                  circleIds: audience.circleIds,
+                  names: splitNames(audience.namesText),
+                  readers: audienceInfo.readers,
+                })
                 : "Send"}
             </button>
             {!editMode && (
@@ -1891,7 +2286,7 @@ const NodeForm = forwardRef(
       />
       <ApplyToRepliesDialog
         open={showScopeDialog}
-        privacyChanged={entryPrivacy != null && privacyLevel !== entryPrivacy}
+        privacyChanged={(entryPrivacy != null && privacyLevel !== entryPrivacy) || readersChanged}
         aiUsageChanged={entryAiUsage != null && aiUsage !== entryAiUsage}
         onClose={() => setShowScopeDialog(false)}
         onChoice={(applyToReplies) => {
@@ -1908,6 +2303,7 @@ const NodeForm = forwardRef(
         open={!!quotesRefusal}
         message={quotesRefusal?.message}
         quoted={quotesRefusal?.quoted}
+        shared={!!quotesRefusal?.shared}
         onClose={() => setQuotesRefusal(null)}
       />
       <PublicReplyDialog
@@ -1917,6 +2313,20 @@ const NodeForm = forwardRef(
           setShowPublicReplyDialog(false);
           // Resume the send with public consent given (no event object).
           handleSubmit(null, undefined, undefined, true);
+        }}
+      />
+      <CircleReplyDialog
+        open={showCircleReplyDialog}
+        names={replyAudienceNames(threadAudience, user?.username)}
+        onClose={() => setShowCircleReplyDialog(false)}
+        onConfirm={(dontAskAgain) => {
+          setShowCircleReplyDialog(false);
+          if (dontAskAgain && threadAudience) {
+            localStorage.setItem(
+              replyAckKey(threadAudience.entry_id, user?.id), "true");
+          }
+          // Resume the send with the readers named (no event object).
+          handleSubmit(null, undefined, undefined, undefined, undefined, true);
         }}
       />
       <SplitContentDialog

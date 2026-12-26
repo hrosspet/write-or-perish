@@ -20,6 +20,49 @@ final class AudioCenter {
         didSet { lockState.onChange = { [weak self] in self?.refreshNowPlaying() } }
     }
     @ObservationIgnored let liveActivity = VoiceLiveActivity()
+    @ObservationIgnored private(set) lazy var call: CallController = {
+        #if DEBUG
+        let debugFolder = app?.launch.debugCallSoundFolder.map { URL(fileURLWithPath: $0) }
+        #else
+        let debugFolder: URL? = nil
+        #endif
+        let controller = CallController(audio: session, api: { [weak self] in self!.app!.api }, debugFolder: debugFolder)
+        controller.app = app
+        controller.isRecording = { [weak self] in
+            guard let self else { return false }
+            return self.isRecordingSound || self.voiceController?.state == .starting
+        }
+        controller.willStart = { [weak self] in self?.makeRoomForCall() }
+        controller.didEnd = { [weak self] in self?.callEnded(at: $0) }
+        return controller
+    }()
+    /// The message the last call went on from.
+    @ObservationIgnored private var callBegan: Int?
+
+    /// A live call begins: what plays stops, and the lock screen is the call's.
+    private func makeRoomForCall() {
+        callBegan = call.nodeId
+        // An entry whose sound is still loading would begin in the middle of the call.
+        listenTask?.cancel()
+        setLoading(nil)
+        if player.isPlaying { player.pause() }
+        sounds.stopCue()
+        refusalVoice.stop()
+        liveActivity.end()
+        nowPlaying.update(.none)
+    }
+
+    /// A call that went on where the Voice screen's conversation stood: that screen
+    /// goes on where the call ended, not beside it. A call opened by a link in another
+    /// thread changes nothing there.
+    private func callEnded(at node: Int?) {
+        if let node, let voice = voiceController, !voice.isActive,
+           let place = voice.lastReplyNodeId ?? voice.threadParentId, place == callBegan {
+            voice.startNewConversation(parentId: node, glean: voice.gleanSession, page: voice.page)
+        }
+        refreshNowPlaying()
+    }
+
     /// A refused Voice turn's sentence (#651): its clip, else the device's speech.
     @ObservationIgnored let refusalVoice = RefusalVoice()
     @ObservationIgnored private let refusalClips = ClipSpeaker()
@@ -51,6 +94,7 @@ final class AudioCenter {
 
     init() {
         player.willPlay = { [weak self] in self?.prepareSessionForPlayback() }
+        player.mayPlay = { [weak self] in self?.call.isOn != true }
         player.onStateChange = { [weak self] in self?.refreshNowPlaying() }
         player.onDrained = { [weak self] in
             guard let self, self.player.source == .voice else { return }
@@ -108,6 +152,7 @@ final class AudioCenter {
 
     /// The app came to the foreground (also at launch).
     func appDidBecomeActive() {
+        call.appBecameActive()
         voiceController?.appDidBecomeActive()
         // A change may have been decided on another device meanwhile.
         recheckQueuedAnnouncement()
@@ -125,6 +170,8 @@ final class AudioCenter {
         PrivateFiles.sweepTemporary()
         // …and on the lock screen: a conversation does not survive a relaunch.
         liveActivity.endLeftovers()
+        call.app = app
+        call.endLeftoverActivity()
         player.cookiesProvider = { [weak app] in app?.api.backendCookies() ?? [] }
         player.urlResolver = { [weak app] raw in
             if raw.hasPrefix("http://") || raw.hasPrefix("https://") || raw.hasPrefix("file://") { return URL(string: raw) }
@@ -177,18 +224,22 @@ final class AudioCenter {
     // MARK: A recording in progress (#438)
 
     /// A Voice turn from its recording to its transcript, a dictation from its
-    /// recording to its transcript, or a chunked upload until its finalize. While
+    /// recording to its transcript, a live call (and its words that are not saved, on
+    /// its screen), or a chunked upload until its finalize. While
     /// one is, the app does not switch to the not-let-in screen (`RootView`): the
     /// server still takes that recording's chunks and finalize when the account
     /// stops being let in, and the screen's going away would stop it.
     var recordingInProgress: Bool {
+        isRecordingSound || call.needsItsScreen || uploadsInProgress > 0
+    }
+
+    /// A Voice turn or a dictation is being recorded or sent.
+    private var isRecordingSound: Bool {
         if let voice = voiceController,
            [.recording, .stopping, .transcribing].contains(voice.state) { return true }
         // Read through the controllers (observed), and a form closed meanwhile
         // (its controller gone) holds nothing.
-        if dictations.values.contains(where: {
-            [.recording, .finalizing].contains($0.ref?.state ?? .idle) }) { return true }
-        return uploadsInProgress > 0
+        return dictations.values.contains { [.recording, .finalizing].contains($0.ref?.state ?? .idle) }
     }
 
     private final class WeakDictation {
@@ -460,6 +511,7 @@ final class AudioCenter {
         voiceController?.stopSending()
         voiceController?.tearDown()
         voiceController = nil
+        call.signedOut()
         voiceApprovals = nil
         queuedAnnouncementValue = nil
         // As Voice's: the piece not yet cut joins the queue, so after a
@@ -492,7 +544,7 @@ final class AudioCenter {
 
     /// Mini-player visibility: a queue is loaded and the Voice screen is not showing.
     var showsMiniPlayer: Bool {
-        player.isLoaded && !voiceScreenVisible && player.source != .voice
+        player.isLoaded && !voiceScreenVisible && player.source != .voice && !call.isOn
     }
 
     func setLoading(_ source: ChunkQueuePlayer.Source?) {
@@ -507,6 +559,15 @@ final class AudioCenter {
     // MARK: Session events
 
     private func handleSessionEvent(_ event: AudioSessionController.Event) {
+        if call.hasSound {
+            switch event {
+            case .interruptionBegan: call.interruptionBegan()
+            case .interruptionEnded(let shouldResume): call.interruptionEnded(shouldResume: shouldResume)
+            case .routeChanged(let reason, let from, let to): call.routeChanged(reason, from: from, to: to)
+            case .mediaServicesReset: call.mediaServicesReset()
+            }
+            return
+        }
         let voiceActive = voiceController?.isActive == true
         switch event {
         case .interruptionBegan:
@@ -551,6 +612,8 @@ final class AudioCenter {
     // MARK: Lock screen
 
     func refreshNowPlaying() {
+        // A call has the lock screen (its own Live Activity).
+        if call.isOn { return nowPlaying.update(.none) }
         lockState.playbackChanged(playing: player.isLoaded && player.isPlaying)
         if let voice = voiceController {
             liveActivity.sync(VoiceLiveActivity.state(turn: voice.state, isPaused: voice.isPaused,
@@ -657,7 +720,7 @@ extension AudioCenter {
     /// A Live Activity button (its intent runs here, in the app). The phone may
     /// be locked and the app was possibly suspended until now.
     func runLockScreenCommand(_ command: VoiceActivityCommand) async {
-        guard let voice = voiceController, liveActivity.isShowing else {
+        guard let voice = voiceController, liveActivity.isShowing, !call.isOn else {
             // Left over from an earlier launch (iOS ended the app between turns):
             // no conversation to control.
             await VoiceLiveActivity.staleTap()

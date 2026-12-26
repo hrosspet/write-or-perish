@@ -7,6 +7,7 @@ import WidgetKit
 struct LooreLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         VoiceLiveActivityWidget()
+        CallLiveActivityWidget()
     }
 }
 

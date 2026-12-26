@@ -154,8 +154,8 @@ final class APIClient: @unchecked Sendable {
     /// another began.
     func asks(for signIn: Int) { eventLock.withLock { self.signIn = signIn } }
 
-    /// Reports what one request is answered with. Taken before it is sent.
-    private func emitter() -> (APIEvent) -> Void {
+    /// Reports what one request is answered with. Taken before it is sent (also by `answer(for:)`, in a file of its own).
+    func emitter() -> (APIEvent) -> Void {
         let asked = eventLock.withLock { signIn }
         return { event in self.eventLock.withLock { self.eventHandler }?(event, asked) }
     }

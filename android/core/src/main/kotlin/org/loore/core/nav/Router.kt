@@ -34,6 +34,13 @@ class Router {
     /** A web page to show; the shell shows it and calls [webShown]. */
     val presentedWeb = MutableStateFlow<WebPresentation?>(null)
 
+    /**
+     * How many Voice pages were opened. "Voice Mode" pressed again on the same entry
+     * leaves the stacks as they were, and is a new conversation all the same.
+     */
+    var voiceOpenings = 0
+        private set
+
     /** The document the Artifacts tab's workspace shows. */
     val workspace = MutableStateFlow<WorkspaceDocument>(WorkspaceDocument.Profile)
 
@@ -134,6 +141,7 @@ class Router {
             AppRoute.Waitlist -> return
             else -> Unit
         }
+        if (route is AppRoute.Voice) voiceOpenings += 1
         val from = _selectedTab.value
         var tab = route.preferredTab ?: from
         if (tab == AppTab.COMMONS && !commonsAvailable) tab = AppTab.REFLECT

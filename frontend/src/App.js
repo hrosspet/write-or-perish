@@ -55,6 +55,7 @@ import SharePage from "./pages/SharePage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
+import { INTRODUCTIONS_PATH, INTRODUCTION_PAGE_PREFIX } from "./utils/introductionsPlace";
 import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
 import InvitationPage from "./pages/InvitationPage";
@@ -74,6 +75,22 @@ import { useUser } from "./contexts/UserContext";
 import { AudioProvider } from "./contexts/AudioContext";
 import { useSessionUpdates } from "./hooks/useSessionUpdates";
 import { useBothProvidersQuestion } from "./hooks/useBothProvidersQuestion";
+import whenOpened from "./utils/whenOpened";
+import loadCallPage from "./call/page";
+
+// Fetched when they are opened: pages of features that have a switch.
+const CallPage = whenOpened(loadCallPage);
+const RequestsPage = whenOpened(() => import("./pages/RequestsPage"));
+const RequestPage = whenOpened(() => import("./pages/RequestPage"));
+const TryCopyPage = whenOpened(() => import("./pages/TryCopyPage"));
+const ErrandPage = whenOpened(() => import("./pages/ErrandPage"));
+const ShareSuggestionPage = whenOpened(() => import("./pages/ShareSuggestionPage"));
+const YearPage = whenOpened(() => import("./pages/YearPage"));
+const YearRedirect = whenOpened(() => import("./pages/YearPage").then((m) => ({ default: m.YearRedirect })));
+const IntroductionsPage = whenOpened(() => import("./pages/IntroductionsPage"));
+const IntroductionLetterPage = whenOpened(() => import("./pages/IntroductionLetterPage"));
+const CirclesPage = whenOpened(() => import("./pages/CirclesPage"));
+const SharedWithYouPage = whenOpened(() => import("./pages/SharedWithYouPage"));
 
 // /u/:username/:slug — human-readable permalink (#228). Resolves the slug
 // to a node id; logged-out visitors keep the pretty URL and get the public
@@ -168,6 +185,17 @@ function RootRoute() {
   return <HomePage />;
 }
 
+// What the person asked for (FIX_REQUESTS_V1): Home while it is off.
+function RequestsRoute({ children }) {
+  const { user } = useUser();
+  if (user && !user.fix_requests_enabled) return <Navigate to="/" replace />;
+  return <ProtectedRoute>{children}</ProtectedRoute>;
+}
+
+// The page a private copy is tried on: Loore's strip and the copy, without
+// the navigation bar or anything of the app around it (TryCopyPage).
+const TRY_PATH = /^\/requests\/\d+\/try\/?$/;
+
 // Where the terms dialog stands while the changelog is asked for before
 // it (A.226): its dimmed backdrop, without the dialog, over everything.
 const BEFORE_TERMS_COVER = {
@@ -222,8 +250,10 @@ function App() {
   // dialog that starts the period instead (useFreePeriodGate).
   const freePeriod = useFreePeriodGate(user, setUser, showTerms);
   const quiet = noSubscription || freePeriod.notStarted;
+  // Nothing of the app comes over a copy that is being tried.
+  const trying = TRY_PATH.test(pathname);
   const [updates, clearUpdates, waitingBeforeTerms] = useSessionUpdates(
-    quiet ? null : user, pathname);
+    quiet || trying ? null : user, pathname);
   // Before the terms (A.226; Peter, 2026-12-21): unread changelog sections
   // first, in place of the terms dialog, which follows however they are
   // closed. Until the ask for them answers, a plain cover stands there
@@ -234,7 +264,7 @@ function App() {
   // The both-providers question (#599) on opening Loore: never over
   // another dialog, a recording, or a Voice or Text session.
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
-    quiet ? null : user, pathname,
+    quiet || trying ? null : user, pathname,
     showTerms || !!updates || showNewEntry || showSearch || !!openingNode);
 
   // One of the dialogs above is open: a page's dialog that opens by itself
@@ -278,6 +308,33 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </>
+    );
+  }
+
+  // The page of a person somebody wrote to (docs/INTRODUCTIONS.md): a
+  // public page of its own, like a letter's: nothing of the app around it
+  // or over it, for everyone who has the link.
+  if (pathname.startsWith(INTRODUCTION_PAGE_PREFIX)) {
+    return (
+      <>
+        <ForgetArrivalHere />
+        <Routes>
+          <Route path="/introduction/:token" element={<IntroductionLetterPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </>
+    );
+  }
+  // Not while a dialog of the app has to come first (the terms, a free
+  // period not started, no subscription): the request's page shows it.
+  if (trying) {
+    if (showTerms || quiet) {
+      return <Navigate to={pathname.replace(/\/try\/?$/, '')} replace />;
+    }
+    return (
+      <Routes>
+        <Route path="/requests/:id/try" element={<RequestsRoute><TryCopyPage /></RequestsRoute>} />
+      </Routes>
     );
   }
 
@@ -509,6 +566,8 @@ function App() {
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />
           {/* Workflow routes */}
           <Route path="/voice" element={<ProtectedRoute><VoicePage /></ProtectedRoute>} />
+          {/* A live voice call (LIVE_CALL_V1); without it, the Voice page. */}
+          <Route path="/call" element={<ProtectedRoute><CallPage /></ProtectedRoute>} />
           <Route path="/textmode" element={<ProtectedRoute><WritePage /></ProtectedRoute>} />
           {/* Profile and Todo */}
           <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
@@ -529,6 +588,9 @@ function App() {
           <Route path="/prompts" element={<ProtectedRoute><PromptsPage /></ProtectedRoute>} />
           <Route path="/prompts/:promptKey" element={<ProtectedRoute><PromptDetailPage /></ProtectedRoute>} />
           <Route path="/import" element={<ProtectedRoute><ImportPage /></ProtectedRoute>} />
+          {/* What the person asked for (FIX_REQUESTS_V1). */}
+          <Route path="/requests" element={<RequestsRoute><RequestsPage /></RequestsRoute>} />
+          <Route path="/requests/:id" element={<RequestsRoute><RequestPage /></RequestsRoute>} />
           {/* The Chrome clipper's Connect step (A.175): it asks a signed-out
               person to sign in itself, so no ProtectedRoute. */}
           <Route path="/clipper/connect" element={<ClipperConnectPage />} />
@@ -539,7 +601,17 @@ function App() {
           <Route path="/ai-preferences" element={<Navigate to="/artifacts/ai_preferences" replace />} />
           <Route path="/artifacts" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
           <Route path="/artifacts/:kind" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
+          {/* Introductions (INTRODUCTIONS_V1): the page itself says so when
+              the account does not have it. */}
+          <Route path={INTRODUCTIONS_PATH} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
+          <Route path={`${INTRODUCTIONS_PATH}/:id`} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
+          <Route path="/errands/:id" element={<ProtectedRoute><ErrandPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
+          <Route path="/share/suggestions/:id" element={<ProtectedRoute><ShareSuggestionPage /></ProtectedRoute>} />
+          {/* Your year (YEAR_V1): the server answers 404 while it is off,
+              and the page goes Home. */}
+          <Route path="/year" element={<ProtectedRoute><YearRedirect /></ProtectedRoute>} />
+          <Route path="/year/:year" element={<ProtectedRoute><YearPage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           {/* Before the free period starts (#849): what is open of the
               Account page (FreePeriodAccount). */}
@@ -547,6 +619,10 @@ function App() {
             {freePeriod.notStarted
               ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
           </ProtectedRoute>} />
+          {/* Circles (dark behind user.circles_enabled; the pages say
+              "Not available" without it). */}
+          <Route path="/circles" element={<ProtectedRoute><CirclesPage /></ProtectedRoute>} />
+          <Route path="/shared" element={<ProtectedRoute><SharedWithYouPage /></ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays
               on it; the bare /admin shows the default tab (AdminPanel). */}

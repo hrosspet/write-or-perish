@@ -112,6 +112,8 @@ _SENTENCES = {
                "instead."),
     "reports": ("This is a review account. It can't send reports or "
                 "ideas from Loore."),
+    "copies": ("This is a review account. It can't make a private copy of "
+               "Loore."),
     "billing": "This is a review account. It can't subscribe.",
     "letter": "This is a review account. It can't take an invitation.",
     "free_period": "This is a review account. It has no free period.",
@@ -178,6 +180,22 @@ REFUSED = {
     "share.update_share": (None, "public"),
     "share.publish_share": (None, "public"),
     "share.save_proposal": (None, "public"),
+    # A page for somebody outside Loore, and meeting another account
+    # (introductions).
+    "introductions_bp.make_page": (None, "public"),
+    "introductions_bp.ask": (None, "public"),
+    "introductions_bp.answer": (None, "public"),
+    # One of its intentions, on its public page.
+    "intentions_bp.publish": (None, "public"),
+    "share.give_share": (None, "public"),
+    # Loore's look for something to give reads a person's writing on their
+    # costs; what it found becomes a share draft.
+    "share_suggestions.start_look": (None, "public"),
+    "share_suggestions.save_text": (None, "public"),
+    "share_suggestions.keep": (None, "public"),
+    # Your year is written by a model, and so is the session after it.
+    "year.start": (None, "ai_usage"),
+    "year.start_session": (None, "ai_usage"),
     # Inviting anyone.
     "referrals_bp.make_invite": (None, "invite"),
     # API tokens other than the clipper's one-click connect
@@ -187,6 +205,12 @@ REFUSED = {
     # Issues on GitHub, and feedback to the team.
     "github.create_issue": (None, "reports"),
     "feedback.submit": (None, "reports"),
+    # A word on a fix goes to GitHub too, and a copy of Loore is a server
+    # of its own. (It files no requests, so it has nothing to try; erasing
+    # stays open.)
+    "fix_requests_bp.answer": (None, "reports"),
+    "fix_requests_bp.make_copy": (None, "copies"),
+    "fix_requests_bp.copy_ticket": (None, "copies"),
     # Subscribing.
     "billing_bp.start_checkout": (None, "billing"),
     "billing_bp.open_portal": (None, "billing"),
@@ -204,6 +228,8 @@ REFUSED = {
     # archive too, and the confirm imports only what that fetch read.
     "import_bp.analyze_own_community_archive": (None, "fetch"),
     "import_bp.confirm_own_community_archive": (None, "fetch"),
+    # A page of its own on Home, which a model writes (OWN_HOME_V1).
+    "own_home.ask_for_page": (None, "ai_usage"),
 }
 
 # Import routes: a review account's request body may be at most

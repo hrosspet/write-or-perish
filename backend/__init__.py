@@ -21,7 +21,7 @@ else:
 from backend.config import Config
 from backend.extensions import db
 from backend.utils.error_privacy import (
-    install_traceback_scrubbing, mask_artifact_names, scrub_sentry_breadcrumb,
+    install_traceback_scrubbing, mask_addresses, scrub_sentry_breadcrumb,
     scrub_sentry_event,
 )
 from flask_migrate import Migrate
@@ -121,18 +121,80 @@ def validate_digest_settings(config):
             f"DIGEST_MAX_PROMPT_TOKENS={tokens!r} must be at least 1.")
 
 
+def _validate_speech_key(config, engine, name):
+    """The key of the engine that is switched on is there and can be one.
+    No key has a space, a line break or a sign outside ASCII in it, and the
+    error of a request with a line break in its key quotes the key. The
+    sentences here never do."""
+    if not config.get(name):
+        raise RuntimeError(f"TTS_ENGINE={engine} needs {name}.")
+    if not re.fullmatch(r"[!-~]+", config[name]):
+        raise RuntimeError(
+            f"{name} holds a space, a line break or a sign that no key has.")
+
+
+def _validate_azure_speech(config, engine):
+    """validate_tts_settings for TTS_ENGINE=azure (A.238)."""
+    from backend.utils import azure_speech
+    voice = config.get("TTS_AZURE_VOICE")
+    if not azure_speech.is_voice(voice):
+        raise RuntimeError(
+            f"TTS_AZURE_VOICE={voice!r} is not the name of a standard voice "
+            f"(as en-US-AvaMultilingualNeural).")
+    try:
+        azure_speech.parse_voices(config.get("TTS_AZURE_VOICES"))
+    except ValueError as e:
+        raise RuntimeError(
+            f"TTS_AZURE_VOICES: {str(e)!r} is not a language and a voice "
+            f"that speaks it (as cs=cs-CZ-AntoninNeural).") from None
+    region = config.get("AZURE_SPEECH_REGION")
+    if not azure_speech.is_region(region):
+        raise RuntimeError(
+            f"AZURE_SPEECH_REGION={region!r} is not the name of a region "
+            f"(as germanywestcentral).")
+    if azure_speech.MODEL not in (config.get("AZURE_SPEECH_PRICING") or {}):
+        raise RuntimeError(
+            f"AZURE_SPEECH_PRICING has no row for {azure_speech.MODEL}.")
+    if (config.get("TTS_AZURE_USD_PER_1M_CHARS") or 0) < 0:
+        raise RuntimeError("TTS_AZURE_USD_PER_1M_CHARS must be 0 or more.")
+    if engine == "azure":
+        _validate_speech_key(config, engine, "AZURE_SPEECH_KEY")
+
+
 def validate_tts_settings(config):
     """Refuse to boot on a speech setting that would fail every spoken
     reply or record it as free (#848): an unknown TTS_ENGINE, a
     TTS_REALTIME_VOICE the Realtime API does not offer, or a
-    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row. Checked with
-    either engine, so a typo shows before production is switched. As
-    with LLM_NAME, a red deploy instead of silent failures."""
+    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row; for
+    ElevenLabs (A.237) an unknown model, a voice that is no id, and, once
+    it is the engine, a missing key; for Azure (A.238) the same of its
+    voices, region and key. Checked with every engine, so a typo shows
+    before production is switched. As with LLM_NAME, a red deploy instead
+    of silent failures."""
+    from backend.utils.elevenlabs_speech import MODELS as ELEVENLABS_MODELS
     from backend.utils.realtime_speech import REALTIME_VOICES
     engine = config.get("TTS_ENGINE") or "speech"
-    if engine not in ("speech", "realtime"):
+    if engine not in ("speech", "realtime", "elevenlabs", "azure"):
         raise RuntimeError(
-            f"TTS_ENGINE={engine!r} is not 'speech' or 'realtime'.")
+            f"TTS_ENGINE={engine!r} is not 'speech', 'realtime', "
+            f"'elevenlabs' or 'azure'.")
+    _validate_azure_speech(config, engine)
+    model = config.get("TTS_ELEVENLABS_MODEL")
+    prices = config.get("ELEVENLABS_SPEECH_PRICING") or {}
+    if model not in ELEVENLABS_MODELS or model not in prices:
+        raise RuntimeError(
+            f"TTS_ELEVENLABS_MODEL={model!r} is not one of: "
+            f"{', '.join(m for m in ELEVENLABS_MODELS if m in prices)}.")
+    voice = config.get("TTS_ELEVENLABS_VOICE") or ""
+    if not (voice.isascii() and voice.isalnum()):
+        raise RuntimeError(
+            f"TTS_ELEVENLABS_VOICE={voice!r} is not a voice id (letters "
+            f"and digits, from the voice's page at ElevenLabs).")
+    if (config.get("TTS_ELEVENLABS_USD_PER_1K_CHARS") or 0) < 0:
+        raise RuntimeError(
+            "TTS_ELEVENLABS_USD_PER_1K_CHARS must be 0 or more.")
+    if engine == "elevenlabs":
+        _validate_speech_key(config, engine, "ELEVENLABS_API_KEY")
     voice = config.get("TTS_REALTIME_VOICE")
     if voice not in REALTIME_VOICES:
         raise RuntimeError(
@@ -457,8 +519,9 @@ SENTRY_PRIVACY_OPTIONS = {
 
 def _without_query(url):
     """*url* without its query and fragment, and without the artifact
-    name an artifact address carries (mask_artifact_names)."""
-    return mask_artifact_names(url.split("?", 1)[0].split("#", 1)[0])
+    name an artifact address carries or the token of an introduction's
+    page (mask_addresses)."""
+    return mask_addresses(url.split("?", 1)[0].split("#", 1)[0])
 
 
 def _drop_query_strings(event):
@@ -468,11 +531,11 @@ def _drop_query_strings(event):
     query of the page that made the call, and outgoing-HTTP breadcrumbs
     keep each call's query in `http.query`. All are removed; the paths
     stay, so the route is still identifiable, except the name of an
-    artifact, which an artifact address carries in its path
-    (mask_artifact_names). (Access-log lines, which hold whole request
+    artifact, which an artifact address carries in its path, and the
+    token of an introduction's page (mask_addresses). (Access-log lines, which hold whole request
     lines, are kept out by ignore_logger in create_app.)"""
     if isinstance(event.get("transaction"), str):
-        event["transaction"] = mask_artifact_names(event["transaction"])
+        event["transaction"] = mask_addresses(event["transaction"])
     request_info = event.get("request")
     if isinstance(request_info, dict):
         request_info.pop("query_string", None)
@@ -686,7 +749,8 @@ def create_app():
         # First letters' letter page needs no account (COHORT_V1): its
         # routes, its preview cards included.
         from backend.utils.cohort import open_without_approval
-        if open_without_approval(request.path):
+        from backend.utils.introduction_jobs import open_page
+        if open_without_approval(request.path) or open_page(request.path):
             return
 
         # Payments on (#697): an account the admin blocked, or one held as
@@ -826,6 +890,9 @@ def create_app():
     from backend.routes.voice import voice_bp
     app.register_blueprint(voice_bp, url_prefix="/api/voice")
 
+    from backend.routes.call import call_bp
+    app.register_blueprint(call_bp, url_prefix="/api/call")
+
     from backend.routes.read import read_bp
     app.register_blueprint(read_bp, url_prefix="/api/read")
 
@@ -839,6 +906,11 @@ def create_app():
     from backend.routes.share import share_bp
     app.register_blueprint(share_bp, url_prefix="/api/share")
 
+    # Share suggestions (dark behind SHARE_SUGGEST_V1; 404 while off).
+    from backend.routes.share_suggestions import share_suggestions_bp
+    app.register_blueprint(share_suggestions_bp,
+                           url_prefix="/api/share-suggestions")
+
     # The Commons — public forum (#228, same dark flag as the Share family).
     from backend.routes.commons import commons_bp
     app.register_blueprint(commons_bp, url_prefix="/api/commons")
@@ -849,6 +921,16 @@ def create_app():
     # goes straight to the static SPA shell.
     from backend.routes.public_pages import public_pages_bp
     app.register_blueprint(public_pages_bp)
+
+    # Circles: sharing with chosen people (dark behind CIRCLES_V1 /
+    # CIRCLES_USER_IDS; the routes answer 404 while off for the user).
+    from backend.routes.circles import circles_bp
+    app.register_blueprint(circles_bp, url_prefix="/api/circles")
+
+    # What the person asked for, and the private copy to try a fix in
+    # (FIX_REQUESTS_V1; routes 404 while off).
+    from backend.routes.fix_requests import fix_requests_bp
+    app.register_blueprint(fix_requests_bp, url_prefix="/api/fix-requests")
 
     # Dev-update channel: changelog + notifications + polls (#207).
     from backend.routes.updates import updates_bp
@@ -885,6 +967,10 @@ def create_app():
     from backend.routes.artifacts import artifacts_bp
     app.register_blueprint(artifacts_bp, url_prefix="/api/artifacts")
 
+    # A Home page of one's own (OWN_HOME_V1; routes 404 while off).
+    from backend.routes.own_home import own_home_bp
+    app.register_blueprint(own_home_bp, url_prefix="/api/own-home")
+
     # Write tool calls waiting for the user's approval (Peter, 2026-11-12).
     from backend.routes.tool_approvals import tool_approvals_bp
     app.register_blueprint(tool_approvals_bp,
@@ -893,8 +979,16 @@ def create_app():
     from backend.routes.external import external_bp
     app.register_blueprint(external_bp, url_prefix="/api/external")
 
+    from backend.routes.errands import errands_bp
+    app.register_blueprint(errands_bp, url_prefix="/api/errands")
+
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+
+    # Your year (dark behind YEAR_V1; every route answers 404 while it is
+    # off).
+    from backend.routes.year import year_bp
+    app.register_blueprint(year_bp, url_prefix="/api/year")
 
     # First letters (experiment, dark behind COHORT_V1; every route
     # answers 404 while it is off): the public letter page and its preview
@@ -914,6 +1008,17 @@ def create_app():
     # Its reading record (routes/letter_tracking, also 404 while off).
     from backend.routes.letter_tracking import letter_tracking_bp
     app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # Introductions (INTRODUCTIONS_V1; every route answers 404 while it is
+    # off): the user's page, and the page of the person written to.
+    from backend.routes.introductions import (
+        introduction_page_bp, introductions_bp)
+    app.register_blueprint(introductions_bp, url_prefix="/api/introductions")
+    app.register_blueprint(introduction_page_bp,
+                           url_prefix="/api/introductions/page")
+    # The same switch: the Intentions page's buttons (this is mine, delete,
+    # publish).
+    from backend.routes.intentions import intentions_bp
+    app.register_blueprint(intentions_bp, url_prefix="/api/intentions")
     # The free period that starts per person, in a dialog (#849; 404 while
     # COHORT_V1 is off, its only source so far).
     from backend.routes.free_period import free_period_bp
@@ -1053,10 +1158,14 @@ def create_app():
     app.cli.add_command(news_sentinel_login_command)
     app.cli.add_command(news_sentinel_logout_command)
     app.cli.add_command(news_sentinel_fetch_command)
+    from backend.introductions_cli import introductions_pool_group
+    app.cli.add_command(introductions_pool_group)
     from backend.dependency_check_cli import dependency_check_command
     app.cli.add_command(dependency_check_command)
     from backend.review_account_cli import review_account_command
     app.cli.add_command(review_account_command)
+    from backend.fix_requests_cli import fix_requests_command
+    app.cli.add_command(fix_requests_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

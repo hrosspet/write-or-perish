@@ -182,7 +182,8 @@ _COLUMN_SIGNALS = (
     # together"). A person who turns it on or off is signed in, which is
     # on record.
     ("turned a setting on", lambda u: bool(
-        u.craft_mode or u.public_sharing_enabled)),
+        u.craft_mode or u.public_sharing_enabled
+        or u.intention_matching_enabled)),
     ("changed a default", lambda u: (
         (u.default_ai_usage or "chat") != "chat"
         or (u.default_privacy_level or "private") != "private")),

@@ -11,7 +11,8 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 - Every change runs `.github/workflows/android.yml`: the Terms text check,
   the wrapper check, the JVM tests (`:core:test`), the Robolectric tests
   (`:app:testDebugUnitTest`), the debug build and lint.
-- **Two emulator runs, no phone yet** (below): the screens on 2026-12-10,
+- **Two emulator runs, no phone yet** (below; a live call has its own walk, "A
+  live call"): the screens on 2026-12-10,
   recording, Voice and reply audio on 2026-12-11; and a short look at the
   Log's plus on 2026-12-11 ("The Log's plus"). The look follows the
   iPhone's code (tokens, sizes, paddings); the screens were looked at on the
@@ -2123,6 +2124,95 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   On the emulator the same against this branch's server, for each form, with
   the app ended and opened again (Text mode) and the screen turned (a reply)
   between the two presses.
+
+## A live call (2026-12-23)
+
+The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
+"Start a call" on the Voice screen, only where the server says `live_call`
+(`LIVE_CALL_V1`, off by default). `AppRoute.Call`, `/call?node=`.
+
+- **The rules are the web's**, in Kotlin (`core/.../call/`), without Android:
+  `CallConformanceTest` replays the web's recorded cases
+  (`frontend/src/call/conformance/`) and `CallSimulationTest` whole calls, with
+  no difference. `CallSession`, `CallController` and `PhoneCallSound` run on
+  the JVM too, with a pretended clock, phone, sound and network.
+- **Android's side** (`app/.../call/`): `AndroidCallEngine` (`AudioRecord` with
+  `VOICE_COMMUNICATION` and the phone's echo canceller, `AudioTrack`),
+  `AndroidCallPhone` (mode, focus, places, the screen at the ear, the network),
+  `CallService` (the foreground service and the notification "Call with
+  Loore"), `CallSpeech` (Loore's parts decoded in memory). They are in use only
+  between a call's start and its end: a recording on the Voice screen finds the
+  phone as before (`AudioRouting` is unchanged).
+- **The call follows its route**, not the Activity: rotation and an Activity
+  made anew don't end it; leaving the screen does (its last words are tried on,
+  and the next call hears nothing of it), and so does swiping the app away. A restored stack never brings a call back (`RouterSnapshot`).
+- **Different from the iPhone:** muted, the microphone is really off; the
+  notification has "Mute", "End" and "Continue" in place of a Live Activity and
+  stays with "Ending" until the last words are sent; a tablet without an
+  earpiece waits when its headphones go; Back does nothing during a call.
+- **Taken over from the web's and the iPhone's reviews (2026-12-23):** whatever
+  may be a word is sent, and only a voice that is surely one makes Loore quieter
+  or wait; "Thinking" stands there only when the turn is over; a call that waits
+  for three minutes ends, also in the middle of an answer; opening the
+  microphone again has a limit; nothing that was still loading begins to play in
+  a call (`ChunkQueue.mayPlay`, `rest`); `/call` opens Voice without
+  `live_call`.
+- **After the second review of Android's own (2026-12-23):** a swipe from
+  Recents is an ordinary end (`CallController.appCloses`; the web's end without
+  waiting, `closeNow`, is not in the app any more); a microphone that is silent
+  before the call is on is said (`CallSound.isLost`); "End" and "Mute" on the
+  notification work while the call starts; a headset that goes during a phone
+  call never makes Loore go on aloud by itself.
+- **To look at it without a microphone, a model or a payment:** README, "A live
+  call on the emulator" (`scripts/call_walk.py`).
+
+## Errands (2026-12-23)
+
+The web's errands (A.240; `docs/ERRANDS.md`, "Android"): the offer under a
+reply and in Voice, the errand's page `/errands/<id>` in all its states, Loore's
+words directly under the answer in the session, the judgement, the line on
+Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`;
+`app/.../feature/errand/`. The server is as the web has it.
+
+- `ErrandModel` is kept for the session under the errand's id, so a note that
+  couldn't be saved stays on its sheet through a tab switch, a rotation and a
+  lost connection. It is not kept when Android ends the app.
+- `ErrandOffers` holds what was pressed under a reply until the server's own
+  record of that reply is read again.
+- A field is described to TalkBack by its question only while it is empty: a
+  description is read in place of the text, and nobody could hear the note
+  before sending it.
+- The models run on `Dispatchers.Main.immediate`: what is launched begins
+  within the launch. A job that clears the variable it is about to be kept in
+  leaves itself there; a change was then never saved after the phone was
+  turned without a connection. `ErrandModel.saveAfter` keeps the job first,
+  and `ErrandsTest` runs the models on a dispatcher that behaves the same.
+- The sheet: `written` says that the person wrote since the last save that
+  reached the server; only without it does the server's text come onto the
+  sheet, and only when it is another one than before (`kept`, as the server
+  has it, without the spaces at the ends of lines). `epoch` grows when a save
+  begins and when it ends, so an answer to an earlier question is dropped, and
+  a question waits for the save under way.
+- **Changed for Voice as a whole:** the Voice screen is made anew after a page
+  over it, another tab or a turned phone, and began its conversation again each
+  time: the reply that was being heard was gone, and the next recording went
+  under the entry the page was opened from. Now it goes on, but only when all
+  of this holds (`VoicePage`, `SessionModels.voicePage`): no other Voice page
+  was opened since, nor the same one again (`Router.voiceOpenings`); the
+  conversation is the one this page began (`VoiceTurnController.conversation`
+  grows when one begins or ends); and a recording, the wait for a reply or a
+  reply stands on the screen. In every other case the page begins as it was
+  opened, as before. A conversation that was ended under an open page (half an
+  hour in the background) no longer makes the next recording a new thread: it
+  goes where the page was opened.
+- Tests: `ErrandsTest`, `ErrandScreensTest`; for Voice `VoiceScreenTest`
+  (which thread each recording goes into) and `VoiceScreenModelTest`.
+- On the emulator, against a server with played providers (nothing was
+  paid): one errand from the offer to the judgement and a second one that is
+  stopped and deleted; every state in dark and light, on a small phone, with
+  the largest text and on a wide screen; the note changed without a
+  connection, also with the phone turned meanwhile; the offer in Voice; the
+  whole thing switched off. TalkBack and a real keyboard were not tried.
 
 ## A form opened again keeps the settings chosen with its draft (2026-12-25)
 

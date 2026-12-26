@@ -134,8 +134,14 @@ final class Writing {
     private(set) var lastSaved: Date?
     private(set) var isSaving = false
 
+    /// Circles: whom an entry of the author's own is to be shared with. Chosen for this text like the settings, but the
+    /// server gets it with the entry only: until then the phone keeps it (`DraftReaders`).
+    let audience: CircleAudienceState
+
     /// Set when a recording's text is in the box: Send makes the entry of the recording, with its audio.
-    var sessionId: String?
+    var sessionId: String? {
+        didSet { audience.holdsRecording = !place.isEdit && sessionId != nil }
+    }
     /// What the server says about that recording.
     var recordingNote: String?
     /// A dictation into the box runs.
@@ -218,6 +224,9 @@ final class Writing {
         key = UUID().uuidString.lowercased()
         self.base = place.isEdit ? base : nil
         content = place.isEdit ? base ?? "" : ""
+        audience = CircleAudienceState(api: api)
+        // Editing: the sentence names who can read this very entry.
+        audience.entryId = place.nodeId
         self.api = api
         self.writings = writings
         recordingSettings = writings.recordingSettings
@@ -240,7 +249,10 @@ final class Writing {
         revision = kept.revision
         version = kept.version
         savedId = kept.savedId
+        audience = CircleAudienceState(api: api)
+        audience.entryId = place.nodeId
         sessionId = kept.sessionId
+        audience.holdsRecording = !place.isEdit && kept.sessionId != nil
         changedAt = kept.changedAt
         isRefused = kept.isRefused
         onPhone = kept
@@ -528,6 +540,19 @@ final class Writing {
         recorded == nil ? chosen : chosen.after(writtenUnder.strictest(with: recorded))
     }
 
+    /// The people chosen for it, while it is one for Circles.
+    var readers: DraftReaders? {
+        guard settings.privacy == .circles, let account else { return nil }
+        return DraftReaders(user: account, circleIds: audience.circleIds, namesText: audience.namesText,
+                            threadOnly: audience.readsOnlyThread, sharePath: audience.sharePath)
+    }
+
+    /// Those the phone keeps with the draft: once the person has chosen Circles for it. An edit's are on the server.
+    var draftReaders: DraftReaders? {
+        guard !place.isEdit, chosen.privacy == .circles, !content.jsTrimmed.isEmpty || sessionId != nil else { return nil }
+        return readers
+    }
+
     /// The person chose a setting: saved at once with the draft's text, and with a recording
     /// whose text is still to come. Without either the first text takes it along.
     /// - Parameter new: only what was chosen now.
@@ -595,6 +620,13 @@ final class Writing {
     /// The draft's text with what is chosen for it now.
     private func saveChosen() {
         if let text { save(text, atOnce: true) }
+    }
+
+    /// The thread says who reads a reply here: Circles, with people of its own, is no choice for it.
+    func threadDecides() {
+        guard chosen.privacy == .circles else { return }
+        chosen.privacy = nil
+        audience.restart()
     }
 
     private func forgetChoice() {
@@ -681,10 +713,17 @@ final class Writing {
     /// Its text so far.
     func recovering(_ words: String) { content = spoken.put(words, into: content) }
 
+    /// The recording was made for Circles, and nothing else is in the box: it is still for its people, as a draft is, also
+    /// where Everyone was chosen here. Beside a text for the author alone the whole is Private.
+    var recoversForCircles: Bool {
+        recording?.has.privacy == .circles && (chosen.privacy == nil || chosen.privacy == .public) && spoken.beganEmpty
+    }
+
     /// All of it: its settings come with it, and with its sound alone too. The recording's own draft
     /// has the box from now on, also what was typed beside one without words.
     func recovered(_ words: String, note: String?) {
         isRecovering = false
+        if recoversForCircles { chosen.privacy = .circles }
         recovering(words)
         recordingArrives()
         sessionId = recording?.sessionId
@@ -838,12 +877,14 @@ final class Writing {
         }
         letGoOfRecording()
         forgetChoice()
+        audience.restart()
     }
 
     /// Whether the person has something else here than what was sent: a recording, or a text or a
-    /// setting changed since.
+    /// setting changed since, or other people it is to be shared with.
     func holdsAnother(than sent: SentText) -> Bool {
         if isRecordingBusy { return true }
+        if !content.jsTrimmed.isEmpty, let readers, let shared = sent.sharing?.readers, readers != shared { return true }
         guard changedAt > sent.at, !content.jsTrimmed.isEmpty else { return false }
         return content.jsTrimmed != sent.content.jsTrimmed || chosen.without(sent.settings) != ChosenSettings()
     }
@@ -862,6 +903,7 @@ final class Writing {
             base = stored
             placeSettings.take(sent.settings, from: .known(Self.moment()))
             chosen = chosen.without(sent.settings)
+            audience.saved(sent.sharing?.readers)
         }
         savedMeanwhile = SavedMeanwhile(entry: entry)
         // A draft at once: the first one's was deleted.
@@ -879,9 +921,11 @@ final class Writing {
         if place.isEdit {
             base = stored
             placeSettings.take(sent.settings, from: .known(Self.moment()))
+            audience.saved(sent.sharing?.readers)
         }
         content = base ?? ""
         forgetChoice()
+        audience.restart()
     }
 
     /// "just now" / "Nm ago" / "Nh ago" (computed when shown, not a live clock).
@@ -900,6 +944,9 @@ struct SentText {
     let at: Date
     let content: String
     let settings: ChosenSettings
+    /// Circles: whom an entry of the author's own is shared with. nil: with nobody, or it is a reply in a shared thread,
+    /// whose people read it.
+    let sharing: Sharing?
     /// An audio file is sent, and the text beside it is not.
     let file: PickedAudioFile?
     let sessionId: String?
@@ -908,4 +955,14 @@ struct SentText {
     let older: Draft.OlderEdit?
     /// Which press it was (A.244). An edit has none.
     let sendKey: String?
+
+    struct Sharing {
+        let readers: DraftReaders
+        /// As the server takes them (`CircleAudienceState.fields`).
+        let fields: [String: JSONValue]
+        /// The same people have the same (`CircleAudienceState.key`).
+        let key: String
+        /// The discussion above the entry is shared with it.
+        let sharesPath: Bool
+    }
 }

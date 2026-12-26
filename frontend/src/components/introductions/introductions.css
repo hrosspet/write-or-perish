@@ -1,0 +1,634 @@
+/* Introductions (/introductions, /introductions/<id> and
+   /introduction/<token>).
+
+   Two voices, two typefaces: what Loore wrote is in the sans; what a
+   person said or writes, word for word, is in the reading serif, larger
+   and at full strength. The display serif is for titles only.
+
+   One order: first what the two people could do, in the reader's column;
+   then, under a line, who the other one is, their name as large as the
+   title and beside it their intention in their own words. */
+
+.intro {
+  --intro-lamp: #f2b36a;
+  --intro-lamp-glow: rgba(242, 179, 106, 0.5);
+  --intro-action: var(--accent);
+  --intro-action-hover: var(--accent-hover);
+  --intro-voice: color-mix(in srgb, var(--text-primary) 80%, var(--bg-deep));
+  --intro-quiet: var(--text-secondary);
+  --intro-gutter: clamp(2.5rem, 6vw, 5rem);
+  --intro-side: clamp(1.35rem, 5vw, 2.5rem);
+  --intro-field-height: clamp(230px, 44vh, 430px);
+  --intro-field-low: clamp(170px, 27vh, 260px);
+  position: relative;
+  overflow-x: clip;
+  min-height: calc(100vh - 60px);
+  padding-bottom: 7rem;
+  box-sizing: border-box;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 1.06rem;
+  line-height: 1.65;
+  color: var(--intro-voice);
+  overflow-wrap: anywhere;
+}
+[data-theme="light"] .intro {
+  --intro-lamp: #a65c1a;
+  --intro-lamp-glow: rgba(226, 134, 36, 0.38);
+  --intro-action: var(--accent-hover);
+  --intro-action-hover: #6f4825;
+}
+/* Without weight of its own, so that a class can say otherwise. */
+:where(.intro) ul { list-style: none; margin: 0; padding: 0; }
+:where(.intro) :where(p) { margin: 0; }
+.intro h1:focus, .intro h2:focus, .intro h3:focus, .intro p:focus { outline: none; }
+
+/* ── The field ── */
+.intro-band {
+  height: var(--intro-field-height);
+  overflow: hidden;
+  transition: height 1.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+/* Where there is something to do or to read below it, it leaves the room. */
+.intro-band[data-low] { height: var(--intro-field-low); }
+.intro-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.intro[data-arriving="travel"] .intro-band {
+  height: 0;
+  transition: height var(--intro-travel) cubic-bezier(0.5, 0, 0.15, 1);
+}
+.intro[data-arriving] .intro-found { opacity: 0; }
+.intro[data-arriving="travel"] .intro-found {
+  opacity: 1;
+  transition: opacity calc(var(--intro-travel) * 0.6) ease calc(var(--intro-travel) * 0.35);
+}
+.intro-travel {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.intro-light {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--intro-lamp);
+  box-shadow: 0 0 1rem 0.2rem var(--intro-lamp-glow);
+}
+.intro-light[data-waiting="true"] { visibility: hidden; }
+.intro-travel .intro-light {
+  position: absolute;
+  top: -0.25rem;
+  left: -0.25rem;
+}
+
+/* ── Columns and type ── */
+.intro-column,
+.intro-found {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 0 var(--intro-side);
+  box-sizing: border-box;
+}
+.intro-name {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  color: var(--intro-quiet);
+}
+.intro-statement,
+.intro-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 300;
+  font-size: clamp(2.15rem, 1.4rem + 3vw, 3.35rem);
+  line-height: 1.12;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+.intro-statement { max-width: 17em; }
+.intro-title-small { font-size: clamp(1.7rem, 1.4rem + 1.2vw, 2.2rem); }
+:where(.intro) h3,
+.intro-head {
+  margin: 0 0 0.45rem;
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.32rem;
+  line-height: 1.25;
+  color: var(--intro-quiet);
+}
+.intro-text { max-width: 39rem; text-wrap: pretty; }
+.intro-note {
+  max-width: 39rem;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--intro-quiet);
+}
+.intro .intro-error {
+  margin-top: 0.9rem;
+  max-width: 39rem;
+  font-size: 0.95rem;
+  color: var(--error);
+}
+.intro-alone { padding-top: 6rem; }
+
+/* ── Links and buttons ── */
+.intro-link,
+.intro-link:link,
+.intro-link:visited {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--intro-action);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+.intro-link:hover { color: var(--text-primary); text-decoration-thickness: 2px; }
+.intro-btn,
+.intro-btn:link,
+.intro-btn:visited {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.9rem;
+  padding: 0.4rem 1.35rem;
+  box-sizing: border-box;
+  border: 1px solid var(--border-hover);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--sans);
+  font-weight: 400;
+  font-size: 1rem;
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.intro-btn:hover:not(:disabled) {
+  border-color: var(--intro-action);
+  background: var(--accent-subtle);
+  color: var(--text-primary);
+}
+.intro-btn-main {
+  border-color: var(--intro-action);
+  background: var(--intro-action);
+  color: var(--bg-deep);
+}
+.intro-btn-main:hover:not(:disabled) {
+  border-color: var(--intro-action-hover);
+  background: var(--intro-action-hover);
+  color: var(--bg-deep);
+}
+.intro-quiet,
+.intro-quiet:link,
+.intro-quiet:visited {
+  padding: 0.3rem 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--intro-quiet);
+  font: inherit;
+  font-size: 0.95rem;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-hover);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.25em;
+  cursor: pointer;
+}
+.intro-quiet:hover:not(:disabled),
+.intro-quiet:active:not(:disabled) {
+  background: none;
+  color: var(--text-primary);
+  text-decoration-color: var(--intro-action);
+}
+.intro a:focus-visible,
+.intro button:focus-visible,
+.intro input:focus-visible {
+  outline: 2px solid var(--intro-action);
+  outline-offset: 3px;
+}
+.intro-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.1rem;
+}
+.intro-same-width { display: inline-grid; justify-items: center; }
+.intro-same-width > span { grid-area: 1 / 1; }
+.intro-same-width > [aria-hidden] { visibility: hidden; }
+.intro-ask { max-width: 34rem; }
+.intro-ask .intro-row { margin-top: 0.8rem; }
+.intro-row > .intro-ask { flex: 0 0 100%; margin: 0.6rem 0; }
+
+/* ── Fields ── */
+.intro-field {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 1.02rem;
+  line-height: 1.6;
+  resize: none;
+  overflow: hidden;
+}
+.intro-field:hover { border-color: var(--border-hover); }
+.intro-field:focus { border-color: var(--intro-action); }
+.intro-field:focus-visible { outline: 1px solid var(--intro-action); outline-offset: 0; }
+.intro-field::placeholder { color: var(--text-muted); opacity: 1; }
+.intro-field:disabled { opacity: 0.55; }
+.intro-field-words {
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: 1.16rem;
+}
+.intro-field-short { max-width: 16rem; padding: 0.5rem 0.9rem; }
+.intro-label {
+  display: block;
+  margin: 0 0 0.45rem;
+  font-size: 0.95rem;
+  color: var(--intro-quiet);
+}
+.intro .intro-saved {
+  min-height: 1.5em;
+  font-size: 0.9rem;
+  color: var(--intro-quiet);
+}
+
+/* ── Before and during the search ── */
+.intro-column > * + .intro-statement { margin-top: 0.6rem; }
+.intro-column > .intro-text { margin-top: 1.5rem; }
+.intro-column > .intro-note { margin-top: 1rem; }
+.intro-search .intro-btn { margin-top: 1.8rem; }
+/* The sentence, and under it how far it is: two lines in every phase, so
+   nothing below them moves. */
+.intro-searching {
+  max-width: none;
+  min-height: 2.24em;
+  font-variant-numeric: lining-nums;
+}
+.intro-so-far { display: block; color: var(--intro-quiet); }
+
+/* ── Two columns ── */
+.intro-spread {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: var(--intro-gutter);
+}
+
+/* ── One introduction ── */
+.intro-found:not(:empty) { padding-top: 4rem; }
+.intro-one { padding-top: 2.2rem; }
+.intro-one + .intro-one { padding-top: 9rem; }
+.intro-found > section + section { margin-top: 9rem; }
+.intro-title { position: relative; max-width: 15em; }
+/* The light hangs in the margin, in its middle where that is narrow. */
+.intro-title > .intro-light {
+  position: absolute;
+  top: 0.42em;
+  left: calc(var(--intro-side) / -2 - 4px);
+}
+.intro-match {
+  margin-top: 1.9rem;
+  max-width: 39rem;
+  font-size: 1.24rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+  color: var(--text-primary);
+}
+.intro-match > p + p { margin-top: 1rem; }
+.intro-passage { margin-top: 2.4rem; }
+.intro-passage > p { max-width: 41rem; }
+.intro-lead { margin-bottom: 0.8rem; }
+
+/* Who the other person is. */
+.intro-person {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  column-gap: var(--intro-gutter);
+  margin-top: 3.4rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--border-hover);
+}
+.intro-person-name {
+  margin: 0 0 0.6rem;
+  font-family: var(--serif);
+  font-weight: 300;
+  font-size: clamp(2rem, 1.5rem + 1.8vw, 2.7rem);
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+.intro-person .intro-note { margin-top: 0.6rem; }
+.intro-person .intro-note + .intro-note { margin-top: 0.15rem; }
+.intro-guess {
+  max-width: 34rem;
+  font-size: 1.2rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.intro-guess + .intro-label { margin-top: 1.8rem; }
+.intro-words {
+  margin: 0;
+  max-width: 34rem;
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: 1.36rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  text-wrap: pretty;
+  color: var(--text-primary);
+}
+.intro-words p + p { margin-top: 0.6em; }
+.intro-posts li + li { margin-top: 1.5rem; }
+.intro-posts blockquote,
+.intro-their-answer blockquote {
+  margin: 0;
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: 1.24rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  color: var(--text-primary);
+}
+.intro-posts blockquote p + p { margin-top: 0.75em; } /* half a line */
+.intro-posts .intro-link {
+  display: inline-block;
+  margin-top: 0.35rem;
+  font-size: 0.92rem;
+  color: var(--intro-quiet);
+}
+.intro-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.1rem;
+  margin-top: 2.6rem;
+}
+.intro-under { margin-top: 1rem; }
+.intro-under > .intro-note + .intro-note { margin-top: 0.4rem; }
+.intro-wrote { margin-right: 0.6rem; }
+.intro-asked { margin-top: 2.6rem; }
+.intro-asked + .intro-acts { margin-top: 1.4rem; }
+
+/* Both said yes: how to reach each other. */
+.intro-met {
+  margin: 2.6rem 0 0;
+  padding: 1.5rem 1.6rem 1.4rem;
+  max-width: 41rem;
+  box-sizing: border-box;
+  border: 1px solid var(--intro-action);
+  border-radius: 4px;
+}
+.intro-met:first-child { margin: 0 0 3rem; }
+.intro-met-yes {
+  font-family: var(--serif);
+  font-size: 1.7rem;
+  line-height: 1.2;
+  color: var(--text-primary);
+}
+.intro-met > .intro-label { margin: 1.1rem 0 0.3rem; }
+.intro-contact { font-size: 1.16rem; color: var(--text-primary); }
+.intro-met > .intro-note { margin-top: 0.9rem; }
+.intro-met-yes + p:not([class]) { margin-top: 0.7rem; }
+.intro-met-thread { margin-top: 1.1rem; }
+
+/* What the other person will read: their page, set into this one. */
+.intro-their-side { margin-top: 1.4rem; }
+.intro-other-page {
+  margin-top: 1.2rem;
+  padding: 1.9rem clamp(1.1rem, 3vw, 2.2rem) 1.6rem;
+  border: 1px solid var(--border-hover);
+  border-radius: 4px;
+}
+.intro-other-page .intro-match { font-size: 1.1rem; }
+.intro-other-page .intro-person { margin-top: 2.6rem; }
+.intro-other-page .intro-person-name { font-size: 1.8rem; }
+.intro-other-page .intro-words { font-size: 1.2rem; }
+.intro-other-page > .intro-note { margin-top: 1.8rem; }
+.intro-other-page > .intro-quiet { margin-top: 0.5rem; }
+
+/* What others read about the person. */
+.intro-card { margin-top: 2.6rem; max-width: 34rem; }
+.intro-card:focus { outline: none; }
+.intro-card > * + * { margin-top: 1.1rem; }
+.intro-section .intro-card { margin-top: 1.2rem; }
+.intro-other-page .intro-card { margin-top: 1.8rem; }
+.intro-card-name { font-size: 1.16rem; color: var(--text-primary); }
+.intro-section > .intro-card-name + .intro-text,
+.intro-section > .intro-card-name + .intro-text + .intro-text { margin-top: 0.3rem; }
+.intro-their-answer {
+  margin-top: 1.8rem;
+  max-width: 41rem;
+  font-size: 1.16rem;
+  color: var(--text-primary);
+}
+.intro-their-answer blockquote { margin-top: 0.5rem; }
+
+.intro-off { margin-top: 0.9rem; max-width: 30rem; }
+.intro-off fieldset { margin: 0 0 1.1rem; padding: 0; border: 0; }
+.intro-off fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.35rem 0;
+  cursor: pointer;
+}
+.intro-off input[type="radio"] {
+  appearance: none;
+  flex-shrink: 0;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+  border: 1px solid var(--intro-quiet);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.intro-off input[type="radio"]:checked {
+  border-color: var(--intro-action);
+  background: radial-gradient(circle, var(--intro-action) 0 45%, transparent 50%);
+}
+.intro-off .intro-btn { margin-top: 1rem; }
+
+.intro-one-aside > * + * { margin-top: 0.5rem; }
+.intro-over .intro-words { margin-top: 0.8rem; font-size: 1.16rem; }
+.intro-aside-title {
+  font-family: var(--serif);
+  font-size: 1.35rem;
+  line-height: 1.3;
+  color: var(--intro-quiet);
+}
+.intro-aside { margin-top: 7rem; }
+.intro-aside li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 2rem;
+  max-width: 41rem;
+  padding: 1rem 0;
+}
+.intro-aside li + li { border-top: 1px solid var(--border); }
+.intro-aside li .intro-note { grid-row: 2; }
+.intro-aside li .intro-quiet { grid-area: 1 / 2 / span 2; align-self: center; }
+
+/* ── Writing to them ── */
+.intro-writing { margin-top: 3.2rem; }
+.intro-writing > div > * + * { margin-top: 1rem; }
+.intro-writing > div > h3 + * { margin-top: 0; }
+.intro-writing .intro-label { margin-bottom: 0; }
+.intro-writing .intro-label + .intro-field { margin-top: 0.45rem; }
+.intro-writing .intro-field-short + .intro-note { margin-top: 0.45rem; }
+.intro-page-url { font-size: 0.98rem; color: var(--text-primary); }
+.intro-page-made .intro-note { margin-top: 0.35rem; }
+
+/* ── What is compared, the card, what others asked ── */
+.intro-section { margin-top: 5.5rem; }
+.intro-section > * + * { margin-top: 1.1rem; }
+.intro-section > .intro-name + * { margin-top: 0.8rem; }
+.intro-section > .intro-btn { margin-top: 1.8rem; }
+.intro-own > li { padding: 1.1rem 0; border-top: 1px solid var(--border); }
+.intro-own > li:last-child { border-bottom: 1px solid var(--border); }
+.intro-own .intro-words { font-size: 1.2rem; }
+.intro-section .own-matching { margin: 1.6rem 0 0; max-width: 34rem; }
+.intro-requests { margin: 0; padding: 3rem 0 1.4rem; }
+.intro-requests li { padding: 0.9rem 0; }
+.intro-request:link,
+.intro-request:visited {
+  font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2rem);
+  line-height: 1.2;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--intro-action);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+.intro-request:hover { text-decoration-thickness: 2px; }
+.intro-requests li > * + * { margin-top: 0.4rem; }
+
+/* ── One introduction at its own address ── */
+.intro-single { padding-top: 2.2rem; }
+.intro-single > .intro-one { padding-top: 2.6rem; }
+.intro-gone { padding-top: 3rem; }
+
+/* ── Under the form of a new entry ── */
+.intro-attached { min-height: 0; margin-top: 2.5rem; padding-bottom: 2rem; }
+.intro-attached > * + * { margin-top: 1rem; }
+.intro-attached .intro-other-page { margin-top: 0; }
+
+/* ── The other person's page ── */
+.intro-letter-page { min-height: 100vh; }
+.intro-letter {
+  max-width: 38rem;
+  margin: 0 auto;
+  padding: clamp(3rem, 11vh, 7rem) var(--intro-side) 0;
+  box-sizing: content-box;
+}
+.intro-letter .intro-statement { font-size: clamp(2.1rem, 1.5rem + 2.6vw, 3rem); }
+.intro-letter-message {
+  margin-top: 2rem;
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: clamp(1.26rem, 1.18rem + 0.4vw, 1.42rem);
+  line-height: 1.6;
+  white-space: pre-line;
+  color: var(--text-primary);
+}
+.intro-letter-message > p + p { margin-top: 0.85em; }
+.intro-letter-message > .intro-letter-from { margin-top: 1.4em; }
+.intro-letter-from .intro-link { font-family: var(--sans); font-weight: 300; font-size: 0.8em; color: var(--intro-quiet); }
+.intro-letter-account {
+  display: block;
+  margin-top: 0.15em;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.8em;
+  color: var(--intro-quiet);
+}
+.intro-letter .intro-passage { margin-top: 3.2rem; }
+.intro-letter .intro-passage .intro-posts + .intro-text { margin-top: 1.4rem; }
+.intro-letter .intro-text p + p { margin-top: 0.8em; }
+.intro-answer { margin-top: 3.4rem; }
+.intro-answer .intro-row { margin-top: 1rem; }
+.intro-letter-sentence {
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: 1.35rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.intro-letter > * + .intro-letter-sentence { margin-top: 3.4rem; }
+/* The sender's own look at the page: a remark, where the answer will be. */
+.intro-letter > .intro-letter-own { margin-top: 3.4rem; font-size: 1.16rem; color: var(--text-primary); }
+.intro-letter-foot {
+  margin-top: 5rem;
+  padding-top: 1.8rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.98rem;
+}
+.intro-letter-foot h2 {
+  margin: 0 0 0.45rem;
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.32rem;
+  line-height: 1.25;
+  color: var(--intro-quiet);
+}
+.intro-letter-foot > p + p { margin-top: 0.9rem; }
+.intro-leave { margin-top: 2rem; }
+
+.intro-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-deep);
+}
+.intro-preview-bar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: flex-end;
+  height: 0;
+  padding: 1rem 1.25rem 0;
+}
+.intro-preview-bar .intro-btn { background: var(--bg-deep); }
+
+/* ── Narrow screens: one under the other ── */
+@media (max-width: 760px) {
+  .intro {
+    --intro-field-height: clamp(200px, 34vh, 290px);
+    --intro-field-low: clamp(150px, 22vh, 200px);
+    padding-bottom: 5rem;
+  }
+  .intro-spread { grid-template-columns: 1fr; }
+  .intro-person { grid-template-columns: minmax(0, 1fr); row-gap: 1.6rem; margin-top: 2.8rem; padding-top: 1.7rem; }
+  .intro-writing > div + div { margin-top: 2.8rem; }
+  .intro-one + .intro-one { padding-top: 6rem; }
+  .intro-found > section + section { margin-top: 6rem; }
+  .intro-section { margin-top: 4.5rem; }
+  .intro-requests { margin-top: 0; padding-top: 2rem; }
+  .intro-acts .intro-btn { flex: 1 1 100%; }
+  .intro-answer .intro-btn { flex: 1 1 100%; }
+  /* High enough for a finger, also in the middle of a sentence. */
+  .intro-quiet { display: inline-flex; align-items: center; min-height: 44px; }
+}
+@media (min-width: 1180px) {
+  .intro-title > .intro-light { left: -2.1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro *, .intro { transition: none !important; }
+}

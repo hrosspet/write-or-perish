@@ -55,6 +55,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -104,9 +105,10 @@ data class VoiceScreenState(
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
     val atEnd: Boolean = false,
+    val offersCall: Boolean = false,
 )
 
-/** The reply's proposal card under the player (the thread page's card, which the app passes in). */
+/** What stands under the player for the reply, which the app passes in: the thread page's proposal card, an errand's offer. */
 typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCallsMeta: List<ToolCallMeta>?) -> Unit
 
 /**
@@ -119,10 +121,15 @@ typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCal
  *
  * [inputLevel]: the microphone's level (0…1) for the bars while recording.
  * [proposal]: the reply's proposal card, shown when the reply has proposal
- * sections.
+ * sections. [errand]: the offer of an errand in it, shown under the card.
  */
 @Composable
-fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal: VoiceProposalSlot = { _, _, _ -> }) {
+fun VoiceScreen(
+    model: VoiceScreenModel,
+    inputLevel: StateFlow<Float>,
+    proposal: VoiceProposalSlot = { _, _, _ -> },
+    errand: VoiceProposalSlot = { _, _, _ -> },
+) {
     val turn by model.voice.snapshot.collectAsState()
     val screen by model.screen.collectAsState()
     val online by model.online.collectAsState()
@@ -156,8 +163,9 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
+        offersCall = user.let { model.offersCall },
     )
-    VoiceScreenContent(state, model, level, proposal)
+    VoiceScreenContent(state, model, level, proposal, errand)
 
     // Changes waiting for approval (2026-11-12): the thread screen's dialog,
     // without "Later" and not dismissed by a tap outside, since no new turn
@@ -169,7 +177,13 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
 
 /** The screen's drawing for [state]; presses go to [model] and its player. */
 @Composable
-fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot = { _, _, _ -> }) {
+fun VoiceScreenContent(
+    state: VoiceScreenState,
+    model: VoiceScreenModel,
+    level: Float,
+    proposal: VoiceProposalSlot = { _, _, _ -> },
+    errand: VoiceProposalSlot = { _, _, _ -> },
+) {
     val c = Loore.colors
     val large = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
@@ -190,7 +204,7 @@ fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: 
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                PhaseContent(state, model, level, proposal)
+                PhaseContent(state, model, level, proposal, errand)
             }
         }
         if (!large) {
@@ -200,7 +214,13 @@ fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: 
 }
 
 @Composable
-private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot) {
+private fun ColumnScope.PhaseContent(
+    state: VoiceScreenState,
+    model: VoiceScreenModel,
+    level: Float,
+    proposal: VoiceProposalSlot,
+    errand: VoiceProposalSlot,
+) {
     val draft = state.screen.interrupted
     val phase = state.turn.phase
     when {
@@ -212,7 +232,7 @@ private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreen
         }
         phase == Phase.RECORDING -> RecordingPhase(state, model, level)
         phase == Phase.PROCESSING -> ProcessingPhase(model)
-        else -> PlaybackPhase(state, model, proposal)
+        else -> PlaybackPhase(state, model, proposal, errand)
     }
 }
 
@@ -282,6 +302,9 @@ private fun RecordControl(state: VoiceScreenState, model: VoiceScreenModel) {
             ) { RecordGlyph(enabled = state.online && !turn.approvalWaiting) }
             ApprovalLine(state, model)
             GleanButton(state, model)
+            if (state.offersCall) {
+                StartCallLink(state.online && !turn.isGleaning && !turn.approvalWaiting, model::startCall)
+            }
         }
         turn.isPaused && !turn.isStopping -> {
             VoiceRoundButton("Resume recording", "voice.resume", onClick = model.voice::resumeRecording) {
@@ -330,7 +353,7 @@ private fun ProcessingPhase(model: VoiceScreenModel) {
 }
 
 @Composable
-private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot) {
+private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot, errand: VoiceProposalSlot) {
     val c = Loore.colors
     val turn = state.turn
     val playing = state.player.playing
@@ -342,6 +365,9 @@ private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, prop
     val nodeId = turn.lastReplyNodeId
     if (content != null && nodeId != null && ProposalParser.hasProposalSections(content)) {
         Box(Modifier.widthIn(max = 620.dp).fillMaxWidth()) { proposal(content, nodeId, turn.toolCallsMeta) }
+    }
+    if (content != null && nodeId != null) {
+        Box(Modifier.widthIn(max = 620.dp).fillMaxWidth()) { errand(content, nodeId, turn.toolCallsMeta) }
     }
     Spacer(Modifier.height(32.dp))
     OfflineNotice(state.online)
@@ -590,6 +616,27 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
     }
 }
 
+/** A live call instead of recording turns (`docs/LIVE-CALL.md`). Off where Record is. */
+@Composable
+private fun StartCallLink(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .padding(top = 20.dp)
+            .alpha(if (enabled) 1f else 0.5f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp)
+            .testTag("voice.startCall"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "Start a call",
+            style = LooreType.sans(14.4f, FontWeight.Light).copy(textDecoration = TextDecoration.Underline),
+            color = Loore.colors.textSecondary,
+        )
+    }
+}
+
 @Composable
 private fun RecoveryBanner(draft: InterruptedDraft, screen: VoiceScreenModel.ScreenState, model: VoiceScreenModel) {
     val c = Loore.colors
@@ -675,7 +722,7 @@ private fun AIBlockButtons(block: VoiceAIBlock, model: VoiceScreenModel) {
 }
 
 @Composable
-private fun RecoveryButton(text: String, accent: Boolean, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun RecoveryButton(text: String, accent: Boolean, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = Loore.colors
     Text(
         text,

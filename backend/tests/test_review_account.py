@@ -350,10 +350,24 @@ ALLOWED = {
         "todo.patch_todo", "todo.update_todo", "todo.revert_todo",
         "artifacts.update_artifact", "artifacts.patch_artifact",
         "artifacts.revert_artifact", "artifacts.delete_artifact",
-        "artifacts.artifact_viewed", "prompts.update_prompt",
+        "artifacts.artifact_viewed", "introductions_bp.put_card",
+        "introductions_bp.patch_introduction",
+        "introductions_bp.put_message", "introductions_bp.think",
+        "intentions_bp.endorse",
+        "intentions_bp.delete", "intentions_bp.restore",
+        "intentions_bp.keep",
+        "prompts.update_prompt",
         "prompts.revert_prompt", "prompts.revert_to_default",
         "prompts.acknowledge_default", "textmode.start_conversation",
         "textmode.add_message", "textmode.continue_from_node",
+    },
+    # Its own Home page (OWN_HOME_V1): it isn't offered one, and asking a
+    # model for a page is refused, so there is none these could act on.
+    "own Home page": {
+        "own_home.drop_proposal", "own_home.drop_proposals",
+        "own_home.keep_proposal", "own_home.agree",
+        "own_home.show", "own_home.keep_memory",
+        "own_home.use_version", "own_home.ask_question",
     },
     # AI, recording and speech: refused by account_allows_ai (and Voice
     # mode, which a review account never has).
@@ -374,9 +388,18 @@ ALLOWED = {
         "voice.create_voice_session", "voice.create_voice_from_node",
         "read.start_read", "read.start_read_from_node", "read.rerun_read",
         "read.start_news_from_node", "read.start_world_risks_from_node",
+        "errands.write_note", "errands.set_aside", "errands.edit_note",
+        "errands.delete_errand", "errands.write_note_again",
+        "errands.answer_questions", "errands.send", "errands.stop",
+        "errands.send_again", "errands.fine",
         "todo.apply_todo_draft", "tool_approvals.approve",
         "tool_approvals.reject", "updates_bp.request_draft",
         "import_bp.rebuild_profile_after_import",
+        # A live call: its start is refused, and nothing else works
+        # without the call the start gives out.
+        "call.start", "call.secret", "call.turn", "call.stop",
+        "call.entry_audio", "call.end",
+        "introductions_bp.start_search", "introductions_bp.draft_message",
     },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.
@@ -392,8 +415,13 @@ ALLOWED = {
     "undo": {
         "external_bp.revoke_token", "external_bp.end_share_token",
         "share.delete_share", "share.revoke_share", "referrals_bp.withdraw",
+        "introductions_bp.remove_page", "intentions_bp.take_back",
+        "share_suggestions.stop_look", "share_suggestions.put_away",
+        "share_suggestions.bring_back",
         "dashboard_bp.cancel_email_change",
         "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
+        "year.delete", "year.close_message",
+        "fix_requests_bp.erase_copy",
     },
     # Its own settings and state (the settings are checked value by value,
     # settings_refusal), answers to Loore's own updates and polls, reading
@@ -407,6 +435,19 @@ ALLOWED = {
         "updates_bp.decline_poll", "free_period_bp.dismiss_question",
         "cohort_bp.profile_seen", "letter_tracking_bp.letter_events",
         "letter_tracking_bp.reflection_signals", "voice.report_voice_timing",
+        "year.line", "year.correct",
+    },
+    # Circles is off for a review account whatever the server's switch says
+    # (circles.circles_enabled): each of these answers 404.
+    "circles": {
+        "circles_bp.create_circle", "circles_bp.rename_circle",
+        "circles_bp.delete_circle", "circles_bp.preview_member",
+        "circles_bp.add_member", "circles_bp.remove_member",
+        "circles_bp.audience_preview", "circles_bp.add_mute",
+        "circles_bp.leave", "circles_bp.leave_preview",
+        "circles_bp.remove_mute", "circles_bp.set_thread_tells",
+        "circles_bp.thread_shown",
+        "nodes_bp.set_node_audience",
     },
     # Signing in and out, as for anyone.
     "sign-in": {
@@ -421,6 +462,8 @@ ALLOWED = {
     "a letter's page": {
         "cohort_invitation_bp.decline_invitation",
         "cohort_invitation_bp.join_waitlist",
+        # The answer on an introduction's page: the same.
+        "introduction_page_bp.answer_page",
     },
     # No account: the payment provider's and GitHub's calls.
     "webhooks": {"webhooks.github_webhook", "webhooks.stripe_webhook"},

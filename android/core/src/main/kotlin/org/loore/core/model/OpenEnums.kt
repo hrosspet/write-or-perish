@@ -4,7 +4,7 @@ package org.loore.core.model
 // each type keeps the raw value, so an unknown one survives as itself
 // (`isKnown` false) instead of failing the payload. Known values are constants.
 
-/** `privacy_level` (circles is unimplemented: private for everyone but the owner). */
+/** `privacy_level` (circles: read by the people the author chose; with Circles off, or nobody chosen, by nobody else). */
 @JvmInline
 value class PrivacyLevel(val raw: String) {
     val isKnown: Boolean get() = raw in KNOWN

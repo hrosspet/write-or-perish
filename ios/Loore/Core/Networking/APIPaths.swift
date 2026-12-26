@@ -95,6 +95,7 @@ enum APIPath {
     static func nodeTTSChapters(_ id: Int) -> String { "/api/nodes/\(id)/tts-chapters" }
     static func transcriptionStatus(_ id: Int) -> String { "/api/nodes/\(id)/transcription-status" }
     static func feedPicks(_ id: Int) -> String { "/api/nodes/\(id)/feed-picks" }
+    static func nodeAudience(_ id: Int) -> String { "/api/nodes/\(id)/audience" }
     static let uploadInit = "/api/nodes/upload/init"
     static let uploadChunk = "/api/nodes/upload/chunk"
     static let uploadFinalize = "/api/nodes/upload/finalize"
@@ -111,6 +112,15 @@ enum APIPath {
     static let githubCreateIssue = "/api/github/create-issue"
     static let feedbackSubmit = "/api/feedback/submit"
     static let shareSaveProposal = "/api/share/save-proposal"
+
+    // MARK: Errands (ERRANDS_V1, A.240): 404 while they are off for the person
+    /// "Write the note" under an offer (`{node_id}`).
+    static let errands = "/api/errands"
+    /// "Not now" under an offer (`{node_id}`).
+    static let errandsAside = "/api/errands/aside"
+    static func errand(_ id: Int) -> String { "/api/errands/\(id)" }
+    /// `answers`, `send`, `stop`, `retry`, `again`, `fine`.
+    static func errand(_ id: Int, _ action: String) -> String { "/api/errands/\(id)/\(action)" }
 
     // MARK: Read (admin feature)
     static let readStart = "/api/read/start"
@@ -181,6 +191,30 @@ enum APIPath {
     static func shareItem(_ id: Int) -> String { "/api/share/\(id)" }
     static func sharePublish(_ id: Int) -> String { "/api/share/\(id)/publish" }
     static func shareRevoke(_ id: Int) -> String { "/api/share/\(id)/revoke" }
+    // Circles
+    static let circles = "/api/circles"
+    static func circle(_ id: Int) -> String { "/api/circles/\(id)" }
+    static func circleMembers(_ id: Int) -> String { "/api/circles/\(id)/members" }
+    static func circleMemberPreview(_ id: Int) -> String { "/api/circles/\(id)/members/preview" }
+    static let circlesAudiencePreview = "/api/circles/audience-preview"
+    static let circlesSharedWithMe = "/api/circles/shared-with-me"
+    /// POST hides a person's entries, DELETE shows them again: both name the
+    /// person in the body (`{"username"}`), as removing a member does on
+    /// `circleMembers`. A name never goes into an address: the address is what
+    /// the server keeps as the account's last-seen place and what error
+    /// reports carry.
+    static let circlesMutes = "/api/circles/mutes"
+    /// A reader leaves (Peter, 2026-11-23): `{"entry_id"}` from a shared entry,
+    /// `{"username"}` for a person they hid; the name in the body, as above.
+    /// The preview says what leaving would close and changes nothing.
+    static let circlesLeavePreview = "/api/circles/leave/preview"
+    static let circlesLeave = "/api/circles/leave"
+    /// Whether somebody wrote in a thread of two since the user opened it.
+    static let circlesLineOnHome = "/api/circles/line-on-home"
+    /// `{"on"}`: whether Home says so for this thread.
+    static func circlesTells(_ entryId: Int) -> String { "/api/circles/threads/\(entryId)/tells" }
+    /// `{"nodes": [ids]}`: the entries of a thread of two its page has on the screen.
+    static func circlesShown(_ entryId: Int) -> String { "/api/circles/threads/\(entryId)/shown" }
     static let commonsFeed = "/api/commons/feed"
     static func commonsPermalink(username: String, slug: String) -> String {
         "/api/commons/permalink/\(escape(username))/\(escape(slug))"
@@ -241,7 +275,7 @@ enum APIPath {
     ]
 
     /// Registered as `""`: a trailing slash is a 404.
-    static let noSlashRoots: Set<String> = ["/api/updates", "/api/share", "/api/tool-approvals"]
+    static let noSlashRoots: Set<String> = ["/api/updates", "/api/share", "/api/circles", "/api/tool-approvals", "/api/errands"]
 
     /// Returns the canonical form of `path` (query string untouched).
     static func canonical(_ path: String) -> String {

@@ -94,6 +94,7 @@ def file_proposed_issues(origin_node, draft, username, platform,
 
 def _file_locked(origin_node, draft, username, platform, index,
                  all_unfiled):
+    from backend.utils import fix_requests
     from backend.utils.github import create_github_issue
     issues = parse_github_issues(origin_node.get_content() or "")
     if not issues:
@@ -132,7 +133,7 @@ def _file_locked(origin_node, draft, username, platform, index,
                 title=issue["title"],
                 description=issue.get("description", ""),
                 category=category,
-                username=username,
+                username=None if fix_requests.enabled() else username,
                 platform=platform,
             )
         except (ValueError, RuntimeError, requests.RequestException) as e:
@@ -144,7 +145,14 @@ def _file_locked(origin_node, draft, username, platform, index,
             error, status = FAILED_MESSAGE, 500
             break
         filed_now.append({"index": i, "issue_url": gh_result["url"],
-                          "issue_number": gh_result["number"]})
+                          "issue_number": gh_result["number"],
+                          # The page then says where the issue stands.
+                          **({"followed": True} if fix_requests.enabled()
+                             else {})})
+        # The person follows it under What you asked for
+        # (FIX_REQUESTS_V1; nothing while off).
+        fix_requests.record(origin_node, issue["title"],
+                            gh_result["number"], platform)
 
     if filed_now:
         filed = filed + filed_now

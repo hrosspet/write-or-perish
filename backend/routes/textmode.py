@@ -4,6 +4,7 @@ from backend.utils.error_privacy import describe_exception
 from backend.models import Node
 from backend.extensions import db
 from backend.utils import send_once
+from backend.utils.circles import audience_set_fields, circles_enabled
 from backend.utils.serialization import serialize_node_status
 from backend.utils.timefmt import iso_utc
 from backend.utils.cohort import by_loore_fields
@@ -66,16 +67,14 @@ def _serialize_message(node, viewer_id):
     return msg
 
 
-VALID_PRIVACY_LEVELS = {"private", "anonymous", "public"}
-
-
 def _saved_before(entry, data, **ids):
     """The answer for a message that an earlier request of the same press
     of Send saved as *entry* (utils/send_once): the ids that request
     answered, and its reply, made now if it ended before that."""
     from backend.utils.node_split import split_chain_tip
     tip = split_chain_tip(entry)
-    response = {**ids, "user_node_id": entry.id, "tip_id": tip.id}
+    response = {**ids, "user_node_id": entry.id, "tip_id": tip.id,
+                **audience_set_fields(entry)}
     if data.get("auto_generate", True):
         response.update(
             send_once.reply_to_saved_entry(tip, data.get("model")))
@@ -119,7 +118,12 @@ def start_conversation():
     if saved is not None:
         return _saved_before(saved, data, conversation_id=saved.parent_id)
 
-    if privacy_level not in VALID_PRIVACY_LEVELS:
+    # The shared list of levels (#588): this route kept its own, which
+    # accepted "anonymous" (not a level) and refused "circles". That one it
+    # still refuses where Circles is off.
+    if (not validate_privacy_level(privacy_level)
+            or (privacy_level == "circles"
+                and not circles_enabled(current_user))):
         return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
     # A public entry quotes only public nodes (Peter, 2026-11-12).
     if privacy_level == "public":
@@ -203,6 +207,12 @@ def start_conversation():
     db.session.flush()
     parts = split_node_into_chain(user_node, segments=segments)
     tip_node = parts[-1] if parts else user_node
+    made = {
+        "conversation_id": system_node.id,
+        "user_node_id": user_node.id,
+        "tip_id": tip_node.id,
+        **audience_set_fields(user_node),
+    }
 
     # Spend cap: keep the system + user nodes (the user's writing is never
     # blocked), but skip the LLM placeholder and signal the frontend to show
@@ -212,9 +222,7 @@ def start_conversation():
     if auto_generate and user_is_capped(current_user):
         db.session.commit()
         return jsonify({
-            "conversation_id": system_node.id,
-            "user_node_id": user_node.id,
-            "tip_id": tip_node.id,
+            **made,
             **spend_capped_fields(current_user),
         }), 202
     # Payments on and no AI replies for this account (#438): the same
@@ -224,9 +232,7 @@ def start_conversation():
     if auto_generate and skipped:
         db.session.commit()
         return jsonify({
-            "conversation_id": system_node.id,
-            "user_node_id": user_node.id,
-            "tip_id": tip_node.id,
+            **made,
             **skipped,
         }), 202
 
@@ -252,9 +258,7 @@ def start_conversation():
                 "textmode/start: LLM reply skipped for node %s: %s",
                 user_node.id, describe_exception(e))
             return jsonify({
-                "conversation_id": system_node.id,
-                "user_node_id": user_node.id,
-                "tip_id": tip_node.id,
+                **made,
                 "llm_error": str(e),
             }), 202
         except (ThreadTooLong, TooManyReplies) as e:
@@ -263,26 +267,18 @@ def start_conversation():
             # bound: the entry is kept, the reply skipped.
             db.session.commit()
             return jsonify({
-                "conversation_id": system_node.id,
-                "user_node_id": user_node.id,
-                "tip_id": tip_node.id,
+                **made,
                 **reply_skipped_fields(e),
             }), 202
         db.session.commit()
         return jsonify({
-            "conversation_id": system_node.id,
-            "user_node_id": user_node.id,
-            "tip_id": tip_node.id,
+            **made,
             "llm_node_id": llm_node.id,
             "task_id": task_id,
         }), 202
 
     db.session.commit()
-    response = {
-        "conversation_id": system_node.id,
-        "user_node_id": user_node.id,
-        "tip_id": tip_node.id,
-    }
+    response = made
     if auto_off is not None:
         response.update(llm_error=auto_off.message,
                         llm_error_code=auto_off.code)
@@ -501,7 +497,8 @@ def continue_from_node(node_id):
     node the textmode prompt is attached under it first and the message
     hangs under that, so the thread is an agentic session from here
     (tools, artifacts, mode notes); inside an agentic thread nothing is
-    added. The text counterpart of POST /voice/from-node.
+    added, nor for a message that joins a shared thread (Circles, below).
+    The text counterpart of POST /voice/from-node.
 
     Body: { content: string, model?: string, auto_generate?: bool,
             ai_usage?: string, privacy_level?: string,
@@ -511,7 +508,8 @@ def continue_from_node(node_id):
     be adhered to"): a form that still shows Private after the node was
     made public in another tab saves a private message. A client that
     sends none (an installed iPhone build, a page loaded earlier) gets
-    the node's, as before. The prompt node attached under the node is
+    the node's, as before (``message_level``: every check below reads
+    that one variable). The prompt node attached under the node is
     Public only when the message and the node are Public and the
     account's default level is Public, else Private
     (session_helpers.prompt_entry_privacy, given the more private of the
@@ -523,6 +521,20 @@ def continue_from_node(node_id):
     else the thread's with the read looked through (reply_ai_usage,
     #362): a read reply is 'chat' for the tweets it quotes, which says
     nothing about what the user writes under it.
+
+    Circles: the message follows the reply rules of a typed reply
+    (POST /nodes/) and a recorded one (save-as-node). Under a shared node
+    it is "circles"; in someone else's shared thread it is never
+    Everyone, and not "circles" where the thread is closed to the writer
+    or in their own Only-me branch (circles.new_reply_refusal, before
+    anything is written). A "circles" message under a node of a shared
+    thread joins the thread (circles.join_reply) and hangs directly under
+    the node, where the thread's people read it: no Text-mode prompt is
+    added between, since a prompt node is never read by them
+    (attach_agentic_prompt_under) and a message under it would not be
+    either. Such a message gets no automatic reply anyway (a shared
+    thread), and it quotes only what the thread's people can read
+    (publish_quotes.circle_share_refusal).
 
     The one caller today is the reply box under a read reply (#323): a
     conversation about the picks says a lot about what the user is
@@ -541,7 +553,10 @@ def continue_from_node(node_id):
             saved, data,
             prompt_node_id=send_once.agentic_root_id(saved, node_id))
     # Nothing is written under a deleted node (410), as in POST /nodes/;
-    # the row is locked against a delete that is under way.
+    # the row is locked against a delete that is under way. Only under a
+    # node the user can open, the parent check of the other reply routes
+    # (assert_parent_alive runs parent_visibility_error): a node of theirs
+    # in a shared thread that is closed to them gets the same 404.
     from backend.utils.node_deletion import assert_parent_alive
     err = assert_parent_alive(node_id)
     if err is not None:
@@ -565,19 +580,28 @@ def continue_from_node(node_id):
         return jsonify({"error": f"Invalid ai_usage: {ai_usage}"}), 400
     if ai_usage == 'none':
         return ai_usage_refused_response()
+    # The level the message is stored with: the form's, else the node's.
+    # The reply rules, the quote rule, the automatic reply and the prompt
+    # node all read this one variable.
     node_privacy = node.privacy_level or "private"
-    privacy_level = node_privacy
+    message_level = node_privacy
     if data.get("privacy_level") is not None:
-        privacy_level = data["privacy_level"]
-        if (not isinstance(privacy_level, str)
-                or not validate_privacy_level(privacy_level)):
+        message_level = data["privacy_level"]
+        if (not isinstance(message_level, str)
+                or not validate_privacy_level(message_level)):
             return jsonify(
-                {"error": f"Invalid privacy_level: {privacy_level}"}), 400
+                {"error": f"Invalid privacy_level: {message_level}"}), 400
     # The prompt node is no more visible than the node or the message.
-    prompt_privacy = min(node_privacy, privacy_level,
+    prompt_privacy = min(node_privacy, message_level,
                          key=lambda level: _VISIBILITY.get(level, 0))
+    # Typed replies under a Glean follow the Circles reply rules, as a
+    # typed or recorded reply does; refused before anything is written.
+    from backend.utils import circles as cz
+    refused = cz.new_reply_refusal(node, message_level, current_user)
+    if refused is not None:
+        return refused
     # A public message quotes only public nodes (Peter, 2026-11-12).
-    if privacy_level == "public":
+    if message_level == "public":
         from backend.utils.publish_quotes import publish_refusal
         refusal = publish_refusal(content, current_user.id)
         if refusal is not None:
@@ -585,7 +609,7 @@ def continue_from_node(node_id):
         # A day's public replies under other people's posts.
         from backend.utils.public_reply_limits import public_reply_refusal
         refusal = public_reply_refusal(
-            current_user.id, node.id, privacy_level)
+            current_user.id, node.id, message_level)
         if refusal is not None:
             return refusal
     auto_generate = bool(data.get("auto_generate", True))
@@ -595,7 +619,7 @@ def continue_from_node(node_id):
     # no level sent it is the node's.
     auto_off = None
     if auto_generate:
-        auto_off = auto_generate_refusal(privacy_level=privacy_level)
+        auto_off = auto_generate_refusal(privacy_level=message_level)
     if auto_off is not None:
         auto_generate = False
     if auto_generate:
@@ -618,28 +642,46 @@ def continue_from_node(node_id):
         if refused is not None:
             return read_only_model_response(refused)
 
-    prompt_node = attach_agentic_prompt_under(
-        node, current_user.id, PROMPT_KEY, prompt_privacy, ai_usage)
-    parent_id = prompt_node.id if prompt_node is not None else node.id
-
     from backend.utils.tokens import approximate_token_count
     user_node = Node(
         user_id=current_user.id,
         human_owner_id=current_user.id,
-        parent_id=parent_id,
+        parent_id=node.id,
         node_type="user",
-        privacy_level=privacy_level,
+        privacy_level=message_level,
         ai_usage=ai_usage,
         token_count=approximate_token_count(content),
         send_key=send_key,
     )
+    # Circles: a message into a shared thread joins its audience (the
+    # explicit act) and stays directly under the node, where the thread's
+    # people read it. Any other message goes under the Text-mode prompt
+    # when no agentic prompt sits above the node.
+    joined = cz.join_reply(user_node, node, current_user.id)
+    prompt_node = None
+    if not joined:
+        prompt_node = attach_agentic_prompt_under(
+            node, current_user.id, PROMPT_KEY, prompt_privacy, ai_usage)
+        if prompt_node is not None:
+            user_node.parent_id = prompt_node.id
     user_node.set_content(content)
     db.session.add(user_node)
     db.session.flush()
+    # A message that joined a shared thread quotes only nodes all of the
+    # thread's people can read (Peter, 2026-11-12), as a typed or recorded
+    # reply there does. Nothing is saved otherwise.
+    if joined:
+        from backend.utils.publish_quotes import circle_share_refusal
+        refusal = circle_share_refusal(
+            [(user_node, content, set(), None)], current_user.id)
+        if refusal is not None:
+            db.session.rollback()
+            return refusal
 
     response = {
         "prompt_node_id": prompt_node.id if prompt_node is not None else None,
         "user_node_id": user_node.id,
+        **audience_set_fields(user_node),
     }
     if auto_off is not None:
         response.update(llm_error=auto_off.message,

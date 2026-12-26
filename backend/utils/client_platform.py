@@ -27,6 +27,7 @@ from flask import has_request_context, request
 
 IOS = "ios"
 WEB = "web"
+ANDROID = "android"
 CLIENTS = (IOS, WEB)
 
 CLIENT_HEADER = "X-Loore-Client"
@@ -58,6 +59,23 @@ def request_client():
     if not has_request_context():
         return None
     return client_from_headers(request.headers)
+
+
+def from_phone_app():
+    """Whether the iPhone or the Android app sent the current request: for
+    what only the web can show. The Android app names itself in both
+    headers (android/core, ApiClient); it is not in CLIENTS, which are the
+    platform labels of filed issues."""
+    if not has_request_context():
+        return False
+    explicit = (request.headers.get(CLIENT_HEADER) or "").strip().lower()
+    if explicit == ANDROID:
+        return True
+    if explicit not in CLIENTS and (
+            request.headers.get("User-Agent") or "").startswith(
+            "Loore-Android"):
+        return True
+    return request_client() == IOS
 
 
 def without_client_marker(meta):

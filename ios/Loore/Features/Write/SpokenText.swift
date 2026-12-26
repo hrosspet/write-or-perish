@@ -33,6 +33,9 @@ struct SpokenText {
         after = box
     }
 
+    /// Nothing was in the box when the recording began.
+    var beganEmpty: Bool { typed.jsTrimmed.isEmpty }
+
     /// Whether words of the recording have come.
     var hasWords: Bool { !had.isEmpty }
 

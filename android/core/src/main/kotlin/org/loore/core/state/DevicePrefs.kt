@@ -39,6 +39,8 @@ object PrefKey {
     const val AUTO_GENERATE = "loore_auto_generate"
     const val AGENTIC_REPLY = "loore_agentic_reply"
     const val PUBLIC_REPLY_ACK = "loore_public_reply_ack"
+    /** "Don't ask again in this thread" (Circles): followed by the account's id and the shared entry's (web `replyAckKey`). */
+    const val CIRCLE_REPLY_ACK = "loore_circle_reply_ack"
     const val HOME_REFLECT_MODE = "home.reflectMode"
     const val HOME_GLEAN_MODE = "home.gleanMode"
     const val THINKING_CUE = "loore_thinking_cue"

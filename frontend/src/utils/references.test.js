@@ -65,6 +65,7 @@ describe('sourceLine', () => {
   });
   it('names an uploaded document (a PDF saved as someone else\'s writing)', () => {
     expect(sourceLine({ source: 'document', url: null })).toBe('Document you uploaded');
+    expect(sourceLine({ source: 'introduction', url: null })).toBe('Introduction');
     expect(sourceLabel({ source: 'document' })).toBe('Document');
     expect(referenceKind({ source: 'document' })).toBe('page');
   });

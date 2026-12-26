@@ -17,12 +17,70 @@ enum AccountAI {
 }
 
 /// "PRIVACY LEVEL" and "AI USAGE" selects (web `PrivacySelector`, craft mode).
+///
+/// With Circles on for the user the privacy part is "Who can read this":
+/// Only me / Circles / Everyone (stored as private / circles / public), and
+/// Circles opens the audience picker. With Circles off it is the select as
+/// before, its Circles option not selectable.
 struct PrivacySelectorView: View {
     @Binding var privacy: PrivacyLevel
     @Binding var aiUsage: AIUsage
     var disabled = false
     /// Replying under a public node: privacy is fixed and shown as text.
     var lockPrivacy = false
+    /// Circles. `audience`: what the author picks for an entry of their own.
+    /// `threadAudience`: the people of the shared thread a reply is written
+    /// into (the picker is then a note naming them). `allowCircles` false
+    /// leaves the choice out (imports: Only me / Everyone). `lockPublic`: an
+    /// existing reply in someone's shared thread, where Everyone is not its
+    /// writer's to choose. `hidePublic`: an AI reply in a shared thread, which
+    /// is read by the one who generated it or by the thread's people (the
+    /// choices are then Only me and Circles).
+    var audience: CircleAudienceState?
+    var threadAudience: [String]?
+    var allowCircles = true
+    var lockPublic = false
+    var hidePublic = false
+    /// A reply under the user's own node that only they read, in a thread
+    /// someone else shared: Only me is the one choice, shown as text.
+    var onlyMe = false
+    /// An AI reply being edited: one sentence saying what Loore wrote it with
+    /// (`written_with`). Shown once somebody else is to read the reply. A
+    /// statement, nothing to confirm.
+    var writtenWith: String?
+    var onEditCircles: (() -> Void)?
+
+    @Environment(AppState.self) private var app
+
+    private var circlesOn: Bool { app.capabilities.circlesEnabled }
+
+    static let whoCanReadLabel = "Who can read this"
+
+    /// The three choices with Circles on (two for imports).
+    static func choices(allowCircles: Bool, allowPublic: Bool = true) -> [(PrivacyLevel, String)] {
+        var list: [(PrivacyLevel, String)] = [(.private, "Only me")]
+        if allowCircles { list.append((.circles, "Circles")) }
+        if allowPublic { list.append((.public, "Everyone")) }
+        return list
+    }
+
+    static let onlyMeNote = "No other user. The node you are replying under is Only me, "
+        + "in a thread someone else shared."
+
+    /// What an AI reply was written with: only while others are to read it.
+    static func writtenWithLine(_ sentence: String?, privacy: PrivacyLevel) -> String? {
+        guard let sentence, !sentence.isEmpty, privacy != .private else { return nil }
+        return sentence
+    }
+
+    /// Under "Who can read this" for a reply in a shared thread, before it is sent and afterwards.
+    /// No names: everybody else has left the thread, or was taken out of it.
+    static func threadNote(_ names: [String], sent: Bool = false) -> String {
+        let who = CirclesWording.joinNames(names)
+        if who.isEmpty { return "No other user can read this now." }
+        return sent ? "\(who) can read this reply. No other user can."
+            : "\(who) will see it, with your name. No other user can."
+    }
     /// An entry Loore fetched through the X API (`train_refused`, #689): Train
     /// is not offered, and the note under the select says why.
     var trainRefused = false
@@ -36,10 +94,12 @@ struct PrivacySelectorView: View {
         "Posts fetched from X can't be used for training, under X's rules for developers."
 
     /// The toast after "apply to my replies" left replies off Train (web
-    /// `keptFromTrainRepliesNote`, #689).
-    static func keptFromTrainRepliesNote(_ count: Int) -> String? {
+    /// `keptFromTrainRepliesNote`, #689), and those written from an errand's pages
+    /// (A.240). `reason`: the server's sentence on it.
+    static func keptFromTrainRepliesNote(_ count: Int, reason: String? = nil) -> String? {
         guard count > 0 else { return nil }
-        return "\(count) \(count == 1 ? "reply stays" : "replies stay") at Chat. \(trainRefusedMessage)"
+        let why = reason.flatMap { $0.isEmpty ? nil : $0 } ?? trainRefusedMessage
+        return "\(count) \(count == 1 ? "reply stays" : "replies stay") at Chat. \(why)"
     }
 
     /// The AI usage options offered: all three, or None and Chat for an X API entry.
@@ -92,12 +152,26 @@ struct PrivacySelectorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                if privacyNote == nil { FieldLabel(text: "Privacy Level") }
                 if let privacyNote {
+                    // Imports are always private (#677): this line, no choice.
                     FieldDescription(text: privacyNote)
+                } else if onlyMe {
+                    FieldLabel(text: Self.whoCanReadLabel)
+                    FieldDescription(text: Self.onlyMeNote)
+                } else if lockPrivacy, let threadAudience {
+                    // A reply in a shared thread is read by the thread's people.
+                    FieldLabel(text: Self.whoCanReadLabel)
+                    FieldDescription(text: Self.threadNote(threadAudience))
                 } else if lockPrivacy {
-                    FieldDescription(text: "Public — inherited from the thread.")
+                    FieldLabel(text: circlesOn ? Self.whoCanReadLabel : "Privacy Level")
+                    FieldDescription(text: circlesOn ? "Everyone — inherited from the thread."
+                                     : "Public — inherited from the thread.")
+                } else if circlesOn {
+                    whoCanRead
                 } else {
+                    FieldLabel(text: "Privacy Level")
+                    // Circles is not selectable until it is on for the account;
+                    // an entry already saved with it keeps showing it.
                     SelectField(options: Self.privacyOptions, selection: $privacy, disabled: disabled,
                                 unselectable: Self.unselectablePrivacy)
                     FieldDescription(text: Self.privacyDescription(privacy))
@@ -118,6 +192,64 @@ struct PrivacySelectorView: View {
             }
         }
         .padding(.vertical, 12)
+    }
+}
+
+extension PrivacySelectorView {
+    /// "Who can read this": the choices as buttons, then what the choice means.
+    @ViewBuilder fileprivate var whoCanRead: some View {
+        FieldLabel(text: Self.whoCanReadLabel)
+        HStack(spacing: 8) {
+            ForEach(Self.choices(allowCircles: allowCircles, allowPublic: !hidePublic), id: \.0) { choice in
+                let selected = privacy == choice.0
+                let off = choice.0 == .public && lockPublic
+                Button {
+                    privacy = choice.0
+                } label: {
+                    Text(choice.1)
+                        .font(LooreFont.sans(15, selected ? .regular : .light))
+                        .foregroundStyle(selected ? LooreColor.textPrimary : LooreColor.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(selected ? LooreColor.bgCard : LooreColor.bgSurface,
+                                    in: RoundedRectangle(cornerRadius: LooreRadius.control))
+                        .overlay(RoundedRectangle(cornerRadius: LooreRadius.control)
+                            .strokeBorder(selected ? LooreColor.accent : LooreColor.border))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled || off)
+                .opacity(off ? 0.4 : 1)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("privacy.choice.\(choice.0.rawString)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Self.whoCanReadLabel)
+        switch privacy {
+        case .circles where allowCircles:
+            if let threadAudience {
+                FieldDescription(text: Self.threadNote(threadAudience, sent: true))
+            } else if let audience {
+                CircleAudiencePicker(state: audience, disabled: disabled, onEditCircles: onEditCircles)
+            }
+        case .private:
+            FieldDescription(text: "No other user can read this.")
+        case .public:
+            FieldDescription(text: "Anyone can read this, also people who are not signed in.")
+        default:
+            EmptyView()
+        }
+        if let line = Self.writtenWithLine(writtenWith, privacy: privacy) {
+            Text(line)
+                .font(LooreFont.sans(15, .light))
+                .foregroundStyle(LooreColor.textPrimary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+                .accessibilityIdentifier("privacy.writtenWith")
+        }
     }
 }
 

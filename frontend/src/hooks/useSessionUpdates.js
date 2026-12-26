@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../api';
+import { INTRODUCTION_PAGE_PREFIX } from '../utils/introductionsPlace';
 import { openedFromChangelog } from '../utils/fromChangelog';
+import { noteUpdates } from '../utils/homeLine';
 
 // The page a newly activated user lands on (the approval email links
 // here). The updates modal never opens over it (#392).
@@ -8,9 +10,11 @@ export const WELCOME_PATH = '/welcome';
 
 // A letter's page (first letters, /invitation/<code>): the invited person
 // arrives there from X and goes on into a private reflection, so a visit
-// that starts on it does not ask either, as for /welcome.
+// that starts on it does not ask either, as for /welcome. The same for the
+// page of a person somebody wrote to (/introduction/<token>).
 export function isLetterPath(pathname) {
-  return typeof pathname === 'string' && pathname.startsWith('/invitation/');
+  return typeof pathname === 'string'
+    && (pathname.startsWith('/invitation/') || pathname.startsWith(INTRODUCTION_PAGE_PREFIX));
 }
 
 // The account deletion confirmation (emailed link), the restore offer,
@@ -146,6 +150,7 @@ export function useSessionUpdates(user, pathname) {
         (s) => !shownBeforeTerms.current.includes(s.id));
       const count = changelog.length +
         (d.notifications?.length || 0) + (d.polls?.length || 0);
+      noteUpdates(d, user.username);
       if (count > 0) setUpdates({ ...d, changelog });
     }).catch(() => {});
   }, [user, pathname]);

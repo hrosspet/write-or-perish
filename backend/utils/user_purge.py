@@ -27,7 +27,9 @@ doing themselves"):
   metadata only, never content, so nothing is ever decrypted, and every
   statement is scoped to the one user: other users' rows are changed only
   where a foreign key to a deleted row requires it (a reply's
-  ``linked_node_id``, a draft's ``parent_id``), and then only that column.
+  ``linked_node_id``, a draft's ``parent_id``), and then only that column;
+  and what others were shown of the user in an introduction goes
+  (``introduction_requests.forget_account``).
   Before it deletes the stored X connection, it revokes the connection's
   tokens at X; a failed call is logged and never stops the purge.
 * ``count_user_data`` is the dry run: the same counts, nothing changed.
@@ -78,19 +80,24 @@ from sqlalchemy import and_, case, false, func, or_, select, true
 
 from backend.extensions import db
 from backend.models import (
-    HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
+    HIDDEN_ROW_TABLES, APICostLog, ArtifactView, DeletedIntention, Draft,
+    Errand, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, FirstMessageDraft, IntentionsRun, LetterDraft, NewsRender,
+    FeedRender, FirstMessageDraft, FixAnswer, FixCopy, FixRequest,
+    IntentionsRun, Introduction, IntroductionCard, IntroductionSearch,
+    LetterDraft, NewsRender,
     Node,
     NodeContextArtifact,
     NodeEmbedding,
     NodeTranscriptChunk,
-    NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
-    PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
+    NodeVersion, OwnHome, OwnHomeProposal, PollDraftBatchJob, PollResponse,
+    PrefillBundleLoad, PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft,
-    StreamingPiece, StreamingRecording, TTSChunk, Thread,
+    ShareLook, ShareSuggestion, StreamingPiece, StreamingRecording, TTSChunk,
+    Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
+    YearReview,
 )
 from backend.utils import tool_record
 from backend.utils.draft_settings import settings_without_place
@@ -108,6 +115,7 @@ _DATED_USER_TABLES = {
     ArtifactView: ArtifactView.viewed_at,
     ProfileBlockedRange: ProfileBlockedRange.created_at,
     IntentionsRun: IntentionsRun.started_at,
+    FixCopy: FixCopy.created_at,
     StreamingPiece: StreamingPiece.created_at,
     StreamingRecording: StreamingRecording.created_at,
 }
@@ -1023,6 +1031,13 @@ def _stop_in_flight(user_id, dry_run, plan, scope):
     response_ids = {r for (r,) in db.session.query(PollResponse.id).filter(
         scope.rows(PollResponse))}
 
+    # Errands (A.240) under way: the worker sends nothing more. A content
+    # deletion's purge stops those of before the request; one agreed
+    # since is the fresh start's.
+    from backend.utils import errands
+    counts["errands_stopped"] = errands.stop_all(
+        user_id, rows=scope.rows(Errand), dry_run=dry_run)
+
     if dry_run:
         for model, belongs, key in _batch_tables(user_id, response_ids,
                                                  scope):
@@ -1138,7 +1153,12 @@ _USER_TABLES = (
     (UserProfile, "user_profile"),
     (UserTodo, "user_todo"),
     (UserArtifact, "user_artifact"),
+    (YearReview, "year_review"),
     (ArtifactView, "artifact_view"),
+    # Their own Home page (its versions are user_artifact rows): what the
+    # page keeps, and a page asked for and not kept yet.
+    (OwnHome, "own_home"),
+    (OwnHomeProposal, "own_home_proposal"),
     (UserPrompt, "user_prompt"),
     (UserFeedback, "user_feedback"),
     (UserNotification, "user_notification"),
@@ -1163,6 +1183,30 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # Introductions (INTRODUCTIONS_V1): the people shown to the account
+    # with the messages and pages made for them, its searches and its
+    # card. Where the account was shown to others: introduction_requests.
+    # forget_account. The pool itself (public_person) is nobody's account.
+    (Introduction, "introduction"),
+    (IntroductionSearch, "introduction_search"),
+    (IntroductionCard, "introduction_card"),
+    # The inferred intentions the person deleted on their Intentions page
+    # (utils/deleted_intentions).
+    (DeletedIntention, "deleted_intention"),
+    # Share suggestions: the looks through the account's writing (numbers
+    # and states). What they found goes first of all, before the drafts
+    # some of it became (_purge_round).
+    (ShareLook, "share_look"),
+    # What the person asked for (FIX_REQUESTS_V1): their copies' rows (the
+    # copies themselves are erased at the request, _after_hiding), what
+    # they said about each version, and the requests.
+    (FixCopy, "fix_copy"),
+    (FixAnswer, "fix_answer"),
+    (FixRequest, "fix_request"),
+    # Errands (A.240): the note, what was left out of it, the questions
+    # and answers, what came back. Those whose entries go in a round have
+    # gone with them (_delete_node_rows_dependents).
+    (Errand, "errand"),
     # What is remembered of the account's recordings beside their drafts
     # (utils/recording_pieces, A.247): settings, piece numbers and digests.
     (StreamingPiece, "streaming_piece"),
@@ -1238,6 +1282,8 @@ def _count_user_data(user_id, plan, scope):
             ReferenceAction.item_id.in_(item_ids))),
         "draft": _count(Draft, scope.rows(Draft)),
         "share_draft": _count(ShareDraft, scope.rows(ShareDraft)),
+        "share_suggestion": _count(ShareSuggestion,
+                                   scope.rows(ShareSuggestion)),
         "external_item": _count(ExternalItem, scope.rows(ExternalItem)),
         "external_item_embedding": _count(ExternalItemEmbedding, or_(
             ExternalItemEmbedding.item_id.in_(item_ids),
@@ -1252,6 +1298,21 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(Node, col.in_(deleted_ids), plan.not_owned(U))
     for model, key in _USER_TABLES:
         c[key] = _count(model, scope.rows(model))
+    from backend.utils.introduction_requests import of_account
+    c["introduction.other_user_id"] = _count(
+        Introduction, of_account(U, scope.requested_at))
+    # Circles: the audiences and notes of the user's nodes, and the rows
+    # of Circles this scope deletes (circles.user_rows_filters).
+    from backend.utils import circles as cz
+    c["node_audience"] = sum(
+        _count(model, cond) for model, cond in cz.node_rows_filters(owned_ids))
+    for model, cond, key in cz.user_rows_filters(
+            U, everything=scope.everything, before=scope.requested_at):
+        c[key] = _count(model, cond)
+    if scope.everything:
+        from backend.models import ThreadOfTwo
+        from backend.utils.thread_of_two import naming
+        c["thread_of_two"] = _count(ThreadOfTwo, naming(U))
 
     user = db.session.get(User, U)
     from backend.utils.cohort import reflection_texts_count
@@ -1308,6 +1369,12 @@ def _delete_node_rows_dependents(ids, counts):
             (ReferenceAction, ReferenceAction.node_id, "reference_action"),
     ):
         counts[key] += _delete(model, col.in_(ids))
+    # Circles: who the entries were shared with, and the notes about them.
+    from backend.utils.circles import node_rows_filters
+    for model, cond in node_rows_filters(ids):
+        counts["node_audience"] += _delete(model, cond)
+    from backend.utils.errands import entries_gone
+    counts["errand"] += entries_gone(ids)
 
 
 def _clear_references_to(ids, plan, counts):
@@ -1355,7 +1422,9 @@ def _tombstone(ids, now):
     return Node.query.filter(Node.id.in_(ids)).update({
         Node.content: None,
         Node.streaming_content: None,
+        Node.heard_chars: None,
         Node.tool_calls_meta: None,
+        Node.written_with: None,
         Node.public_slug: None,
         Node.source_key: None,
         Node.send_key: None,
@@ -1467,6 +1536,9 @@ def _purge_round(user, plan, counts, heartbeat):
         counts["external_account"] += _delete(ExternalAccount,
                                               ExternalAccount.user_id == U)
     counts["draft"] += _delete(Draft, scope.rows(Draft))
+    # Suggestions first: they name the draft they became.
+    counts["share_suggestion"] += _delete(ShareSuggestion,
+                                          scope.rows(ShareSuggestion))
     counts["share_draft"] += _delete(ShareDraft, scope.rows(ShareDraft))
     counts["feed_pick"] += _delete(FeedPick, scope.rows(FeedPick))
     counts["reference_action"] += _delete(ReferenceAction,
@@ -1533,10 +1605,33 @@ def _purge_round(user, plan, counts, heartbeat):
             UserRecentContext.profile_id.in_(chunk),
             scope.other_rows(UserRecentContext)).update(
             {UserRecentContext.profile_id: None}, synchronize_session=False)
+    # Its introductions, those of others with the account in them, and
+    # everybody's copies of both. Commits (also what is above).
+    from backend.utils.introduction_requests import forget_account
+    for key, n in forget_account(U, scope.requested_at,
+                                 scope.rows(Introduction)).items():
+        counts[key] += n
     for model, key in _USER_TABLES:
         if model is ExternalAccount:
             continue
         counts[key] += _delete(model, scope.rows(model))
+    # Circles. An account deletion: the user's circles with their
+    # members and shares, their memberships in other people's circles,
+    # the entries they were named for, the mutes by and of them, and the
+    # notes other people hold about their entries. "Delete all my
+    # content": the circles the user made and the list of people they
+    # hid; their place in other people's circles, the entries they were
+    # named for and other people's mutes of them stay (Peter,
+    # 2026-11-11; circles.user_rows_filters).
+    from backend.utils.circles import user_rows_filters
+    for model, cond, key in user_rows_filters(
+            U, everything=scope.everything, before=scope.requested_at):
+        counts[key] = counts.get(key, 0) + _delete(model, cond)
+    if scope.everything:
+        # The threads Loore opened for this person and one other: they
+        # hold what Loore wrote about them (utils/thread_of_two).
+        from backend.utils.thread_of_two import forget_person
+        counts["thread_of_two"] += forget_person(U)
     # First letters: the reflection's first message and the question it
     # asks, kept on the founder's invitation, hold the person's
     # information too (Peter, 2026-12-07); the thread made ahead went with
@@ -1857,6 +1952,10 @@ def _after_hiding(user, job):
     soft-deleted discards its text (the completion task's own check)."""
     _settle_request(user, job)
     _drop_public_pages(user)
+    # A private copy to try a fix in may hold the person's entries: erased
+    # now (FIX_REQUESTS_V1; nothing to do without one).
+    from backend.utils.fix_requests import erase_all
+    erase_all(user.id)
     try:
         _dispatch_batch_cancel(user.id, job.id, job.requested_at)
     except Exception as e:  # noqa: BLE001 - the collectors drop the rest

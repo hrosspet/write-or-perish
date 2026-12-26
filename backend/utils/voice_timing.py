@@ -56,6 +56,25 @@ STAGES = (
     ("ready", "rec_stop", "chunk_ready"),
 )
 
+# A turn of a live call (docs/LIVE-CALL.md): from the request that brings
+# the words to the first text and the first part of the speech on their way
+# to the page. All of it is the server's; what the page adds is before
+# (the pause, the last words) and after (the first sound).
+CALL_STAGES = (
+    ("save", "turn_received", "turn_saved"),
+    ("queue", "turn_saved", "llm_task_start"),
+    ("context", "llm_task_start", "llm_request"),
+    ("model", "llm_request", "first_text"),
+    ("cut", "first_text", "chunk_cut"),
+    ("tts_first", "chunk_cut", "tts_first_byte"),
+    ("tts_rest", "tts_first_byte", "tts_last_byte"),
+    ("publish", "tts_last_byte", "chunk_published"),
+    ("send", "chunk_published", "part_sent"),
+    ("text", "turn_received", "text_sent"),
+    ("part", "turn_received", "part_sent"),
+)
+_CALL_PREFIX = "voice_timing_call:"
+
 # A turn whose playback waited for a tap (iOS never autoplays: the
 # browser marks autoplay_blocked, and play_pressed for the app's own play
 # button) has the user's reaction time in h and total. Those two are left
@@ -132,12 +151,12 @@ def _write(node_id, marks, facts):
                        exc_info=True)
 
 
-def stage_seconds(marks):
+def stage_seconds(marks, stages=STAGES + TAP_STAGES):
     """{stage: seconds} for every stage whose two marks exist (h and total
     not for a turn started from a tap, see TAP_STAGES)."""
     out = {}
     tapped = "play_pressed" in marks or "autoplay_blocked" in marks
-    for name, start, end in STAGES + TAP_STAGES:
+    for name, start, end in stages:
         if tapped and name in _NOT_WITH_TAP:
             continue
         if start in marks and end in marks:
@@ -145,7 +164,7 @@ def stage_seconds(marks):
     return out
 
 
-def record(node_id):
+def record(node_id, stages=STAGES + TAP_STAGES):
     """The turn's marks, facts and stage lengths so far."""
     marks, facts = {}, {}
     try:
@@ -165,7 +184,7 @@ def record(node_id):
         elif kind == "x":
             facts[name] = value
     return {"node_id": node_id, "marks": marks, "facts": facts,
-            "stages": stage_seconds(marks)}
+            "stages": stage_seconds(marks, stages)}
 
 
 def log_summary(rec):
@@ -174,6 +193,28 @@ def log_summary(rec):
     facts = " ".join(f"{k}={v}" for k, v in sorted(rec["facts"].items()))
     logger.info("voice-timing node=%s summary %s %s",
                 rec["node_id"], stages, facts)
+
+
+def remember_call_turn(user_id, node_id):
+    """Add the reply *node_id* to *user_id*'s turns of live calls."""
+    try:
+        r = _redis()
+        if r is None:
+            return
+        key = f"{_CALL_PREFIX}{user_id}"
+        r.zadd(key, {str(node_id): time.time()})
+        r.zremrangebyrank(key, 0, -RECENT_TURNS - 1)
+        r.expire(key, TTL_SECONDS)
+    except Exception:  # timing never breaks a turn
+        logger.warning("voice-timing user=%s: Redis write failed", user_id,
+                       exc_info=True)
+
+
+def recent_call_turns(user_id, limit=RECENT_TURNS):
+    """*user_id*'s last turns in live calls, newest first, as records with
+    CALL_STAGES."""
+    return [record(node_id, CALL_STAGES) for node_id in recent_turns(
+        user_id, limit, prefix=_CALL_PREFIX)]
 
 
 def remember_turn(user_id, node_id):
@@ -196,13 +237,13 @@ def remember_turn(user_id, node_id):
                        exc_info=True)
 
 
-def recent_turns(user_id, limit=RECENT_TURNS):
+def recent_turns(user_id, limit=RECENT_TURNS, prefix=_USER_PREFIX):
     """*user_id*'s recent turn node ids, newest first."""
     try:
         r = _redis()
         if r is None:
             return []
-        ids = r.zrevrange(f"{_USER_PREFIX}{user_id}", 0, limit - 1)
+        ids = r.zrevrange(f"{prefix}{user_id}", 0, limit - 1)
     except Exception:  # timing never breaks a turn
         logger.warning("voice-timing user=%s: Redis read failed", user_id,
                        exc_info=True)
@@ -233,10 +274,10 @@ def recent_turns_all(since, limit=ALL_TURNS):
     return out
 
 
-def medians(records):
+def medians(records, stages=STAGES + TAP_STAGES):
     """{stage: median seconds} over the records that have the stage."""
     out = {}
-    for name, _start, _end in STAGES + TAP_STAGES:
+    for name, _start, _end in stages:
         values = sorted(r["stages"][name] for r in records
                         if name in r["stages"])
         if not values:

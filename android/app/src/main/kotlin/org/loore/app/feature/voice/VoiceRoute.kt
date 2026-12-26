@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import org.loore.app.call.CallPermissions
 import org.loore.app.state.AppContainer
 import org.loore.app.state.SessionModels
 import org.loore.core.nav.AppRoute
@@ -28,7 +29,7 @@ import org.loore.core.voice.VoiceScreenModel
  * the iPhone; refusing either leaves the app usable.
  */
 @Composable
-fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionModels) {
+fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int, container: AppContainer, models: SessionModels) {
     val context = LocalContext.current
     val audio = container.audio
     val pending = remember { arrayOfNulls<CompletableDeferred<Boolean>>(2) }
@@ -57,14 +58,16 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
             override suspend fun requestNotificationPermission() {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
                 if (granted(context, Manifest.permission.POST_NOTIFICATIONS)) return
-                val prefs = context.getSharedPreferences("loore_device", android.content.Context.MODE_PRIVATE)
-                // Asked once, at the first record tap; the system remembers a refusal.
-                if (prefs.getBoolean(ASKED_NOTIFICATIONS, false)) return
-                prefs.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply()
+                val prefs = CallPermissions.prefs(context)
+                // Asked once, at the first record tap or call; the system remembers a refusal.
+                if (prefs.getBoolean(CallPermissions.ASKED_NOTIFICATIONS, false)) return
+                prefs.edit().putBoolean(CallPermissions.ASKED_NOTIFICATIONS, true).apply()
                 val answer = CompletableDeferred<Boolean>().also { pending[1] = it }
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 answer.await()
             }
+
+            override fun callPressed() = audio.call.press()
 
             override fun voiceScreenVisible(visible: Boolean) = audio.setVoiceScreenVisible(visible)
         }
@@ -83,6 +86,7 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
             parentId = route.parentId,
             resumeLLMId = route.resumeLLMId,
             glean = route.glean,
+            page = models.voicePage(tab, index, route),
         )
     }
     DisposableEffect(model) {
@@ -94,6 +98,9 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
     LaunchedEffect(model) { model.load() }
     VoiceScreen(model, audio.inputLevel, proposal = { content, nodeId, meta ->
         VoiceProposal(container, models, audio.voice, content, nodeId, meta)
+    }, errand = { content, nodeId, meta ->
+        // The session goes on: the note is a link, not the next page (A.240).
+        org.loore.app.feature.errand.ErrandOffer(nodeId, content, meta, container.app, models, stay = true)
     })
 }
 
@@ -145,8 +152,6 @@ private fun VoiceProposal(
         if (route is AppRoute.Thread) models.openThread(route.id) else app.open(route)
     })
 }
-
-private const val ASKED_NOTIFICATIONS = "loore_asked_notifications"
 
 private fun granted(context: android.content.Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED

@@ -46,6 +46,7 @@ from backend.utils.audio_storage import (
 from backend.utils.webm_utils import (
     audio_work_deadline, concat_fragmented_media,
 )
+from backend.utils.answer_recordings import is_answer
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.encryption import decrypt_file_to_temp, encrypt_content
 from backend.utils.cost import calculate_audio_cost_microdollars
@@ -416,6 +417,14 @@ def _voice_approval_skip(user_id, parent_id):
     if waiting_in_thread(user_id, Node.query.get(parent_id)):
         return VOICE_REPLY_SKIPPED_APPROVAL
     return None
+
+
+def _reads_only_thread(user_id, parent_id):
+    """The turn answers in a shared thread where Loore reads only the
+    thread (Circles): its request carries no prompt, so none is warmed."""
+    from backend.utils.circles import reads_only_thread, reply_thread_entry
+    return parent_id is not None and reads_only_thread(
+        reply_thread_entry(db.session.get(Node, parent_id), user_id))
 
 
 def _voice_reply_refusal(user_id, parent_id, draft):
@@ -1826,6 +1835,7 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
             and _ai_replies_allowed(user_id, parent_id)
             and _voice_reply_refusal(user_id, parent_id, draft) is None
             and _voice_approval_skip(user_id, parent_id) is None
+            and not _reads_only_thread(user_id, parent_id)
             and not _voice_thread_too_long(user_id, parent_id, model)):
         try:
             model_cfg = flask_app.config["SUPPORTED_MODELS"].get(model)
@@ -1996,7 +2006,8 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
     # A part of the recording that is not at the server at all.
     missing_note = (recording_limits.NOTE_MISSING
                     if chunks and (look.missing or look.gaps) else None)
-    if draft.parent_id is None and label != 'Voice':
+    if (draft.parent_id is None and label != 'Voice'
+            and not is_answer(label)):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if failed_chunks:
             final_content = (

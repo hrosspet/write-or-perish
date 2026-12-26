@@ -63,16 +63,26 @@ def _anthropic_filter(config):
                APICostLog.model_id.like("claude%"))
 
 
+# The companies that only make speech, by how their models' ids begin:
+# ElevenLabs (A.237), Azure (A.238).
+_SPEECH_IDS = {"elevenlabs": "eleven\\_%", "azure": "azure-%"}
+
+
 def get_month_spend_microdollars(config, provider=None, now=None):
     """Month-to-date spend in microdollars, optionally filtered by provider
-    ("anthropic" / "openai")."""
+    ("anthropic" / "openai" / "elevenlabs" / "azure")."""
     q = db.session.query(
         func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
     ).filter(APICostLog.created_at >= month_start(now))
     if provider == "anthropic":
         q = q.filter(_anthropic_filter(config))
     elif provider == "openai":
-        q = q.filter(~_anthropic_filter(config))
+        q = q.filter(~_anthropic_filter(config),
+                     *(~APICostLog.model_id.like(ids, escape="\\")
+                       for ids in _SPEECH_IDS.values()))
+    elif provider in _SPEECH_IDS:
+        q = q.filter(APICostLog.model_id.like(_SPEECH_IDS[provider],
+                                              escape="\\"))
     return int(q.scalar() or 0)
 
 
@@ -1252,6 +1262,23 @@ def refresh_user_cap(user_id, config):
         return None
 
 
+def recheck_user_cap(user_id, config, lowered=False):
+    """The cost of a request that was written down as running is known now
+    (utils/errands.settle): the account's block is set from the spend.
+    *lowered*: the row had counted with more until now, so a block that the
+    spend no longer reaches is taken back."""
+    result = refresh_user_cap(user_id, config)
+    if not lowered or result is None:
+        return result
+    from backend.models import User
+    user = db.session.get(User, user_id)
+    if user is not None:
+        reconcile_trial_cap(user, config)
+        reconcile_user_spend_block(user, config)
+        db.session.commit()
+    return result
+
+
 @event.listens_for(APICostLog, "after_insert")
 def _dispatch_user_cap_check(mapper, connection, target):
     """After any cost row is written, schedule a (deferred, out-of-band)
@@ -1265,6 +1292,8 @@ def _dispatch_user_cap_check(mapper, connection, target):
             return
         if target.user_id is None:
             return
+        if target.running_microdollars is not None:
+            return      # an estimate: recheck_user_cap, when it is over
         from backend.tasks.spend_monitor import enforce_user_cap
         enforce_user_cap.apply_async(
             args=[target.user_id], countdown=ENFORCE_CAP_DELAY_SECONDS)

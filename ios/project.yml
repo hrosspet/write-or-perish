@@ -144,6 +144,12 @@ targets:
     platform: iOS
     sources:
       - path: LooreTests
+      # The web call's own rules, replayed here (docs/LIVE-CALL.md, "iPhone";
+      # CallConformance.swift): a change there without one here fails this
+      # target's tests.
+      - path: ../frontend/src/call/conformance
+        includes: ["*.json"]
+        buildPhase: resources
     dependencies:
       - target: Loore
     settings:

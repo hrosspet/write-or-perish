@@ -924,12 +924,14 @@ nothing in the app drops them.
 OpenAI shuts off `gpt-4o-mini-tts`, and every model of `/v1/audio/speech`,
 on **2027-01-06**. From then on every spoken reply, profile and saved
 reference, the streamed voice reply and the announcement and refusal clips
-fail unless production runs the realtime engine. `TTS_ENGINE` chooses the
-engine for all of them; speech stays OpenAI's for everyone with either.
+fail unless production runs another engine. `TTS_ENGINE` chooses the engine
+for all of them; speech stays OpenAI's for everyone with the first two. The
+third, `elevenlabs`, and the fourth, `azure`, send the texts to another
+company: read "Switching to ElevenLabs" or "Switching to Azure" below first.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`) |
+| `TTS_ENGINE` | `speech` | `speech`: `/v1/audio/speech`, `gpt-4o-mini-tts`, voice `alloy` (until 2027-01-06). `realtime`: the Realtime API (`backend/utils/realtime_speech.py`). `elevenlabs`: ElevenLabs (`backend/utils/elevenlabs_speech.py`, settings in [SPEECH-ELEVENLABS.md](SPEECH-ELEVENLABS.md)). `azure`: Microsoft's Azure Speech (`backend/utils/azure_speech.py`, settings in [SPEECH-AZURE.md](SPEECH-AZURE.md)) |
 | `TTS_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | Needs a row in `REALTIME_SPEECH_PRICING` (`backend/config.py`); `gpt-realtime-2.1` has one too (about 3.4 times the price) |
 | `TTS_REALTIME_VOICE` | `alloy` | One of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar |
 | `TTS_READ_CHECK_EDGE` | on | `false` turns off the transcription of each part's first and last 6 s |
@@ -946,7 +948,9 @@ typo shows as a failed deploy rather than as failing speech.
    restart, and play to the end, listening for missing words and sentence
    endings:
    - one long reply (several parts of up to 4,096 characters),
-   - one reply in Slovak,
+   - one reply in Slovak, and one in Chinese or Japanese if an account
+     writes in it (their lengths are estimated by script,
+     `backend/utils/spoken_length.py`, from one short reading each),
    - a profile and a voice turn.
 
    Locally works too; the local images need the `websockets` package from
@@ -990,13 +994,128 @@ the switch makes all of its parts again with the new engine (one audio,
 one voice). The four announcement and refusal clips are made once more
 with the new voice on their next request.
 
+### Switching to ElevenLabs (A.237)
+
+What it does and what was measured: [SPEECH-ELEVENLABS.md](SPEECH-ELEVENLABS.md).
+On staging or locally the steps below are enough. **Not in production before
+people have been told** who gets the texts (the privacy page, and the
+sentences in the web and phone apps that name OpenAI for reading aloud) and
+the provider's terms for this use are settled.
+
+1. In the ElevenLabs account: switch off "Improve the models for everyone"
+   (Terms and privacy, Data use); make a key with the permissions
+   `text_to_speech` and `speech_history_write` and nothing else, with a limit
+   of credits.
+2. In the server's environment file, for the web server and the workers:
+
+   ```bash
+   TTS_ENGINE=elevenlabs
+   ELEVENLABS_API_KEY=...
+   # optional, these are the defaults (the voice is Brian):
+   TTS_ELEVENLABS_MODEL=eleven_v4_turbo
+   TTS_ELEVENLABS_VOICE=nPczCjzI2devNBz1zQrb
+   ```
+
+3. Restart the web and worker services (or deploy).
+4. Check: make one spoken reply. The worker's log shows
+   `ElevenLabs speech <request id>: N chars, S s of audio, first ...` per part.
+   Then look into the account's history: it must be empty again. An error "the key may not
+   delete from the history" means that the key lacks the second permission.
+5. When speech fails: `ElevenLabsSpeechFailed` in the log carries their code
+   (`quota_exceeded`: no credits left; `invalid_api_key`; `voice_not_found`).
+   `HTTP 429` at the end, after five waits: the plan allows too few requests
+   at the same time.
+
+### Switching to Azure (A.238)
+
+What it does and what nobody has tried yet: [SPEECH-AZURE.md](SPEECH-AZURE.md).
+**The engine has never spoken with the real service**, so step 2 comes before
+any server. **Not in production before people have been told** who gets the
+texts (the privacy page, and the sentences in the web and phone apps that name
+OpenAI for reading aloud).
+
+1. In the Azure portal: a "Speech" resource in Germany West Central, tier S0
+   (the free tier F0 is enough for step 2, but only the paid tier's sound may
+   be used commercially). Take one of its two keys.
+2. Listen first. A few invented sentences with this engine and without the
+   app, from the repository's root, with the backend's Python:
+
+   ```bash
+   read -rs AZURE_SPEECH_KEY && export AZURE_SPEECH_KEY
+   python - <<'PY'
+   import os, wave
+   from backend.utils import azure_speech as az
+   speaker = az.Speaker(os.environ["AZURE_SPEECH_KEY"], "germanywestcentral",
+                        "en-US-AvaMultilingualNeural")
+   for n, text in enumerate((
+           "I hear you. You wrote it down in Loore, and that was enough.",
+           "Rozumím ti. Zapsala sis to v Loore a na dnešek to stačilo.",
+           "Rozumiem ti. Zapísala si si to v Loore a na dnešok to stačilo.")):
+       reading = speaker.speak(text)
+       with wave.open(f"azure-{n}.wav", "wb") as f:
+           f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000)
+           f.writeframes(reading.pcm)
+       print(n, round(reading.first_audio_s, 2), round(reading.total_s, 2))
+   PY
+   ```
+
+   Listen to the beginning of each file, and to how "Loore" is said.
+3. In the server's environment file, for the web server and the workers, on
+   staging first:
+
+   ```bash
+   TTS_ENGINE=azure
+   AZURE_SPEECH_KEY=...
+   # optional, these are the defaults:
+   AZURE_SPEECH_REGION=germanywestcentral
+   TTS_AZURE_VOICE=en-US-AvaMultilingualNeural
+   ```
+
+4. Restart the web and worker services (or deploy). A wrong name or a missing
+   key stops the app at its start and names the setting.
+5. Check: make one spoken reply and one long reading in the language of most
+   entries. The worker's log shows `Azure speech <request id>: N chars, S s of
+   audio, first audio ...` per part; the admin's spending shows an amount for
+   Azure.
+6. When speech fails, `Azure speech failed after ...` in the log carries the
+   status. `wrong_key_or_region (HTTP 401)`: the key belongs to another
+   region. `bad_request (HTTP 400)`: the voice's name, or a sign the service
+   does not take. `too_many_requests (HTTP 429)` after five waits: the service
+   is full for this voice in this region, or the free tier's 20 requests a
+   minute. `wrong_length` or `silence`: the sound was refused by Loore.
+
 ### Switching back
 
-Before 2027-01-06 only: remove `TTS_ENGINE` (or set `speech`) and restart
-the web and worker services. Audio made with the realtime engine stays and
+From ElevenLabs or Azure: set `TTS_ENGINE` to another engine and restart. From
+the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE` (or set
+`speech`) and restart the web and worker services. Audio made with the realtime engine stays and
 plays; a run retried after switching back makes its parts again with the
 Speech API engine. After 2027-01-06 the Speech API engine fails every
 call; switch the realtime model or voice instead.
+
+## Live voice calls: switching them on
+
+`docs/LIVE-CALL.md` says what a call is. Everything about it is off until
+`LIVE_CALL_V1` is on.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `LIVE_CALL_V1` | `false` | On: admins and `LIVE_CALL_USER_IDS` can call. Off: every `/api/call` route answers 404 and the page shows no entry |
+| `LIVE_CALL_USER_IDS` | empty | Comma-separated user ids |
+| `LIVE_CALL_FOR_ALL` | `false` | Everyone, while `LIVE_CALL_V1` is on |
+| `LIVE_CALL_EFFORT` | `low` | The effort of a call's replies, for models that take one. Set but empty: the model's usual effort (about 1 s slower to the first word) |
+| `LIVE_CALL_TRANSCRIBE_MODEL` | `gpt-live-transcribe` | Needs a row in `AUDIO_PRICING` (`backend/config.py`) |
+
+The web app and both Celery workers read them: restart all three after a
+change.
+
+A call's replies run in the interactive worker, one slot for each reply
+while it is written and spoken. With three slots a third person calling at
+the same time as two others, or as anybody's voice or text reply, waits for
+a slot before a word is written (`queue` in `GET /api/call/timing`).
+Raising the interactive worker's concurrency (see "Celery queue split") is a
+condition for giving calls to anybody but the admins: in a test five calls on
+three slots delayed 4 to 5 of 16 replies of other people, by up to 5.9 s.
 
 ## Limits on emails to typed-in addresses
 

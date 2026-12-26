@@ -27,6 +27,8 @@ from collections import deque
 from backend.utils.audio_processing import (
     MIN_FIRST_CHUNK_CHARS, TTS_AUDIO_SECS_PER_CHAR, TTS_CHUNK_OVERHEAD_SECS,
     TTS_GEN_CHARS_PER_SEC, TTS_MAX_CHARS, _split_at_sentence, _split_at_word)
+from backend.utils.spoken_length import (
+    SENTENCE_ENDS, WIDE_CLOSING, past_wide_end, reach, spoken_length)
 from backend.utils.spoken_links import LinkSpeaker
 from backend.utils.timefmt import _EDGE_STAMP_RE
 
@@ -90,7 +92,8 @@ class SpokenTextProjector:
     agentic reply): NORMAL speaks; STRUCT is a proposal's structured part
     (suppressed); VALUE suppresses the one-line value under a
     ``### Category``-style heading and then speaks the TRAILING commentary
-    until the next ``###``; NOTE speaks the ``### Note`` body. FENCE
+    until the next ``###``; NOTE speaks the ``### Note`` body, or an
+    errand's offer (``### Errand``). FENCE
     suppresses a ``:::share`` block (in every mode) until its closing
     ``:::`` line."""
 
@@ -261,7 +264,9 @@ class SpokenTextProjector:
             if h in _VALUE_HEADINGS:
                 self._mode = self.VALUE
                 return
-            if h == "note" and mode != self.NORMAL:
+            if (h == "note" and mode != self.NORMAL) or h == "errand":
+                # An errand's offer (A.240): its sentence is the question
+                # a spoken yes answers.
                 self._mode = self.NOTE
                 return
             if _is_structural_heading(h):
@@ -332,13 +337,16 @@ class SpokenTextProjector:
 
 
 class Chunk:
-    __slots__ = ("text", "section_title", "section_index", "section_end")
+    # clause_end: cut inside a sentence (a live call's first chunk).
+    __slots__ = ("text", "section_title", "section_index", "section_end",
+                 "clause_end")
 
     def __init__(self, text, section_title, section_index, section_end):
         self.text = text
         self.section_title = section_title
         self.section_index = section_index
         self.section_end = section_end
+        self.clause_end = False
 
     def __repr__(self):
         return (f"Chunk({self.text!r}, {self.section_title!r}, "
@@ -346,15 +354,68 @@ class Chunk:
 
 
 def _last_confirmed_boundary(text):
-    """Index just past the last sentence end (.!? + whitespace, as
-    _split_at_sentence) that released text follows, or 0."""
-    for i in range(len(text) - 2, -1, -1):
-        if text[i] in ".!?" and text[i + 1] in " \n\r\t":
+    """Index just past the last sentence end (.!? + whitespace, or a
+    full-width mark, as _split_at_sentence) that released text follows,
+    or 0."""
+    # A row of full-width marks at the end can still go on: nothing there
+    # is confirmed, and looking at each of them would take the row's length
+    # squared.
+    decided = len(text.rstrip().rstrip(WIDE_CLOSING))
+    for i in range(min(decided, len(text) - 1) - 1, -1, -1):
+        end = past_wide_end(text, i, len(text))
+        if end:
+            return end
+        if text[i] in SENTENCE_ENDS and text[i + 1] in " \n\r\t":
             end = i + 1
             while end < len(text) and text[end] in " \n\r\t":
                 end += 1
             if text[end:].strip():
                 return end
+    return 0
+
+
+_CLAUSE_END_RE = re.compile(r"(?:[,;:]|(?<=\s)[-–—]|—)\s+")
+_OPENING, _CLOSING = "([{“„«", ")]}”“»"
+
+
+def _open_marks(text):
+    """Whether *text* ends inside brackets or a quotation."""
+    if text.count('"') % 2:
+        return True
+    depth = 0
+    for ch in text:
+        # “ closes a German quotation and opens an English one.
+        if ch in _CLOSING and depth and not (
+                ch == "“" and "„" not in text):
+            depth -= 1
+        elif ch in _OPENING:
+            depth += 1
+    return depth > 0
+
+
+def _clause_boundary(text, min_chars):
+    """Index just past the first end of a clause (comma, semicolon, colon,
+    dash) with at least *min_chars* before it where a sentence can be
+    spoken in two parts, or 0. Not inside a number, a quotation or
+    brackets, and not where the next word would sound like a new
+    beginning: one with a capital (except "I"), or the last one again."""
+    for m in _CLAUSE_END_RE.finditer(text):
+        head, rest = text[:m.end()].strip(), text[m.end():]
+        if len(head) < min_chars:
+            continue
+        word = re.match(r"\S+(?=\s)", rest)
+        if word is None:
+            return 0        # the next word isn't there yet
+        word = word.group(0)
+        before = head.rstrip(",;:-–— ")
+        if (not before
+                or not word[0].isalpha()
+                or (word[0].isupper() and not re.match(r"I\b", word))
+                or word.strip(".,;:!?").casefold()
+                == before.split()[-1].casefold()
+                or _open_marks(head)):
+            continue
+        return m.end()
     return 0
 
 
@@ -365,7 +426,14 @@ class ChunkPlanner:
     heading takes the next index, and a heading with no body before the
     next heading (or the end) produces no chunk."""
 
-    def __init__(self):
+    def __init__(self, min_first=MIN_FIRST_CHUNK_CHARS, clause_after=None):
+        """*min_first*: the fewest characters of the first chunk when it
+        is cut at the end of a sentence (a live call: fewer).
+        *clause_after* (a live call): once this many characters are there
+        without such a sentence end, the first chunk is cut at the end of
+        a clause; None: never."""
+        self._min_first = min_first
+        self._clause_after = clause_after
         self._next_section = 0
         self._section = None          # (index, title) receiving text
         self._heading = None          # (index, title) seen, no body yet
@@ -377,7 +445,9 @@ class ChunkPlanner:
 
     @property
     def pending_chars(self):
-        return len(self._pending) + sum(len(s[0]) for s in self._sealed)
+        """What is left to cut, in letters (spoken_length)."""
+        return spoken_length(self._pending) + sum(
+            spoken_length(s[0]) for s in self._sealed)
 
     @property
     def done(self):
@@ -431,7 +501,7 @@ class ChunkPlanner:
 
     def _split(self, text, limit):
         split = _split_at_sentence(text, limit)
-        if self.cut == 0 and split < MIN_FIRST_CHUNK_CHARS:
+        if self.cut == 0 and split < self._min_first:
             split = _split_at_word(text, limit)
         return split
 
@@ -442,8 +512,11 @@ class ChunkPlanner:
         cut then falls at a sentence boundary within the limit), or, with
         *jit* (text is arriving slowly and the queue is about to run
         out), at its last confirmed sentence boundary, if that leaves a
-        chunk of at least *min_chars*."""
-        chunk = self._take(limit, jit, min_chars)
+        chunk of at least *min_chars*. Both numbers are Latin letters: a
+        text in a script that takes longer to say is cut into fewer
+        characters (spoken_length.reach)."""
+        text = self._sealed[0][0] if self._sealed else self._pending
+        chunk = self._take(reach(text, limit), jit, reach(text, min_chars))
         if chunk is not None:
             self.cut += 1
         return chunk
@@ -472,13 +545,26 @@ class ChunkPlanner:
         elif jit:
             split = _last_confirmed_boundary(text)
             if not split or len(text[:split].strip()) < min_chars:
-                return None
+                return self._first_clause(text)
         else:
             return None
         head = text[:split].strip()
         self._pending = text[split:].lstrip()
         index, title = self._section
         return Chunk(head, title, index, False)
+
+    def _first_clause(self, text):
+        if (self._clause_after is None or self.cut
+                or len(text.strip()) < self._clause_after):
+            return None
+        split = _clause_boundary(text, self._min_first)
+        if not split:
+            return None
+        self._pending = text[split:]
+        index, title = self._section
+        chunk = Chunk(text[:split].strip(), title, index, False)
+        chunk.clause_end = True
+        return chunk
 
 
 # ── When to cut, and how big ────────────────────────────────────────────
@@ -519,10 +605,12 @@ class SpeechSchedule:
     than the batch schedule's would, and a slowly written one doesn't
     fall silent after its short first chunk."""
 
-    def __init__(self, rates=None):
+    def __init__(self, rates=None, min_first=MIN_FIRST_CHUNK_CHARS):
         """*rates*: the speech engine's timing model
         (audio_processing.speech_rates, #848); the module's figures (the
-        Speech API's) when not given."""
+        Speech API's) when not given. *min_first*: the fewest characters
+        of the turn's very first chunk (a live call: fewer)."""
+        self.min_first = min_first
         self.drain_at = None
         self.gen_rate = rates.gen_chars_per_sec if rates else GEN_RATE
         self.overhead = rates.overhead_secs if rates else OVERHEAD
@@ -555,7 +643,9 @@ class SpeechSchedule:
             return limit, True, 0, wake_at
         refill_at = (None if self.drain_at is None
                      else self.drain_at - self.refill_lead)
-        if refill_at is None or now >= refill_at:
+        if refill_at is None:
+            return limit, True, self.min_first, wake_at
+        if now >= refill_at:
             return limit, True, MIN_FIRST_CHUNK_CHARS, wake_at
         if wake_at is None:
             wake_at = refill_at

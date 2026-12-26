@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import ObjectDeletedError
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.extensions import db
-from backend.utils import draft_forms, send_once
+from backend.utils import answer_recordings, draft_forms, send_once
 from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
@@ -23,8 +23,8 @@ from backend.utils.audio_storage import (
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
 from backend.utils.draft_settings import (
-    chosen_settings, only_where_stricter, settings_for_form,
-    settings_of_recording, store_settings,
+    chosen_settings, only_where_stricter, recorded_for_form,
+    settings_for_form, store_settings,
 )
 from backend.utils.recording_files import piece_name
 from backend.utils.recording_finish import (
@@ -95,9 +95,15 @@ _PROPOSAL_DRAFT_LABELS = tuple(PROPOSAL_TOOLS) + (
 _RECORDING_LABELS = ("Voice", "Reflect", "Orient")
 
 
-def _recording_label_error(label):
-    """A 400 response unless *label* is one a recording may carry."""
+def _recording_label_error(label, draft=None):
+    """A 400 response unless *label* is one a recording may carry: one of
+    these, that of an answer (utils/answer_recordings), or the one its
+    *draft* has."""
     if label is None or label in _RECORDING_LABELS:
+        return None
+    if isinstance(label, str) and (
+            (draft is not None and draft.label == label)
+            or answer_recordings.may_record(current_user, label)):
         return None
     return jsonify({"error": "Invalid label"}), 400
 
@@ -119,9 +125,10 @@ def _input_drafts(node_id, parent_id):
     newest first. GET, POST and DELETE all start here, so autosave writes
     the row GET restores and a send deletes that same row.
 
-    Never a proposal-pending draft (#158), nor a recording the server
-    chain already saved as a node (llm_node_id / streaming_warning). Such
-    a row waits for its SSE all_complete, or, when the client polls
+    Never a proposal-pending draft (#158), the recording of an answer
+    (utils/answer_recordings), or a recording the server chain already
+    saved as a node (llm_node_id / streaming_warning). The last kind
+    waits for its SSE all_complete, or, when the client polls
     /status instead (the iPhone app always does), for the next
     streaming/init's _cleanup_stale_drafts. Picked as "the" draft with no
     ordering, it took the typed text out of GET's sight, and a send
@@ -131,7 +138,8 @@ def _input_drafts(node_id, parent_id):
     query = Draft.query.filter_by(user_id=current_user.id)
     query = _exclude_proposal_drafts(query)
     query = query.filter(Draft.llm_node_id.is_(None),
-                         Draft.streaming_warning.is_(None))
+                         Draft.streaming_warning.is_(None),
+                         answer_recordings.not_answer_clause())
     if node_id:
         query = query.filter_by(node_id=node_id)
     else:
@@ -277,7 +285,7 @@ def _as_recording(draft):
     note = recording_pieces.notes_for(
         current_user.id, [draft.session_id]).get(draft.session_id)
     return {"session_id": draft.session_id,
-            "recorded": settings_of_recording(draft),
+            "recorded": recorded_for_form(draft, current_user),
             **({"recovered": True, "note": note} if note else {})}
 
 
@@ -644,6 +652,7 @@ def get_interrupted_drafts():
         Draft.session_id.isnot(None),
         Draft.streaming_status == 'recording',
         Draft.llm_node_id.is_(None),
+        answer_recordings.not_answer_clause(),
     ).order_by(Draft.updated_at.desc())
 
     drafts = query.filter(not_live_clause()).all()
@@ -1104,6 +1113,22 @@ def init_streaming():
         return err
     privacy_level = data.get("privacy_level", "private")
     ai_usage = data.get("ai_usage", "none")
+    from backend.utils.privacy import validate_privacy_level
+    if not validate_privacy_level(privacy_level):
+        return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
+    # A recording under a shared node is read by the thread's audience
+    # (Circles), as a typed reply is.
+    if parent_id:
+        from backend.utils import circles as cz
+        parent = Node.query.get(int(parent_id))
+        if cz.reply_requires_circles(parent, privacy_level,
+                                     current_user.id):
+            privacy_level = "circles"
+        # In someone else's shared thread, wherever the parent sits in it,
+        # never Everyone: refused before the session (and the mic) starts.
+        refused = cz.new_reply_refusal(parent, privacy_level, current_user)
+        if refused is not None:
+            return refused
     # Payments on (#438): no transcription without the paid set, dictation
     # included, so the mic never opens for a recording nobody would turn
     # into text. Typing works as before.
@@ -2057,7 +2082,7 @@ def finalize_streaming(session_id):
 
     total_chunks = data.get("total_chunks")
     label = data.get("label")  # 'Voice', or none (_RECORDING_LABELS)
-    err = _recording_label_error(label)
+    err = _recording_label_error(label, draft)
     if err is not None:
         return err
     parent_id = data.get("parent_id")  # thread parent for LLM chain
@@ -2376,7 +2401,7 @@ def get_streaming_status(session_id):
             recording_pieces.memory_of(current_user.id, session_id)),
         # Asked anew with the text: they can have become stricter since the
         # form was offered the recording.
-        "recorded": settings_of_recording(draft),
+        "recorded": recorded_for_form(draft, current_user),
     }
     if draft.llm_node_id:
         status_data["llm_node_id"] = draft.llm_node_id
@@ -2543,6 +2568,7 @@ def _finish_session_entry(session_id, node, data, send_key, root_id,
     answer. *root_id* is the prompt entry put above it, or None. A step
     that an earlier request of the same press of Send did is not done
     again (utils/send_once)."""
+    from backend.utils.circles import audience_set_fields
     from backend.utils.node_split import split_chain_tip
 
     # Move the session's audio files and transcript chunk rows to the node
@@ -2575,7 +2601,8 @@ def _finish_session_entry(session_id, node, data, send_key, root_id,
         "parent_id": node.parent_id,
         "privacy_level": node.privacy_level,
         "ai_usage": node.ai_usage,
-        "created_at": node.created_at.isoformat() + "Z"
+        "created_at": node.created_at.isoformat() + "Z",
+        **audience_set_fields(node),
     }
     if root_id is not None:
         response["conversation_id"] = root_id
@@ -2639,7 +2666,10 @@ def save_streaming_as_node(session_id):
                                  // or, under a parent with no agentic prompt
                                  // above it, one attached under the parent
                                  // (like POST /textmode/from-node); a no-op
-                                 // inside an agentic thread
+                                 // inside an agentic thread, and for a
+                                 // reply that joins a shared thread
+                                 // (Circles), which stays directly under
+                                 // the parent
         "auto_generate": false,  // create + enqueue an LLM reply after the
                                  // entry (spend cap honored, like /textmode/start)
         "model": "optional model id for auto_generate",
@@ -2719,6 +2749,18 @@ def save_streaming_as_node(session_id):
             current_user.id, Node.query.get(draft.parent_id), privacy_level)
         if err is not None:
             return err
+    # The same check as a typed reply (circles.new_reply_refusal), for the
+    # level that would be stored, the form's (any level, Everyone
+    # included) or the one the recording started with (the node may have
+    # been shared since): under a shared node only "circles", and in
+    # someone else's shared thread, wherever the parent sits in it, never
+    # Everyone. Nothing is saved otherwise; the session stays.
+    if draft.parent_id:
+        from backend.utils import circles as cz
+        refused = cz.new_reply_refusal(Node.query.get(draft.parent_id),
+                                       privacy_level, current_user)
+        if refused is not None:
+            return refused
 
     # A day's public replies under other people's posts; the session
     # stays, so the entry can be saved later.
@@ -2770,13 +2812,35 @@ def save_streaming_as_node(session_id):
         if answer is not None:
             return answer
 
+    # The entry, under the node the recording replies to (or none: a new
+    # thread). Circles: a recorded reply into a shared thread joins its
+    # audience (the explicit act) and stays directly under the node, where
+    # the thread's people read it, as a typed reply under a Glean does
+    # (POST /textmode/from-node): no Text-mode prompt is attached between,
+    # since a prompt node is never read by them.
+    node = Node(
+        user_id=current_user.id,
+        human_owner_id=current_user.id,
+        parent_id=draft.parent_id,
+        node_type="user",
+        privacy_level=privacy_level,
+        ai_usage=ai_usage,
+        transcription_status="completed",
+        streaming_transcription=True,  # Mark as having chunked audio
+        send_key=send_key,
+    )
+    joined = False
+    if draft.parent_id is not None:
+        from backend.utils import circles as cz
+        joined = cz.join_reply(
+            node, Node.query.get(draft.parent_id), current_user.id)
+
     # Agentic new thread: system node with the textmode prompt pinned,
     # mirroring textmode.start_conversation. The user's entry then hangs
     # under it so the thread is an agentic session (tools, profile, todo
     # context) from its first turn.
-    user_parent_id = draft.parent_id
     system_node = None
-    if agentic and draft.parent_id is not None:
+    if agentic and draft.parent_id is not None and not joined:
         # A recorded reply inside an existing thread (the reply box under
         # a read reply, #323): the textmode prompt goes under the parent
         # when no agentic prompt sits above it, as POST /textmode/from-node
@@ -2801,8 +2865,8 @@ def save_streaming_as_node(session_id):
             parent_node, current_user.id, "textmode", prompt_level,
             ai_usage)
         if system_node is not None:
-            user_parent_id = system_node.id
-    elif agentic:
+            node.parent_id = system_node.id
+    elif agentic and draft.parent_id is None:
         # Public only for a Public entry of an account whose default is
         # Public (session_helpers.prompt_entry_privacy).
         from backend.utils.session_helpers import create_agentic_root
@@ -2811,20 +2875,8 @@ def save_streaming_as_node(session_id):
         # Started from the Glean card (#435): every turn offers Glean.
         from backend.utils.glean import stamp_glean_entry
         stamp_glean_entry(system_node, current_user, data.get("entry"))
-        user_parent_id = system_node.id
+        node.parent_id = system_node.id
 
-    # Create the node
-    node = Node(
-        user_id=current_user.id,
-        human_owner_id=current_user.id,
-        parent_id=user_parent_id,
-        node_type="user",
-        privacy_level=privacy_level,
-        ai_usage=ai_usage,
-        transcription_status="completed",
-        streaming_transcription=True,  # Mark as having chunked audio
-        send_key=send_key,
-    )
     from backend.utils.tokens import approximate_token_count
     node.set_content(content)
     node.token_count = approximate_token_count(content)
@@ -2842,6 +2894,17 @@ def save_streaming_as_node(session_id):
             current_user.id, content)
     db.session.add(node)
     db.session.flush()
+    # A recorded reply that joined a shared thread quotes only nodes all
+    # of the thread's people can read (Peter, 2026-11-12, as for a
+    # public entry above); the session stays, so the text can be changed
+    # and saved again.
+    if node.privacy_level == "circles":
+        from backend.utils.publish_quotes import circle_share_refusal
+        refusal = circle_share_refusal(
+            [(node, content, set(), None)], current_user.id)
+        if refusal is not None:
+            db.session.rollback()
+            return refusal
     # Per-node cap: split very long transcripts into a serial chain
     # (audio stays on this head node). An LLM reply chains after the
     # tip so its context walk sees the whole transcript (as the Voice

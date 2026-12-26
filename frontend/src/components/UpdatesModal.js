@@ -4,6 +4,7 @@ import api from "../api";
 import MarkdownBody from "./MarkdownBody";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { formatDate } from "../utils/date";
+import { atName, possessive } from "../utils/circles";
 import { changelogLinkHref } from "../utils/fromChangelog";
 
 /**
@@ -158,7 +159,22 @@ const NOTIFICATION_EYEBROWS = {
   fix_ready: "Your issue has been fixed",
   issue_declined: "Your issue — closed without a fix",
   x_disconnected: "Action needed",
+  fix_ready_to_try: "What you asked for is ready to try",
+  fix_live: "What you asked for is live",
+  fix_in_next_app: "What you asked for is done",
+  fix_declined: "What you asked for is not being built",
 };
+// What the person asked for (docs/FIX-COPIES.md) is told once: shown is
+// read, whichever way the window closes. The page What you asked for keeps
+// it. Only the first of them asks for anything, so only it has "Not now".
+const TOLD_ONCE = {
+  fix_ready_to_try: "Not now", fix_live: "Got it", fix_in_next_app: "Got it", fix_declined: "Got it",
+};
+
+// What another person waits for an answer to, or has answered
+// (INTRODUCTIONS_V1): the page is the whole of it, so going there is the
+// main button and reads the notice. It stays on the page of Introductions.
+const LOOK_FIRST = ["introduction_request", "introduction_made"];
 
 // What the item is announcing, stamped: "v7 · Aug 9, 2026", in the same
 // wording the profile page uses. An unread notification survives every
@@ -174,6 +190,16 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   const navigate = useNavigate();
   const eyebrow = NOTIFICATION_EYEBROWS[notification.type];
   const stamp = metaLine(notification.meta);
+  const lookReads = LOOK_FIRST.includes(notification.type);
+  // The notice of an errand's end only says that something is waiting
+  // behind the link: there too looking is the main button, in its last
+  // place. It stays unread until the session or the errand was opened.
+  const lookFirst = (lookReads || notification.type === "errand") && !!notification.link;
+  const putAway = TOLD_ONCE[notification.type];
+  const { id } = notification;
+  useEffect(() => {
+    if (putAway) api.post(`/updates/notifications/${id}/read`).catch(() => {});
+  }, [putAway, id]);
   const mark = (action) => {
     api.post(`/updates/notifications/${notification.id}/${action}`)
       .catch(() => {});
@@ -187,7 +213,7 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   // still-open overlay looks like the click did nothing; the unread
   // item comes back next visit.
   const takeALook = () => {
-    api.post(`/updates/notifications/${notification.id}/skip`)
+    api.post(`/updates/notifications/${notification.id}/${lookReads ? "read" : "skip"}`)
       .catch(() => {});
     if (/^https?:\/\//.test(notification.link)) {
       window.open(notification.link, "_blank", "noopener,noreferrer");
@@ -212,17 +238,84 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
           {notification.body}
         </p>
       )}
+      {putAway ? (
+        <div style={buttonRowStyle}>
+          <button style={ghostButtonStyle} onClick={onDone}>{putAway}</button>
+          {notification.link && (
+            <button
+              style={accentButtonStyle}
+              onClick={() => { onCloseModal(); navigate(notification.link); }}
+            >
+              Take a look
+            </button>
+          )}
+        </div>
+      ) : (
       <div style={buttonRowStyle}>
         <button style={ghostButtonStyle} onClick={() => mark("skip")}>
           Later
         </button>
-        {notification.link && (
+        {notification.link && !lookFirst && (
           <button style={ghostButtonStyle} onClick={takeALook}>
             Take a look
           </button>
         )}
-        <button style={accentButtonStyle} onClick={() => mark("read")}>
+        <button style={lookFirst ? ghostButtonStyle : accentButtonStyle} onClick={() => mark("read")}>
           Got it
+        </button>
+        {lookFirst && (
+          <button style={accentButtonStyle} onClick={takeALook}>
+            Take a look
+          </button>
+        )}
+      </div>
+      )}
+    </div>
+  );
+}
+
+// A note about a shared entry (Circles): "<name> shared an entry with
+// you." with its two actions. "Read it" opens the entry and settles the
+// note; "Don't show <name>'s entries" stops both the notes and the
+// entries from that person (the server settles their waiting notes),
+// and the sender is never told. Closing the modal leaves the note for
+// the next visit, like every other item.
+function CircleShareItem({ notification, onDone, onDoneFrom, onCloseModal }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const name = notification.actor_username;
+  const readIt = () => {
+    api.post(`/updates/notifications/${notification.id}/read`)
+      .catch(() => {});
+    onCloseModal();
+    navigate(notification.link);
+  };
+  const hide = () => {
+    setBusy(true);
+    api.post('/circles/mutes', { username: name })
+      .catch(() => {})
+      .finally(() => onDoneFrom(name));
+  };
+  return (
+    <div style={itemStyle}>
+      <h3 style={itemTitleStyle}>{notification.title}</h3>
+      <p style={{
+        fontFamily: "var(--sans)", fontSize: "1rem", fontWeight: 300,
+        color: "var(--text-primary)", lineHeight: 1.55,
+        margin: "0.9rem 0 0",
+      }}>
+        {notification.body}
+      </p>
+      <p style={{ ...mutedNoteStyle, fontSize: "0.875rem", margin: "0.6rem 0 0",
+                  color: "var(--text-secondary)" }}>
+        {atName(name)} is not told what you choose.
+      </p>
+      <div style={buttonRowStyle}>
+        <button style={ghostButtonStyle} onClick={hide} disabled={busy}>
+          Don't show {possessive(name)} entries
+        </button>
+        <button style={accentButtonStyle} onClick={readIt} disabled={busy}>
+          Read it
         </button>
       </div>
     </div>
@@ -470,14 +563,24 @@ function UpdatesModal({ data, onClose, overTerms = false }) {
           What's new in Loore since your last visit.
         </p>
 
-        {notifications.map((n) => (
+        {notifications.map((n) => (n.type === "circle_share" ? (
+          <CircleShareItem
+            key={`n-${n.id}`}
+            notification={n}
+            onDone={() => removeFrom(setNotifications)(n.id, "id")}
+            onDoneFrom={(name) => setNotifications((list) => list.filter(
+              (x) => !(x.type === "circle_share"
+                       && x.actor_username === name)))}
+            onCloseModal={onClose}
+          />
+        ) : (
           <NotificationItem
             key={`n-${n.id}`}
             notification={n}
             onDone={() => removeFrom(setNotifications)(n.id, "id")}
             onCloseModal={onClose}
           />
-        ))}
+        )))}
 
         {polls.map((p) => (
           <PollItem

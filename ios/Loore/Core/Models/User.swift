@@ -15,6 +15,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var isAdmin: Bool
     var plan: Plan
     var voiceModeEnabled: Bool
+    /// A live call (`docs/LIVE-CALL.md`), behind its own setting, off by
+    /// default (`LIVE_CALL_V1`).
+    var liveCall: Bool
     var craftMode: Bool?
     var preferredModel: String?
     var profileGenerationTaskId: String?
@@ -74,6 +77,9 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// The gate and the user's own switch: every Glean card, button and menu
     /// entry shows only when this is true (#475).
     var gleanEnabled: Bool
+    /// Circles: every Circles screen and the Circles choice in the pickers
+    /// show only when this is true. Absent (an older server): off.
+    var circlesEnabled: Bool
     /// Glean's sources (NEWS_GLEAN_V1, experimental): sent only inside the
     /// experiment; nil means the one source is People, as before. The enabled
     /// sources in order, the one the Glean button gleans, and Account's switches.
@@ -127,6 +133,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case approved
         case isAdmin = "is_admin"
         case voiceModeEnabled = "voice_mode_enabled"
+        case liveCall = "live_call"
         case craftMode = "craft_mode"
         case preferredModel = "preferred_model"
         case profileGenerationTaskId = "profile_generation_task_id"
@@ -159,6 +166,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case dataDeletion = "data_deletion"
         case gleanAvailable = "glean_available"
         case gleanEnabled = "glean_enabled"
+        case circlesEnabled = "circles_enabled"
         case gleanSources = "glean_sources"
         case gleanSource = "glean_source"
         case gleanSourceChoices = "glean_source_choices"
@@ -187,6 +195,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         isAdmin = c.tolerant(.isAdmin, default: false)
         plan = c.tolerant(.plan, default: .free)
         voiceModeEnabled = c.tolerant(.voiceModeEnabled, default: false)
+        liveCall = c.tolerant(.liveCall, default: false)
         craftMode = c.tolerant(.craftMode)
         preferredModel = c.tolerant(.preferredModel)
         profileGenerationTaskId = c.tolerant(.profileGenerationTaskId)
@@ -220,6 +229,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         dataDeletion = c.tolerant(.dataDeletion)
         gleanAvailable = c.tolerant(.gleanAvailable, default: false)
         gleanEnabled = c.tolerant(.gleanEnabled, default: false)
+        circlesEnabled = c.tolerant(.circlesEnabled, default: false)
         gleanSources = c.tolerant(.gleanSources)
         gleanSource = c.tolerant(.gleanSource)
         gleanSourceChoices = c.tolerant(.gleanSourceChoices)
@@ -274,6 +284,8 @@ struct UserCapabilities: Equatable, Sendable {
     var plan: Plan = .free
     /// Server-computed: admin or plan alpha/pro. Gates TTS generation and the voice UI.
     var voiceModeEnabled = false
+    /// A live call instead of recording turns (`docs/LIVE-CALL.md`).
+    var liveCall = false
     var craftMode = false
     /// Share, Commons, "My public page", public-reply UI (env flag AND user opt-in).
     var shareEnabled = false
@@ -288,6 +300,8 @@ struct UserCapabilities: Equatable, Sendable {
     /// (NEWS_GLEAN_V1) the user gleans while one is enabled; without them this
     /// is `glean_enabled`, as before (web `gleanSourcesOf(user).length > 0`).
     var gleanEnabled = false
+    /// Circles: sharing with chosen people, "Your circles", "Shared with you".
+    var circlesEnabled = false
     /// The sources the Glean menus offer (People alone outside the experiment).
     var gleanSources: [GleanSourceRow] = []
     /// The source the Glean button gleans; nil without Glean.
@@ -307,6 +321,7 @@ struct UserCapabilities: Equatable, Sendable {
         isAdmin = user.isAdmin
         plan = user.plan
         voiceModeEnabled = user.voiceModeEnabled
+        liveCall = user.voiceModeEnabled && user.liveCall
         craftMode = user.craftMode ?? craftModeFallback
         shareEnabled = user.shareV1Enabled
         shareAvailable = user.shareV1Available
@@ -314,6 +329,7 @@ struct UserCapabilities: Equatable, Sendable {
         externalContentAvailable = user.externalContentAvailable
         twitterLogin = user.twitterLogin
         spendBlocked = user.spendBlocked
+        circlesEnabled = user.circlesEnabled
         gleanSources = GleanSources.sources(sent: user.gleanSources, gleanEnabled: user.gleanEnabled)
         gleanEnabled = !gleanSources.isEmpty
         gleanSource = GleanSources.chosen(user.gleanSource, among: gleanSources)

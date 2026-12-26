@@ -11,6 +11,8 @@ import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import { freePeriodNotStarted } from "../utils/freePeriod";
+import { forgetUnsaved } from "../hooks/useAutosave";
+import { ELSEWHERE as INTRODUCTIONS_TEXT, INTRODUCTIONS_PATH } from "../utils/introductionsPlace";
 import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
@@ -234,7 +236,7 @@ function NavBar() {
           marginLeft: "clamp(1.1rem, 5vw, 2.5rem)",
         }}
       >
-        {currentPath !== '/voice' && <GlobalAudioPlayer />}
+        {currentPath !== '/voice' && currentPath !== '/call' && <GlobalAudioPlayer />}
 
         {/* About dropdown — logged-out visitors only. For logged-in users
             the three pages live in the overflow menu below. Not while the
@@ -442,6 +444,50 @@ function NavBar() {
                     <Link to="/import" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Import data
                     </Link>
+                    {/* Introductions (INTRODUCTIONS_V1), only for an
+                        account that has it. */}
+                    {user.introductions_available && (
+                      <Link
+                        to={INTRODUCTIONS_PATH}
+                        onClick={() => setOverflowOpen(false)}
+                        aria-current={currentPath === INTRODUCTIONS_PATH ? "page" : undefined}
+                        style={{
+                          ...dropdownItemStyle,
+                          color: currentPath === INTRODUCTIONS_PATH ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      >
+                        {INTRODUCTIONS_TEXT.menu}
+                      </Link>
+                    )}
+                    {/* Your year (YEAR_V1): always here, also after Home's
+                        line is closed. */}
+                    {user.year_v1_enabled && (
+                      <Link
+                        to="/year"
+                        onClick={() => setOverflowOpen(false)}
+                        style={{
+                          ...dropdownItemStyle,
+                          color: currentPath.startsWith("/year") ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      >
+                        Your year
+                      </Link>
+                    )}
+                    {/* Only for a person who asked for something
+                        (FIX_REQUESTS_V1). */}
+                    {user.fix_requests_enabled && user.has_fix_requests && (
+                      <Link
+                        to="/requests"
+                        onClick={() => setOverflowOpen(false)}
+                        aria-current={currentPath === "/requests" ? "page" : undefined}
+                        style={{
+                          ...dropdownItemStyle,
+                          color: currentPath.startsWith("/requests") ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      >
+                        What you asked for
+                      </Link>
+                    )}
 
                     {/* Bottom section */}
                     <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
@@ -457,6 +503,13 @@ function NavBar() {
                     <Link to="/account" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Account
                     </Link>
+
+                    {/* Circles: what people shared with the user. */}
+                    {user.circles_enabled && (
+                      <Link to="/shared" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
+                        Shared with you
+                      </Link>
+                    )}
 
                     {/* The user's own public page (#228) — what visitors
                         see at /@<username>. */}
@@ -606,7 +659,7 @@ function NavBar() {
 
                 <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
                 <a href={`${backendUrl}/auth/logout`} style={dropdownItemStyle}
-                  onClick={forgetCohortOnSignOut}>
+                  onClick={() => { forgetCohortOnSignOut(); forgetUnsaved(); }}>
                   Logout
                 </a>
               </div>

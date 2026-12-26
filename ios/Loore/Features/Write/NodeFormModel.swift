@@ -12,6 +12,9 @@ struct NodeFormConfig {
         var detachPrompt = false
         var hasGeneratedTTS = false
         var hasChildren = false
+        /// The node is an AI reply (Circles: in a shared thread it is read by
+        /// the one who generated it or by the thread's people, never by everyone).
+        var isAIReply = false
         /// Fetched through the X API: the AI usage select offers no Train (#689).
         var trainRefused = false
     }
@@ -23,6 +26,9 @@ struct NodeFormConfig {
     /// The AI usage a reply starts with there, as the host shows it now; followed
     /// in the same way.
     var parentAIUsage: AIUsage?
+    /// Who reads the shared thread (Circles), as the host shows it now: when it changes, the
+    /// form asks for the parent again.
+    var parentAudience: NodeAudience?
     /// The parent is the viewer's own (they wrote it, or asked for the AI reply),
     /// as the host knows it; the form's own request for the parent replaces it.
     var parentOwned: Bool?
@@ -76,6 +82,7 @@ struct NodeFormResult {
     var descendantsUpdated = 0
     /// Replies "apply to my replies" left at Chat: written from X posts (#689).
     var keptFromTrain = 0
+    var keptFromTrainMessage: String?
     var spendCapped = false
     /// The cap only the first payment lifts (#438), from the answer.
     var spendCapLiftsWithPayment = false
@@ -94,6 +101,8 @@ struct NodeFormResult {
     var privacy: PrivacyLevel?
     /// The press this entry was saved by, where the host asks for the automatic reply (`ReplyOnce`).
     var sendKey: String?
+    /// A page-specific submit: `audience_set` of the server's answer.
+    var audienceSet = false
 }
 
 /// An audio file picked for upload (craft mode).
@@ -143,16 +152,30 @@ final class NodeFormModel {
     var hasDraft: Bool { gone == nil && (writing.text != nil || writing.sessionId != nil) }
     /// What the person chose, else what the form starts with, or the settings of the recordings whose
     /// words are in the box where these are stricter (A.247).
-    var privacy: PrivacyLevel { settings.privacy ?? .private }
+    /// Only me where a reply can be nothing else.
+    var privacy: PrivacyLevel { gone == nil && onlyMe ? .private : settings.privacy ?? .private }
     var aiUsage: AIUsage { settings.aiUsage ?? .off }
     private var settings: ChosenSettings { gone?.sent.settings ?? writing.settings }
     /// The parent's privacy (replying): a public parent of someone else's makes
     /// the reply public.
     var parentPrivacy: PrivacyLevel? { isReply ? writing.placeSettings.ofEntry.privacy : nil }
+    /// Circles. What the author picks for an entry of their own (circles and
+    /// names for this entry only), and who that resolves to.
+    var audience: CircleAudienceState { writing.audience }
+    /// Set instead when the node is a reply in a shared thread: its readers
+    /// are the thread's, named before sending.
+    private(set) var threadAudience: NodeAudience?
+    /// A reply under the user's own node that only they read, in a thread
+    /// someone else shared (`reply_only_private`): Only me is the one choice.
+    private(set) var replyOnlyPrivate = false
+    /// Editing an AI reply: what Loore wrote it with, in one sentence (the
+    /// server's), shown once somebody else is to read the reply.
+    private(set) var writtenWith: String?
     /// The parent is the viewer's own: under a public one the reply may be Private
     /// or Circles (Peter, 2026-11-24: "they should adhere to the form's selection").
     var parentOwned: Bool { writing.placeSettings.isUnderOwn }
     private var isReply: Bool { !config.isEdit && config.parentId != nil }
+    @ObservationIgnored private var parentReads = 0
     /// The person changed the privacy / AI usage selector, here or when they wrote
     /// the draft (A.245): the parent's settings arriving later (the form's request
     /// for the parent, an edit of the parent) leave that choice alone (the user's
@@ -186,6 +209,8 @@ final class NodeFormModel {
         didSet {
             fileChangedAt = Writing.moment()
             if uploadedFile == nil, writing.place == .newEntry { writing.holdsNothing() }
+            // It gives a new entry an original recording, which the picker names.
+            audience.holdsFile = isBesideFile
         }
     }
     @ObservationIgnored private var fileChangedAt = Date.distantPast
@@ -232,7 +257,7 @@ final class NodeFormModel {
     // server's "quotes an entry that isn't public" refusal after a send. One
     // presenter shows whichever is current, so a chain swaps the card in place
     // (two full-screen covers cannot dismiss and present at once).
-    enum Dialog: Equatable { case tts, scope, split, publicReply, discard, quotesNotPublic(QuotesNotPublic) }
+    enum Dialog: Equatable { case tts, scope, split, publicReply, circleReply, discard, quotesNotPublic(QuotesNotPublic) }
     var dialog: Dialog?
     var showTtsDialog: Bool { dialog == .tts }
     var showScopeDialog: Bool { dialog == .scope }
@@ -376,11 +401,15 @@ final class NodeFormModel {
                 let answer = await asked
                 if goOn() { answered(await question()) } else { answered(answer) }
             }
+            await readAudience(edit)
             ready = true
             return
         }
         // Before the draft is asked for: an answer that comes meanwhile takes both away.
         keyBefore = SendKeys.copy(parentId: config.parentId, defaults: defaults)
+        if !config.hidePowerFeatures {
+            readersAtOpening = DraftReaders.copy(parentId: config.parentId, user: app.user?.id, defaults: defaults)
+        }
         if isReply {
             writing.placeSettings.take(ChosenSettings(privacy: config.parentPrivacy, aiUsage: config.parentAIUsage),
                                        isOwn: config.parentOwned, from: .page)
@@ -426,6 +455,8 @@ final class NodeFormModel {
         writing.chosenBefore(own.chosen)
         writing.openAgain()
         takeKey()
+        // One that waited on the phone: its people are kept there beside it.
+        restoreReaders()
     }
 
     /// A text that was here before comes with its key. Another form may be sending the two right now
@@ -503,10 +534,12 @@ final class NodeFormModel {
             let saved = allowedHere(draft.chosen)
             writing.show(draft, settings: draft.sessionId.map { newest($0, over: saved) } ?? saved, saved: saved,
                          recorded: draft.sessionId.map { newest($0, over: draft.recorded ?? saved) })
+            restoreReaders()
             takeKey()
             writing.offer(draft.olderDraft, entryChangedAt: draft.entryUpdatedAt)
         } else if draft.version == nil, !config.isEdit, !hasBegun {
             writing.showBefore(draft, settings: allowedHere(draft.chosen))
+            restoreReaders()
             takeKey()
         } else {
             // Something was begun here before the answer came (#1014): both stay.
@@ -553,6 +586,29 @@ final class NodeFormModel {
         writing.placeSettings.take(ChosenSettings(privacy: fresh.privacyLevel, aiUsage: fresh.aiUsage), from: .known(asked))
     }
 
+    /// Editing (Circles): what the entry is shared with now, to seed the picker; or, for a reply in a
+    /// shared thread, the thread's people. Another form that is open here may have it already.
+    private func readAudience(_ edit: NodeFormConfig.Edit) async {
+        guard circlesOn, let answer = try? await app.api.get(APIPath.nodeAudience(edit.nodeId), as: NodeAudienceAnswer.self)
+        else { return }
+        // Its readers can play the original recording; the picker says so.
+        audience.entryHasRecording = answer.hasRecording
+        if edit.isAIReply { writtenWith = answer.writtenWith }
+        if let own = answer.audience, own.isEntry, own.isAuthor {
+            if audience.startedNames == nil {
+                audience.seed(circleIds: own.circleIds ?? [], usernames: own.usernames ?? [],
+                              readsOnlyThread: own.readsOnlyThread)
+            }
+        } else {
+            threadAudience = answer.threadAudience ?? answer.audience.flatMap { $0.isEntry ? nil : $0 }
+        }
+        // The entry has a discussion above it: that can be shared with
+        // the entry's people too, or taken back.
+        if let path = answer.threadPath, threadAudience == nil, !audience.offersSharePath {
+            audience.offerSharePath(shared: path.shared)
+        }
+    }
+
     /// The parent's privacy now (on load, and after it was edited while the form
     /// was open): the reply takes it, unless the person chose the reply's level
     /// themselves (a Private picked before the parent loaded must not turn Public).
@@ -568,6 +624,12 @@ final class NodeFormModel {
         await readParent()
     }
 
+    /// The parent was shared or taken back while the form was open (Circles): the reply is read
+    /// by the thread's people of now, as the server names them.
+    func parentAudienceChanged() async {
+        await readParent()
+    }
+
     private func changedAbove(_ new: ChosenSettings) {
         if isReply { writing.placeSettings.take(new, from: .known(Writing.moment())) }
     }
@@ -576,12 +638,30 @@ final class NodeFormModel {
     /// the question, the answer is the older one.
     private func readParent() async {
         guard isReply, let parentId = config.parentId else { return }
-        let asked = Writing.moment()
+        parentReads += 1
+        let (asked, read) = (Writing.moment(), parentReads)
         guard let parent = try? await app.api.nodeDetail(parentId) else { return }
         // An AI reply belongs to the user who asked for it.
         let ownerId = parent.nodeType == .llm ? parent.parentUserId : parent.user?.id
         writing.placeSettings.take(ChosenSettings(privacy: parent.privacyLevel, aiUsage: parent.replyAIUsage ?? parent.aiUsage),
                                    isOwn: ownerId != nil && ownerId == app.user?.id, from: .known(asked))
+        // Asked for its readers again meanwhile: only that answer names them.
+        guard read == parentReads else { return }
+        // A shared thread (Circles): the reply is read by its people. As on the web without
+        // asking `circlesOn`: the server names readers only while Circles is on for the
+        // account, whose data here may be from before it was switched on.
+        threadAudience = parent.audience
+        // Under the user's own Only-me node in someone else's shared
+        // thread the reply is Only me (the server refuses the rest).
+        replyOnlyPrivate = circlesOn && parent.replyOnlyPrivate
+        // The draft can have come before this.
+        if lockPrivacy || onlyMe { writing.threadDecides() }
+        // A new entry under the user's own node, in a thread that is
+        // not shared: sharing it can take the discussion above along. Offered
+        // once: a tick set there stays when the parent is read again.
+        if circlesOn, threadAudience == nil, !replyOnlyPrivate, ownsNode(parent), !audience.offersSharePath {
+            audience.offerSharePath()
+        }
     }
 
     /// The person picked a level in the selector: saved with the draft at once.
@@ -594,10 +674,32 @@ final class NodeFormModel {
         if gone == nil { writing.choose(setting) }
     }
 
-    /// The draft of a reply whose thread is gone goes on as a new entry's.
+    /// The people the draft is to be shared with, as the form found them on the phone. They were chosen for
+    /// one text, and are forgotten with it: what comes into the form later is not for them.
+    @ObservationIgnored private var readersAtOpening: DraftReaders?
+
+    /// What a draft or a recording brings, as this place may have it. Circles only where it is switched
+    /// on, and not where the thread decides who reads the reply. The draft of a reply whose thread is gone
+    /// goes on as a new entry's.
     private func allowedHere(_ settings: ChosenSettings) -> ChosenSettings {
-        guard !config.isEdit, config.parentId == nil else { return settings }
-        return ChosenSettings(privacy: settings.privacy.map(Self.newEntryDefaultPrivacy), aiUsage: settings.aiUsage)
+        var settings = settings
+        if settings.privacy == .circles {
+            if !circlesOn {
+                settings.privacy = .private
+            } else if lockPrivacy || onlyMe {
+                settings.privacy = nil
+            }
+        } else if !config.isEdit, config.parentId == nil {
+            settings.privacy = settings.privacy.map(Self.newEntryDefaultPrivacy)
+        }
+        return settings
+    }
+
+    /// A text for Circles is the form's now. It comes with the people kept on this phone, else with
+    /// nobody yet: then Send asks for them. Those chosen here already stay.
+    private func restoreReaders() {
+        guard writing.chosen.privacy == .circles, audience.isUntouched, let readersAtOpening else { return }
+        audience.restore(readersAtOpening)
     }
 
     /// The account's Default privacy or AI usage changed while this new-entry
@@ -625,14 +727,111 @@ final class NodeFormModel {
     /// Replying under someone else's public node: the reply is public (#228),
     /// whatever the account's default. Under a public node of the viewer's own it starts
     /// at Public (the parent's level) and the selector stays free.
-    var lockPrivacy: Bool { parentPrivacy == .public && !parentOwned }
+    var publicParentLock: Bool { parentPrivacy == .public && !parentOwned }
 
+    /// Replying under someone else's public node: public (above). Replying in a
+    /// shared thread (Circles): the reply is "circles", read by the thread's
+    /// people (the server enforces both).
     var effectivePrivacy: PrivacyLevel {
-        lockPrivacy ? .public : privacy
+        if publicParentLock { return .public }
+        if !config.isEdit && threadAudience != nil { return .circles }
+        if !config.isEdit && replyOnlyPrivate { return .private }
+        return privacy
     }
+
+    /// The form offers Only me alone (see `replyOnlyPrivate`).
+    var onlyMe: Bool { !config.isEdit && replyOnlyPrivate }
+
+    /// The node is the user's own (an AI reply: the one they asked for).
+    private func ownsNode(_ node: NodeDetail) -> Bool {
+        guard let me = app.user else { return false }
+        if node.user?.id == me.id { return true }
+        guard node.nodeType == .llm else { return false }
+        if let human = node.humanOwnerUsername, !human.isEmpty { return human == me.username }
+        return node.parentUserId == me.id
+    }
+
+    /// The selector is fixed: under someone else's public node, and in a shared
+    /// thread (Circles).
+    var lockPrivacy: Bool { publicParentLock || (!config.isEdit && threadAudience != nil) }
 
     /// "This reply will be public" asks first: a public reply under a public node.
     var asksPublicReply: Bool { parentPrivacy == .public && effectivePrivacy == .public }
+
+    // MARK: Circles
+
+    var circlesOn: Bool { app.capabilities.circlesEnabled }
+
+    /// An entry of the author's own that is being shared with circles / named
+    /// people (not a reply in a shared thread, whose readers are the thread's).
+    var sharesEntry: Bool { circlesOn && privacy == .circles && threadAudience == nil }
+
+    /// The people who see a reply in the shared thread, except the one writing.
+    var threadAudienceNames: [String]? {
+        threadAudience.map { CirclesWording.replyAudienceNames($0, me: app.user?.username) }
+    }
+
+    /// An existing reply in someone else's shared thread: Everyone is not its
+    /// writer's to choose.
+    var lockPublic: Bool { config.isEdit && threadAudience != nil && threadAudience?.isAuthor == false }
+
+    /// An AI reply in a shared thread: the choices are Only me and the
+    /// thread's people. Everyone is left out.
+    var hidePublic: Bool { config.edit?.isAIReply == true && threadAudience != nil }
+
+    private var audienceChanged: Bool { sharesEntry && audience.changed }
+
+    /// The people this draft is to be shared with, kept with it on the phone (`DraftReaders`).
+    var draftReaders: DraftReaders? { gone == nil && sharesEntry ? writing.draftReaders : nil }
+
+    /// Once the person has chosen who can read the entry. The view calls it when the choice changes.
+    func keepDraftReaders() {
+        guard !config.isEdit, gone == nil, privacyChosen else { return }
+        DraftReaders.keep(draftReaders, parentId: config.parentId, defaults: defaults)
+    }
+
+    /// The second step for entries created on a path that carries no audience
+    /// (a recording, an upload, a Text-mode start): until this lands the entry
+    /// is "circles" with nobody chosen, which only its author reads. A refusal
+    /// leaves it that way and says so; without Loore's own answer the entry may
+    /// be shared, and the form says that.
+    ///
+    /// An entry is shared once (`docs/SEND-ONCE.md`): `alreadySet` is the server's `audience_set`,
+    /// and `if_unset` asks it to change nothing when another form with the same entry was faster.
+    /// What the author changed since then stays, and the form says to look when it differs.
+    private func shareCreated(_ createdId: Int?, _ sent: SentText, alreadySet: Bool = false) async {
+        guard let sharing = sent.sharing, let createdId else { return }
+        // The entry only: an AI reply made along with it stays the
+        // author's own until they choose to share it.
+        var body = sharing.fields
+        body["if_unset"] = .bool(true)
+        do {
+            var before = alreadySet
+            if !before {
+                before = try await app.api.put(APIPath.nodeAudience(createdId), json: .object(body),
+                                               as: NodeAudienceSetAnswer.self).alreadySet
+            }
+            if before, !(await sharedAsChosen(createdId, sharing)) {
+                app.toasts.show("The entry is saved and was shared before. Open it to see who can read it.", duration: 12)
+            }
+        } catch {
+            guard (error as? APIError)?.answeredByLoore == true else {
+                app.toasts.show("The entry is saved. Loore got no answer about sharing it. Open the entry to see who can read it.", duration: 12)
+                return
+            }
+            let why = (error as? APIError)?.userMessage(fallback: "") ?? error.localizedDescription
+            app.toasts.show("The entry is saved and no other user can read it. Sharing it did not work: \(why)", duration: 12)
+        }
+    }
+
+    /// The entry's readers are the ones it was sent with. False too when nobody could be asked.
+    private func sharedAsChosen(_ id: Int, _ sharing: SentText.Sharing) async -> Bool {
+        guard let answer = try? await app.api.get(APIPath.nodeAudience(id), as: NodeAudienceAnswer.self),
+              let now = answer.audience else { return false }
+        return CircleAudienceState.key(circleIds: now.circleIds ?? [], names: now.usernames ?? []) == sharing.key
+            && now.readsOnlyThread == sharing.readers.threadOnly
+            && (answer.threadPath?.shared ?? false) == sharing.sharesPath
+    }
 
     /// A public or circles entry gets no automatic reply (Peter, 2026-11-12): the
     /// Auto-generate toggle shows off and can't be turned on. The stored
@@ -704,6 +903,7 @@ final class NodeFormModel {
         }
         if loading && transcriptionStatus == .pending { return "Waiting to transcribe..." }
         if loading { return "Sending..." }
+        if sharesEntry && !config.hidePowerFeatures { return audience.shareLabel() }
         return "Send"
     }
 
@@ -732,7 +932,7 @@ final class NodeFormModel {
         }
         writing.wrote()
         // Emptied: what comes next is new.
-        if new.jsTrimmed.isEmpty, !old.jsTrimmed.isEmpty { forgetSendKey() }
+        if !new.jsTrimmed.isEmpty { keepDraftReaders() } else if !old.jsTrimmed.isEmpty { forgetSendKey() }
     }
 
     /// HEURISTIC (A.241): "Discard draft" asks first for a text longer than
@@ -868,6 +1068,15 @@ final class NodeFormModel {
         dialogSubmit = Task { await submit(publicConfirmed: true) }
     }
 
+    /// "Send reply" in the shared thread's dialog; `dontAskAgain` is remembered
+    /// per thread and per user on this device.
+    func answerCircleReply(_ dontAskAgain: Bool) {
+        if dontAskAgain, let threadAudience {
+            defaults.set("true", forKey: DefaultsKey.circleReplyAck(entryId: threadAudience.entryId, userId: app.user?.id))
+        }
+        dialogSubmit = Task { await submit(circleConfirmed: true) }
+    }
+
     func confirmSplit() {
         splitAcknowledged = true
         if let paste = pendingPaste {
@@ -905,7 +1114,7 @@ final class NodeFormModel {
     // MARK: Submit (map D §4.5)
 
     func submit(regenerateTts: Bool? = nil, splitConfirmed: Bool = false, publicConfirmed: Bool = false,
-                applyToReplies: Bool? = nil) async {
+                applyToReplies: Bool? = nil, circleConfirmed: Bool = false) async {
         guard gone == nil else { return }
         followAccountDefaults()
         let edit = config.edit
@@ -918,9 +1127,29 @@ final class NodeFormModel {
             dialog = .tts
             return
         }
+        // Circles: the readers are checked before anything is saved. A name
+        // nobody has, or nobody in the audience, is refused with a plain
+        // message (the server refuses it too). An edit that leaves a shared
+        // entry's audience as it was needs no check.
+        if sharesEntry, !(edit != nil && !audienceChanged && openedPrivacy == .circles) {
+            // The text goes along: it may not quote an entry one of these
+            // people cannot read (nothing is saved, the dialog names it).
+            if let refusal = await audience.refusalBeforeSaving(content: uploadedFile == nil ? content : nil,
+                                                                parentId: config.parentId) {
+                if let quotes = audience.quotesRefusal {
+                    error = nil
+                    dialog = .quotesNotPublic(quotes)
+                    return
+                }
+                dialog = nil
+                error = refusal
+                return
+            }
+        }
         if let edit, edit.hasChildren, applyToReplies == nil,
            (openedPrivacy != nil && privacy != openedPrivacy)
-            || (openedAIUsage != nil && aiUsage != openedAIUsage) {
+            || (openedAIUsage != nil && aiUsage != openedAIUsage)
+            || audienceChanged {
             pendingRegenerateTts = regenerateTts
             dialog = .scope
             return
@@ -941,6 +1170,15 @@ final class NodeFormModel {
             dialog = .publicReply
             return
         }
+        // Replying in a shared thread (Circles): name the people who will see
+        // the reply, unless "Don't ask again in this thread". Nobody is left
+        // to name when the others have left the thread.
+        if edit == nil, let threadAudience, !circleConfirmed, threadAudienceNames?.isEmpty == false,
+           defaults.string(forKey: DefaultsKey.circleReplyAck(entryId: threadAudience.entryId,
+                                                              userId: app.user?.id)) != "true" {
+            dialog = .circleReply
+            return
+        }
 
         dialog = nil
         loading = true
@@ -949,7 +1187,11 @@ final class NodeFormModel {
         let writing = writing
         writing.savedMeanwhile = nil
         // What is sent now: the answer is for this, whatever is written here by then.
-        let sent = SentText(at: Writing.moment(), content: content, settings: writing.settings,
+        let sharing = sharesEntry ? writing.readers.map {
+            SentText.Sharing(readers: $0, fields: audience.fields, key: audience.key,
+                             sharesPath: audience.offersSharePath && audience.sharePath)
+        } : nil
+        let sent = SentText(at: Writing.moment(), content: content, settings: writing.settings, sharing: sharing,
                             file: isBesideFile ? uploadedFile : nil,
                             sessionId: isBesideFile ? nil : writing.sessionId,
                             state: writing.state, older: writing.older,
@@ -1016,10 +1258,13 @@ final class NodeFormModel {
         guard let key = sent.sendKey else { return }
         // The key after the draft, never before it: ended in between, the app finds the draft with its
         // key, or no draft and then forgets the key (`answered`).
-        Task { [app, defaults, config, place = writing.place] in
+        Task { [app, defaults, config, writing] in
             await deleting?.value
-            if SendKeys.copy(parentId: config.parentId, defaults: defaults) == key, !app.writings.isOnTheWay(key, at: place) {
+            if SendKeys.copy(parentId: config.parentId, defaults: defaults) == key,
+               !app.writings.isOnTheWay(key, at: writing.place) {
                 SendKeys.forget(parentId: config.parentId, defaults: defaults)
+                // The people went with the text. A form that stays open goes on with them.
+                DraftReaders.keep(writing.draftReaders, parentId: config.parentId, defaults: defaults)
             }
         }
     }
@@ -1033,6 +1278,8 @@ final class NodeFormModel {
         let showsSelectors = showsSelectors
         let own = writing
         let forms = app.writings.forms(at: own.place)
+        // The people went with the text.
+        for form in [self] + forms { form.readersAtOpening = nil }
         let staying = forms.filter { $0.holdsAnother(than: sent) }
         let entry = result.entryId ?? result.userNodeId ?? result.id
         // An edited entry's text now: the server doesn't store a change of the spaces around it, and
@@ -1072,6 +1319,8 @@ final class NodeFormModel {
     private func stays(after sent: SentText, entry: Int?) {
         error = nil
         newerVersion = false
+        // The discussion above was shared with the entry: the next text here is a reply in a shared thread.
+        if !config.isEdit, sent.sharing?.sharesPath == true { Task { await readParent() } }
         writing.savedMeanwhile = Writing.SavedMeanwhile(entry: entry)
     }
 
@@ -1085,6 +1334,7 @@ final class NodeFormModel {
     private func sendKey() -> String {
         let key = SendKeys.key(parentId: config.parentId, own: writing.sendKey, defaults: defaults)
         writing.sendKey = key
+        keepDraftReaders()
         return key
     }
 
@@ -1092,7 +1342,9 @@ final class NodeFormModel {
     private func forgetSendKey() {
         guard !config.isEdit else { return }
         writing.sendKey = nil
+        for form in [self] + app.writings.forms(at: writing.place) { form.readersAtOpening = nil }
         SendKeys.forget(parentId: config.parentId, defaults: defaults)
+        DraftReaders.keep(nil, parentId: config.parentId, defaults: defaults)
     }
 
     /// Another form lets go of its text, because the same one was sent from here. The key it was once
@@ -1108,7 +1360,8 @@ final class NodeFormModel {
     private func send(_ sent: SentText, regenerateTts: Bool?, applyToReplies: Bool?) async throws -> NodeFormResult? {
         let api = app.api
         let content = sent.content
-        let privacyLevel = lockPrivacy ? .public : sent.settings.privacy ?? .private
+        // Under someone else's public node public, in a shared thread its people's (the server enforces both).
+        let privacyLevel = effectivePrivacy
         let aiUsage = sent.settings.aiUsage ?? .off
         let sendKey = JSONValue.optional(sent.sendKey)
         // As they are now: the box can be changed while the entry is saved.
@@ -1121,6 +1374,7 @@ final class NodeFormModel {
                                                                streamingSessionId: sent.sessionId,
                                                                sendKey: sent.sendKey, formKey: writing.key,
                                                                revision: sent.state.revision))
+            await shareCreated(result.userNodeId ?? result.id, sent, alreadySet: result.audienceSet)
             draftIsSent(sent, as: result.entryId ?? result.userNodeId ?? result.id)
             if result.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment, liftsOn: result.spendCapLiftsOn,
@@ -1143,6 +1397,7 @@ final class NodeFormModel {
                 "send_key": sendKey,
             ])
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
+            await shareCreated(answer.userNodeId, sent, alreadySet: answer.audienceSet)
             draftIsSent(sent, as: answer.userNodeId)
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
@@ -1173,6 +1428,7 @@ final class NodeFormModel {
             if topLevelWithAI && useAgenticPrompt { body["agentic"] = .bool(true) }
             if topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt { body["auto_generate"] = .bool(true) }
             let answer: SaveAsNodeResponse = try await api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
+            await shareCreated(answer.id, sent, alreadySet: answer.audienceSet)
             draftIsSent(sent, as: answer.userNodeId ?? answer.id)
             if answer.spendCapped {
                 app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
@@ -1200,19 +1456,24 @@ final class NodeFormModel {
             if edit.detachPrompt && content != base { body["detach_prompt"] = .bool(true) }
             if regenerateTts == true { body["regenerate_tts"] = .bool(true) }
             if applyToReplies == true { body["apply_to_descendants"] = .bool(true) }
+            // Circles: who reads the entry (only when it is the author's to
+            // choose; a reply in a shared thread sends none).
+            if let sharing = sent.sharing { body.merge(sharing.fields) { _, new in new } }
             let answer: NodeUpdateResponse = try await api.put(APIPath.node(edit.nodeId), json: .object(body))
             draftIsSent(sent, as: nil)
             return NodeFormResult(id: answer.node.id, editedNode: answer.node,
                                   descendantsUpdated: answer.descendantsUpdated,
-                                  keptFromTrain: answer.keptFromTrain, privacy: answer.node.privacyLevel)
+                                  keptFromTrain: answer.keptFromTrain,
+                                  keptFromTrainMessage: answer.keptFromTrainMessage, privacy: answer.node.privacyLevel)
         }
 
         if let file = sent.file {
-            let nodeId = try await upload(file, sent, privacy: privacyLevel)
+            let created = try await upload(file, sent, privacy: privacyLevel)
+            await shareCreated(created.id, sent, alreadySet: created.audienceSet == true)
             // Saved: the same file sent again after a failed transcription is a new entry (as on the web).
             writing.keysOnTheWay[sent.at] = nil
             forgetSendKey()
-            return try await transcribed(nodeId, privacy: privacyLevel)
+            return try await transcribed(created.id, privacy: privacyLevel)
         }
 
         var body: [String: JSONValue] = [
@@ -1220,7 +1481,9 @@ final class NodeFormModel {
             "ai_usage": .string(aiUsage.rawString), "send_key": sendKey,
         ]
         body["parent_id"] = .optional(config.parentId)
+        if let sharing = sent.sharing { body.merge(sharing.fields) { _, new in new } }
         let created: NodeCreateResponse = try await api.post(APIPath.nodes, json: .object(body))
+        if created.audienceSet != true { await shareCreated(created.id, sent) }
         draftIsSent(sent, as: created.id)
         app.signals.post(.nodeCreated(created.id))
 
@@ -1259,7 +1522,7 @@ final class NodeFormModel {
 
     // MARK: Upload and transcription
 
-    private func upload(_ file: PickedAudioFile, _ sent: SentText, privacy: PrivacyLevel) async throws -> Int {
+    private func upload(_ file: PickedAudioFile, _ sent: SentText, privacy: PrivacyLevel) async throws -> NodeCreateResponse {
         let access = file.url.startAccessingSecurityScopedResource()
         defer { if access { file.url.stopAccessingSecurityScopedResource() } }
         if file.size > PickedAudioFile.chunkedAbove {
@@ -1278,11 +1541,11 @@ final class NodeFormModel {
         var request = form.request(.post, APIPath.nodes)
         request.timeout = 300
         let created: NodeCreateResponse = try await app.api.send(request)
-        return created.id
+        return created
     }
 
     /// Port of `utils/chunkedUpload.js`: 5 MB chunks, 3 tries each (1 s, 2 s backoff).
-    private func uploadInChunks(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> Int {
+    private func uploadInChunks(_ file: PickedAudioFile, privacy: PrivacyLevel) async throws -> NodeCreateResponse {
         let chunkSize = 5 * 1024 * 1024
         let total = Int((Double(file.size) / Double(chunkSize)).rounded(.up))
         let uploadId = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(9).lowercased())"
@@ -1335,7 +1598,7 @@ final class NodeFormModel {
             let finished: NodeCreateResponse = try await app.api.post(APIPath.uploadFinalize, json: .object([
                 "upload_id": .string(uploadId), "node_id": .int(started.node_id),
             ]))
-            return finished.id
+            return finished
         } catch {
             app.api.fireAndForget(.json(.post, APIPath.uploadCleanup, .object(["upload_id": .string(uploadId)])))
             throw error
@@ -1442,7 +1705,9 @@ final class NodeFormModel {
         recovers = nil
         switch outcome {
         case .text(let words):
+            let isForCircles = writing.recoversForCircles
             inTheBox { writing.recovered(words, note: recording.note) }
+            if isForCircles { restoreReaders() }
             if words.isEmpty { offerProblem = LeftRecording.noWords }
             await writing.flush()
             // Another one is offered once this one is sent or discarded.

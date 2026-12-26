@@ -20,10 +20,12 @@ import org.loore.core.audio.RecordingOffer
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
 import org.loore.core.model.ChosenSettings
+import org.loore.core.model.CirclesWording
 import org.loore.core.model.Draft
 import org.loore.core.model.LLMRequestError
 import org.loore.core.model.LLMRequestResponse
 import org.loore.core.model.NODE_CHAR_CAP
+import org.loore.core.model.NodeAudience
 import org.loore.core.model.NodeCreateResponse
 import org.loore.core.model.NodeDetail
 import org.loore.core.model.NodeType
@@ -57,6 +59,8 @@ data class NodeFormConfig(
     val replyAIUsage: AIUsage? = null,
     /** The parent is the viewer's own, as the host knows it; the form's own request for the parent replaces it. */
     val parentOwned: Boolean? = null,
+    /** Who reads the shared thread the reply goes into, as the host shows it (Circles); replaced the same way. */
+    val parentAudience: NodeAudience? = null,
     val edit: Edit? = null,
     val hidePowerFeatures: Boolean = false,
     val compact: Boolean = false,
@@ -113,6 +117,8 @@ data class NodeFormResult(
     val editedNode: NodeDetail? = null,
     val descendantsUpdated: Int = 0,
     val keptFromTrain: Int = 0,
+    /** The server's sentence about why. */
+    val keptFromTrainMessage: String? = null,
     val spendCapped: Boolean = false,
     val spendCapLiftsWithPayment: Boolean = false,
     /** The day the cap resets, from the answer. */
@@ -183,6 +189,8 @@ class NodeFormModel(
         data object Scope : Dialog
         data object Split : Dialog
         data object PublicReply : Dialog
+        /** A reply in a shared thread (Circles): the people who will see it, by name. */
+        data object SharedReply : Dialog
         data object Discard : Dialog
         data class QuotesRefused(val refusal: QuotesNotPublic) : Dialog
     }
@@ -200,6 +208,10 @@ class NodeFormModel(
         val stricterThanPage: Boolean = false,
         val parentPrivacy: PrivacyLevel? = null,
         val parentOwned: Boolean = false,
+        /** Who reads the shared thread this reply goes into, or the entry this form edits (Circles). */
+        val audience: NodeAudience? = null,
+        /** The server answered about that node: without an [audience] no other user reads it. */
+        val audienceRead: Boolean = false,
         val useAgenticPrompt: Boolean,
         val useAutoGenerate: Boolean,
         val dialog: Dialog? = null,
@@ -318,8 +330,9 @@ class NodeFormModel(
     /** A reply or an edit: whether the form could read the entry itself; null: not known yet. */
     private var entryIsRead: Boolean? = null
 
-    /** The values the host last gave for the entry above: its privacy, and what replies under it start with. */
+    /** What the host last said of the entry above: its privacy, its readers, and what replies under it start with. */
     private var hostPrivacy: PrivacyLevel? = null
+    private var hostAudience: NodeAudience? = null
     private var hostAIUsage: AIUsage? = null
 
     /**
@@ -358,6 +371,7 @@ class NodeFormModel(
                 content = config.edit?.initialContent ?: "",
                 privacy = privacy,
                 aiUsage = aiUsage,
+                audience = config.parentAudience,
                 useAgenticPrompt = persisted(PrefKey.AGENTIC_REPLY),
                 useAutoGenerate = persisted(PrefKey.AUTO_GENERATE),
                 base = config.edit?.initialContent ?: "",
@@ -469,10 +483,11 @@ class NodeFormModel(
             entryRead.complete(Unit)
             val parentId = config.parentId
             if (parentId != null && !config.isEdit) {
-                config.parentPrivacy?.let { parentPrivacyChanged(it) }
+                config.parentPrivacy?.let { parentPrivacyChanged(it, config.parentAudience) }
                 config.parentOwned?.let { owned -> _state.update { it.copy(parentOwned = owned) } }
                 config.replyAIUsage?.let { replyAIUsageChanged(it) }
                 val privacyBefore = hostPrivacy
+                val audienceBefore = hostAudience
                 val usageBefore = hostAIUsage
                 val parent = try {
                     ThreadModel.fetch(app.api, parentId)
@@ -486,7 +501,10 @@ class NodeFormModel(
                     val me = app.user.value?.id
                     _state.update { it.copy(parentOwned = ownerId != null && ownerId == me) }
                     // Where the parent was edited on its page since the form asked, this answer is the older word.
-                    if (hostPrivacy == privacyBefore) followPrivacy(parent.privacyLevel)
+                    if (hostPrivacy == privacyBefore && hostAudience == audienceBefore) {
+                        _state.update { it.copy(audience = parent.audience, audienceRead = true) }
+                        followPrivacy(parent.privacyLevel)
+                    }
                     if (hostAIUsage == usageBefore) followThread(parent.replyAIUsage ?: parent.aiUsage)
                 }
             }
@@ -615,6 +633,7 @@ class NodeFormModel(
             _state.update { it.copy(content = if (untouched) fresh.content else it.content, base = fresh.content) }
             drafts.base = fresh.content
         }
+        _state.update { it.copy(audience = fresh.audience, audienceRead = true) }
         // A setting the person already changed here stays theirs (#797, #799 second review).
         openedPrivacy = fresh.privacyLevel
         openedAIUsage = fresh.aiUsage
@@ -623,12 +642,17 @@ class NodeFormModel(
     }
 
     /**
-     * The parent's privacy as its page has it now: a change of it moves the reply's. The same value again
-     * (the page is drawn again) is no change: what the form has read itself since then is newer.
+     * The parent's privacy as its page has it now, and with Circles who reads the shared thread: a change of
+     * it moves the reply's. The same value again (the page is drawn again) is no change: what the form has read
+     * itself since then is newer.
      */
-    fun parentPrivacyChanged(level: PrivacyLevel) {
-        if (config.parentId == null || config.isEdit || level == hostPrivacy) return
+    fun parentPrivacyChanged(level: PrivacyLevel, audience: NodeAudience? = null) {
+        if (config.parentId == null || config.isEdit) return
+        if (level == hostPrivacy && audience == hostAudience) return
         hostPrivacy = level
+        hostAudience = audience
+        // Readers the page doesn't name are not known until the form reads the parent itself.
+        _state.update { it.copy(audience = audience, audienceRead = false) }
         followPrivacy(level)
     }
 
@@ -796,7 +820,48 @@ class NodeFormModel(
     val lockPrivacy: Boolean
         get() = !config.isEdit && parentPrivacy == PrivacyLevel.PUBLIC && !_state.value.parentOwned
 
-    val effectivePrivacy: PrivacyLevel get() = if (lockPrivacy) PrivacyLevel.PUBLIC else privacy
+    /**
+     * Circles is on for this account. The server names an entry's readers only then, so an answer that names them
+     * counts too: the account's own data may be from before it was switched on.
+     */
+    val circlesOn: Boolean get() = app.capabilities.circlesEnabled || _state.value.audience != null
+
+    /**
+     * A reply in a shared thread: its people read it, as a reply in a public thread is public. The level is not the
+     * writer's to choose (the web's rule; the server refuses any other). Also while the parent hasn't been read yet;
+     * not under an entry at Circles that nobody was chosen for.
+     */
+    val repliesInSharedThread: Boolean
+        get() = !config.isEdit && circlesOn && parentPrivacy == PrivacyLevel.CIRCLES &&
+            _state.value.run { audience != null || !audienceRead }
+
+    /** Who will see a reply in the shared thread, without the one writing it. Null: not known yet. Empty: all have left. */
+    val sharedReplyReaders: List<String>? get() = _state.value.audience?.replyReaders(app.user.value?.username)
+
+    /** Under the level Circles: who can read the entry. Null while Circles is off, when "coming soon" is true. */
+    val circlesNote: String?
+        get() {
+            if (!circlesOn) return null
+            val audience = _state.value.audience
+            return when {
+                repliesInSharedThread -> CirclesWording.threadNote(sharedReplyReaders)
+                config.isEdit && audience?.isEntry == false -> CirclesWording.replyNote(sharedReplyReaders.orEmpty())
+                else -> CirclesWording.entryNote(audience?.readers ?: if (_state.value.audienceRead) emptyList() else null)
+            }
+        }
+
+    /**
+     * "Send this reply?" names the people who will see it, once per thread after "Don't ask again" (web
+     * `CircleReplyDialog`): also without craft mode, where no level is shown. Not when nobody is left to name.
+     */
+    private val asksSharedReply: Boolean
+        get() = repliesInSharedThread && sharedReplyReaders?.isEmpty() != true && _state.value.audience?.let { prefs.string(sharedReplyKey(it)) } != "true"
+
+    private fun sharedReplyKey(audience: NodeAudience) =
+        "${PrefKey.CIRCLE_REPLY_ACK}_${app.user.value?.id}_${audience.entryId}"
+
+    val effectivePrivacy: PrivacyLevel
+        get() = if (lockPrivacy) PrivacyLevel.PUBLIC else if (repliesInSharedThread) PrivacyLevel.CIRCLES else privacy
 
     /** "This reply will be public" asks first: a public reply under a public node. */
     val asksPublicReply: Boolean
@@ -995,6 +1060,12 @@ class NodeFormModel(
     /** "Don't show this again" on the public-reply question. */
     fun acknowledgePublicReplies() = prefs.setString(PrefKey.PUBLIC_REPLY_ACK, "true")
 
+    /** "Send reply" in a shared thread; [dontAskAgain]: for this thread and this account, on this phone. */
+    fun answerSharedReply(dontAskAgain: Boolean = false) {
+        if (dontAskAgain) _state.value.audience?.let { prefs.setString(sharedReplyKey(it), "true") }
+        dialogSubmit = scope.launch { submit(readersNamed = true) }
+    }
+
     fun confirmSplit() {
         splitAcknowledged = true
         val paste = _state.value.pendingPaste
@@ -1042,6 +1113,7 @@ class NodeFormModel(
         splitConfirmed: Boolean = false,
         publicConfirmed: Boolean = false,
         applyToReplies: Boolean? = null,
+        readersNamed: Boolean = false,
     ) {
         val edit = config.edit
         val s = _state.value
@@ -1078,6 +1150,10 @@ class NodeFormModel(
         }
         if (asksPublicReply && !publicConfirmed && prefs.string(PrefKey.PUBLIC_REPLY_ACK) != "true") {
             _state.update { it.copy(dialog = Dialog.PublicReply) }
+            return
+        }
+        if (asksSharedReply && !readersNamed) {
+            _state.update { it.copy(dialog = Dialog.SharedReply) }
             return
         }
 
@@ -1384,7 +1460,8 @@ class NodeFormModel(
             entryIsSaved(sent, entryId = null)
             return NodeFormResult(
                 id = answer.node.id, editedNode = answer.node, descendantsUpdated = answer.descendantsUpdated,
-                keptFromTrain = answer.keptFromTrain, privacy = answer.node.privacyLevel,
+                keptFromTrain = answer.keptFromTrain, keptFromTrainMessage = answer.keptFromTrainMessage,
+                privacy = answer.node.privacyLevel,
             )
         }
 

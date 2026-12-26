@@ -5,8 +5,11 @@
     <!--
       Images load only from Loore itself (#441): an image in markdown that an
       outside page or another user wrote must not reach its host when a node
-      is shown. data: is for the CSS noise textures. Only img-src is set:
-      scripts, styles, fonts and frames are not restricted by this policy.
+      is shown. data: is for the CSS noise textures.
+      What a frame may show is a rule of the page that has the frame
+      (src/utils/framePolicy.js), not of this file: a policy holds for the
+      whole document and can't be widened, and two pages need different ones.
+      Scripts, styles and fonts are not restricted by this policy.
       This tag also reaches the server-rendered public pages, which Flask
       builds from this file (backend/utils/public_html.py). It must stay
       above every image in the page.

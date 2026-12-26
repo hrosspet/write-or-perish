@@ -239,6 +239,13 @@ class ApiClient(
         return b.build()
     }
 
+    /**
+     * A refusal that came to a request this client did not send itself (a live
+     * call's, which needs the whole answer): raises the same events as [execute].
+     * [asked]: the [signIn] when it was sent.
+     */
+    fun noteRefusal(status: Int, contentType: String?, text: String, asked: Int) = emitFor(ApiError.from(status, contentType, text), asked)
+
     private fun emitFor(error: ApiError, asked: Int) {
         val event = when {
             error is ApiError.Unauthorized -> ApiEvent.Unauthorized(error.deleted)

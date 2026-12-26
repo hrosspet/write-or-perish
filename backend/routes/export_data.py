@@ -3,10 +3,11 @@ from flask import (
 )
 from flask_login import login_required, current_user
 from backend.models import (
-    Node, NodeContextArtifact, UserProfile, UserPrompt, UserTodo,
+    Node, NodeContextArtifact, User, UserProfile, UserPrompt, UserTodo,
     UserArtifact,
 )
 from backend.extensions import db
+from backend.utils.answer_recordings import is_answer
 from backend.utils.tokens import approximate_token_count
 from backend.utils.privacy import (
     AI_ALLOWED, AIUsage, accessible_nodes_filter, can_user_access_node,
@@ -19,7 +20,13 @@ from backend.utils.quotes import (
     quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
     reference_markers_kept, reference_title_lines,
 )
+from backend.utils.deleted_intentions import (
+    iter_export_part as iter_deleted_part)
+from backend.utils.introduction_jobs import iter_export_part
+from backend.utils.share_looks import (
+    iter_export_part as iter_suggestions_part)
 from backend.utils.timefmt import iso_utc
+from backend.utils.year_page import iter_export_part as iter_years_part
 from backend.utils.privacy import effective_ai_usage
 from backend.utils.encryption import dek_cached, prefetch_deks
 from backend.utils.task_owner import failure_text, task_owned_by
@@ -88,7 +95,7 @@ def _export_visible_filter(model, user_id):
     deleter's username/timestamp into someone else's export.
     """
     return or_(
-        accessible_nodes_filter(model, user_id),
+        accessible_nodes_filter(model, user_id, as_ai=True, corpus=True),
         and_(
             model.deleted_at.isnot(None),
             or_(
@@ -357,6 +364,15 @@ def _note_entry(licence, node):
     recorded, in case the licence tracks rows for a cached render."""
     if licence is None:
         return
+    # Circles: what the user wrote into someone else's shared thread is
+    # part of their export, and never licensed for training in it. (Other
+    # people's nodes in the user's own shared threads are not in it at
+    # all: the export reads with privacy's corpus rule.) The row is still
+    # reported below, for its X API mark (#689).
+    from backend.utils.privacy import is_others_shared_writing
+    if is_others_shared_writing(node):
+        licence.to_chat(f"archive entry {node.id} is another person's "
+                        "writing in a shared thread")
     if effective_ai_usage(node) == AIUsage.TRAIN.value:
         licence.track_row(node.__tablename__, (node.id,))
     else:
@@ -389,6 +405,10 @@ class _QuotedEntries:
     def note_usage(self, ai_usage, what, row=None):
         if self.licence is not None:
             self.licence.note_usage(ai_usage, what, row=row)
+
+    def to_chat(self, reason, kind=None):
+        if self.licence is not None:
+            self.licence.to_chat(reason, kind)
 
     def note_nodes(self, node_ids, what="quoted node"):
         self.ids.update(i for i in node_ids or () if i is not None)
@@ -567,7 +587,18 @@ def _is_system_prompt_node(node):
     return bool(node.prompt_key) or node.has_artifact("prompt")
 
 
-def _add_artifact_free_entry(resolver, node):
+def _entry_text(node, for_model):
+    """The text of *node* for an export. What an errand brought back is not
+    the person's writing: an export that goes to a model (the profile, the
+    recent writing) has one fixed line in its place (A.240). Loore's own
+    words about it, the entry below, stay."""
+    from backend.utils.errands import RESULT_ENTRY, RESULT_LINE
+    if for_model and node.provenance == RESULT_ENTRY:
+        return RESULT_LINE
+    return node.get_content()
+
+
+def _add_artifact_free_entry(resolver, node, for_model):
     """Add *node* to the budget resolver of an export that omits artifacts
     (#550). Every node counts its stored units, as the window selection
     counted it. A system-prompt node renders nothing, so its prompt adds
@@ -579,7 +610,7 @@ def _add_artifact_free_entry(resolver, node):
     resolver.add_node(
         node_id=node.id,
         created_at=node.created_at,
-        content="" if is_system else node.get_content(),
+        content="" if is_system else _entry_text(node, for_model),
         token_count=node.token_count,
     )
 
@@ -635,7 +666,7 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     # someone else's at any depth), a quote resolves only when every
     # reader of that text can read the quoted node, and a saved
     # reference stays as written (quotes_inside).
-    content = node.get_content()
+    content = _entry_text(node, filter_ai_usage)
     inside = only = keep_ext = None
     if user_id and (has_quotes(content) or has_ext_quotes(content)):
         inside = quotes_inside(user_id)
@@ -666,7 +697,7 @@ def _format_node_text(node, label, user_id, embedded_quotes,
             content, quoted_ids = resolve_quotes(
                 content, user_id, for_llm=False, max_depth=1,
                 block_ai_none=filter_ai_usage, only=only, inside=inside,
-                keep_ext=keep_ext)
+                corpus=True, keep_ext=keep_ext)
             if licence is not None:
                 licence.note_nodes(quoted_ids, what="archive quoted entry")
     # {quote_ext:ID} (saved references) resolve inline unconditionally —
@@ -858,11 +889,11 @@ def iter_node_tree(
             for child in _children(current, kind != "inaccessible"):
                 if _deleted(child):
                     if user_id is None or can_user_view_tombstone(
-                            child, user_id):
+                            child, user_id, as_ai=True, corpus=True):
                         kids.append(("tombstone", child))
                     else:
                         dead.add(child.id)
-                elif user_id and not can_user_access_node(child, user_id):
+                elif user_id and not can_user_access_node(child, user_id, as_ai=True, corpus=True):
                     kids.append(("inaccessible", child))
                 else:
                     kids.append(("node", child))
@@ -919,10 +950,10 @@ def iter_node_tree(
             # Not accessible to the user: the inaccessible shell.
             if _deleted(current):
                 if user_id is not None and not can_user_view_tombstone(
-                        current, user_id):
+                        current, user_id, as_ai=True, corpus=True):
                     continue
                 kind = "tombstone"
-            elif user_id and not can_user_access_node(current, user_id):
+            elif user_id and not can_user_access_node(current, user_id, as_ai=True, corpus=True):
                 kind = "inaccessible"
 
         if kind == "node":
@@ -959,7 +990,7 @@ def iter_node_tree(
                         or kids[0].id in processed_nodes
                         or (user_id is not None
                             and not can_user_view_tombstone(
-                                kids[0], user_id))):
+                                kids[0], user_id, as_ai=True, corpus=True))):
                     break
                 processed_nodes.add(last.id)
                 last = kids[0]
@@ -1019,7 +1050,7 @@ def _collect_all_nodes_in_tree(node, filter_ai_usage=False, created_before=None,
 
         # Include the node only if it's accessible (or no user_id check);
         # descend into children regardless — they may be accessible.
-        if not (user_id and not can_user_access_node(current, user_id)):
+        if not (user_id and not can_user_access_node(current, user_id, as_ai=True, corpus=True)):
             result.append(current)
 
         children = current.children
@@ -1846,10 +1877,10 @@ def _entry_point_top_level_started(node, user_id):
     # Allow soft-deleted-with-pre-access roots through (the user's own
     # tombstoned thread roots): the entry-point preamble's start-date
     # is the user's own data and is fine to surface in their export.
-    if not can_user_access_node(cur, user_id):
+    if not can_user_access_node(cur, user_id, as_ai=True, corpus=True):
         from backend.utils.privacy import can_user_view_tombstone
         if not (cur.deleted_at is not None
-                and can_user_view_tombstone(cur, user_id)):
+                and can_user_view_tombstone(cur, user_id, as_ai=True, corpus=True)):
             return None
     return cur.created_at
 
@@ -1996,9 +2027,9 @@ def _build_user_export_incremental(
                                        TOMBSTONE_UNITS)
                 continue
             if omit_artifacts:
-                _add_artifact_free_entry(resolver, node)
+                _add_artifact_free_entry(resolver, node, filter_ai_usage)
                 continue
-            content = node.get_content()
+            content = _entry_text(node, filter_ai_usage)
             node_artifacts = [
                 (a.artifact_type, a.artifact_id)
                 for a in node.context_artifacts
@@ -2709,9 +2740,9 @@ def build_user_export_content(
                     TOMBSTONE_UNITS if node.id in connecting else 0)
                 continue
             if omit_artifacts:
-                _add_artifact_free_entry(resolver, node)
+                _add_artifact_free_entry(resolver, node, filter_ai_usage)
                 continue
-            content = node.get_content()
+            content = _entry_text(node, filter_ai_usage)
             # Collect artifact tuples from join table
             node_artifacts = [
                 (a.artifact_type, a.artifact_id)
@@ -3057,7 +3088,10 @@ def _pinning_entries(user_id, roots):
         entries.extend(Node.query.options(
             selectinload(Node.context_artifacts)).filter(
             Node.id.in_(pinning[start:start + IDS_PER_QUERY])))
-    return [n for n in entries if can_user_access_node(n, user_id)]
+    # As every query that reads writing as a whole: what other people wrote
+    # in a thread shared with the user is theirs, their prompts too.
+    return [n for n in entries if can_user_access_node(
+        n, user_id, as_ai=True, corpus=True)]
 
 
 def _render_order(roots, user_id):
@@ -3104,25 +3138,179 @@ class _DekLookahead:
         prefetch_deks(r.content for r in ahead)
 
 
+CIRCLE_REPLIES_HEADING = "# Your replies in threads shared with you"
+CIRCLE_REPLIES_INTRO = (
+    "The replies you wrote, and the AI replies you asked for, under "
+    "entries other people shared with you. The other people's entries "
+    "and replies are theirs and are not part of your data.")
+
+
+CircleReplyRow = namedtuple(
+    "CircleReplyRow", ["id", "created_at", "audience_root_id"])
+
+
+def circle_reply_rows(user_id):
+    """Circles: every node of the user's own in other people's shared
+    threads, wherever it sits there, oldest first, as rows of id,
+    created_at and audience_root_id (the entry of the thread). Metadata
+    only, and only the user's nodes: nobody else's.
+
+    * What the user wrote into such a thread (a typed reply, an AI reply
+      they asked for): it points at the thread's entry.
+    * What hangs below it without a pointer: the user's own Only-me
+      branch there (a reply taken back to Only me and what they wrote
+      under it).
+    * What the user wrote without a pointer directly under someone else's
+      node of the thread (a Text mode or Voice session started there) and
+      below it.
+
+    Such a thread is rooted in someone else's entry, so the thread export
+    above never reaches these nodes; the download lists them in a section
+    of their own (_circle_reply_pieces)."""
+    from backend.utils.privacy import audience_entry_owner, pointers_may_exist
+    from backend.utils.thread_tree import subtree_walk
+    if not pointers_may_exist():
+        return []
+    mine = or_(Node.user_id == user_id, Node.human_owner_id == user_id)
+    pointed = [
+        CircleReplyRow(r.id, r.created_at, r.audience_root_id)
+        for r in db.session.query(
+            Node.id, Node.created_at, Node.audience_root_id)
+        .filter(mine, Node.audience_root_id.isnot(None),
+                Node.audience_root_id != Node.id,
+                Node.deleted_at.is_(None))
+        if audience_entry_owner(r.audience_root_id) != user_id]
+    # The user's nodes without a pointer directly under someone else's
+    # node of a shared thread (the entry, or a node that points at one).
+    parent = db.aliased(Node)
+    parent_owner = func.coalesce(parent.human_owner_id, parent.user_id)
+    hung = [
+        CircleReplyRow(r.id, r.created_at, r.entry_id)
+        for r in db.session.query(
+            Node.id, Node.created_at,
+            parent.audience_root_id.label("entry_id"))
+        .join(parent, parent.id == Node.parent_id)
+        .filter(mine, Node.audience_root_id.is_(None),
+                parent.audience_root_id.isnot(None),
+                parent_owner != user_id,
+                Node.deleted_at.is_(None))
+        if audience_entry_owner(r.entry_id) != user_id]
+    found = {r.id: r for r in pointed + hung}
+    # Below each of them, the user's own nodes without a pointer.
+    entry_of = {r.id: r.audience_root_id for r in found.values()}
+    starts = sorted(entry_of)
+    for at in range(0, len(starts), 500):
+        walk = subtree_walk(starts[at:at + 500],
+                            name="circle_reply_branches")
+        for row in db.session.query(
+                walk.c.id, walk.c.root_id, walk.c.created_at).join(
+                Node, Node.id == walk.c.id).filter(
+                walk.c.depth > 0, walk.c.deleted_at.is_(None),
+                or_(walk.c.user_id == user_id,
+                    walk.c.human_owner_id == user_id),
+                Node.audience_root_id.is_(None)):
+            if row.id not in found:
+                found[row.id] = CircleReplyRow(
+                    row.id, row.created_at, entry_of[row.root_id])
+    return sorted(found.values(), key=lambda r: (r.created_at, r.id))
+
+
+def _circle_reply_pieces(user, rows):
+    """The download's section of the user's replies in other people's
+    shared threads: each reply the user can read now, with its date and
+    whose thread it is in (only while the thread is open to them). An AI
+    reply is closed to its requester while the thread is, and is then
+    left out, as on the thread page. Nobody else's text is read."""
+    from backend.utils.llm_nodes import model_display_name
+    from backend.utils.privacy import (
+        audience_entry_owner, can_user_access_node, in_audience)
+    from backend.utils.thread_of_two import others_of
+    first = True
+    for start in range(0, len(rows), EXPORT_STREAM_BATCH):
+        batch = rows[start:start + EXPORT_STREAM_BATCH]
+        loaded = {n.id: n for n in Node.query.filter(
+            Node.id.in_([r.id for r in batch]))}
+        for row in batch:
+            node = loaded.get(row.id)
+            if node is None or not can_user_access_node(node, user.id):
+                continue
+            # A Text mode or Voice session's prompt node is the user's
+            # prompt, not something they wrote into the thread.
+            if _is_system_prompt_node(node):
+                continue
+            where = "in a shared thread"
+            if in_audience(row.audience_root_id, user.id):
+                author = db.session.get(
+                    User, audience_entry_owner(row.audience_root_id))
+                if author is not None:
+                    where = f"in a thread shared by @{author.username}"
+                # Loore opened it for two people: with whom, not by whom.
+                other = others_of([row.audience_root_id], user.id).get(
+                    row.audience_root_id)
+                if other is not None:
+                    where = f"in a thread with @{other.username}"
+            kind = ("AI reply you asked for ("
+                    f"{model_display_name(node.llm_model)})"
+                    if node.node_type == "llm" else "Your reply")
+            stamp = node.created_at.strftime('%Y-%m-%d %H:%M:%S UTC')
+            text = ""
+            if first:
+                text = (f"{CIRCLE_REPLIES_HEADING}\n\n"
+                        f"{CIRCLE_REPLIES_INTRO}\n\n")
+                first = False
+            yield (text + f"## {kind} · {stamp} · {where}\n\n"
+                   f"{node.get_content() or ''}\n\n")
+    if not first:
+        yield "---\n\n"
+
+
 def iter_user_export(user):
     """The user's own data download (/export/threads), piece by piece,
     built while it is sent (#591). The pieces join to the text of
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
-    drafts before the end (iter_drafts_part; the download only).
+    drafts (iter_drafts_part), its errands (utils/errands.
+    iter_export_part), its introductions (introduction_jobs.
+    iter_export_part), the inferred intentions the person deleted
+    (deleted_intentions.iter_export_part), what Loore suggested they
+    could give (share_looks.iter_export_part) and its look backs at a year
+    (year_page.iter_export_part) before the end; for a user
+    with replies in other people's shared threads (Circles) a section with
+    those replies follows the threads (_circle_reply_pieces). All of this
+    in the download only.
 
     A piece is yielded once it is due (_Pieces). Every
     EXPORT_PAUSE_EVERY_SECONDS of work the generator sleeps briefly
     (_Pieces.turn): under the gevent worker that lets the worker's other
     requests run during the export, which they could not while one
     request built a whole archive."""
+    from backend.utils.errands import iter_export_part as iter_errands_part
     roots = _export_roots(user.id)
     alive = _threads_with_alive_node(
         r.id for r in roots if r.deleted_at is not None)
     kept = [r for r in roots if r.deleted_at is None or r.id in alive]
+    circle_rows = circle_reply_rows(user.id)
     if not kept:
-        yield NO_THREADS_TEXT
+        pieces = list(_circle_reply_pieces(user, circle_rows))
+        if not pieces:
+            yield NO_THREADS_TEXT
+            yield from iter_drafts_part(user)
+            yield from iter_errands_part(user)
+            yield from iter_export_part(user)
+            yield from iter_deleted_part(user)
+            yield from iter_suggestions_part(user)
+            yield from iter_years_part(user)
+            return
+        yield "\n".join(_export_header_lines(user, len(roots))) + "\n"
+        for piece in pieces:
+            yield piece
         yield from iter_drafts_part(user)
+        yield from iter_errands_part(user)
+        yield from iter_export_part(user)
+        yield from iter_deleted_part(user)
+        yield from iter_suggestions_part(user)
+        yield from iter_years_part(user)
+        yield "*End of Export*"
         return
 
     out = _Pieces()
@@ -3195,8 +3383,17 @@ def iter_user_export(user):
         # after the header went out. Fail loudly rather than send a
         # different file.
         raise RuntimeError(f"export of user {user.id}: no thread rendered")
+    for piece in _circle_reply_pieces(user, circle_rows):
+        out.add(piece)
+        if out.due():
+            yield out.take()
     yield out.take()
     yield from iter_drafts_part(user)
+    yield from iter_errands_part(user)
+    yield from iter_export_part(user)
+    yield from iter_deleted_part(user)
+    yield from iter_suggestions_part(user)
+    yield from iter_years_part(user)
     yield "*End of Export*"
 
 
@@ -3240,6 +3437,8 @@ def _draft_kind(draft):
 
 
 def _draft_place(draft):
+    if is_answer(draft.label):
+        return "an answer on the page of something you asked for"
     if draft.node_id:
         return "an edit of an entry"
     if draft.parent_id:

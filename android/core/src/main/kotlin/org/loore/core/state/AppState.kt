@@ -58,9 +58,10 @@ enum class RootScreen {
     ACCOUNT_NOT_ACTIVE, WAITLIST,
 }
 
-/** A page that shows saved content it loaded (a thread, a saved reference): closed after the content is deleted or restored. */
+/** A page that shows saved content it loaded (a thread, an errand, a saved reference): closed after the content is deleted or restored. */
 fun showsSavedContent(route: org.loore.core.nav.AppRoute): Boolean =
-    route is org.loore.core.nav.AppRoute.Thread || route is org.loore.core.nav.AppRoute.Reference
+    route is org.loore.core.nav.AppRoute.Thread || route is org.loore.core.nav.AppRoute.Errand ||
+        route is org.loore.core.nav.AppRoute.Reference
 
 object Gates {
     /**
@@ -600,7 +601,9 @@ class AppState(
                 return
             }
         }
-        router.open(route, environment, capabilities.showsCommons)
+        // A link to a call opens Voice, in the same thread, where live calls are off (the web's `CallPage`).
+        val shown = if (route is AppRoute.Call && !capabilities.liveCall) AppRoute.Voice(route.nodeId) else route
+        router.open(shown, environment, capabilities.showsCommons)
     }
 
     /**
@@ -918,6 +921,10 @@ class AppState(
     @Volatile
     var recordingHooks: RecordingHooks? = null
 
+    /** A live call whose last words are on the screen only: it signs out later, by [handle]. */
+    @Volatile
+    var signOutWaits: (ApiEvent) -> Boolean = { false }
+
     /** What the writing forms have that Loore doesn't, on this phone (A.246): set by the app, absent in tests that need none. */
     @Volatile
     var unsentTexts: UnsentTexts? = null
@@ -931,8 +938,11 @@ class AppState(
             is ApiEvent.Unauthorized -> {
                 // Signed out already, or while a sign-in is under way: what the
                 // answer says about a deleted account still applies (#777).
-                if (asked == signIns && _phase.value == Phase.SignedIn) signOutLocally(event.deleted)
-                else event.deleted?.let(::accountDeleted)
+                if (asked == signIns && _phase.value == Phase.SignedIn) {
+                    if (!signOutWaits(event)) signOutLocally(event.deleted)
+                } else {
+                    event.deleted?.let(::accountDeleted)
+                }
             }
             is ApiEvent.SpendCapped -> {
                 _spendCapped.value = true

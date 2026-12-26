@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import NodeForm from '../components/NodeForm';
 import NodeOpeningSpinner from '../components/NodeOpeningSpinner';
@@ -9,7 +9,11 @@ import { ACCOUNT_AI_OFF_TEXT, accountAiOff, isAiAllowed } from '../utils/aiUsage
 import api from '../api';
 import { isSharedPrivacy } from "../utils/sharedThread";
 import { entryQuestion } from '../utils/entryPrompt';
+import { ELSEWHERE as INTRODUCTIONS } from '../utils/introductionsPlace';
+import { whenShown } from '../utils/whenOpened';
 import { GLEAN_QUESTION, chosenSource, gleanLine } from '../utils/gleanSources';
+
+const AttachedIntroduction = whenShown(() => import('../components/introductions/AttachedIntroduction'));
 
 export default function WritePage() {
   const navigate = useNavigate();
@@ -21,6 +25,24 @@ export default function WritePage() {
   const [searchParams] = useSearchParams();
   const glean = searchParams.get('glean') === '1' && !!user?.glean_enabled;
   const entry = glean ? { entry: 'glean' } : {};
+  // Opened from an introduction ("Think about it in Loore", docs/
+  // INTRODUCTIONS.md): the entry is private and the introduction goes with
+  // it as a reference, which is made when the entry is sent.
+  const about = user?.introductions_available ? searchParams.get('introduction') : null;
+  const introduction = /^\d+$/.test(about || '') ? Number(about) : null;
+  const [introductionGone, setIntroductionGone] = useState(false);
+  const withIntroduction = async (content) => {
+    if (introduction === null || introductionGone) return content;
+    try {
+      const res = await api.post(`/introductions/${introduction}/think`);
+      return `${content}\n\n{quote_ext:${res.data.id}}`;
+    } catch (err) {
+      if (![404, 409].includes(err.response?.status)) throw err;
+      // Taken back, or over: what was written can still be sent.
+      setIntroductionGone(true);
+      throw new Error(INTRODUCTIONS.thinkGone);
+    }
+  };
   // The entry's page opens once its node is in, with a spinner here
   // meanwhile, instead of a "Loading node..." page.
   const { pending: openingNode, openNode } = useNodePrefetch();
@@ -34,9 +56,10 @@ export default function WritePage() {
   // decisions (`agentic`, `auto_generate`) instead of the bare node it
   // used to become.
   const handleSubmit = async ({
-    content, privacy_level, ai_usage, streaming_session_id, send_key,
+    content: written, privacy_level, ai_usage, streaming_session_id, send_key,
     form_key, revision,
   }) => {
+    const content = await withIntroduction(written);
     // Auto-generate requires AI-allowed ai_usage. Craft-mode users who
     // switch ai_usage to 'none' (or anything outside AI_ALLOWED) get a
     // graceful fallback to a plain entry instead of the agentic flow —
@@ -52,7 +75,7 @@ export default function WritePage() {
           content, privacy_level, ai_usage, send_key, form_key, revision,
         })
         : await api.post('/nodes/', { content, privacy_level, ai_usage, send_key });
-      return { id: res.data.id };
+      return { id: res.data.id, audience_set: res.data.audience_set };
     }
     // Respect the user's auto-generate preference from the very first
     // turn (#134). Shares the `loore_auto_generate` key with NodeDetail's
@@ -137,13 +160,21 @@ export default function WritePage() {
         fontSize: 'clamp(1.6rem, 3.5vw, 2.2rem)',
         fontWeight: 300,
         color: 'var(--text-primary)',
-        margin: glean ? '0 0 12px 0' : '0 0 32px 0',
+        margin: introduction !== null ? '0 0 14px 0' : glean ? '0 0 12px 0' : '0 0 32px 0',
         maxWidth: '760px',
         textAlign: 'center',
       }}>
-        {glean ? GLEAN_QUESTION : entryQuestion(user)}
+        {introduction !== null ? INTRODUCTIONS.thinkTitle : glean ? GLEAN_QUESTION : entryQuestion(user)}
       </h1>
-      {glean && (
+      {introduction !== null && (
+        <p style={{
+          margin: '0 0 28px 0', maxWidth: '38rem', textAlign: 'center', textWrap: 'balance',
+          fontFamily: 'var(--sans)', fontWeight: 300, lineHeight: 1.6, color: 'var(--text-secondary)',
+        }}>
+          {accountAiOff(user) ? INTRODUCTIONS.thinkNoteAiOff : INTRODUCTIONS.thinkNote}
+        </p>
+      )}
+      {introduction === null && glean && (
         <p style={{
           fontFamily: 'var(--sans)',
           fontSize: '0.9rem',
@@ -162,13 +193,15 @@ export default function WritePage() {
         <NodeForm
           parentId={null}
           hidePowerFeatures={!craftMode}
-          hideAudioUpload={!craftMode}
-          placeholder="Type what's on your mind…"
+          hideAudioUpload={!craftMode || introduction !== null}
+          initialPrivacyLevel={introduction === null ? undefined : 'private'}
+          placeholder={introduction === null ? "Type what's on your mind…" : INTRODUCTIONS.thinkPlaceholder}
           onSubmitOverride={handleSubmit}
           uploadReplyOptions={uploadReplyOptions}
           onSuccess={handleSuccess}
           onSavedMeanwhile={() => markHasOwnEntries()}
         />
+        {introduction !== null && <AttachedIntroduction id={introduction} gone={introductionGone} />}
       </div>
       {openingNode && <NodeOpeningSpinner />}
     </div>

@@ -49,6 +49,12 @@ from backend.utils.session_helpers import (
     strip_agentic_prompts,
 )
 from backend.utils.timefmt import local_stamp, strip_edge_timestamps
+from backend.utils.live_call_reply import (
+    CALL_MODE, CallReply, CallStopped, call_effort, call_tools,
+)
+from backend.utils.live_call_text import (
+    SILENCE_LINE, with_heard_line, without_marker,
+)
 from backend.utils.llm_stream import ReplyStream
 from backend.utils import voice_timing
 from backend.utils.api_keys import (
@@ -91,7 +97,8 @@ from backend.utils.artifact_versions import (
 )
 from backend.utils.artifact_copies import ArtifactCopies, edit_stamp
 from backend.utils.privacy import (
-    AI_ALLOWED, X_API_INPUT, account_allows_ai, chat_at_most,
+    AI_ALLOWED, CIRCLE_INPUT, account_allows_ai, chat_at_most,
+    others_circle_writing, others_circle_writing_ids, pointers_may_exist,
 )
 from backend.utils.profile_providers import kept_from_embeddings
 from backend.utils.proposals import is_own_live_proposal
@@ -138,12 +145,14 @@ USER_INTENTIONS_PLACEHOLDER = "{user_intentions}"
 # must stay byte-identical for the prompt cache; the gate is constant per
 # user per environment, so each render is stable).
 from backend.utils.share_guidance import (  # noqa: E402
-    SHARE_GUIDANCE_PLACEHOLDER, SHARE_GUIDANCE_TEXT, share_enabled_for_user,
+    SHARE_GUIDANCE_PLACEHOLDER, introductions_for_user,
+    render_share_guidance, share_enabled_for_user,
 )
 from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
     REFERENCES_DIGEST_OFF_ERROR, archive_search_enabled,
-    render_external_guidance, external_references_enabled_for_user,
+    errands_offered, render_external_guidance,
+    external_references_enabled_for_user,
     external_references_switch_on,
 )
 
@@ -203,11 +212,15 @@ def _render_variant(user_id):
     The `x` part marks an account that has had an X API pre-fill (#689):
     its documents and index read as Chat, so a pre-fill after a render
     takes a fresh key. Absent for everyone else.
+    The `g` part marks an account whose replies may offer an errand
+    (A.240). Absent for everyone else.
     The `k` part is the "External references" switch while the killswitch
     is off, when `e` reads 0 whatever the switch says: the artifacts index
     lists the Saved References Digest by the switch alone
     (_digest_open_to_ai). Absent while the killswitch is on, so those
-    keys stay as they were."""
+    keys stay as they were.
+    The `i` part marks an account that has Introductions. Absent for
+    everyone else."""
     from backend.utils.artifact_deletion import deletion_stamp
     from backend.utils.privacy import x_api_account
     deleted = deletion_stamp(user_id)
@@ -218,7 +231,10 @@ def _render_variant(user_id):
             f"e{int(_external_references_for_user(user_id))}"
             + (f"d{deleted}" if deleted else "")
             + ("x" if x_api_account(user_id) else "")
-            + ("k" if not archive and _digest_open_to_ai(user_id) else ""))
+            + ("g" if errands_offered(flask_app.config, user_id) else "")
+            + ("k" if not archive and _digest_open_to_ai(user_id) else "")
+            + ("i" if introductions_for_user(flask_app.config, user_id)
+               else ""))
 
 
 def _system_render_variant(system_node, user_id, tools=None):
@@ -440,27 +456,30 @@ def _raise_for_account_failure(exc, provider, model=None, model_call=True,
                   api_key=api_key)
 
 
-def _start_voice_tts_stream(llm_node, user_id, source_mode):
+def _start_voice_tts_stream(llm_node, user_id, source_mode, call=None):
     """A voice turn's live TTS worker (#367), or None when the reply isn't
     spoken while it is written (not voice, STREAMING_VOICE_TTS off, no TTS
     key). Marks the node's TTS 'processing' first — the SSE the browser
     opens for it refuses otherwise — and the batch path then leaves the
-    node alone."""
+    node alone. *call*: a live call's reply (CallReply), which is always
+    spoken while it is written."""
     from backend.utils.privacy import speech_allowed
     if (source_mode != "voice"
-            or not flask_app.config.get("STREAMING_VOICE_TTS")
+            or not (call is not None
+                    or flask_app.config.get("STREAMING_VOICE_TTS"))
             or llm_node.audio_tts_url
             or not speech_allowed(llm_node, User.query.get(user_id))):
         return None
-    from backend.utils.api_keys import get_openai_chat_key
-    api_key = get_openai_chat_key(flask_app.config)
+    from backend.utils.api_keys import get_speech_key
+    api_key = get_speech_key(flask_app.config)
     if not api_key:
         return None
     from backend.utils.tts_stream import (
         OpenAITTSAudio, VoiceTTSStream, audio_root_path)
     turn = VoiceTTSStream(
         flask_app, user_id, audio_root_path(),
-        audio=OpenAITTSAudio(api_key, user_id), threaded=TTS_STREAM_THREADED)
+        audio=OpenAITTSAudio(api_key, user_id), threaded=TTS_STREAM_THREADED,
+        **({"call": call} if call is not None else {}))
     llm_node.tts_task_status = 'processing'
     llm_node.tts_task_id = LIVE_TTS_TASK_ID
     db.session.commit()
@@ -932,13 +951,35 @@ VOICE_TOOLS = [
 ]
 
 
+# In the list only while ERRANDS_V1 is on (gated_voice_tools).
+ERRAND_TOOL = {
+    "name": "apply_errand",
+    "description": (
+        "Have the note written for the errand you offered earlier (the "
+        "### Errand heading at the end of your reply). Call this ONLY when "
+        "the user says yes to that offer (e.g. 'yes, write the note', 'do "
+        "that'), never in the turn in which you offer it. It only has the "
+        "note written: nothing goes out before the user has read it and "
+        "pressed \"Send it\" themselves, so say that the note is waiting "
+        "for them on the screen, and never that you are looking or have "
+        "looked anything up. Always produce a text response."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+    },
+}
+
+
 def gated_voice_tools(config):
     """The agentic voice tool list, with gated tools filtered out:
     ``semantic_search`` + ``read_full`` behind the ``SEMANTIC_SEARCH_AGENTIC``
     env killswitch (on for every user otherwise — own-archive search is
     not a per-user opt-in, #329; the "External references" toggle only
     decides whether the search ALSO returns saved references, inside the
-    handler) and ``apply_share`` behind ``SHARE_V1`` (Upload v1).
+    handler) and ``apply_share`` behind ``SHARE_V1`` (Upload v1); and
+    ``apply_errand`` added behind ``ERRANDS_V1`` (A.240).
 
     Shared by BOTH generation and the #187 pre-warm so their tool prefix is
     byte-identical: tools sit at the front of the Anthropic cache prefix, so
@@ -952,9 +993,19 @@ def gated_voice_tools(config):
         dropped.add("read_full")
     if not config.get("SHARE_V1", False):
         dropped.add("apply_share")
-    if not dropped:
-        return VOICE_TOOLS
-    return [t for t in VOICE_TOOLS if t.get("name") not in dropped]
+    tools = VOICE_TOOLS
+    if config.get("FIX_REQUESTS_V1"):
+        # An issue is then filed without the person's username: the tool
+        # says so, as the prompts do.
+        from backend.utils.prompts import issue_notice_as_filed
+        tools = [{**t, "description": issue_notice_as_filed(
+                     t["description"], on=True)}
+                 if t.get("name") == "apply_github_issue" else t
+                 for t in tools]
+    added = [ERRAND_TOOL] if config.get("ERRANDS_V1", False) else []
+    if not dropped and not added:
+        return tools
+    return [t for t in tools if t.get("name") not in dropped] + added
 
 
 _ARTIFACT_KIND_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,47}$')
@@ -982,6 +1033,11 @@ RESERVED_ARTIFACT_KINDS = {
     "profile": ("The profile is system-generated and read-only — there is no "
                 "tool to edit it."),
     "recent_context": "Recent context is system-generated and can't be edited.",
+    # The person's own Home page (utils/own_home.py): a program, written in
+    # a request of its own that carries none of their writing.
+    "own_home": ("Their own Home page isn't an artifact and can't be read or "
+                 "changed in a conversation. They change it themselves on "
+                 "Home, under \"Change this page\"."),
 }
 
 # update_artifact on a kind whose latest version AI may not read (ai_usage
@@ -1061,7 +1117,7 @@ def inline_artifact_text(row):
 
 
 def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
-                               rendered=None):
+                               rendered=None, tools=False):
     """Resolve user artifacts for the agentic prompt (#158).
 
     Returns (memory_content, scratchpad_content, intentions_content,
@@ -1080,6 +1136,10 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
     rendered actually carries (None = all of them): a row whose
     placeholder is absent never reaches the payload, so it does not
     report.
+    *tools*: whether the call can write the intentions. Then the inferred
+    ones the person deleted before the conversation started stand under
+    the list, so that they are not inferred again
+    (utils/deleted_intentions; nothing without Introductions).
     """
     artifacts = {
         kind: a for kind, a in (
@@ -1118,6 +1178,19 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
                              (USER_INTENTIONS_PLACEHOLDER, intentions)):
         if row is not None and _reports(placeholder):
             usage.note_row(placeholder, row, f"the {row.kind} artifact")
+
+    if tools:
+        from backend.utils.deleted_intentions import conversation_note
+        note, noted = conversation_note(
+            user_id, (intentions.get_content() or "") if intentions else "",
+            before=pinned_node.created_at if pinned_node else None)
+        if note:
+            intentions_content = "\n\n".join(
+                t for t in (intentions_content, note) if t)
+            if _reports(USER_INTENTIONS_PLACEHOLDER):
+                for row in noted:
+                    usage.note_row(USER_INTENTIONS_PLACEHOLDER, row,
+                                   "a deleted intention")
 
     index_lines = []
     # Todo first — it's a curated logistics surface, not a freeform artifact.
@@ -1193,7 +1266,19 @@ def get_user_ai_preferences_content(user_id, pinned_node=None, usage=None):
     return None
 
 
-def _load_node_chain(parent_node, user_id):
+def _carries_circle_text(node_chain, llm_node=None):
+    """The prompt is written in, or carries a node of, a circle-shared
+    thread (Circles): it stays off the training key, whatever the nodes'
+    ai_usage and whoever wrote them. People shared that text with
+    people, not with training."""
+    if llm_node is not None and llm_node.audience_root_id is not None:
+        return True
+    return any(n.privacy_level == "circles"
+               and n.audience_root_id is not None for n in node_chain)
+
+
+def _load_node_chain(parent_node, user_id, in_shared_thread=False,
+                     go_past=frozenset()):
     """Root-first ancestor chain ending at *parent_node*, with every
     node's DEK unwrapped in one concurrent batch. The message builder
     decrypts each node of the chain; on a cold Celery worker a 120-deep
@@ -1216,31 +1301,27 @@ def _load_node_chain(parent_node, user_id):
     task refuse a reply under one before this runs (llm_nodes
     .reply_refusal); this is the last line, so a path that misses the
     rule still sends nothing marked 'none'. With nothing left the reply
-    is refused (AIUsageRefused)."""
+    is refused (AIUsageRefused).
+
+    Circles: the walk reads as a model acting for the user, so it stops
+    below another person's circle-shared node. A reply written in a
+    shared thread (*in_shared_thread*: the reply points at the thread's
+    entry) reads what its requester reads there, as a reply in a private
+    thread reads the thread (still without the nodes marked 'none').
+    *go_past*: entries that don't end the walk when the requester may not
+    read them (privacy.reply_context_nodes)."""
     from backend.utils.encryption import prefetch_deks
-    from backend.utils.privacy import (
-        can_user_see_node_or_placeholder, can_user_see_node_or_tombstone,
-        shown_as_deleted,
-    )
+    from backend.utils.privacy import reply_context_nodes, shown_as_deleted
     if user_id is None:
         raise ValueError("_load_node_chain needs the requesting user's id")
-    visible = []
-    current = parent_node
-    if current is not None and not can_user_see_node_or_tombstone(
-            current, user_id):
-        current = None
-    from backend.utils.public_threads import passes_through
-    while current:
-        if not can_user_see_node_or_placeholder(current, user_id):
-            # A prompt entry the user may not read, with a node of its
-            # owner's under it in the chain: left out, and the walk goes
-            # on above it (utils/public_threads).
-            if visible and passes_through(current, visible[0]):
-                current = current.parent
-                continue
-            break
-        visible.insert(0, current)
-        current = current.parent
+    # The same walk the agreement before a reply in a shared thread is
+    # worked out from (circles.ai_reply_reads). A prompt entry the user
+    # may not read, with a node of its owner's under it in the chain, is
+    # left out there, and the walk goes on above it
+    # (utils/public_threads.passes_through).
+    visible = reply_context_nodes(
+        parent_node, user_id, in_shared_thread=in_shared_thread,
+        go_past=go_past)
     if not visible:
         raise ValueError(
             f"Node {getattr(parent_node, 'id', None)} is not visible to "
@@ -1268,22 +1349,145 @@ def _load_node_chain(parent_node, user_id):
     return node_chain
 
 
+def shared_prompt_ids(llm_node, node_chain, user_id):
+    """Ids of the prompt nodes in *node_chain* whose personal
+    placeholders ({user_profile}, {user_memory}, ...) are filled with
+    *user_id*'s own latest artifacts although the node is someone
+    else's (Circles; Peter, 2026-11-11).
+
+    A prompt node follows its own sharing, like any node: when its
+    author shared it with an audience the requester is in, the requester
+    reads it, so it is in their chain, and a reply they ask for in a
+    shared thread runs under it with THEIR artifacts. The versions
+    pinned on the node are its author's and are never read for anyone
+    else. A prompt that is not shared with the requester is not in
+    their chain at all (_load_node_chain stops below it), and no
+    artifact is added to their reply.
+
+    Only for a reply written in a shared thread, and only for prompt
+    nodes that are circle-shared: in a public thread someone else's
+    prompt keeps its placeholders empty (#483)."""
+    if llm_node.audience_root_id is None:
+        return frozenset()
+    from backend.utils.circles import is_shared_prompt_for
+    return frozenset(
+        n.id for n in node_chain if is_shared_prompt_for(n, user_id))
+
+
+def _acknowledged_reads_key(llm_node):
+    """The key of the shared prompts the requester agreed to when asking
+    for *llm_node* (circles.ai_reply_reads), "" when none was recorded."""
+    from backend.utils.circles import AI_READS_MARKER
+    try:
+        meta = json.loads(llm_node.tool_calls_meta or "[]") or []
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    for entry in meta:
+        if isinstance(entry, dict) and entry.get("name") == AI_READS_MARKER:
+            return entry.get("key") or ""
+    return ""
+
+
+def _quotable_here(entry_id):
+    """The test of _quotable_for_thread for a reply that reads only the
+    thread of the shared entry *entry_id*: whoever wrote the text a
+    {quote:ID} stands in, the asker too, it resolves only when everybody
+    in the thread can read the quoted node."""
+    from types import SimpleNamespace
+    return _quotable_for_thread(SimpleNamespace(audience_root_id=entry_id))
+
+
 def _quotable_for_thread(node):
     """For the text of *node*, which someone other than the requester
     wrote (into the thread, or in an entry the requester quotes): the
     test a {quote:ID} in it must pass to be resolved. The quoted node
-    must be readable by every reader of
-    *node*. Another person's node that the requester reads is public,
-    so the quoted node must be public too. Any other quote stays as
-    written, as the thread page shows it to a reader who cannot open
+    must be readable by every reader of *node*: public, or, for a node
+    of a circle-shared thread, shared with the same audience. Another
+    person's node that the requester reads outside such a thread is
+    public, so the quoted node must be public too. Any other quote stays
+    as written, as the thread page shows it to a reader who cannot open
     the quoted node; the requester's own access to it does not count."""
+    thread = node.audience_root_id
 
     def ok(node_id):
         quoted = db.session.get(Node, node_id)
         if quoted is None or quoted.deleted_at is not None:
             return False
-        return quoted.privacy_level == "public"
+        if quoted.privacy_level == "public":
+            return True
+        return (quoted.privacy_level == "circles"
+                and quoted.audience_root_id is not None
+                and quoted.audience_root_id == thread)
     return ok
+
+
+def _others_circle_reply_label(node, user_id):
+    """For an AI reply in a circle-shared thread that someone other than
+    *user_id* asked for: its name in the prompt, "<model> via
+    @<requester>" (llm_nodes.circle_reply_label). None for every other
+    node, so prompts outside shared threads are unchanged."""
+    if node.audience_root_id is None:
+        return None
+    requester_id = node.human_owner_id
+    if requester_id is None or requester_id == user_id:
+        return None
+    from backend.utils.llm_nodes import circle_reply_label
+    requester = User.query.get(requester_id)
+    return circle_reply_label(
+        node.llm_model, requester.username if requester else None)
+
+
+def _circle_thread_note(llm_node, node_chain, user_id, model_id,
+                        with_profile=False):
+    """The closing note of a reply written in a circle-shared thread: how
+    the entries are named, so the model can follow the discussion; who
+    asked, that only they read the reply until they share it (every new
+    reply is Only me), and that it is written to them. The question may be
+    one they put to another person of the thread, so without this a reply
+    can turn to somebody who will not see it. Also in the author's private
+    branch below a reader's reply (the reply points at no entry, and the
+    reader's text is in the prompt). None everywhere else."""
+    from backend.utils.circles import others_in
+    in_thread = llm_node.audience_root_id is not None
+    if not in_thread and not others_in(node_chain, user_id):
+        return None
+    from backend.utils.llm_nodes import circle_reply_label
+    requester = User.query.get(user_id)
+    name = requester.username if requester else None
+    note = (
+        "[This is a thread shared between several people. Each entry "
+        "names its author. A reply marked \"<model> via @<name>\" was "
+        "written by that person's AI; your own earlier replies are the "
+        f"unmarked assistant turns. This reply is asked for by @{name}")
+    if in_thread:
+        note += (f" and will be shown as "
+                 f"\"{circle_reply_label(model_id, name)}\"")
+    note += "."
+    if llm_node.privacy_level == "private":
+        note += (f" No user but @{name} reads it until they share it "
+                 f"with the others.")
+    note += (f" Write it to @{name}: you can write about the others, but "
+             f"do not address them.")
+    if with_profile:
+        note += (f" The profile and other personal context in the "
+                 f"prompt above are @{name}'s.")
+    return note + "]"
+
+
+# Closes the prompt of a reply that reads only its thread (Circles,
+# circles.LOORE_READS_THREAD).
+ONLY_THIS_THREAD_NOTE = (
+    "[For this reply you were given the entries above and nothing else: "
+    "nobody's profile, memory, documents or other entries, and no tools. "
+    "Do not guess what they might say. If an answer needs something that "
+    "is not here, say what is missing.]")
+
+
+# In the place of an entry of such a thread that the asker may not read any
+# more, or of several in a row.
+TAKEN_BACK_NOTICE = (
+    "[Between the entry above and the one below, something was written that "
+    "its writer has taken back. Its text was not given to you.]")
 
 
 def _turn_still_readable(node_ids, placeholder_ids=()):
@@ -1669,7 +1873,7 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
             node = Node.query.get(m.get("node_id"))
             # can_user_access_node also refuses a soft-deleted node.
             if (node is None or node.ai_usage not in AI_ALLOWED
-                    or not can_user_access_node(node, user_id)):
+                    or not can_user_access_node(node, user_id, as_ai=True)):
                 continue
             text = (node.get_content() or "").strip()
             if not text:
@@ -1685,6 +1889,7 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
             if licence is not None:
                 licence.note_usage(node.ai_usage, f"entry {node.id} preview",
                                    row=node)
+                licence.note_nodes([node.id], what="entry preview")
             lines.append(
                 f"- {tag}entry {node.id} · {stamp}{pct}: {snippet}")
         # Saved external references (imported tweets/bookmarks), with their
@@ -1775,6 +1980,7 @@ ACTION_TOOL_LABELS = {
     "apply_github_issue": "filing the issue",
     "apply_feedback": "sending your feedback",
     "apply_share": "saving the share draft",
+    "apply_errand": "writing the note",
 }
 
 
@@ -2268,6 +2474,10 @@ def _action_result_text(tr):
             return "[apply_feedback: feedback sent to the team.]"
         if name == "apply_share":
             return "[apply_share: share saved as a private draft.]"
+        if name == "apply_errand":
+            return ("[apply_errand: the note is being written. The user "
+                    "finds it on the screen, under your offer, reads it and "
+                    "sends it themselves. Nothing has gone out.]")
         return f"[{name}: done.]"
     if status == "ignored":
         return (f"[{name}: not a tool — write the proposal as a heading "
@@ -2390,8 +2600,17 @@ def _scan_proposal_statuses(node_chain, user_id, licence=None):
             name = entry.get("name")
             reported = entry.get("status_reported")
 
-            if name in ("propose_todo", "propose_github_issue",
-                        "propose_feedback", "propose_share"):
+            if name == "propose_errand":
+                if entry.get("apply_status") == "completed" and not reported:
+                    notes.append(
+                        f"[errand offered in {node.id}: the user had the note "
+                        "written. It goes out only when they send it; what it "
+                        "brings back appears in this conversation under "
+                        "\"What came back\".]")
+                    to_mark.append((node, name))
+
+            elif name in ("propose_todo", "propose_github_issue",
+                          "propose_feedback", "propose_share"):
                 status = entry.get("apply_status")
                 tag = {
                     "propose_todo": "todo-proposal",
@@ -2496,8 +2715,12 @@ def _supersede_old_proposals(node_chain, tool_name, exclude_node_id,
             node.tool_calls_meta = json.dumps(meta)
 
 
-def _auto_create_drafts(llm_text, llm_node, node_chain, user_id):
+def _auto_create_drafts(llm_text, llm_node, node_chain, user_id,
+                        read_ids=()):
     """Auto-detect proposals in LLM text and create draft flags.
+
+    *read_ids*: the entries whose text the reply was given, those that its
+    session quotes among them.
 
     Returns list of auto-created draft metadata (same shape as tool results)
     so the frontend can show accept buttons.
@@ -2618,6 +2841,36 @@ def _auto_create_drafts(llm_text, llm_node, node_chain, user_id):
                 node_chain, "propose_share", llm_node.id, user_id)
             results.append({
                 "name": "propose_share",
+                "status": "success",
+                "draft_id": draft.id,
+                "apply_status": "pending_approval",
+            })
+
+    # An errand (A.240) only where the prompt has its guidance, and none
+    # where a note would be written from other people's words in a shared
+    # thread (Circles): errands.refusal, errand_private._context.
+    from backend.utils import errands
+    from backend.utils.circles import among_others
+    if (errands_offered(flask_app.config, user_id)
+            and errands.offer_in(llm_text)
+            and not among_others(llm_node, user_id)
+            and not others_circle_writing_ids(read_ids, user_id)):
+        waiting = Draft.query.filter(
+            Draft.user_id == user_id, Draft.label == errands.OFFER_LABEL,
+            Draft.parent_id.in_([n.id for n in node_chain] + [llm_node.id]),
+        ).all()
+        if all(d.parent_id != llm_node.id for d in waiting):
+            for old in waiting:
+                db.session.delete(old)
+            draft = Draft(user_id=user_id, parent_id=llm_node.id,
+                          label=errands.OFFER_LABEL)
+            draft.set_content("")
+            db.session.add(draft)
+            db.session.flush()
+            _supersede_old_proposals(
+                node_chain, errands.OFFER_TOOL, llm_node.id, user_id)
+            results.append({
+                "name": errands.OFFER_TOOL,
                 "status": "success",
                 "draft_id": draft.id,
                 "apply_status": "pending_approval",
@@ -2753,14 +3006,20 @@ def _redact_tool_input(inp):
     }
 
 
-def _written_from(licence, llm_node, node_chain, previous=None):
-    """X_API_INPUT when a tool write of this turn is written from X API
-    posts (#689), else None: what the turn's payload took in (*licence*,
-    None when the call runs later, on approval), what the reply that made
-    the call was marked with when it was finalized, the chain's own, and
-    the version the write replaces (update_artifact rewrites the whole
-    text)."""
-    from backend.utils.privacy import unlicensed_input
+def _written_from(licence, llm_node, node_chain, previous=None,
+                  user_id=None):
+    """The mark of a tool write of this turn (privacy.written_input):
+    X_API_INPUT when it is written from X API posts (#689), CIRCLE_INPUT
+    when from another person's writing in a shared thread, else None (an
+    errand's pages mark entries only, not what the person had written into
+    a list or memory, as a glean's tweets don't: Peter, 2026-09-29). From
+    what the turn's payload took in (*licence*, None when the call runs
+    later, on approval), what the reply that made the call was marked with
+    when it was finalized, the chain's own marks and its other people's
+    shared writing (for *user_id*, the requester), and the version the
+    write replaces (update_artifact rewrites the whole text)."""
+    from backend.utils.privacy import (
+        others_circle_writing, unlicensed_input, written_input)
     kinds = set(chain_inputs(node_chain))
     if licence is not None:
         kinds |= licence.inputs
@@ -2768,7 +3027,9 @@ def _written_from(licence, llm_node, node_chain, previous=None):
         kind = unlicensed_input(row) if row is not None else None
         if kind:
             kinds.add(kind)
-    return X_API_INPUT if X_API_INPUT in kinds else None
+    if others_circle_writing(node_chain, user_id):
+        kinds.add(CIRCLE_INPUT)
+    return written_input(kinds)
 
 
 def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
@@ -2921,6 +3182,11 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         if write_err is None:
                             new_text, write_err = _resolve_artifact_write(
                                 inp, previous)
+                        if write_err is None and kind == "intentions":
+                            from backend.utils.deleted_intentions import (
+                                again_error)
+                            write_err = again_error(
+                                user_id, previous, new_text)
                         if write_err is not None and previous is not None:
                             # The next round gets the current text to
                             # retry against (_artifact_current_text). Only
@@ -2987,7 +3253,8 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         # version marked so, carries that mark and is
                         # never 'train' (#689).
                         written_from = _written_from(
-                            licence, llm_node, node_chain, previous)
+                            licence, llm_node, node_chain, previous,
+                            user_id=user_id)
                         owner = User.query.get(user_id)
                         writes_train = (
                             owner is not None
@@ -3012,6 +3279,11 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         artifact.set_content(new_text)
                         db.session.add(artifact)
                         db.session.flush()
+                        if kind == "intentions":
+                            # The person said that one is theirs after all.
+                            from backend.utils.deleted_intentions import (
+                                endorsed, theirs_again)
+                            theirs_again(artifact, endorsed)
                         if copies is not None:
                             # The answer shows the model what it wrote:
                             # a later write in the turn may rest on it.
@@ -3063,6 +3335,10 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["kind"] = kind
                     result["status"] = "error"
                     result["error"] = REFERENCES_DIGEST_OFF_ERROR
+                elif kind == UserArtifact.HOME_PAGE_KIND:
+                    result["kind"] = kind
+                    result["status"] = "error"
+                    result["error"] = RESERVED_ARTIFACT_KINDS[kind]
                 else:
                     # Any other readable kind.
                     artifact = UserArtifact.latest_for(user_id, kind)
@@ -3350,6 +3626,20 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                             result["status"] = "success"
                             result["share_id"] = share_ids[0]
                             result["share_ids"] = share_ids
+
+            elif name == "apply_errand":
+                # A spoken yes to an errand: the note is written, nothing
+                # is sent. Not held for approval: it writes into no
+                # document of the user's, and they read it before it goes.
+                from backend.utils import errands
+                errand_id = errands.write_after_yes(
+                    user_id, node_chain, llm_node)
+                if errand_id is None:
+                    result["status"] = "error"
+                    result["error"] = "No errand is waiting for a yes"
+                else:
+                    result["status"] = "success"
+                    result["errand_id"] = errand_id
 
             elif name in ("propose_todo", "propose_github_issue"):
                 # These are no longer tools — proposals are auto-detected
@@ -3783,8 +4073,12 @@ def _ca_batch_poll(task, llm_node, parent_node, meta, entry, user_id):
     # key type was stored falls back to the chain (a load, not a render).
     key_type = entry.get("key_type")
     if not key_type:
-        key_type = determine_api_key_type(
-            _load_node_chain(parent_node, user_id), logger=logger)
+        chain = _load_node_chain(
+            parent_node, user_id,
+            in_shared_thread=llm_node.audience_root_id is not None)
+        key_type = determine_api_key_type(chain, logger=logger)
+        if _carries_circle_text(chain, llm_node):
+            key_type = 'chat'
         entry["key_type"] = key_type  # once; written with the heartbeat
     api_keys = llm_batch.apply_batch_key_override(
         get_api_keys_for_usage(flask_app.config, key_type),
@@ -4200,7 +4494,7 @@ def _own_system_values(text, system_node, user_id, usage):
     if rendered:
         memory, scratchpad, intentions, index = get_user_artifacts_context(
             user_id, pinned_node=system_node, usage=usage,
-            rendered=rendered)
+            rendered=rendered, tools=chain_has_agentic_prompt([system_node]))
         values.update({
             USER_MEMORY_PLACEHOLDER: memory or "",
             USER_SCRATCHPAD_PLACEHOLDER: scratchpad or "",
@@ -4242,21 +4536,37 @@ def _guidance_values(user_id):
     them from here, so the two stay byte-identical (#187 cache prefix)."""
     return {
         SHARE_GUIDANCE_PLACEHOLDER: lambda _found: (
-            SHARE_GUIDANCE_TEXT if _share_enabled_for_user(user_id) else ""),
+            render_share_guidance(flask_app.config, user_id)),
         EXTERNAL_GUIDANCE_PLACEHOLDER: lambda _found: (
             _external_guidance_for_user(user_id)),
     }
 
 
-def render_system_message(system_node, user_id, usage=None):
+def volatile_prompt(text):
+    """Whether a prompt's *text* carries a placeholder that is resolved
+    again on every call: its render is not cached and not pre-warmed. A
+    {quote_ext:ID} is volatile too: a cached render would replay the
+    resolved reference on later turns without the licence hearing of it
+    (#325 review)."""
+    from backend.utils.news_glean import NEWS_ITEMS_PATTERN
+    return bool(USER_EXPORT_PATTERN.search(text)
+                or CA_TWEETS_PATTERN.search(text)
+                or NEWS_ITEMS_PATTERN.search(text)
+                or has_quotes(text) or has_ext_quotes(text))
+
+
+def render_system_message(system_node, user_id, usage=None, patterns=(),
+                          finish=release_quotes):
     """Render the system node's full message text exactly as the
     generation loop would (#192/#187).
 
     Used by the finalize pre-warm so the provider-cache warm and the
     real generation share byte-identical prefixes: the result is stored
     in the #192 Redis cache, and generation prefers those cached bytes.
-    Only valid for prompts without volatile placeholders ({user_export},
-    {quote:..}, {quote_ext:..}) — callers must check first. The rows the
+    Only valid for prompts without volatile placeholders
+    (volatile_prompt) — callers must check first, or fill them in
+    themselves: *patterns* as in fill_placeholders, and *finish*, which
+    resolves the quotes and releases the held markers. The rows the
     placeholders resolve to report to *usage* (a ContextUsage, #326).
     A system node that is not *user_id*'s own renders its personal
     placeholders empty, as the generation loop does. Whether the call
@@ -4280,7 +4590,8 @@ def render_system_message(system_node, user_id, usage=None):
     values.update(_guidance_values(user_id))
     # Markers held in the recent raw window come back as written, as the
     # generation loop releases them (the same bytes).
-    return system_block_text(release_quotes(fill_placeholders(text, values)))
+    return system_block_text(finish(fill_placeholders(
+        text, values, patterns)))
 
 
 def system_block_text(text):
@@ -4312,6 +4623,33 @@ def _note_in_render(usage, sys_text, node_ids, item_ids):
                             what="saved reference in the system prompt")
 
 
+def system_render(system_node, user_id):
+    """(text, why its own rows are not licensed for training or None, the
+    marks of its rows, the ids of the entries in it) of the system message
+    of a prompt without volatile placeholders: from the #192 cache, else
+    rendered and stored there as the generation loop would. The pre-warm
+    and the errands' private requests (utils/errand_private) ask here."""
+    from backend.utils.prompt_cache import get_cached_render, store_render
+    render_variant = _system_render_variant(system_node, user_id)
+    cached = get_cached_render(
+        flask_app.config, system_node, render_variant, user_id=user_id)
+    if cached is not None:
+        return cached.text, cached.unlicensed, cached.inputs, cached.nodes
+    sys_content = system_node.get_content() or ""
+    usage = ContextUsage()
+    sys_text = render_system_message(system_node, user_id, usage=usage)
+    # The render resolves only the placeholders in its own text, so this
+    # is the same filtered verdict generation stores.
+    unlicensed = usage.reason(sys_content)
+    inputs = usage.inputs(sys_content)
+    store_render(flask_app.config, system_node, sys_text, render_variant,
+                 unlicensed=unlicensed, rows=usage.rows(sys_content),
+                 references=usage.named_references, inputs=inputs,
+                 user_id=user_id)
+    return (sys_text, unlicensed, inputs,
+            tuple(usage.rows(sys_content).get("node", ())))
+
+
 @celery.task(name='backend.tasks.llm_completion.prewarm_anthropic_cache')
 def prewarm_anthropic_cache(system_node_id, user_id, model_id,
                             transcript_so_far=None, recording_stamp_iso=None,
@@ -4336,8 +4674,60 @@ def prewarm_anthropic_cache(system_node_id, user_id, model_id,
         mark_prewarm_done(flask_app.config, done_token, result)
 
 
+@celery.task(name='backend.tasks.llm_completion.prewarm_live_call')
+def prewarm_live_call(user_id, started_iso, parent_id=None):
+    """Have the prompt of a live call that has just begun in the
+    provider's cache before its first words end (Anthropic models only):
+    the system prompt, with a call's tools and effort, which are part of
+    what the cache compares. *parent_id*: the node the call goes on from;
+    None: a new thread, whose first node does not exist yet.
+
+    A thread without a prompt of its own gets one with the first entry:
+    nothing to warm there. Nor where Loore reads only the thread
+    (Circles): the call's replies carry no prompt."""
+    with flask_app.app_context():
+        try:
+            from backend.tasks.streaming_transcription import (
+                _find_thread_system_node, _reads_only_thread)
+            from backend.utils.llm_nodes import voice_turn_model
+            user = db.session.get(User, user_id)
+            if user is None:
+                return {"status": "skipped", "reason": "no_user"}
+            parent = (db.session.get(Node, parent_id)
+                      if parent_id is not None else None)
+            system_node_id = None
+            if _reads_only_thread(user_id, parent_id):
+                return {"status": "skipped", "reason": "reads_only_thread"}
+            if parent_id is not None:
+                system_node = _find_thread_system_node(parent_id)
+                if system_node is None:
+                    return {"status": "skipped", "reason": "no_system_node"}
+                system_node_id = system_node.id
+            model_id = voice_turn_model(parent, user)
+        except Exception:
+            db.session.rollback()
+            logger.warning("Live call: pre-warm not started", exc_info=True)
+            return {"status": "failed"}
+        return _prewarm_anthropic_cache(
+            system_node_id, user_id, model_id, call_started=started_iso)
+
+
+def _future_call_root(user_id, started_iso):
+    """The first node of a call's new thread as live_call_turns.new_root
+    will make it, for the render only: the caller rolls back. The same
+    date, so the text begins with the same stamp and the recent window
+    ends at the same moment."""
+    from types import SimpleNamespace
+    from backend.utils.live_call_turns import new_root
+    user = db.session.get(User, user_id)
+    return new_root(
+        SimpleNamespace(started=datetime.fromisoformat(started_iso)), user,
+        user.default_ai_usage or "none")
+
+
 def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
-                             transcript_so_far=None, recording_stamp_iso=None):
+                             transcript_so_far=None, recording_stamp_iso=None,
+                             call_started=None):
     """Pre-warm the Anthropic prompt cache during voice finalize (#187).
 
     Fired at the START of finalize, overlapping the trailing-batch
@@ -4354,6 +4744,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
       system and the transcript, so the two-block transcript warm doesn't
       transfer; the full-prefix warm is tracked in #224.
 
+    *call_started* (a live call, prewarm_live_call): the system block only,
+    with a call's tools and effort; with no *system_node_id* the thread is
+    new and its first node is made for the render and rolled back.
+
     Every failure path is silent — a missed warm just means today's
     uncached behavior.
     """
@@ -4364,11 +4758,13 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             from backend.utils.spend import user_is_capped
             if user_is_capped(user_id):
                 return {"status": "skipped", "reason": "spend_capped"}
-            system_node = Node.query.get(system_node_id)
+            passing = call_started is not None and system_node_id is None
+            system_node = (_future_call_root(user_id, call_started)
+                           if passing else Node.query.get(system_node_id))
             if system_node is None:
                 return {"status": "skipped", "reason": "no_system_node"}
             from backend.utils.privacy import can_user_access_node
-            if not can_user_access_node(system_node, user_id):
+            if not can_user_access_node(system_node, user_id, as_ai=True):
                 return {"status": "skipped", "reason": "no_system_node"}
             # The warm sends the prompt (and a fresh thread's transcript,
             # which shares its ai_usage) to the model: not for an entry or
@@ -4381,28 +4777,19 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                     or owners_without_ai({node_owner_id(system_node)})):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
-            from backend.utils.news_glean import NEWS_ITEMS_PATTERN
-            if (USER_EXPORT_PATTERN.search(sys_content)
-                    or CA_TWEETS_PATTERN.search(sys_content)
-                    or NEWS_ITEMS_PATTERN.search(sys_content)
-                    or has_quotes(sys_content)
-                    or has_ext_quotes(sys_content)):
+            if volatile_prompt(sys_content):
                 return {"status": "skipped", "reason": "volatile_prompt"}
 
             model_config = flask_app.config["SUPPORTED_MODELS"].get(model_id)
             if not model_config or model_config["provider"] != "anthropic":
                 return {"status": "skipped", "reason": "not_anthropic"}
 
-            from backend.utils.prompt_cache import (
-                get_cached_render, store_render,
-            )
-            render_variant = _system_render_variant(system_node, user_id)
-            cached = get_cached_render(
-                flask_app.config, system_node, render_variant,
-                user_id=user_id)
-            if cached is not None:
-                sys_text, unlicensed = cached.text, cached.unlicensed
-            else:
+            if passing:
+                # The node was made for the render only.
+                from backend.utils.prompt_cache import (
+                    call_render_key, store_render,
+                )
+                render_variant = _system_render_variant(system_node, user_id)
                 usage = ContextUsage()
                 sys_text = render_system_message(
                     system_node, user_id, usage=usage)
@@ -4410,14 +4797,23 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # text, so this is the same filtered verdict generation
                 # stores.
                 unlicensed = usage.reason(sys_content)
-                store_render(flask_app.config, system_node, sys_text,
+            else:
+                sys_text, unlicensed, _inputs, _nodes = system_render(
+                    system_node, user_id)
+
+            key_type = determine_api_key_type([system_node], logger=logger)
+            has_tools = chain_has_agentic_prompt([system_node])
+            if passing:
+                stored_for = call_render_key(
+                    user_id, datetime.fromisoformat(call_started),
+                    system_node.context_artifacts)
+                db.session.rollback()
+                store_render(flask_app.config, stored_for, sys_text,
                              render_variant, unlicensed=unlicensed,
                              rows=usage.rows(sys_content),
                              references=usage.named_references,
                              inputs=usage.inputs(sys_content),
                              user_id=user_id)
-
-            key_type = determine_api_key_type([system_node], logger=logger)
             # The render carries the user's own rows, each licensed by
             # its own ai_usage (#326).
             licence = PayloadLicence(
@@ -4451,6 +4847,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                      "cache_control": {"type": "ephemeral"}},
                 ]})
 
+            effort = {}
+            if call_started is not None:
+                found = call_effort(flask_app.config, model_id)
+                effort = {"effort": found} if found else {}
             response = LLMProvider._call_anthropic(
                 model_config["api_model"],
                 warm_messages,
@@ -4461,8 +4861,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # A prompt without tools (session_helpers.
                 # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
                 # replies are sent.
-                tools=(gated_voice_tools(flask_app.config)
-                       if chain_has_agentic_prompt([system_node]) else None),
+                tools=((gated_voice_tools if call_started is None
+                        else call_tools)(flask_app.config)
+                       if has_tools else None),
+                **effort,
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
             db.session.add(APICostLog(
@@ -4476,6 +4878,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                         cache_write, system_node_id)
             return {"status": "ok", "cache_write_tokens": cache_write}
         except Exception:
+            if call_started is not None:
+                db.session.rollback()
             logger.warning("Cache pre-warm failed; generation proceeds "
                            "uncached", exc_info=True)
             return {"status": "failed"}
@@ -4484,7 +4888,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
 @celery.task(base=LLMCompletionTask, bind=True)
 def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id: str, user_id: int,
                           source_mode: str = None, cache_split_offset: int = None, ca_live: bool = False,
-                          prewarm_token: str = None):
+                          prewarm_token: str = None, call: dict = None):
     """
     Asynchronously generate an LLM response and update a placeholder node.
 
@@ -4500,6 +4904,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
         prewarm_token: the cache pre-warm finalize sent for this reply
             (#187). The turn's first model call waits until that warm
             has finished (prompt_cache.wait_for_prewarm). None = no wait.
+        call: a turn of a live call (docs/LIVE-CALL.md, with source_mode
+            'voice'): ``{"started": iso, "silent": bool}``. The reply gets
+            a call's settings and can be stopped or removed at any moment
+            (utils/live_call_reply).
     """
     logger.info(f"Starting LLM completion task for parent {parent_node_id}, updating node {llm_node_id}, model={model_id}")
 
@@ -4508,6 +4916,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             voice_timing.mark(llm_node_id, "llm_task_start", model=model_id)
         parent_node = Node.query.get(parent_node_id)
         llm_node = Node.query.get(llm_node_id)
+
+        call_reply = None
+        if call is not None:
+            if parent_node is None or llm_node is None:
+                logger.info("Live call: reply %s is gone", llm_node_id)
+                return {"status": "cancelled", "llm_node_id": llm_node_id}
+            call_reply = CallReply(flask_app, llm_node, user_id, model_id,
+                                   call)
+            if not call_reply.begin():
+                call_reply.clean_up()
+                return {"status": "cancelled", "llm_node_id": llm_node_id}
 
         if not parent_node:
             raise ValueError(f"Parent node {parent_node_id} not found")
@@ -4660,35 +5079,128 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         'reason': refused.code,
                     }
 
+            def _progress(node, percent, status, save=True):
+                """How far the reply is, for the pages that show it. Not
+                in a live call: nobody reads it there, and each commit is
+                part of the wait for the first word."""
+                if call_reply is not None:
+                    return
+                self.update_state(state='PROGRESS', meta={
+                    'progress': percent, 'status': status})
+                if save:
+                    node.llm_task_progress = percent
+                    db.session.commit()
+
             # Update status on the new llm_node
-            llm_node.llm_task_status = 'processing'
-            llm_node.llm_task_progress = 10
-            db.session.commit()
+            if call_reply is None:
+                llm_node.llm_task_status = 'processing'
+                llm_node.llm_task_progress = 10
+                db.session.commit()
             if batch_resp is None:
                 speech_turn = _start_voice_tts_stream(
-                    llm_node, user_id, source_mode)
+                    llm_node, user_id, source_mode,
+                    **({"call": call_reply} if call_reply else {}))
 
             # Step 1: Build the chain of nodes for context
-            self.update_state(state='PROGRESS', meta={'progress': 20, 'status': 'Building context'})
-            llm_node.llm_task_progress = 20
-            db.session.commit()
+            _progress(llm_node, 20, 'Building context')
 
-            node_chain = _load_node_chain(parent_node, user_id)
+            # Circles: a reply in a shared thread reads the thread as
+            # its requester does. A prompt node its author shared with
+            # the requester is in the chain like any node they read,
+            # and is filled with the requester's own artifacts
+            # (shared_prompt_ids).
+            # Circles: "Loore reads only this thread". The chain is cut to
+            # the thread, without any prompt node, and below nothing is
+            # filled in, no tool is offered and a quote resolves only when
+            # everybody in the thread can read it. An entry in between that
+            # its writer took back is left out, and the request says that
+            # it was there (TAKEN_BACK_NOTICE).
+            from backend.utils import circles as _cz
+            from backend.utils.thread_of_two import is_opening
+            thread_only = _cz.reply_reads_only_thread(llm_node)
+            node_chain = _load_node_chain(
+                parent_node, user_id,
+                in_shared_thread=llm_node.audience_root_id is not None,
+                go_past=(_cz.part_of_thread(
+                    parent_node.id, llm_node.audience_root_id) or ())
+                if thread_only else ())
+            below_taken_back = frozenset()
+            if thread_only:
+                node_chain = _cz.thread_only_chain(
+                    node_chain, llm_node.audience_root_id)
+                if not node_chain:
+                    raise UserMessageError(_cz.THREAD_CHANGED)
+                below_taken_back = _cz.taken_back_above(
+                    node_chain, llm_node.audience_root_id, user_id)
             # The nodes read as "deleted" notices, without their text
             # (#269): a continuation's re-check (_turn_still_readable)
             # does not count their owners' deletion again.
             from backend.utils.privacy import shown_as_deleted
             chain_placeholder_ids = {n.id for n in node_chain
                                      if shown_as_deleted(n, user_id)}
+            circle_prompts = (frozenset() if thread_only else
+                              shared_prompt_ids(llm_node, node_chain, user_id))
+            # The prompts someone else wrote that act for the requester
+            # in this reply (circles.others_prompts): a shared prompt, or
+            # an agentic prompt the requester reads, shared or public.
+            agreed_prompts = frozenset()
+            if llm_node.audience_root_id is not None and not thread_only:
+                _held = _cz.others_prompts(node_chain, user_id)
+                agreed_prompts = frozenset(n.id for n in _held)
+            if agreed_prompts and batch_entry is None:
+                # Each prompt's text is read once and held: whether it
+                # needs the requester's agreement (one of Loore's
+                # defaults unedited does not, Peter 2026-11-12) and the
+                # key are worked out from the text the reply is built
+                # from, whatever happens to the prompt after this
+                # (Node.hold_content). The requester agreed to exactly
+                # the prompts that need it, as they were (the dialog
+                # named what they fill). One edited or added since fills
+                # nothing: the reply is not made, and the requester is
+                # asked again.
+                _texts = {}
+                for n in _held:
+                    _texts[n.id] = n.get_content() or ""
+                    n.hold_content(_texts[n.id])
+                _needed = {n.id: _texts[n.id] for n in _cz.agreement_prompts(
+                    node_chain, user_id, texts=_texts)}
+                if _needed and _acknowledged_reads_key(
+                        llm_node) != _cz.prompts_key(_needed):
+                    logger.warning(
+                        "Node %s: the shared prompt changed after the "
+                        "requester agreed; reply not made", llm_node_id)
+                    llm_node.llm_task_status = 'failed'
+                    llm_node.llm_task_error = _cz.AI_READS_CHANGED
+                    llm_node.llm_task_progress = 100
+                    db.session.commit()
+                    return {
+                        'parent_node_id': parent_node_id,
+                        'llm_node_id': llm_node_id,
+                        'status': 'refused',
+                        'reason': _cz.AI_READS_CHANGED_CODE,
+                    }
             # The artifact texts the model is given this turn, from the
             # prompt built below on (utils/artifact_copies): a write based
             # on a version edited in place since is refused.
             artifact_copies = ArtifactCopies.at_turn_start(user_id)
 
+            def _fills(n):
+                """*n*'s personal placeholders resolve in this reply:
+                the user's own node, or a prompt shared with them in a
+                circle. None where Loore reads only the thread."""
+                return not thread_only and (
+                    node_is_users(n, user_id) or n.id in circle_prompts)
+
+            def _pins(n):
+                """The node whose pinned versions a placeholder of *n*
+                resolves from: *n* when it is the user's own. A shared
+                prompt pins its author's versions, so it gives none and
+                the user's latest are read."""
+                return n if n is not None and node_is_users(
+                    n, user_id) else None
+
             # Step 2: Build messages array
-            self.update_state(state='PROGRESS', meta={'progress': 30, 'status': 'Preparing messages'})
-            llm_node.llm_task_progress = 30
-            db.session.commit()
+            _progress(llm_node, 30, 'Preparing messages')
 
             # All placeholder-detection passes below skip soft-deleted
             # ancestors — those are scrubbed in the message-build loop
@@ -4710,7 +5222,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             export_node = None
             export_placeholder_match = None
             for node in node_chain:
-                if not _alive(node) or not node_is_users(node, user_id):
+                if not _alive(node) or not _fills(node):
                     continue
                 m = USER_EXPORT_PATTERN.search(node.get_content())
                 if m:
@@ -4790,6 +5302,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             if news_turn is not None:
                 logger.info("Node %s: {%s} turn is %r", llm_node_id,
                             news_source, news_turn)
+            if thread_only and (needs_ca or needs_news):
+                # Refused before the reply is made (create_llm_placeholder);
+                # here for one the setting reached since.
+                raise UserMessageError(_cz.GLEAN_IN_THREAD_MESSAGE)
             if needs_news:
                 from backend.utils.hidden_rows import account_on_hold
                 if account_on_hold(llm_node.human_owner_id or user_id):
@@ -5112,8 +5628,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                  if not _gone(n) and n.has_artifact("prompt")),
                 None)
             # Whether this call has tools (an agentic chain): the recent
-            # raw window and the render cache key depend on it.
-            chain_tools = _is_agentic_prompt(node_chain)
+            # raw window and the render cache key depend on it. The
+            # prompts that act in this reply (privacy.acting_prompts): in
+            # a reply written in a shared thread a deleted prompt turns no
+            # tools on, the rule the agreement before it is worked out by.
+            from backend.utils.privacy import acting_prompts
+            chain_tools = not thread_only and _is_agentic_prompt(acting_prompts(
+                node_chain, user_id,
+                in_shared_thread=llm_node.audience_root_id is not None))
             system_render_cacheable = False
             cached_system_render = None
             # Why the cached render's own rows are not licensed for
@@ -5122,32 +5644,40 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The saved references a cached render's window names
             # (prompt_cache.CachedRender.references).
             cached_system_references = ()
+            # The entries it holds, quoted ones among them.
+            cached_system_nodes = ()
             # Its rows' unlicensed input kinds (#689), replayed with it.
             cached_system_inputs = ()
             if system_node is not None:
                 _sys_text = system_node.get_content() or ""
-                # Exclude prompts carrying per-call volatile placeholders.
-                # A {quote_ext:ID} is volatile too: a cached render would
-                # replay the resolved reference on later turns without
-                # the licence hearing of it (#325 review).
+                # Volatile placeholders are resolved again on every call.
+                # Nor a shared prompt rendered for a member: it reads
+                # the member's latest artifacts, not pinned versions, so
+                # a stored render would go stale. (A stored render is
+                # keyed by user either way, _system_render_variant.)
+                # Nor any prompt someone else wrote that acts here
+                # (held above, agreed to or a default): the reply is
+                # built from the text held there, never from a render
+                # made of another.
                 system_render_cacheable = (
-                    not USER_EXPORT_PATTERN.search(_sys_text)
-                    and not CA_TWEETS_PATTERN.search(_sys_text)
-                    and not news_glean.NEWS_ITEMS_PATTERN.search(_sys_text)
-                    and not has_quotes(_sys_text)
-                    and not has_ext_quotes(_sys_text)
+                    system_node.id not in circle_prompts
+                    and system_node.id not in agreed_prompts
+                    and not volatile_prompt(_sys_text)
                 )
                 render_variant = _system_render_variant(
                     system_node, user_id, tools=chain_tools)
                 if system_render_cacheable:
                     _cached = get_cached_render(
                         flask_app.config, system_node, render_variant,
-                        user_id=user_id)
+                        user_id=user_id,
+                        call_root=(call_reply.render_key(system_node)
+                                   if call_reply is not None else None))
                     if _cached is not None:
                         cached_system_render = _cached.text
                         cached_system_unlicensed = _cached.unlicensed
                         cached_system_references = _cached.references
                         cached_system_inputs = _cached.inputs
+                        cached_system_nodes = _cached.nodes
 
             def _placeholder_node(placeholder):
                 """The first of the user's own nodes carrying
@@ -5157,7 +5687,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 for n in node_chain:
                     if cached_system_render is not None and n is system_node:
                         continue  # already rendered — no fetch needed
-                    if (_alive(n) and node_is_users(n, user_id)
+                    if (_alive(n) and _fills(n)
                             and placeholder in n.get_content()):
                         return n
                 return None
@@ -5209,7 +5739,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             if needs_profile:
                 profile_obj = get_user_profile_content(
-                    user_id, pinned_node=profile_node, usage=context_usage
+                    user_id, pinned_node=_pins(profile_node),
+                    usage=context_usage
                 )
                 if profile_obj:
                     # Metadata already baked into stored content
@@ -5217,19 +5748,22 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             if needs_todo:
                 user_todo_content = get_user_todo_content(
-                    user_id, pinned_node=todo_node, usage=context_usage
+                    user_id, pinned_node=_pins(todo_node),
+                    usage=context_usage
                 )
 
             if needs_recent:
                 rc = get_user_recent_content(
-                    user_id, pinned_node=recent_node, usage=context_usage
+                    user_id, pinned_node=_pins(recent_node),
+                    usage=context_usage
                 )
                 if rc:
                     # Metadata already baked into stored content
                     user_recent_content = rc.get_content()
 
             if needs_recent_raw:
-                raw_cutoff = recent_raw_node.created_at if recent_raw_node else None
+                raw_cutoff = (recent_raw_node.created_at
+                              if _pins(recent_raw_node) else None)
                 raw_result = get_user_recent_raw_content(
                     user_id, created_before=raw_cutoff, usage=context_usage,
                     reference_titles=_recent_raw_reference_lines(
@@ -5245,16 +5779,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             if needs_ai_prefs:
                 user_ai_preferences_content = get_user_ai_preferences_content(
-                    user_id, pinned_node=ai_prefs_node, usage=context_usage
+                    user_id, pinned_node=_pins(ai_prefs_node),
+                    usage=context_usage
                 )
 
             if needs_artifacts:
                 (user_memory_content, user_scratchpad_content,
                  user_intentions_content,
                  user_artifacts_index) = get_user_artifacts_context(
-                    user_id, pinned_node=artifacts_node, usage=context_usage,
+                    user_id, pinned_node=_pins(artifacts_node),
+                    usage=context_usage,
                     rendered={p for p in _ARTIFACT_PLACEHOLDERS
                               if _placeholder_node(p) is not None},
+                    tools=chain_tools,
                 )
 
             # Detect if this is an agentic session (enables tools)
@@ -5262,7 +5799,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # A Voice / Text session under a prompt without tools (the
             # first letters' reflection): no tool, no proposal, cached
             # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
-            toolless_session = (not is_agentic
+            toolless_session = (not is_agentic and not thread_only
                                 and chain_has_toolless_prompt(node_chain))
             # A first reflection before the free period starts, invited or
             # not: the reply's output ceiling (the model's room to think
@@ -5278,7 +5815,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                     if reflection_caps else None)
             # A reply others can read, in someone else's thread: no tool,
             # no earlier tool result delivered again, no proposal (#483).
-            in_others_thread = _reply_in_others_thread(
+            # Nor in a thread Loore reads alone (thread_only).
+            in_others_thread = thread_only or _reply_in_others_thread(
                 llm_node, parent_node, node_chain, system_node, user_id)
             # semantic_search / read_full are on for everyone under the env
             # killswitch (#329); the "External references" Account toggle
@@ -5286,7 +5824,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # returns saved references. The pre-warm builds the same
             # config-only list so the cached tool prefix matches (#187).
             agentic_tools = (
-                gated_voice_tools(flask_app.config)
+                (gated_voice_tools(flask_app.config) if call_reply is None
+                 # A live call reads and changes nothing.
+                 else call_tools(flask_app.config))
                 if is_agentic and not in_others_thread else None)
             # The history holds text the requester did not write (another
             # person's node or quote, a saved reference, a Glean reply's
@@ -5311,8 +5851,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             # Check for pending drafts and inject context notes: only
             # proposals the user can accept (utils/proposals).
+            # Not in a live call, nor the proposals' statuses below: a reply
+            # there is often dropped, and the note would be with it. They
+            # come with the first reply after the call.
             pending_draft_note = None
-            if is_agentic and not in_others_thread:
+            if is_agentic and not in_others_thread and call_reply is None:
                 pending = _find_pending_todo_draft(node_chain, user_id)
                 if pending and is_own_live_proposal(
                         Node.query.get(pending.parent_id), user_id,
@@ -5361,6 +5904,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     placeholder=export_placeholder_match,
                     log=logger,
                 )
+                if not node_is_users(export_node, user_id):
+                    # Circles: {user_export} in a prompt someone else
+                    # shared (the requester agreed to it in the dialog)
+                    # reads at most OTHERS_PROMPT_EXPORT_TOKENS of the
+                    # requester's archive, on every plan, whatever the
+                    # prompt asks for. In the requester's own prompts
+                    # nothing changes.
+                    from backend.utils.circles import (
+                        OTHERS_PROMPT_EXPORT_TOKENS as _cap)
+                    max_export_tokens = (
+                        _cap if max_export_tokens is None
+                        else min(max_export_tokens, _cap))
                 export_days = parse_days(
                     export_params.get('days'),
                     user_id=user_id,
@@ -5408,6 +5963,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     "Node %s: read thread (turn %r); forcing chat keys "
                     "over the chain's %r", llm_node_id, ca_turn, key_type)
                 key_type = 'chat'
+            if key_type != 'chat' and _carries_circle_text(
+                    node_chain, llm_node):
+                # Circles: circle text never goes out on the training
+                # key, whatever the nodes' ai_usage and whoever asks
+                # (the author in her own thread too): it was shared with
+                # people, not with training.
+                logger.info(
+                    "Node %s: circle-shared thread; forcing chat keys "
+                    "over the chain's %r", llm_node_id, key_type)
+                key_type = 'chat'
             if (ca_turn in ("read", "read_again")
                     and llm_node.ai_usage == 'train'):
                 # The recommendation reply presents the picks, quoting
@@ -5436,11 +6001,20 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # mid-turn — joins the payload below and reports here; the
             # keys are re-read from it before every provider call (#325).
             licence = PayloadLicence(
-                key_type, logger=logger, label=f"Node {llm_node_id}")
+                key_type, logger=logger, label=f"Node {llm_node_id}",
+                requester_id=user_id)
             # X API posts, or replies written from them, in the chain
             # itself: no reply written from it may pass them on for
-            # training (#689).
+            # training (#689). The same for text written from another
+            # person's writing in a shared thread (CIRCLE_INPUT).
             licence.mark(*chain_inputs(node_chain))
+            # Circles: the chain holds another person's writing in a
+            # shared thread (the entry for a reader, a reader's reply for
+            # the author): what this turn writes, the reply and any
+            # document a tool writes, is Chat at most, for good.
+            if others_circle_writing(node_chain, user_id):
+                licence.to_chat("the chain holds another person's writing "
+                                "in a shared thread", CIRCLE_INPUT)
             # The user's own rows the placeholders resolved to, and those
             # a cached system render carries (#326). Each resolved
             # placeholder is in the payload: it was fetched because an
@@ -5461,10 +6035,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             proposal_to_mark = []
             inline_shown = set()
             if is_agentic and not in_others_thread:
-                proposal_notes, proposal_to_mark = (
-                    _scan_proposal_statuses(
-                        node_chain, user_id, licence=licence)
-                )
+                if call_reply is None:
+                    proposal_notes, proposal_to_mark = (
+                        _scan_proposal_statuses(
+                            node_chain, user_id, licence=licence)
+                    )
                 # The artifact versions the history replays (#604).
                 _prefetch_replayed_versions(node_chain, user_id)
                 # The versions whose text the prompt shows inline: a
@@ -5843,25 +6418,40 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             streaming_replies = flask_app.config.get(
                 "STREAMING_REPLIES", True)
 
-            def _live_call(target_node, call, stream=True):
+            # The effort of a live call's replies, first call and
+            # continuations alike (the provider's cache holds it): nothing
+            # is sent anywhere else.
+            call_settings = (
+                {"effort": call_reply.effort}
+                if call_reply is not None and call_reply.effort else {})
+
+            def _live_call(target_node, model_call, stream=True):
                 """One model call writing *target_node*'s reply, shown (and
-                in voice, spoken) while it streams (#367). ``call(listener)``
-                makes it. A call that fails after text arrived returns
+                in voice, spoken) while it streams (#367).
+                ``model_call(listener)`` makes it. A call that fails after text arrived returns
                 that text as a cut-off reply instead of raising: the user
                 has already read or heard it."""
                 speech = (speech_turn.node(target_node.id)
                           if speech_turn is not None and stream else None)
-                if speech is not None:
+                if speech is not None or call_reply is not None:
                     voice_timing.mark(target_node.id, "llm_request")
-                if not (stream and streaming_replies) and speech is None:
-                    return call(None)
+                if call_reply is not None:
+                    call_reply.prompt_chars = prompt_size["chars"]
+                if (not (stream and streaming_replies) and speech is None
+                        and call_reply is None):
+                    return model_call(None)
                 reply = ReplyStream(
                     target_node,
                     canonicalize=lambda raw: _canonicalize_quote_labels(
                         raw, quote_labels),
-                    speech=speech, show=stream and streaming_replies)
+                    speech=speech,
+                    show=(stream and streaming_replies
+                          or call_reply is not None),
+                    **({"call": call_reply} if call_reply else {}))
                 try:
-                    return call(reply)
+                    if call_reply is not None:
+                        return call_reply.model_call(model_call, reply)
+                    return model_call(reply)
                 except (PromptTooLongError, Retry, Reject):
                     raise
                 except Exception as e:
@@ -5878,6 +6468,78 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             f"\n\n*(The reply was cut off here. {e})*")
                     return reply.cut_off()
 
+            # Circles: the entries whose text this prompt holds, whether any
+            # of them is shared, and the tools used so far. The reply's
+            # record (circles.written_with_line) and the last look before
+            # each request (circles.request_still_allowed) read them.
+            sent_node_ids = set()
+            tools_used = set()
+            written_with = {}
+            carries_shared = [_carries_circle_text(node_chain, llm_node)]
+            quotable_here = _quotable_here(llm_node.audience_root_id)
+
+            def _asker_has(placeholder):
+                """What *placeholder* filled in was there. For a stored
+                render of the prompt: the version pinned on it."""
+                from backend.utils.context_artifacts import (
+                    PLACEHOLDER_TO_ARTIFACT)
+                if (cached_system_render is None
+                        or placeholder not in (_sys_text or "")):
+                    return bool({
+                        USER_PROFILE_PLACEHOLDER: user_profile_content,
+                        USER_TODO_PLACEHOLDER: user_todo_content,
+                        USER_RECENT_PLACEHOLDER: user_recent_content,
+                        USER_RECENT_RAW_PLACEHOLDER: user_recent_raw_content,
+                        USER_AI_PREFERENCES_PLACEHOLDER: (
+                            user_ai_preferences_content),
+                        USER_MEMORY_PLACEHOLDER: user_memory_content,
+                        USER_SCRATCHPAD_PLACEHOLDER: user_scratchpad_content,
+                        USER_INTENTIONS_PLACEHOLDER: user_intentions_content,
+                        USER_ARTIFACTS_INDEX_PLACEHOLDER: (
+                            user_artifacts_index),
+                    }.get(placeholder, user_export_content))
+                name = placeholder.strip("{}")
+                kind = PLACEHOLDER_TO_ARTIFACT.get(name)
+                if kind == "user_artifact" and name != "user_artifacts_index":
+                    return (name.removeprefix("user_")
+                            in system_node.get_user_artifacts())
+                return kind is None or system_node.has_artifact(kind)
+
+            def _note_written_with():
+                """What the assembled prompt holds, for the reply's owner's
+                share step. Loore's own prompts are no entry of anybody's.
+                Nothing is noted while Circles is off."""
+                if not pointers_may_exist():
+                    return
+                texts = {n.id: n.get_content() for n in node_chain
+                         if _alive(n) and (_fills(n) or n.is_system_prompt)}
+                written_with.update(
+                    thread_only=thread_only,
+                    own=_cz.own_documents(
+                        [texts[n.id] for n in node_chain
+                         if n.id in texts and _fills(n)], _asker_has),
+                    nodes=sent_node_ids - {
+                        n.id for n in node_chain
+                        if n.id in texts and n.is_system_prompt
+                        and _cz.default_prompt_state(n, texts[n.id])})
+
+            def _record_written_with(target):
+                if written_with:
+                    _cz.record_written_with(
+                        target, tools=tools_used, **written_with)
+
+            def _check_still_allowed():
+                """Right before a request that carries entries of a shared
+                thread: may every one of them still go out? One taken back,
+                deleted or set to None since the prompt was built stops the
+                reply."""
+                if carries_shared[0] and not _cz.request_still_allowed(
+                        llm_node.audience_root_id, user_id, sent_node_ids):
+                    logger.warning(
+                        "Node %s: the thread changed before the request; "
+                        "nothing sent", llm_node_id)
+                    raise UserMessageError(_cz.THREAD_CHANGED)
+
             MAX_RETRIES = 3
             for attempt in range(MAX_RETRIES + 1):
                 if needs_export:
@@ -5885,7 +6547,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     if user and max_export_tokens != 0:
                         # Use the timestamp of the node containing {user_export} as cutoff
                         # to only include archive data created before that node
-                        created_before = export_node.created_at if export_node else None
+                        created_before = (export_node.created_at
+                                          if _pins(export_node) else None)
                         # days=N floors the window at N days before that
                         # same cutoff, so a period review anchors to when
                         # the request was written, not when the task runs.
@@ -5953,6 +6616,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                            else "UTC")
 
                 messages = []
+                sent_node_ids.clear()
                 # The index of each chain node's first message: what was
                 # written since the thread's last measured prompt is
                 # measured from there (#648, thread_size).
@@ -5978,9 +6642,23 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # whose text the prompt has shown so far (#604).
                 replay_numbers = {}
                 replay_known = set(inline_shown)
+                # A live call's note stands in front of the call's first
+                # entry, on every turn the same bytes at the same place.
+                call_from = (call_reply.first_entry(node_chain)
+                             if call_reply is not None else None)
                 for node in node_chain:
                     msg_start[node.id] = len(messages)
+                    if call_from is not None and node.id == call_from:
+                        messages.append(call_reply.note(user_tz))
+                    if node.id in below_taken_back:
+                        messages.append({
+                            "role": "user",
+                            "content": [{"type": "text",
+                                         "text": TAKEN_BACK_NOTICE}],
+                        })
                     author = node.user.username if node.user else "Unknown"
+                    if thread_only and is_opening(node):
+                        author = "Loore"
                     is_llm_node = node.node_type == "llm" or (node.llm_model is not None)
                     time_prefix = local_stamp(node.updated_at or node.created_at, user_tz)
 
@@ -5988,6 +6666,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     if (node is system_node
                             and cached_system_render is not None):
                         system_msg_index = len(messages)
+                        sent_node_ids.add(node.id)
                         messages.append({
                             "role": "user",
                             "content": [{"type": "text",
@@ -6019,18 +6698,42 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         continue
 
                     node_content = node.get_content()
+                    sent_node_ids.add(node.id)
                     # This reply's update_artifact calls, replayed after its
                     # text as tool calls with the system's answers (#604).
                     replayed_writes = []
 
+                    # Circles: an AI reply another member of the shared
+                    # thread asked for is not this model's own earlier
+                    # turn. It is sent as a message in the thread, named
+                    # like a person's entry ("<model> via @<requester>:"),
+                    # so each model can tell the replies apart. The
+                    # requester's own replies stay assistant turns, and
+                    # outside shared threads nothing changes.
+                    others_reply_label = (
+                        _others_circle_reply_label(node, user_id)
+                        if is_llm_node else None)
                     if is_llm_node:
                         role = "assistant"
+                        # A reply a live call broke off: where the person
+                        # began to speak (never stored in the text). Only
+                        # in their own replies: what they heard in a call
+                        # is nobody else's, also when the thread is.
+                        if node_is_users(node, user_id):
+                            node_content = with_heard_line(
+                                node_content, node.heard_chars)
                         message_text = f"{time_prefix} {node_content}"
+                        if others_reply_label:
+                            role = "user"
+                            message_text = (
+                                f"{time_prefix} {others_reply_label}: "
+                                f"{node_content}")
                         # Saved references resolve against the requester:
                         # only in their own replies. Another person's
-                        # reply keeps its markers as written and names
-                        # none of the requester's marks.
-                        if has_ext_quotes(node_content) and (
+                        # reply (a member's in a circle-shared thread
+                        # among them) keeps its markers as written and
+                        # names none of the requester's marks.
+                        if has_ext_quotes(node_content) and not thread_only and (
                                 node_is_users(node, user_id)):
                             quoted_ext_ids.extend(
                                 find_ext_quote_ids(node_content))
@@ -6120,7 +6823,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         # public thread, a message of theirs): its personal
                         # placeholders read as empty, and none of the
                         # resolvers below run on it.
-                        owned = node_is_users(node, user_id)
+                        owned = _fills(node)
                         if not owned:
                             message_text = blank_personal_placeholders(
                                 message_text)
@@ -6223,29 +6926,37 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             replaced_recent_raw
                             or USER_RECENT_RAW_PLACEHOLDER in filled)
                         # Resolve {quote:ID} placeholders if present
-                        # In text another person wrote (a public thread),
-                        # a quote resolves only when every reader of that
-                        # text can read the quoted node; a saved reference
-                        # (the requester's own) never does. In the
-                        # requester's own nodes, as before, except inside
-                        # text of someone else's they quote: there, at
-                        # every depth, the same rule (quotes_inside).
-                        others_text = not node_is_users(node, user_id)
+                        # In text another person wrote (a public thread,
+                        # or a circle-shared one), a quote resolves only
+                        # when every reader of that text can read the
+                        # quoted node; a saved reference (the requester's
+                        # own) never does. In the requester's own nodes,
+                        # as before, except inside text of someone else's
+                        # they quote: there, at every depth, the same rule
+                        # (quotes_inside).
+                        others_text = (thread_only or
+                                       not node_is_users(node, user_id))
                         resolved_ids, ext_ids = [], []
                         if needs_quotes and has_quotes(message_text):
                             message_text, resolved_ids = resolve_quotes(
                                 message_text, user_id, for_llm=True,
                                 tz_name=user_tz,
-                                only=(_quotable_for_thread(node)
+                                only=(quotable_here if thread_only
+                                      else _quotable_for_thread(node)
                                       if others_text else None),
-                                inside=quotes_inside(
-                                    user_id, _quotable_for_thread),
+                                inside=((lambda _id: quotable_here)
+                                        if thread_only else quotes_inside(
+                                            user_id, _quotable_for_thread)),
                                 # A quoted AI reply's saved-reference
                                 # markers, in an account set to None.
                                 keep_ext=reference_markers_kept(user_id))
                             if resolved_ids:
                                 logger.info(f"Resolved quotes for node IDs: {resolved_ids}")
                                 licence.note_nodes(resolved_ids)
+                                sent_node_ids.update(resolved_ids)
+                                if others_circle_writing_ids(
+                                        resolved_ids, user_id):
+                                    carries_shared[0] = True
                         # Resolve {quote_ext:ID} (saved references) inline —
                         # small, non-recursive, owner-only. One held in
                         # quoted text someone else wrote stays as written.
@@ -6294,8 +7005,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             # user's rows (placeholders blanked), so its
                             # render carries no verdict of theirs.
                             _verdict_text = (
-                                _sys_text if node_is_users(system_node, user_id)
-                                else "")
+                                _sys_text if _fills(system_node) else "")
                             store_render(
                                 flask_app.config, system_node, message_text,
                                 render_variant,
@@ -6332,8 +7042,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     + ([pending_draft_note] if pending_draft_note else [])
                 )
                 # Inject mode indicator only when the mode changes
-                # (or on the first turn to establish the initial mode).
-                if is_agentic and source_mode:
+                # (or on the first turn to establish the initial mode). A
+                # live call has its own note (above).
+                if (is_agentic and source_mode
+                        and call_reply is None):
                     prev_mode = _get_previous_source_mode(
                         node_chain, user_id)
                     if prev_mode != source_mode:
@@ -6401,6 +7113,20 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                  else news_glean.NEWS_CHAT_TURN_NOTE)
                 plain_notes = []
                 notes = agentic_notes if is_agentic else plain_notes
+                circle_note = _circle_thread_note(
+                    llm_node, node_chain, user_id, model_id,
+                    with_profile=bool(circle_prompts))
+                if circle_note:
+                    notes.append(circle_note)
+                if (is_agentic and errands_offered(flask_app.config, user_id)
+                        and (_cz.among_others(llm_node, user_id)
+                             or others_circle_writing_ids(
+                                 sent_node_ids.union(cached_system_nodes),
+                                 user_id))):
+                    from backend.utils.errands import NOT_AMONG_OTHERS
+                    notes.append(NOT_AMONG_OTHERS)
+                if thread_only:
+                    notes.append(ONLY_THIS_THREAD_NOTE)
                 if reference_marks:
                     notes.append(reference_marks)
                 if ca_note:
@@ -6409,6 +7135,27 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
+                if call_reply is not None and call_reply.silent:
+                    notes.append(SILENCE_LINE)
+                if is_agentic and not in_others_thread:
+                    # A session that goes on from the person's year
+                    # (YEAR_V1): the year as their page shows it now, and
+                    # what the session is for. With the turn's notes, made
+                    # at every turn, so a quote is gone from here as soon
+                    # as its entry is. The licence hears of the entries it
+                    # quotes and of the year itself (with the person's
+                    # corrections and the question) before the key is
+                    # chosen below.
+                    from backend.utils.year_page import session_note
+                    year_note = session_note(
+                        User.query.get(user_id),
+                        node_chain[0] if node_chain else None)
+                    if year_note:
+                        licence.note_usage(year_note.row.ai_usage,
+                                           "the year", row=year_note.row)
+                        licence.note_nodes(year_note.node_ids,
+                                           what="entry in the year")
+                        notes.append(year_note.text)
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:
@@ -6538,7 +7285,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # Step 3: Call LLM API
                 self.update_state(state='PROGRESS', meta={'progress': 40, 'status': 'Generating response'})
                 llm_node.llm_task_progress = 40
+                _note_written_with()
+                _record_written_with(llm_node)
                 db.session.commit()
+                _check_still_allowed()
 
                 # The assembled payload may hold what the chain's verdict
                 # never saw (a quoted 'chat' node, a saved reference); the
@@ -6776,6 +7526,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     prewarm_token = None
                 cache_diag.system_hash = system_prefix_hash(
                     messages, system_msg_index)
+                _check_still_allowed()
                 try:
                     # A structured feed reply is JSON: never streamed.
                     response = _live_call(
@@ -6790,6 +7541,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 listener=listener,
                                 user_id=user_id,
                                 max_tokens=reflection_output_cap,
+                                **call_settings,
                             )),
                         stream=feed_schema is None)
                     if needs_ca:
@@ -6833,13 +7585,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 posts (or text written from them) may repeat their words,
                 so it carries the mark (Node.unlicensed_input), is stored
                 at Chat at most, and every later licence decision reads
-                it as Chat; Train is never offered for it. Set on each
-                node as it is finalized, from the licence as it then is.
-                Other people's saved writing marks nothing (Peter,
-                2026-09-29)."""
+                it as Chat; Train is never offered for it. The same for a
+                payload that held another person's writing in a shared
+                thread (Circles, CIRCLE_INPUT) or an errand's pages
+                (WEB_INPUT). Set on each node as it is finalized, from the
+                licence as it then is. Other people's saved writing marks
+                nothing (Peter, 2026-09-29)."""
                 kind = licence.unlicensed_input
                 target.unlicensed_input = kind
-                if kind == X_API_INPUT:
+                if kind:
                     target.ai_usage = chat_at_most(target.ai_usage)
 
             def _finalize(target_node, resp):
@@ -6864,6 +7618,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "Stripped edge timestamp(s) from LLM response "
                         "(model=%s, node=%s)", model_id, target_node.id)
                     f_llm_text = f_scrubbed
+                if call_reply is not None:
+                    f_llm_text = without_marker(f_llm_text)
                 f_total_tokens = resp["total_tokens"]
                 f_tool_calls = resp.get("tool_calls", [])
                 f_truncated = resp.get("truncated", False)
@@ -6873,10 +7629,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     f"{f_total_tokens} tokens, {len(f_tool_calls)} tool calls")
 
                 # Step 4: Log API cost
-                self.update_state(state='PROGRESS', meta={
-                    'progress': 90, 'status': 'Logging cost'})
-                target_node.llm_task_progress = 90
-                db.session.commit()
+                _progress(target_node, 90, 'Logging cost')
                 # A reply cut off by a provider failure has no usage
                 # figures to log (the call never completed). A batch
                 # result an earlier collect already logged is not logged
@@ -6884,6 +7637,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if (not resp.get("cut_off")
                         and not _feed_cost_already_logged(target_node, resp)):
                     _log_api_cost(resp, target_node)
+                    if call_reply is not None:
+                        # At once: a call's failure rolls back (``lost``).
+                        db.session.commit()
+                        call_reply.unpaid = None
 
                 # Nothing to save: the output limit ran out before the model
                 # wrote a word or a tool call. Fail the node (the cost row
@@ -6896,6 +7653,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "output_tokens=%s", model_id, target_node.id,
                         resp.get("output_tokens"))
                     raise EmptyTruncatedReplyError()
+
+                if call_reply is not None:
+                    # Paid, whatever becomes of the reply; then: is it
+                    # still this task's to write?
+                    db.session.commit()
+                    if not f_llm_text.strip():
+                        raise CallStopped("listening")
+                    call_reply.own(target_node)
 
                 # A first reflection before the start: the reply is kept
                 # within its visible length and ends at a sentence, also
@@ -6913,8 +7678,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f_llm_text = kept
 
                 # Step 5: Update the placeholder LLM node with the response
-                self.update_state(state='PROGRESS', meta={
-                    'progress': 95, 'status': 'Finalizing'})
+                _progress(target_node, 95, 'Finalizing', save=False)
 
                 # Race B guard: re-fetch the target node and bail if it was
                 # soft-deleted while we were generating. Without this we'd
@@ -6945,7 +7709,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     decided_at=quotes_decided_at, picked_by=model_id,
                     already_logged=logged_ext_ids)
 
-                target_node.set_content(f_llm_text)
+                if call_reply is not None:
+                    target_node.set_content(f_llm_text, dek=call_reply.dek)
+                else:
+                    target_node.set_content(f_llm_text)
                 # The partial text goes in the same commit as the final.
                 target_node.streaming_content = None
                 # chars/4, NOT the provider's output_tokens: Node.token_count
@@ -6965,6 +7732,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "Node %s: ignoring %d tool call(s) in a reply in "
                         "someone else's thread", target_node.id,
                         len(f_tool_calls))
+                elif f_tool_calls and call_reply is not None:
+                    # The rounds are used up; a call's tools only read, and
+                    # nobody would see what they found.
+                    logger.info("Live call: %d tool call(s) after the last "
+                                "round not run", len(f_tool_calls))
                 elif f_tool_calls:
                     logger.info(
                         f"Executing {len(f_tool_calls)} tool calls")
@@ -6989,9 +7761,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # only (2026-10-02).
                 if (is_agentic and not needs_ca and not needs_news
                         and not in_others_thread
+                        and call_reply is None
                         and not resp.get("cut_off")):
                     auto_drafts = _auto_create_drafts(
-                        f_llm_text, target_node, node_chain, user_id
+                        f_llm_text, target_node, node_chain, user_id,
+                        sent_node_ids.union(cached_system_nodes),
                     )
                     if auto_drafts:
                         if f_tool_meta is None:
@@ -7004,8 +7778,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f_tool_meta = []
                     f_tool_meta.append({
                         "name": "_mode",
-                        "source_mode": source_mode,
+                        "source_mode": (source_mode if call_reply is None
+                                        else CALL_MODE),
                     })
+                if call_reply is not None:
+                    f_tool_meta = call_reply.tool_meta(
+                        target_node, f_tool_meta)
 
                 if f_tool_meta:
                     # Keep the node's "_batch" history in front of the
@@ -7026,6 +7804,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     _close_batch_entry(target_node, resp.get("batch_id"))
 
                 _mark_written_from(target_node)
+                _record_written_with(target_node)
                 target_node.llm_task_status = 'completed'
                 target_node.llm_task_progress = 100
                 # Voice: mark TTS pending in the SAME commit as completion so
@@ -7040,6 +7819,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if f_dispatch_tts:
                     target_node.tts_task_status = 'pending'
                 db.session.commit()
+                if call_reply is not None:
+                    call_reply.wake()
                 if f_speech is not None:
                     f_speech.release()
                 if f_dispatch_tts:
@@ -7089,6 +7870,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 from backend.utils.llm_batch import apply_batch_key_override
                 batch_keys = apply_batch_key_override(
                     api_keys, flask_app.config)
+                _check_still_allowed()
                 _ca_batch_submit(
                     self, llm_node, model_id, api_model, messages,
                     batch_keys[provider], key_type, model_config,
@@ -7114,6 +7896,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 response_tool_calls = (
                     [] if in_others_thread
                     else response.get("tool_calls", []))
+                if call_reply is not None:
+                    response_tool_calls = [
+                        c for c in response_tool_calls
+                        if c.get("name") in RETRIEVAL_TOOLS]
                 # Quote markers ({quote:...} / {quote_ext:...}) are PURE
                 # PRESENTATION — they render as cards and never trigger a
                 # round. Query intent is a separate explicit act: the
@@ -7126,6 +7912,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     response.get("content") or "", quote_labels)
 
                 # Race B guard on the node we're about to write to.
+                if call_reply is not None:
+                    call_reply.check()
                 db.session.refresh(current_node)
                 if current_node.deleted_at is not None:
                     logger.warning(
@@ -7151,6 +7939,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # #179: scrub timestamp echoes from interim text too —
                     # it's stored on the interim node and spoken in voice.
                     interim_text = strip_edge_timestamps(resp_text)
+                    if call_reply is not None:
+                        interim_text = without_marker(interim_text)
                     interim_truncated = response.get("truncated", False)
                     # Interim text is stored (and rendered) — record any
                     # references it already quotes.
@@ -7161,6 +7951,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
                     # Cost for THIS model call (every call costs).
                     _log_api_cost(response, current_node)
+                    if call_reply is not None:
+                        db.session.commit()
+                        call_reply.unpaid = None
 
                     # Execute ALL tool calls on the interim node.
                     tool_results = _execute_tool_calls(
@@ -7266,14 +8059,24 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         injection_strings.append(
                             "[The requested items were unavailable.]")
 
+                    tools_used.update(
+                        t.get("name") for t in tool_results if t.get("name"))
+                    _record_written_with(current_node)
                     # Finalize the interim node (NO _mode, NO proposal
                     # auto-detect — that belongs to the final answer only).
+                    call_key = {}
+                    if call_reply is not None:
+                        call_reply.own(current_node)
+                        call_key = {"dek": call_reply.dek}
                     current_node.set_content(
-                        interim_text or interim_fallback)
+                        interim_text or interim_fallback, **call_key)
                     current_node.streaming_content = None
                     current_node.token_count = approximate_token_count(
                         interim_text or interim_fallback)
-                    current_node.tool_calls_meta = json.dumps(tool_results)
+                    current_node.tool_calls_meta = json.dumps(
+                        tool_results if call_reply is None
+                        else call_reply.tool_meta(current_node,
+                                                  tool_results))
                     _mark_written_from(current_node)
                     current_node.llm_task_status = 'completed'
                     current_node.llm_task_progress = 100
@@ -7296,12 +8099,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         tts_task_id=(LIVE_TTS_TASK_ID
                                      if speech_turn is not None else None),
                         # A new AI reply node: private, like the
-                        # placeholder (Peter, 2026-11-12).
+                        # placeholder (Peter, 2026-11-12), with the
+                        # audience pointer of the reply's first node
+                        # (Circles: the thread it was written in, so it
+                        # closes and is deleted with it).
                         privacy_level="private",
                         ai_usage=current_node.ai_usage,
+                        audience_root_id=llm_node.audience_root_id,
                     )
                     continuation.set_content(
-                        "[LLM response generation pending...]")
+                        "[LLM response generation pending...]", **call_key)
                     continuation.token_count = approximate_token_count(
                         "[LLM response generation pending...]")
                     db.session.add(continuation)
@@ -7324,6 +8131,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             extra_text=None if interim_text
                             else interim_fallback)
                     db.session.commit()
+                    if call_reply is not None:
+                        call_reply.steps.append(continuation.id)
+                        call_reply.wake()
                     if interim_speech is not None:
                         interim_speech.release()
                         speech_turn.open_node(continuation)
@@ -7368,9 +8178,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         api_keys = get_api_keys_for_usage(
                             flask_app.config, key_type)
 
-                    self.update_state(state='PROGRESS', meta={
-                        'progress': 40,
-                        'status': 'Retrieving and continuing'})
+                    _progress(current_node, 40, 'Retrieving and continuing',
+                              save=False)
                     # Continuation call. The base messages already had export
                     # reduction applied on the first call, and the injection is
                     # char-capped above — but accumulated rounds plus a near-full
@@ -7394,6 +8203,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
                                 user_id=user_id,
+                                **call_settings,
                             ))
 
                     def _call_continuation():
@@ -7430,6 +8240,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             chain_placeholder_ids):
                         from backend.utils.llm_nodes import AIUsageRefused
                         raise AIUsageRefused()
+                    _check_still_allowed()
 
                     # Transient provider errors (overload, timeout) used to
                     # propagate here and kill the turn, stranding this
@@ -7453,12 +8264,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             logger.warning(
                                 "Continuation call failed (%s); retrying "
                                 "in %ss", cont_exc, retry_delay)
-                            time.sleep(retry_delay)
+                            (time.sleep if call_reply is None
+                             else call_reply.sleep)(retry_delay)
                     continue
 
                 # FINAL answer: no retrieval (or budget exhausted).
                 return _finalize(current_node, response)
 
+        except CallStopped as stop:
+            return call_reply.stopped(stop, speech_turn)
         except (Retry, Reject):
             # Batch poll re-queue ({ca_tweets}); the node stays 'processing'.
             # Reject: the re-queue could not be published (a worker on its
@@ -7467,6 +8281,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # is stale.
             raise
         except Exception as e:
+            if call_reply is not None and call_reply.lost(current_node.id):
+                # Stopped or removed meanwhile: nothing failed.
+                return call_reply.stopped(CallStopped(), speech_turn)
             error = e
             error_message = reply_error_text(e)
             if batch_entry is not None:
@@ -7518,6 +8335,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             current_node.llm_task_error = error_message
             current_node.streaming_content = None
             db.session.commit()
+            if call_reply is not None:
+                call_reply.wake()
             if batch_entry is not None and isinstance(
                     e, (BatchItemFailed, FeedReplyError,
                         EmptyTruncatedReplyError)):
@@ -7533,5 +8352,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # generated before the task ends.
             if speech_turn is not None:
                 speech_turn.finish()
+            if call_reply is not None:
+                call_reply.clean_up()
             for saved_entry in saved_batches:
                 _delete_batch_files(saved_entry)

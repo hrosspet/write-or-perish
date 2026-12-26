@@ -586,8 +586,11 @@ def settle(draft):
 
 def _label_with(label, ai_usage):
     """The label of a recording of its own. One whose text no model may read
-    is no Voice turn, whose sound goes by the thread's setting."""
-    return label if ai_usage != "none" else None
+    is no Voice turn, whose sound goes by the thread's setting. A part of an
+    answer (utils/answer_recordings) that comes when the answer was sent, or
+    taken up on another device, waits in Voice, as the device then says."""
+    from backend.utils.answer_recordings import is_answer
+    return None if ai_usage == "none" or is_answer(label) else label
 
 
 # ── A recording of its own ──────────────────────────────────────────────

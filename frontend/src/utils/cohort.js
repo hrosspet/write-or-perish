@@ -42,10 +42,10 @@ export function forgetCohortOnSignOut() {
   forgetCohortCode();
 }
 
-// The pages a conversation runs on: the thread page and Voice (the
-// profile banner stays off them).
+// The pages a conversation runs on: the thread page, Voice and a live call
+// (the profile banner stays off them).
 export function isConversationPage(pathname) {
-  return pathname === '/voice' || /^\/node\/\d+$/.test(pathname);
+  return pathname === '/voice' || pathname === '/call' || /^\/node\/\d+$/.test(pathname);
 }
 
 // The letter page of an invitation (the person's own, for its code).

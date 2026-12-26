@@ -752,6 +752,51 @@ final class VoicePageTests: StubbedAppTestCase {
         XCTAssertEqual(voice.state, .recording)
     }
 
+    // MARK: A live call beside it
+
+    /// Calls are off for this account: a link to one opens Voice in that thread, as a page of its own.
+    func testALinkToACallIsAVoicePageLikeAnyOther() async {
+        app.open(.call(nodeId: 12))
+        await wait("Voice at 12") { voice.threadParentId == 12 }
+        XCTAssertNotNil(voice.page)
+        XCTAssertEqual(voice.page, app.router.path(for: .reflect).last?.voiceOpening)
+        let parent = await record()
+        XCTAssertEqual(parent, 12)
+    }
+
+    /// "Start a call": back on the Voice page, the conversation goes on where the call ended.
+    func testAfterACallThePageGoesOnWhereItEnded() async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        spoke(answeredBy: 40)
+        await call(from: 40, to: 52)
+        XCTAssertEqual(voice.threadParentId, 52)
+        XCTAssertEqual(asked, ["parent=12"], "it is still the same conversation")
+        let parent = await record()
+        XCTAssertEqual(parent, 52)
+    }
+
+    /// A link to a call in another thread, opened over a Voice page: that page keeps its thread.
+    func testACallInAnotherThreadLeavesThePageItsOwn() async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        spoke(answeredBy: 40)
+        await call(from: 99, to: 105)
+        XCTAssertEqual(voice.threadParentId, 40)
+        let parent = await record()
+        XCTAssertEqual(parent, 40)
+    }
+
+    /// The call's page over the Voice page, what its start and its end tell the app, and Back.
+    private func call(from node: Int, to last: Int) async {
+        app.router.push(.call(nodeId: node))
+        await wait("the call's page") { !app.audio.voiceScreenVisible && app.audio.call.nodeId == node }
+        app.audio.call.willStart()
+        app.audio.call.didEnd(last)
+        app.router.pop()
+        await wait("the Voice page") { app.audio.voiceScreenVisible }
+    }
+
     // MARK: The number of a page
 
     func testEachOpeningIsAPageOfItsOwn() {

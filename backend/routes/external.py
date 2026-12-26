@@ -30,7 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.extensions import db
 from backend.models import (
     ApiToken, ExternalAccount, ExternalItem, ExternalItemEmbedding,
-    FeedPick, NEWS_PICK_SOURCE, READ_PICK_SOURCE, SOURCE_DOCUMENT, TTSChunk,
+    FeedPick, HEADED_SOURCES, NEWS_PICK_SOURCE, READ_PICK_SOURCE, TTSChunk,
     TWEET_SOURCES, UserNotification, WORLD_RISK_PICK_SOURCE,
 )
 from backend.utils import document_reference, reference_log
@@ -44,7 +44,7 @@ from backend.utils.timefmt import iso_utc
 from backend.utils.web_clip import SOURCE_WEB_CLIP, classify_clip
 from backend.utils.news_glean import loore_read_fields
 from backend.utils.spend import require_spend_headroom
-from backend.utils.api_keys import get_openai_chat_key
+from backend.utils.api_keys import get_speech_key
 from backend.utils.audio_storage import clear_tts_artifacts
 from backend.utils.privacy import speech_allowed, speech_refused_message
 from backend.utils.external_content import x_exchange_code
@@ -169,7 +169,7 @@ def update_item(item_id):
     if "title" not in data and "content" not in data:
         return jsonify({"error": "title or content is required"}), 400
 
-    is_document = item.source == SOURCE_DOCUMENT
+    is_document = item.source in HEADED_SOURCES
     stored = item.get_content() or ""
     title, author, body = document_reference.display(item, stored)
     if "content" in data:
@@ -406,7 +406,7 @@ def generate_item_tts(item_id):
     if not speech_allowed(item, current_user):
         return jsonify({"error": speech_refused_message(
             item, current_user)}), 403
-    if not get_openai_chat_key(current_app.config):
+    if not get_speech_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 
     from backend.tasks.tts import generate_tts_audio_for_item

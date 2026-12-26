@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
-import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
@@ -11,6 +11,7 @@ import {
 import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
+import EcgAnimation from '../components/EcgAnimation';
 import OfflineBanner from '../components/OfflineBanner';
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
@@ -31,6 +32,13 @@ import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryProm
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 import RecordingNotice from '../components/RecordingNotice';
+import { isExplained, keepPress } from '../call/press';
+import loadCallPage from '../call/page';
+import '../call/startACall.css';
+import { errandOffer } from '../utils/errands';
+import { whenShown } from '../utils/whenOpened';
+
+const ErrandOffer = whenShown(() => import('../components/ErrandOffer'));
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -85,107 +93,6 @@ function PulsingDot({ color = 'var(--accent)' }) {
         }
       `}</style>
     </span>
-  );
-}
-
-const ECG_PATH = "M 24,81.6 L 64,81.6 L 84,74.4 L 100,86.4 L 132,16.8 L 168,127.2 L 192,50.4 L 208,81.6 L 224,81.6 L 256,81.6";
-const ECG_PULSE_PATH = "M 100,86.4 L 132,16.8 L 168,127.2 L 192,50.4";
-
-function EcgAnimation({ active = true, showScanline = true, dim = false }) {
-  return (
-    <div style={{
-      position: 'relative',
-      width: '280px',
-      height: '168px',
-      marginBottom: '2rem',
-      opacity: dim ? 0.4 : 1,
-      transition: 'opacity 0.4s ease',
-    }}>
-      {showScanline && active && (
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          width: '3px',
-          height: '100%',
-          background: 'linear-gradient(to bottom, transparent, var(--accent), transparent)',
-          borderRadius: '2px',
-          filter: 'blur(1px)',
-          animation: 'ecgScanVoice 3s ease-in-out 2.1s infinite',
-          opacity: 0,
-        }} />
-      )}
-      <svg width="100%" height="100%" viewBox="0 0 280 168" fill="none">
-        <path
-          d={ECG_PATH}
-          stroke="var(--accent)"
-          strokeWidth="8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          opacity="0.15"
-          filter="url(#ecgBlurVoice)"
-          style={active ? {
-            strokeDasharray: 500,
-            strokeDashoffset: 500,
-            animation: 'ecgDrawLineVoice 1.5s cubic-bezier(0.22, 1, 0.36, 1) 0.6s forwards',
-          } : {
-            strokeDasharray: 'none',
-            opacity: 0.1,
-          }}
-        />
-        <path
-          d={ECG_PATH}
-          stroke="var(--accent)"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={active ? {
-            strokeDasharray: 500,
-            strokeDashoffset: 500,
-            animation: 'ecgDrawLineVoice 1.5s cubic-bezier(0.22, 1, 0.36, 1) 0.6s forwards',
-          } : {
-            strokeDasharray: 'none',
-          }}
-        />
-        <path
-          d={ECG_PULSE_PATH}
-          stroke="var(--accent)"
-          strokeWidth="5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={active ? {
-            opacity: 0,
-            strokeDasharray: 500,
-            strokeDashoffset: 500,
-            animation: 'ecgDrawLineVoice 1.5s cubic-bezier(0.22, 1, 0.36, 1) 0.6s forwards, ecgBreatheVoice 3s ease-in-out 2.1s infinite',
-          } : {
-            opacity: 0.2,
-            strokeDasharray: 'none',
-          }}
-        />
-        <defs>
-          <filter id="ecgBlurVoice">
-            <feGaussianBlur stdDeviation="4" />
-          </filter>
-        </defs>
-      </svg>
-      <style>{`
-        @keyframes ecgDrawLineVoice {
-          to { stroke-dashoffset: 0; }
-        }
-        @keyframes ecgBreatheVoice {
-          0%, 100% { opacity: 0.25; filter: drop-shadow(0 0 8px var(--accent-glow)); }
-          50% { opacity: 0.6; filter: drop-shadow(0 0 20px var(--accent)); }
-        }
-        @keyframes ecgScanVoice {
-          0% { left: 0%; opacity: 0; }
-          5% { opacity: 0.5; }
-          50% { opacity: 0.3; }
-          95% { opacity: 0.5; }
-          100% { left: 100%; opacity: 0; }
-        }
-      `}</style>
-    </div>
   );
 }
 
@@ -608,6 +515,19 @@ function VoiceSession({
   const [searchParams] = useSearchParams();
   const resumeId = searchParams.get('resume');
   const parentId = searchParams.get('parent');
+  // Opened by a press on the person's own Home page (OWN_HOME_V1,
+  // src/ownHome): its question stands on the screen until it is answered,
+  // and recording starts by itself, once. The history entry forgets it at
+  // once, so Back or a reload never switches the microphone on.
+  const location = useLocation();
+  const [fromOwnHome] = useState(
+    location.state?.record ? { question: location.state.question || null } : null);
+  const startByItselfRef = useRef(!!location.state?.record);
+  useEffect(() => {
+    if (location.state?.record) {
+      navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+    }
+  }, [location, navigate]);
 
   const {
     interruptedDraft, checked: recoveryChecked, problem: recoveryProblem,
@@ -622,6 +542,11 @@ function VoiceSession({
   const lastLlmNodeIdRef = useRef(null);
 
   const { user, setUser, markHasOwnEntries } = useUser();
+  // The call's page is a file of its own: here before "Start a call" is pressed.
+  const offersCall = !!user?.live_call;
+  useEffect(() => {
+    if (offersCall) loadCallPage().catch(() => {});
+  }, [offersCall]);
   const selectedModel = user?.preferred_model || null;
   // First letters (#849): the first reflection's limit, asked when the
   // screen opens on a thread and again after each reply (useFirstReflectionLimit).
@@ -1020,6 +945,45 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
+  // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
+  // one. This press starts it, once a call has been explained.
+  const callButton = offersCall ? (
+    <button
+      type="button"
+      className="start-a-call"
+      disabled={!canRecord}
+      onClick={() => {
+        const tip = threadTip();
+        if (isExplained()) keepPress();
+        navigate(tip ? `/call?node=${tip}` : '/call');
+      }}
+    >
+      Start a call
+    </button>
+  ) : null;
+  const startRecording = () => {
+    // Block before any recording starts — a long recording stopped
+    // only at the end would be lost work (issue #85).
+    if (isSpendBlocked()) {
+      notifySpendBlocked();
+      addToast(spendCapToastMessage('record'), 8000);
+      // ...and says it (#651): the user may not be looking.
+      refuseForUsageLimit();
+      return;
+    }
+    // Payments on, no AI replies (#438): Voice mode is paused.
+    if (isSubscriptionRequired()) {
+      notifySubscriptionRequired();
+      return;
+    }
+    handleStart();
+  };
+  // The press was on their Home page: this screen is its answer.
+  useEffect(() => {
+    if (!startByItselfRef.current || phase !== 'ready' || !recoveryChecked) return;
+    startByItselfRef.current = false;
+    if (canRecord && !blockedHere && !interruptedDraft) startRecording();
+  });
   const recordTitle = recordBlocked
     ? 'Approve or reject the waiting change first' : undefined;
 
@@ -1116,6 +1080,7 @@ function VoiceSession({
     const gleanAsks = gleanMode && !hasMessage;
     let question = entryQuestion(user);
     if (gleanAsks) question = GLEAN_QUESTION;
+    else if (fromOwnHome?.question && !lastLlmNodeIdRef.current) question = fromOwnHome.question;
     else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
     return (
       <div style={containerStyle}>
@@ -1227,23 +1192,7 @@ function VoiceSession({
 
         {phase === 'ready' && (
           <button
-            onClick={() => {
-              // Block before any recording starts — a long recording stopped
-              // only at the end would be lost work (issue #85).
-              if (isSpendBlocked()) {
-                notifySpendBlocked();
-                addToast(spendCapToastMessage('record'), 8000);
-                // ...and says it (#651): the user may not be looking.
-                refuseForUsageLimit();
-                return;
-              }
-              // Payments on, no AI replies (#438): Voice mode is paused.
-              if (isSubscriptionRequired()) {
-                notifySubscriptionRequired();
-                return;
-              }
-              handleStart();
-            }}
+            onClick={startRecording}
             disabled={!canRecord}
             title={recordTitle}
             aria-label="Record"
@@ -1266,6 +1215,8 @@ function VoiceSession({
         {phase === 'ready' && waitingLine}
 
         {phase === 'ready' && gleanButton}
+
+        {phase === 'ready' && callButton}
 
         {phase === 'recording' && (
           streaming.isPaused && !isStopping ? (
@@ -1537,6 +1488,14 @@ function VoiceSession({
         onContentChange={setLlmContent}
         onError={(msg, ms) => addToast(msg, ms)}
       />
+      {errandOffer(toolCallsMeta) && (
+        <ErrandOffer
+          nodeId={lastLlmNodeIdRef.current}
+          content={llmContent}
+          toolCallsMeta={toolCallsMeta}
+          stay
+        />
+      )}
 
       <div style={{ height: '32px' }} />
 

@@ -94,6 +94,8 @@ final class AppState {
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
     let artifacts = ArtifactsStore()
+    /// What this phone holds of errands' pages until sign-out (A.240).
+    let errands = ErrandDesk()
     /// App-wide profile-generation poller (M4, web `ProfileGenerationWatcher`).
     let profileWatcher = ProfileGenerationWatcher()
     /// The share sheet's token, held while signed in (A.171).
@@ -229,6 +231,10 @@ final class AppState {
             auth.vault.clear()
             for key in [DefaultsKey.theme, DefaultsKey.craftMode, DefaultsKey.homeReflectMode, DefaultsKey.homeGleanMode,
                         DefaultsKey.freePeriodNoticeDismissed] {
+                defaults.removeObject(forKey: key)
+            }
+            // Circles: the per-thread "Don't ask again" and "AI reply: Only me" choices.
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("loore_circle_") {
                 defaults.removeObject(forKey: key)
             }
             theme.forget()
@@ -770,6 +776,7 @@ final class AppState {
     // MARK: Navigation
 
     func open(_ route: AppRoute) {
+        let route = RouteDestination.shown(route, liveCall: capabilities.liveCall)
         if case .webPage(let path) = route, phase == .signedIn, isApproved,
            let permalink = AppRoute.permalink(in: path) {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
@@ -1035,6 +1042,7 @@ final class AppState {
         toasts.clear()
         nodeTitles.reset()
         artifacts.reset()
+        errands.reset()
         profileWatcher.stop()
     }
 
@@ -1095,6 +1103,7 @@ final class AppState {
                 if let deleted { accountIsDeleted(deleted) }
                 return
             }
+            if audio.call.waitsWithSignOut(event) { return }
             Task { await signOutLocally(deleted: deleted) }
         case _ where !isOfThisSignIn: break
         case .spendCapped(let message):

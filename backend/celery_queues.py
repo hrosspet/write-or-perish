@@ -46,6 +46,7 @@ TASK_QUEUES = {
     "backend.tasks.llm_completion.generate_llm_response": _I,
     # Voice mode: the cache warm the reply waits for.
     "backend.tasks.llm_completion.prewarm_anthropic_cache": _I,
+    "backend.tasks.llm_completion.prewarm_live_call": _I,
     # Beat backstop that only re-dispatches stuck Read batch polls.
     "backend.tasks.llm_completion.resume_stuck_feed_batches": _B,
 
@@ -59,12 +60,18 @@ TASK_QUEUES = {
     # Beat (every minute): sends the one above again where it was lost.
     "backend.tasks.streaming_transcription.finish_lost_recordings": _I,
     "backend.tasks.voice_todo_merge.apply_voice_todo": _I,
+    # A person's own Home page: they wait for it.
+    "backend.tasks.own_home.write_own_home": _I,
 
     # Text to speech: a reply, a profile or a saved reference the user
     # asked to hear.
     "backend.tasks.tts.generate_tts_audio": _I,
     "backend.tasks.tts.generate_tts_audio_for_profile": _I,
     "backend.tasks.tts.generate_tts_audio_for_item": _I,
+
+    # What a speech job could not delete from ElevenLabs' history (A.237):
+    # a few short requests, again later while they fail.
+    "backend.tasks.speech_history.delete_speech_history": _B,
 
     # Per-user spend cap, checked after each logged call: one short query,
     # and a late check lets spending run past the cap.
@@ -147,6 +154,10 @@ TASK_QUEUES = {
     "backend.tasks.cohort_notices.notify_came_through": _B,
     # The admin's email for each private feedback entry (ids only).
     "backend.tasks.feedback_notices.notify_new_feedback": _B,
+    # After a person tried a version of a fix: one fixed sentence on GitHub.
+    "backend.tasks.fix_requests.post_public_sentence": _B,
+    # A copy that has to go, until the service says that it is gone.
+    "backend.tasks.fix_requests.erase_copy": _B,
     # First letters' letter screen: a draft's request (input assembled
     # from the Community Archive, one batch submitted) and the beat that
     # collects it and moves the steps on.
@@ -156,11 +167,31 @@ TASK_QUEUES = {
     # it) and the one a person waits for at their first reflection.
     "backend.tasks.first_reflection.draft_first_message": _I,
     "backend.tasks.first_reflection.draft_opening": _I,
+    # Introductions (INTRODUCTIONS_V1): the person waits for a message's
+    # draft (a minute); a search takes several minutes and says that the
+    # page can be left.
+    "backend.tasks.introductions.draft_message": _I,
+    "backend.tasks.introductions.run_search": _B,
+    # Your year (A.232): the person who asked for it waits a few minutes
+    # and may leave; it holds a worker for all of them, so not among the
+    # voice turns.
+    "backend.tasks.year.make_year": _B,
+    # Beat: the next request to a person, in its turn.
+    "backend.tasks.introductions.next_requests": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.
     "backend.tasks.intentions_windows.render_intentions_windows": _B,
     "backend.tasks.intentions_windows.poll_intentions_runs": _B,
+    # Share suggestions (SHARE_SUGGEST_V1): a look through a person's
+    # writing takes minutes, and the page says that it can be left.
+    "backend.tasks.share_suggestions.look": _B,
+    # Errands (A.240): the note a person waits for; the errand itself, one
+    # request a task, at most ERRANDS_AT_ONCE at a time; and the beat that
+    # sends one again whose worker died.
+    "backend.tasks.errands.write_note": _I,
+    "backend.tasks.errands.go": _B,
+    "backend.tasks.errands.poll_errands": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

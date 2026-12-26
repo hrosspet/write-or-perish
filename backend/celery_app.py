@@ -289,12 +289,27 @@ celery.conf.update(
             'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
             'schedule': 60.0,  # every minute
         },
+        # Introductions (INTRODUCTIONS_V1): a person gets one request at a
+        # time. The next one's turn, when the one before ended without an
+        # answer; an answer hands it over at once. Returns at once while
+        # the switch is off; one query when nobody waits.
+        'hand-over-next-introduction-requests': {
+            'task': 'backend.tasks.introductions.next_requests',
+            'schedule': 600.0,  # every 10 minutes
+        },
         # Intentions runs (A.167: the admin's Infer intentions and the
         # letter screen's step 5): collects their window batches, sends
         # the merge, collects it and saves the list. Not behind COHORT_V1;
         # one indexed query when no run is under way.
         'poll-intentions-runs': {
             'task': 'backend.tasks.intentions_windows.poll_intentions_runs',
+            'schedule': 60.0,  # every minute
+        },
+        # Errands (A.240): sends one again that has something to do and no
+        # worker at it (killed by a deploy, or no free place). Returns at
+        # once while ERRANDS_V1 is off; one indexed query otherwise.
+        'poll-errands': {
+            'task': 'backend.tasks.errands.poll_errands',
             'schedule': 60.0,  # every minute
         },
     },
@@ -332,11 +347,26 @@ from backend.utils import worker_oom  # noqa: E402
 celery_signals.worker_process_init.connect(
     worker_oom.on_pool_process_start, weak=False)
 
+
+def _load_provider_clients(**_):
+    """The providers' libraries load most of their modules at the first
+    call (OpenAI's take 0.4 s), and each new pool process would make a
+    person in a live call wait for that. Loaded once, before the processes
+    are forked, where there are calls (LIVE_CALL_V1): it takes 22 MB."""
+    if not flask_app.config.get("LIVE_CALL_V1"):
+        return
+    import anthropic.resources  # noqa: F401
+    import openai.resources  # noqa: F401
+
+
+celery_signals.worker_init.connect(_load_provider_clients, weak=False)
+
 # Import tasks to register them with Celery
 # This must be done after celery app is created
 from backend.tasks import transcription  # noqa: F401
 from backend.tasks import llm_completion  # noqa: F401
 from backend.tasks import tts  # noqa: F401
+from backend.tasks import speech_history  # noqa: F401
 from backend.tasks import exports  # noqa: F401
 from backend.tasks import streaming_transcription  # noqa: F401
 from backend.tasks import voice_todo_merge  # noqa: F401
@@ -364,6 +394,12 @@ from backend.tasks import dependency_check  # noqa: F401
 from backend.tasks import cohort_notices  # noqa: F401
 from backend.tasks import letter_drafts  # noqa: F401
 from backend.tasks import first_reflection  # noqa: F401
+from backend.tasks import introductions  # noqa: F401
 from backend.tasks import intentions_windows  # noqa: F401
+from backend.tasks import share_suggestions  # noqa: F401
 from backend.tasks import feedback_notices  # noqa: F401
 from backend.tasks import prefill_offer  # noqa: F401
+from backend.tasks import year  # noqa: F401
+from backend.tasks import own_home  # noqa: F401
+from backend.tasks import fix_requests  # noqa: F401
+from backend.tasks import errands  # noqa: F401

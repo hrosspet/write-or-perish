@@ -152,6 +152,17 @@ enum APIError: Error, Equatable, Sendable {
     var reason: String? { body?.reason }
 
     var isNotFound: Bool { status == 404 }
+    /// Loore itself answered, always in JSON (web `answeredByLoore`). Without
+    /// an answer, with one from a proxy in front of it (502, 503, 504, a page
+    /// instead of JSON) or with one that can't be read, nobody knows whether
+    /// the request was carried out.
+    var answeredByLoore: Bool {
+        switch self {
+        case .server(let status, let body): return body != nil && ![502, 503, 504].contains(status)
+        case .transport, .decoding: return false
+        case .unauthorized, .notApproved, .spendCap, .subscriptionRequired: return true
+        }
+    }
     var isNoSubscription: Bool { status == 402 && body?.error == Self.noSubscriptionCode }
     var isFreePeriodNotStarted: Bool { status == 402 && body?.error == Self.freePeriodNotStartedCode }
     var isCancelled: Bool {

@@ -27,6 +27,9 @@ enum AppRoute: Hashable, Sendable {
     /// stack keeps the page of a route that stands there again, and the page kept its
     /// old conversation: "Voice Mode" in one thread went on in another.
     case voice(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0)
+    /// A live call (`docs/LIVE-CALL.md`): `node` the thread it goes on in, or
+    /// nil for a new one.
+    case call(nodeId: Int?)
     /// `glean`: opened from the Glean card (`/textmode?glean=1`): the new
     /// thread is marked as a Glean thread.
     case textMode(glean: Bool = false)
@@ -45,6 +48,8 @@ enum AppRoute: Hashable, Sendable {
     /// `fromNode`: the reply whose quote card opened it; the page logs its
     /// open mark against that reply (#352). nil from the list or search.
     case reference(id: Int, fromNode: Int? = nil)
+    /// One errand's own screen (`/errands/<id>`, A.240).
+    case errand(id: Int)
     case prompts
     case prompt(key: String)
     /// `anchor` is the web hash: email, x, model, references, ai-usage, craft.
@@ -53,6 +58,9 @@ enum AppRoute: Hashable, Sendable {
     case importData
     case share
     case commons
+    /// Circles: "Your circles" (`/circles`) and "Shared with you" (`/shared`).
+    case circles
+    case sharedWithYou
     case admin
     case welcome
     case confirmEmail(token: String?)
@@ -121,6 +129,7 @@ enum AppRoute: Hashable, Sendable {
             return .home
         case ("voice", 1):
             return .voice(parentId: int("parent"), resumeLLMId: int("resume"), glean: query["glean"] == "1")
+        case ("call", 1): return .call(nodeId: int("node"))
         case ("textmode", 1): return .textMode(glean: query["glean"] == "1")
         case ("log", 1), ("feed", 1): return .log
         case ("profile", 1), ("dashboard", 1): return .profile
@@ -135,6 +144,9 @@ enum AppRoute: Hashable, Sendable {
         case ("references", 2):
             if let id = Int(parts[1]) { return .reference(id: id) }
             return .references(anchor: nil)
+        case ("errands", 2):
+            if let id = Int(parts[1]) { return .errand(id: id) }
+            return .home
         case ("prompts", 1): return .prompts
         case ("prompts", 2): return .prompt(key: parts[1])
         case ("account", 1): return .account(anchor: anchor)
@@ -146,6 +158,8 @@ enum AppRoute: Hashable, Sendable {
             return .importData
         case ("share", 1): return .share
         case ("commons", 1): return .commons
+        case ("circles", 1): return .circles
+        case ("shared", 1): return .sharedWithYou
         case ("admin", 1): return .admin
         case ("welcome", 1): return .welcome
         case ("confirm-email", 1): return .confirmEmail(token: query["token"])
@@ -173,17 +187,17 @@ enum AppRoute: Hashable, Sendable {
     }
 
     /// The tab a route belongs to when opened from outside a stack.
-    /// `nil` = keep the current tab (threads are pushed where they were opened).
+    /// `nil` = keep the current tab (threads and errands are pushed where they were opened).
     var preferredTab: AppTab? {
         switch self {
-        case .home, .voice, .textMode, .welcome, .share: return .reflect
+        case .home, .voice, .call, .textMode, .welcome, .share: return .reflect
         case .profile, .todo, .artifacts, .newArtifact: return .artifacts
         case .log: return .log
         case .commons: return .commons
         case .account, .importData, .references, .reference, .prompts, .prompt, .admin, .confirmEmail,
-             .confirmAccountDeletion:
+             .confirmAccountDeletion, .circles, .sharedWithYou:
             return .more
-        case .thread: return nil
+        case .thread, .errand: return nil
         case .waitlist, .webPage, .browserPage, .external: return nil
         }
     }

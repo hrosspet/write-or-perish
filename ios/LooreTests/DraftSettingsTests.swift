@@ -307,14 +307,15 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertTrue(saved)
     }
 
-    /// `/api/textmode/start` takes no Circles. A draft can bring it: a reply's, whose thread is gone.
-    func testANewEntryIsNeverCircles() async {
+    /// Where Circles is off for the account nobody can be chosen: a draft that brings it is Only me
+    /// (with Circles on: `SendOnceSharedTests`).
+    func testADraftForCirclesIsOnlyMeWhereCirclesIsOff() async {
         server[""] = Row(content: "A first line.", privacy: "circles")
         let new = await open(newEntry)
         XCTAssertEqual(new.privacy, .private)
         server["parent_id=7"] = Row(content: "A reply.", privacy: "circles")
         let answer = await open(reply)
-        XCTAssertEqual(answer.privacy, .circles)
+        XCTAssertEqual(answer.privacy, .private)
     }
 
     /// Text typed in a form that could not read the place's draft is saved with what the form shows,

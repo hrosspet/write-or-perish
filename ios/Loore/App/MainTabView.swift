@@ -84,6 +84,13 @@ private struct PageTopNotices: View {
 struct RouteDestination: View {
     let route: AppRoute
 
+    /// A link to a call opens Voice, in the same thread, where live calls are off (the
+    /// web's `CallPage`). Asked before the router, which gives each Voice page its number.
+    static func shown(_ route: AppRoute, liveCall: Bool) -> AppRoute {
+        guard case .call(let nodeId) = route, !liveCall else { return route }
+        return .voice(parentId: nodeId, resumeLLMId: nil, glean: false)
+    }
+
     var body: some View {
         switch route {
         case .home:
@@ -93,6 +100,8 @@ struct RouteDestination: View {
         case .voice(let parentId, let resumeLLMId, let glean, let opening):
             // A new page per opening (`AppRoute.voice`).
             VoiceView(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean, opening: opening).id(opening)
+        case .call(let nodeId):
+            CallView(nodeId: nodeId)
         case .thread(let id, let awaitLLM):
             // A new page per node: a route replaced by another node's (a failed reply,
             // a delete) would otherwise keep the old page and its model. Keyed by the
@@ -108,6 +117,8 @@ struct RouteDestination: View {
             ReferencesView(anchor: anchor)
         case .reference(let id, let fromNode):
             ReferenceDetailView(itemId: id, fromNode: fromNode)
+        case .errand(let id):
+            ErrandView(errandId: id).id(id)
         case .prompts:
             PromptsView()
         case .prompt(let key):
@@ -118,6 +129,10 @@ struct RouteDestination: View {
             ShareView()
         case .commons:
             CommonsView()
+        case .circles:
+            CirclesView()
+        case .sharedWithYou:
+            SharedWithYouView()
         case .welcome:
             WelcomeView()
         case .confirmEmail(let token):

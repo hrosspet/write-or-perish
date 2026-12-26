@@ -13,6 +13,9 @@ import ffmpeg
 from flask import current_app
 
 from backend.utils.recording_limits import MAX_UPLOAD_TRANSCRIBED_SECONDS
+from backend.utils.spoken_length import (
+    CLOSING_ROOM, SENTENCE_ENDS, clause_or_space, past_wide_end, reach,
+    spoken_length)
 from backend.utils.webm_utils import AUDIO_INPUT_FORMATS, INPUT_FORMAT_ARGS
 
 # OpenAI API limits
@@ -194,20 +197,27 @@ def _split_at_sentence(text: str, max_chars: int) -> int:
     Never splits mid-sentence. Returns the number of characters to include.
 
     Looks for sentence-ending punctuation (.!?) followed by whitespace or
-    end-of-string. Always finds a sentence boundary — only falls back to
-    max_chars if the entire text within the limit is a single sentence
-    (no sentence boundary found at all).
+    end-of-string, or for the full-width marks of Chinese and Japanese,
+    which no space follows. Always finds a sentence boundary — only falls
+    back to max_chars if the entire text within the limit is a single
+    sentence (no sentence boundary found at all). Up to CLOSING_ROOM
+    closing marks beyond max_chars stay with their sentence, but nothing
+    goes beyond the engine's own limit, TTS_MAX_CHARS.
     """
     if len(text) <= max_chars:
         return len(text)
 
     chunk = text[:max_chars]
+    most = max(max_chars, min(max_chars + CLOSING_ROOM, TTS_MAX_CHARS))
 
     # Find the last sentence boundary: punctuation followed by space or newline
     # Search from the end backwards for the best split point
     best = -1
     for i in range(len(chunk) - 1, 0, -1):
-        if chunk[i] in '.!?' and (i + 1 >= len(chunk) or chunk[i + 1] in ' \n\r\t'):
+        best = past_wide_end(text, i, most)
+        if best:
+            return best
+        if chunk[i] in SENTENCE_ENDS and (i + 1 >= len(chunk) or chunk[i + 1] in ' \n\r\t'):
             best = i + 1  # Include the punctuation
             break
 
@@ -219,9 +229,9 @@ def _split_at_sentence(text: str, max_chars: int) -> int:
 
     # No sentence boundary found — this is one very long sentence.
     # Fall back to word boundary as last resort to avoid splitting a word.
-    split_point = chunk.rfind(' ')
-    if split_point > 0:
-        return split_point
+    split_point = clause_or_space(text, max_chars)
+    if split_point > 1:
+        return split_point - (text[split_point - 1] == ' ')
 
     return max_chars
 
@@ -362,23 +372,43 @@ class SpeechRates(namedtuple("SpeechRates", "gen_chars_per_sec "
 # the edge check's transcription (utils/realtime_speech.EdgeCheck). Not
 # yet calibrated on staging wall times as the 7.0 s was. The short
 # chunk's lead gets the same 1 s for the check (2.5 s on the Speech API).
+# "elevenlabs" (A.237), INTRODUCED HEURISTIC from 24 readings of 194 to 902
+# characters on 2026-12-18 and the ones in docs/SPEECH-ELEVENLABS.md: v4
+# makes 47 to 70 characters a second, so its parts are smaller. v4 Turbo
+# makes about 135 and Flash 800; they keep the Speech API's 106 on
+# purpose: a larger figure would only make the first part longer, and the
+# first sound later. 0.066 s of audio per character (English 0.059, Czech
+# 0.071).
+# "azure" (A.238), INTRODUCED HEURISTIC from the multilingual voice's five
+# readings of 190 to 903 characters on 2026-12-14: 0.55 to 0.86 s to the
+# first sound, then 115 to 185 characters a second, all in all 100 to 170;
+# 0.057 (English) to 0.074 (Czech) s of audio per character. It keeps the
+# Speech API's 106 for the same reason.
 SPEECH_RATES = {
     "speech": SpeechRates(TTS_GEN_CHARS_PER_SEC, TTS_AUDIO_SECS_PER_CHAR,
                           TTS_CHUNK_OVERHEAD_SECS, 2.5),
     "realtime": SpeechRates(108.0, 0.068, 9.0, 3.5),
+    "elevenlabs": SpeechRates(106.0, 0.066, TTS_CHUNK_OVERHEAD_SECS, 2.5),
+    "elevenlabs:eleven_v4": SpeechRates(
+        55.0, 0.066, TTS_CHUNK_OVERHEAD_SECS, 4.0),
+    "azure": SpeechRates(106.0, 0.066, TTS_CHUNK_OVERHEAD_SECS, 2.5),
 }
 
 
 def speech_rates(engine=None):
     """The timing model of *engine*, by default the one in the app's
     config (TTS_ENGINE); the Speech API's outside an app context or for
-    an unknown name."""
-    if engine is None:
-        try:
-            engine = current_app.config.get("TTS_ENGINE")
-        except RuntimeError:     # no app context
-            engine = None
-    return SPEECH_RATES.get(engine or "speech", SPEECH_RATES["speech"])
+    an unknown name. An engine whose models differ in speed has a row for
+    the slow one (TTS_ELEVENLABS_MODEL)."""
+    model = None
+    try:
+        engine = engine or current_app.config.get("TTS_ENGINE")
+        model = current_app.config.get("TTS_ELEVENLABS_MODEL")
+    except RuntimeError:     # no app context
+        pass
+    engine = engine or "speech"
+    return SPEECH_RATES.get(f"{engine}:{model}") or SPEECH_RATES.get(
+        engine, SPEECH_RATES["speech"])
 
 
 # Minimum sensible first chunk (#140): a tiny first sentence ("Okay.")
@@ -387,8 +417,12 @@ def speech_rates(engine=None):
 # instead of at the sentence boundary.
 MIN_FIRST_CHUNK_CHARS = 80
 
-_CHAPTER_HEADING_RE = re.compile(r'^(#{1,2})\s+(.+?)\s*$', re.MULTILINE)
-_ANY_HEADING_RE = re.compile(r'^(#{1,6})\s+(.+?)\s*$', re.MULTILINE)
+# The title from its first to its last visible character, found from the
+# end of the line, so that the time grows with the line and no faster.
+_CHAPTER_HEADING_RE = re.compile(
+    r'^(#{1,2})\s+(\S(?:.*\S)?)\s*$', re.MULTILINE)
+_ANY_HEADING_RE = re.compile(
+    r'^(#{1,6})\s+(\S(?:.*\S)?)\s*$', re.MULTILINE)
 
 # Heuristic: a heading level only counts as the text's chapter level when
 # it appears at least this many times (a lone heading is a title, not a
@@ -469,7 +503,10 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
     adaptive_level=False splits at h1/h2 only (see split_sections).
 
     *rates* is the speech engine's timing model (speech_rates; by
-    default the configured engine's, #848).
+    default the configured engine's, #848). Its characters are Latin
+    letters: a character of a script that takes longer to say counts for
+    more (spoken_length), so a part in Chinese holds fewer characters and
+    lasts as long.
 
     Sections whose body is empty (e.g. a heading directly followed by
     another heading) are skipped — they'd produce zero-length audio.
@@ -514,9 +551,9 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
         else:
             remaining = body
         while remaining:
-            budget = _budget()
+            budget = reach(remaining, _budget())
             if len(remaining) <= budget:
-                _account(len(remaining))
+                _account(spoken_length(remaining))
                 out.append((remaining, title, section_index))
                 break
             split_point = _split_at_sentence(remaining, budget)
@@ -526,7 +563,7 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
                 split_point = _split_at_word(remaining, budget)
             chunk = remaining[:split_point].strip()
             if chunk:
-                _account(len(chunk))
+                _account(spoken_length(chunk))
                 out.append((chunk, title, section_index))
             remaining = remaining[split_point:].strip()
     return out
@@ -536,11 +573,8 @@ def _split_at_word(text, max_chars):
     """Last word boundary within max_chars (never mid-word)."""
     if len(text) <= max_chars:
         return len(text)
-    chunk = text[:max_chars]
-    best = chunk.rfind(' ')
-    for sep in ('\n', '\t'):
-        best = max(best, chunk.rfind(sep))
-    return best + 1 if best > 0 else max_chars
+    best = clause_or_space(text, max_chars, spaces=" \n\t")
+    return best if best > 1 else max_chars
 
 
 def tts_chapters(chunks):

@@ -81,7 +81,8 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
     Scaffold(
         containerColor = c.bgDeep,
         bottomBar = {
-          Column {
+          // A call has the screen to itself.
+          if (stack.lastOrNull() !is AppRoute.Call) Column {
             // The global player, above the tab bar on every screen except Voice (§3.20).
             val audio = container.audio
             val voiceVisible by audio.voiceScreenVisible.collectAsState()
@@ -136,9 +137,11 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
                     }
                 } else {
                     Column(Modifier.fillMaxSize().background(c.bgDeep)) {
-                        BackRow(onBack = { router.pop() })
-                        org.loore.app.feature.account.DataDeletionNoticeBar(app, top)
-                        FreePeriodNoticeBar(app, top)
+                        if (top !is AppRoute.Call) {
+                            BackRow(onBack = { router.pop() })
+                            org.loore.app.feature.account.DataDeletionNoticeBar(app, top)
+                            FreePeriodNoticeBar(app, top)
+                        }
                         Box(Modifier.weight(1f)) { RouteScreen(top, selected, stack.size - 1, container, models) }
                     }
                 }
@@ -323,8 +326,10 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
             onLink = { openLink(app, models, it) },
             severalGleanSources = app.capabilities.choosesGleanSource,
         )
+        is AppRoute.Errand -> org.loore.app.feature.errand.ErrandScreen(models.errand(route.id), app, onLink = { openLink(app, models, it) })
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
-        is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, container, models)
+        is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, tab, index, container, models)
+        is AppRoute.Call -> org.loore.app.feature.call.CallRoute(route, container)
         is AppRoute.ImportData -> org.loore.app.feature.importdata.ImportScreen(app, route.anchor)
         is AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app, route.anchor)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)

@@ -154,6 +154,9 @@ class ChunkQueue(
     var onPlaybackError: ((String) -> Unit)? = null
     var willPlay: (() -> Unit)? = null
 
+    /** False while a live call has the sound: what is loaded then waits, paused. */
+    var mayPlay: () -> Boolean = { true }
+
     private var failureReported = false
     private var onFirstPlaying: (() -> Unit)? = null
     private var dropAfterPlaying: String? = null
@@ -265,6 +268,7 @@ class ChunkQueue(
 
     fun play() {
         if (!hasAudio) return
+        if (!mayPlay()) return rest()
         willPlay?.invoke()
         if (atEnd && !engineHolds && !generatingTTS) {
             seek(0.0)
@@ -282,6 +286,17 @@ class ChunkQueue(
         engine.pause()
         publish()
         onTransport?.invoke(false)
+    }
+
+    /**
+     * Pauses, and lets go of the media too, so that a headset's button or the lock
+     * screen can't start them. [play] goes on from here.
+     */
+    fun rest() {
+        if (isPlaying) pause()
+        engine.clear()
+        engineHolds = false
+        publish()
     }
 
     fun togglePlayPause() = if (isPlaying) pause() else play()

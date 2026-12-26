@@ -118,7 +118,32 @@ def load_default_prompt(prompt_key):
         return None
     path = os.path.join(PROMPTS_DIR, meta['file'])
     with open(path, "r", encoding="utf-8") as f:
-        return f.read()
+        return issue_notice_as_filed(f.read())
+
+
+# What the AI says before it files an issue, as the files have it, and
+# while FIX_REQUESTS_V1 is on (an issue then carries no username).
+_ISSUE_NOTICES = (
+    ("filed in a public repository and shows the user's Loore username, so",
+     "filed in a public repository, without the user's name, so"),
+    ("public on GitHub and will show your Loore username.",
+     "public on GitHub, without your name."),
+    ("public on GitHub and will show their Loore username",
+     "public on GitHub, without their name"),
+)
+
+
+def issue_notice_as_filed(text, on=None):
+    """*text* (a prompt, a tool's description) with the notice that is true
+    on this server."""
+    if on is None:
+        from flask import current_app, has_app_context
+        on = has_app_context() and bool(
+            current_app.config.get("FIX_REQUESTS_V1"))
+    if on:
+        for with_name, without in _ISSUE_NOTICES:
+            text = text.replace(with_name, without)
+    return text
 
 
 def default_prompt_hash(prompt_key):

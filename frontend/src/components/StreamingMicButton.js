@@ -16,11 +16,14 @@ import RecordingNotice from './RecordingNotice';
  * @param {number} parentId - Parent node ID (optional)
  * @param {string} privacyLevel - Privacy level for the node
  * @param {string} aiUsage - AI usage setting
+ * @param {string} label - What the recording is for, when it isn't an entry (optional)
  * @param {Function} onRecordingStart - Called when recording starts (before streaming init)
  * @param {Function} onSession - Called with the session's id once the server has given it
  * @param {Function} onTranscriptUpdate - Called with updated transcript text
  * @param {Function} onComplete - Called when recording and transcription is complete
- * @param {Function} onError - Called on errors
+ * @param {Function} onError - Called on errors, also on one of a single part while the recording goes on
+ * @param {Function} onStateChange - Called with the recorder's state: 'idle', 'initializing', 'recording',
+ *   'finalizing', 'complete' or 'error'
  * @param {boolean} disabled - Whether no recording can be started; one that runs can
  *   always be stopped
  */
@@ -28,11 +31,13 @@ export default function StreamingMicButton({
   parentId = null,
   privacyLevel = 'private',
   aiUsage = 'none',
+  label = null,
   onRecordingStart = null,
   onSession = null,
   onTranscriptUpdate = null,
   onComplete = null,
   onError = null,
+  onStateChange = null,
   disabled = false,
   disabledReason = '',
 }) {
@@ -58,6 +63,7 @@ export default function StreamingMicButton({
     parentId,
     privacyLevel,
     aiUsage,
+    label,
     chunkIntervalMs: 15 * 1000, // 15 seconds — frequent uploads for safety
     onTranscriptUpdate,
     onComplete,
@@ -65,6 +71,9 @@ export default function StreamingMicButton({
     onLimitReached: () => stopRef.current?.(),
   });
   stopRef.current = stopStreaming;
+  useEffect(() => {
+    if (onStateChange) onStateChange(sessionState);
+  }, [sessionState, onStateChange]);
 
   const onSessionRef = useRef(onSession);
   onSessionRef.current = onSession;

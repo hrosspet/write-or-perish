@@ -212,6 +212,32 @@ class Config:
         "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
     WORLD_RISKS_FOR_ALL = os.environ.get(
         "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    # A live voice call with Loore (docs/LIVE-CALL.md, #153): the person
+    # speaks, Loore answers aloud at a pause and stops when they speak
+    # again. Off by default: off, every route under /api/call answers 404
+    # and the user payload says nothing of it. On, it is for admins
+    # and the user ids in LIVE_CALL_USER_IDS (comma-separated), and for
+    # everyone when LIVE_CALL_FOR_ALL is on too (utils/live_call.py).
+    LIVE_CALL_V1 = os.environ.get(
+        "LIVE_CALL_V1", "false").lower() in ("1", "true", "yes")
+    LIVE_CALL_FOR_ALL = os.environ.get(
+        "LIVE_CALL_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    LIVE_CALL_USER_IDS = {
+        int(x) for x in
+        os.environ.get("LIVE_CALL_USER_IDS", "").replace(" ", "").split(",")
+        if x.isdigit()
+    }
+    # The effort of a call's replies, on the person's own chat model
+    # (Anthropic's output_config.effort, OpenAI's reasoning.effort): "low"
+    # unless set; set to an empty value, a call sends none, as every other
+    # reply.
+    LIVE_CALL_EFFORT = os.environ.get("LIVE_CALL_EFFORT", "low").strip()
+    # The model that writes down the speech of a call while it is spoken
+    # (OpenAI's realtime transcription; the browser connects with a
+    # short-lived secret). It must have a price in AUDIO_PRICING.
+    LIVE_CALL_TRANSCRIBE_MODEL = (
+        os.environ.get("LIVE_CALL_TRANSCRIBE_MODEL")
+        or "gpt-live-transcribe")
     # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
     # first pass over the day's titles and descriptions, then a strict
     # second pass over the shortlist with each article's text; 1 = the one
@@ -240,6 +266,28 @@ class Config:
     # `flask news-sentinel-login` (utils/sentinel.py). https only.
     SENTINEL_SITE = (os.environ.get("SENTINEL_SITE")
                      or "https://monitor.sentinel-team.org").rstrip("/")
+
+    # --- Introductions (docs/INTRODUCTIONS.md) ---
+    # The intention market's first side: at most three people from the
+    # Community Archive whose life meets the user's (utils/
+    # introductions.py). Dark, default off. Off: every /api/introductions
+    # route answers 404, no task does anything and no payload names it.
+    # On, it is for admins, for the user ids in INTRODUCTIONS_USER_IDS
+    # (comma-separated) and, with INTRODUCTIONS_FOR_ALL, for everyone.
+    INTRODUCTIONS_V1 = os.environ.get(
+        "INTRODUCTIONS_V1", "false").lower() in ("1", "true", "yes")
+    INTRODUCTIONS_FOR_ALL = os.environ.get(
+        "INTRODUCTIONS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    INTRODUCTIONS_USER_IDS = {
+        int(x) for x in
+        os.environ.get("INTRODUCTIONS_USER_IDS", "").replace(
+            " ", "").split(",")
+        if x.isdigit()
+    }
+    # Days from one finished search to the next (none for admins; 0: no
+    # wait for anyone).
+    INTRODUCTIONS_DAYS_BETWEEN = max(
+        0.0, float_from_env("INTRODUCTIONS_DAYS_BETWEEN", 7.0))
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.
@@ -736,6 +784,104 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Share suggestions (docs/SHARE-SUGGESTIONS.md) ---
+    # Loore looks through a person's private writing, when they ask, for
+    # something that would help others, and shows exactly what would leave
+    # (utils/share_looks.py). Dark, default off. Off: its routes answer
+    # 404, its task does nothing and no payload names it. On, it is for
+    # admins, for the user ids in SHARE_SUGGEST_USER_IDS (comma-separated)
+    # and, with SHARE_SUGGEST_FOR_ALL, for everyone. Needs SHARE_V1.
+    SHARE_SUGGEST_V1 = os.environ.get(
+        "SHARE_SUGGEST_V1", "false").lower() in ("1", "true", "yes")
+    SHARE_SUGGEST_FOR_ALL = os.environ.get(
+        "SHARE_SUGGEST_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    SHARE_SUGGEST_USER_IDS = {
+        int(x) for x in
+        os.environ.get("SHARE_SUGGEST_USER_IDS", "").replace(
+            " ", "").split(",")
+        if x.isdigit()
+    }
+
+    # --- Circles: entries shared with people the author chose ---
+    # Ships dark, the GLEAN_FOR_ALL / GLEAN_USER_IDS pattern: everyone
+    # when CIRCLES_V1 is on, else the user ids in CIRCLES_USER_IDS
+    # (comma-separated). Both default off. With the flag off for a user
+    # they see no Circles screens, cannot be added to a circle, and read
+    # nothing shared (a "circles" entry is private, as before the
+    # feature), so switching both off closes every shared entry at once.
+    CIRCLES_V1 = os.environ.get(
+        "CIRCLES_V1", "false").lower() in ("1", "true", "yes")
+    CIRCLES_USER_IDS = {
+        int(x) for x in
+        os.environ.get("CIRCLES_USER_IDS", "").replace(" ", "").split(",")
+        if x.isdigit()
+    }
+
+    # --- Your year (A.232, docs/YOUR-YEAR.md) ---
+    # Dark, default off. Off: every /api/year route answers 404, Home has
+    # no line about it and the menu no item.
+    YEAR_V1 = os.environ.get(
+        "YEAR_V1", "false").lower() in ("1", "true", "yes")
+
+    # --- A Home page of one's own (docs/OWN-HOME.md, A.234) ---
+    # Dark, default off. Off: every /api/own-home route answers 404, the
+    # user's data has no `own_home` key, and Home is Loore's for everyone
+    # (kept pages stay stored and come back when it is switched on).
+    OWN_HOME_V1 = os.environ.get(
+        "OWN_HOME_V1", "false").lower() in ("1", "true", "yes")
+
+    # --- Errands (A.240, docs/ERRANDS.md) ---
+    # Dark, default off. Off: every /api/errands route answers 404, no reply
+    # offers one, and nothing goes out. On: for admins, for the user ids in
+    # ERRANDS_USER_IDS (comma-separated) and, with ERRANDS_FOR_ALL, for
+    # everyone.
+    ERRANDS_V1 = os.environ.get(
+        "ERRANDS_V1", "false").lower() in ("1", "true", "yes")
+    ERRANDS_FOR_ALL = os.environ.get(
+        "ERRANDS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    ERRANDS_USER_IDS = {
+        int(uid) for uid in
+        os.environ.get("ERRANDS_USER_IDS", "").replace(" ", "").split(",")
+        if uid.isdigit()}
+    # The limits of one errand. The one who goes is told the searches, pages
+    # and minutes; at any limit it stops searching and writes up what it has.
+    # Searches: a fact with its source takes one to five, a comparison about
+    # ten. In 16 test errands they were seven to fifteen.
+    ERRAND_MAX_SEARCHES = max(1, int(float_from_env(
+        "ERRAND_MAX_SEARCHES", 15)))
+    # Pages opened. In tests a model with twenty opened eighteen to twenty,
+    # whatever its prompt said about needing fewer, so the number is held
+    # here and not asked for. Compared blind, errands with a dozen were as
+    # good as with twenty. A page that doesn't open counts (one in five).
+    # Each page is read again by every later step of the same errand.
+    ERRAND_MAX_PAGES = max(1, int(float_from_env("ERRAND_MAX_PAGES", 12)))
+    # How much of one page is read, in tokens (Anthropic's parameter; OpenAI
+    # has none): most pages are far below it, a long law needs it.
+    ERRAND_PAGE_TOKENS = max(1000, int(float_from_env(
+        "ERRAND_PAGE_TOKENS", 12000)))
+    # Requests that search. Anthropic pauses after about ten steps and is
+    # asked to go on: four are about forty steps, more than the searches and
+    # pages above. OpenAI does everything in one.
+    ERRAND_MAX_REQUESTS = max(1, int(float_from_env(
+        "ERRAND_MAX_REQUESTS", 4)))
+    # Minutes from the press of "Send it": the page says "some minutes, up
+    # to half an hour".
+    ERRAND_MAX_MINUTES = positive_float_from_env("ERRAND_MAX_MINUTES", 25)
+    # The most one errand may cost, search fees and the second reading
+    # included, in USD. Checked before every request against what was spent
+    # plus an estimate of what follows, so only a request with unusually long
+    # pages can pass it (docs/ERRANDS.md, "How the ceiling is held").
+    ERRAND_MAX_USD = positive_float_from_env("ERRAND_MAX_USD", 3.0)
+    # Whether the model reads its result once more against the pages before
+    # it comes back (docs/ERRANDS.md, "The second reading"). Its cost is
+    # inside the ceiling above.
+    ERRAND_READ_AGAIN = os.environ.get(
+        "ERRAND_READ_AGAIN", "true").strip().lower() in ("1", "true", "yes")
+    # How many errands work at the same moment, for everybody together. An
+    # errand holds one of the background worker's two places while a request
+    # runs; the other stays free for profiles and imports.
+    ERRANDS_AT_ONCE = max(1, int(float_from_env("ERRANDS_AT_ONCE", 1)))
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment
@@ -847,15 +993,66 @@ class Config:
     #   realtime - the Realtime API with TTS_REALTIME_MODEL and
     #              TTS_REALTIME_VOICE, each reading checked
     #              (utils/realtime_speech.py)
+    #   elevenlabs - ElevenLabs with TTS_ELEVENLABS_MODEL and
+    #              TTS_ELEVENLABS_VOICE (utils/elevenlabs_speech.py, A.237)
+    #   azure -    Microsoft's Azure Speech with TTS_AZURE_VOICE
+    #              (utils/azure_speech.py, A.238)
     # The default stays "speech" until the owner switches production by
     # this setting (docs/RUNBOOKS.md). Speech is OpenAI's for everyone
-    # with either engine. Checked at boot (validate_tts_settings).
+    # with the first two; "elevenlabs" and "azure" send every text that is
+    # read aloud to another company, so people have to be told first
+    # (docs/SPEECH-ELEVENLABS.md, docs/SPEECH-AZURE.md). Checked at boot
+    # (validate_tts_settings).
     TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
     TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
                           or "gpt-realtime-2.1-mini").strip()
     # One of utils/realtime_speech.REALTIME_VOICES.
     TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
                           or "alloy").strip().lower()
+    # --- TTS_ENGINE=elevenlabs (A.237, docs/SPEECH-ELEVENLABS.md) ---
+    # The account's key. A secret: never logged. It needs the permission
+    # to make speech and, to delete what is kept, the one to write the
+    # speech history.
+    ELEVENLABS_API_KEY = (
+        os.environ.get("ELEVENLABS_API_KEY") or "").strip() or None
+    # eleven_v4_turbo (0.6 to 1.5 s for a first sentence), eleven_v4 (the
+    # fullest voice, 2 to 4 s, twice the price) or eleven_flash_v2_5 (0.3
+    # s, plainer). Each reads every language with the same voice.
+    TTS_ELEVENLABS_MODEL = (os.environ.get("TTS_ELEVENLABS_MODEL")
+                            or "eleven_v4_turbo").strip()
+    # The id of a voice of the account. The default is Brian, one of
+    # ElevenLabs' own voices, which reads English, Czech and Slovak well.
+    TTS_ELEVENLABS_VOICE = (os.environ.get("TTS_ELEVENLABS_VOICE")
+                            or "nPczCjzI2devNBz1zQrb").strip()
+    # Ask ElevenLabs not to keep the request (enable_logging=false), and
+    # delete a job's items from the account's history when it is done.
+    TTS_ELEVENLABS_NO_LOGGING = _on_unless_off("TTS_ELEVENLABS_NO_LOGGING")
+    TTS_ELEVENLABS_DELETE_HISTORY = _on_unless_off(
+        "TTS_ELEVENLABS_DELETE_HISTORY")
+    # The price of 1,000 characters in dollars, when the plan's differs
+    # from the published one (ELEVENLABS_SPEECH_PRICING). 0: the published.
+    TTS_ELEVENLABS_USD_PER_1K_CHARS = float_from_env(
+        "TTS_ELEVENLABS_USD_PER_1K_CHARS", 0.0)
+    # --- TTS_ENGINE=azure (A.238, docs/SPEECH-AZURE.md) ---
+    # A key of the Speech resource (a secret: never logged) and the region
+    # the resource is in: the texts go there, and the key works nowhere
+    # else.
+    AZURE_SPEECH_KEY = (
+        os.environ.get("AZURE_SPEECH_KEY") or "").strip() or None
+    AZURE_SPEECH_REGION = (os.environ.get("AZURE_SPEECH_REGION")
+                           or "germanywestcentral").strip().lower()
+    # One voice for every language: Ava, the multilingual voice of the
+    # listening test of 2026-12-14. Her male counterpart is
+    # en-US-AndrewMultilingualNeural.
+    TTS_AZURE_VOICE = (os.environ.get("TTS_AZURE_VOICE")
+                       or "en-US-AvaMultilingualNeural").strip()
+    # Another voice for single languages, when the one above does not say
+    # them well enough: "cs=cs-CZ-VlastaNeural, sk=sk-SK-ViktoriaNeural".
+    TTS_AZURE_VOICES = (os.environ.get("TTS_AZURE_VOICES") or "").strip()
+    # The price of a million characters in dollars, when it differs from
+    # the published one (AZURE_SPEECH_PRICING). 0: the published.
+    TTS_AZURE_USD_PER_1M_CHARS = float_from_env(
+        "TTS_AZURE_USD_PER_1M_CHARS", 0.0)
     # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
     # reading (utils/realtime_speech.py), set on 139 readings by
     # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
@@ -876,7 +1073,10 @@ class Config:
     #   0.0549-0.0873). A reading shorter than 0.6 x expected, or longer
     #   than the larger of 1.8 x expected and expected + 8 s (short texts
     #   and counted lists are read slowly), is made again; a reading
-    #   that runs past that is stopped while it arrives.
+    #   that runs past that is stopped while it arrives. Characters are
+    #   Latin letters: one of a script that takes longer to say counts
+    #   for more (utils/spoken_length.py), and lists, round numbers and
+    #   grouped numbers have their own allowance (duration_bounds).
     TTS_READ_CHECK_SECS_PER_CHAR = float_from_env(
         "TTS_READ_CHECK_SECS_PER_CHAR", 0.0665)
     TTS_READ_CHECK_MIN_FRACTION = float_from_env(
@@ -1014,6 +1214,11 @@ class Config:
     #                       at all: a one-shot request (a digest, a profile
     #                       build, ...) on them asks for no prompt cache and
     #                       pays no cache write (#803, utils/one_shot_cache).
+    #   withdraws_tools   — Anthropic: the tools of a conversation can be taken
+    #                       away at its end without losing its prompt cache
+    #                       (llm_providers.TOOL_CHANGES_BETA; the models its
+    #                       page names, read 2026-12-23). An errand's private
+    #                       requests use it (A.240).
     #
     # Model picker keys (#355):
     #   deprecated — hidden from every picker and never inherited from a
@@ -1369,6 +1574,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-sonnet-5-5",
+            "withdraws_tools": True,
             "display_name": "Sonnet 5.5",
             # Read only (Peter, 2026-10-02): "for Read (not for normal
             # chatting, though)".
@@ -1391,6 +1597,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-haiku-5-5",
+            "withdraws_tools": True,
             "display_name": "Haiku 5.5",
             # Read only (Peter, 2026-10-08): "yes pls, add it to the list
             # of models for Read. We will see how good it is - if it's
@@ -1440,6 +1647,7 @@ class Config:
             # Effort: low, medium (the default), high, xhigh, max.
             "lowest_effort": "low",
             "api_model": "claude-opus-5-6",
+            "withdraws_tools": True,
             "display_name": "Opus 5.6",
             # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
             # featured beside Opus 5.5. An offer only: Anthropic's chat
@@ -1462,6 +1670,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-opus-5-5",
+            "withdraws_tools": True,
             "display_name": "Opus 5.5",
             "featured": True,
             "context_window": 1000000,
@@ -1479,6 +1688,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-fable-5-1",
+            "withdraws_tools": True,
             "display_name": "Fable 5.1",
             "context_window": 1000000,
             # Verified 2026-09-02 on the Anthropic pricing page.
@@ -1493,6 +1703,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-fable-5-2",
+            "withdraws_tools": True,
             "display_name": "Fable 5.2",
             "context_window": 1000000,
             # Verified 2026-11-10 on the Anthropic pricing page.
@@ -1506,6 +1717,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-opus-5",
+            "withdraws_tools": True,
             "display_name": "Opus 5",
             "context_window": 1000000,
             "input_price_per_mtok": 5.00,
@@ -1536,6 +1748,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-opus-4-8",
+            "withdraws_tools": True,
             "display_name": "Opus 4.8",
             "context_window": 1000000,
             "input_price_per_mtok": 5.00,
@@ -1556,6 +1769,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-fable-5",
+            "withdraws_tools": True,
             "display_name": "Fable 5",
             "context_window": 1000000,
             "input_price_per_mtok": 10.00,
@@ -1567,6 +1781,8 @@ class Config:
             "provider": "anthropic",
             "api_model": "claude-3-opus-20240229",
             "display_name": "Opus 3",
+            # Too old for Anthropic's search tool: no errands (A.240).
+            "web_search": False,
             "context_window": 200000,
             "max_output_tokens": 4096,
             "input_price_per_mtok": 15.00,
@@ -1579,6 +1795,8 @@ class Config:
     AUDIO_PRICING = {
         "gpt-4o-mini-tts": {"price_per_minute_usd": 0.015},
         "gpt-4o-transcribe": {"price_per_minute_usd": 0.006},
+        # A live call's transcription, by the seconds of sound sent.
+        "gpt-live-transcribe": {"price_per_minute_usd": 0.017},
     }
 
     # Speech by the Realtime API (#848, TTS_ENGINE=realtime), per 1M
@@ -1605,6 +1823,30 @@ class Config:
             "text_output_per_mtok": 24.00,
             "audio_output_per_mtok": 64.00,
         },
+    }
+
+    # Speech by ElevenLabs (A.237, TTS_ENGINE=elevenlabs): dollars per
+    # 1,000 characters through the API, the same on every plan, and the
+    # credits a character costs (elevenlabs.io/pricing/api, 2026-12-23).
+    # About $0.076 a minute of audio with v4, half of it with the others.
+    # TTS_ELEVENLABS_MODEL must have a row here (checked at boot).
+    ELEVENLABS_SPEECH_PRICING = {
+        "eleven_v4": {"usd_per_1k_chars": 0.08, "credits_per_char": 1.0},
+        "eleven_v4_turbo": {"usd_per_1k_chars": 0.04,
+                            "credits_per_char": 0.5},
+        "eleven_flash_v2_5": {"usd_per_1k_chars": 0.04,
+                              "credits_per_char": 0.5},
+    }
+
+    # Speech by Azure (A.238, TTS_ENGINE=azure): dollars per million
+    # characters for every standard voice ("S1 Neural Text To Speech
+    # Characters", Germany West Central, Microsoft's price list
+    # prices.azure.com/api/retail/prices, 2026-12-23; the price page
+    # azure.microsoft.com/pricing/details/cognitive-services/speech-services
+    # shows no figures). About $0.014 a minute of English. What counts as a
+    # character: utils/azure_speech.ssml.
+    AZURE_SPEECH_PRICING = {
+        "azure-neural": {"usd_per_1m_chars": 15.0},
     }
 
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---
@@ -1695,6 +1937,29 @@ class Config:
     # Shared secret for the inbound GitHub webhook (issue-close
     # notifications). Unset = endpoint disabled (returns 503).
     GITHUB_WEBHOOK_SECRET = os.environ.get("GITHUB_WEBHOOK_SECRET")
+
+    # --- The person who asked tries the fix (docs/FIX-COPIES.md) ---
+    # Default off: every /api/fix-requests route answers 404, nothing is
+    # recorded and no page or menu item shows. On: an issue a person files
+    # from Loore is noted as their request (its GitHub issue carries no
+    # username; `flask fix-requests list` says whose it is), they hear when
+    # a version is ready, try it in a private copy and say whether it works.
+    FIX_REQUESTS_V1 = os.environ.get(
+        "FIX_REQUESTS_V1", "false").lower() in ("1", "true", "yes")
+    # The service that makes the copies (deploy/copies), reached from this
+    # server only, and the secret they share. Unset: no copy can be made,
+    # and no version can be offered.
+    FIX_COPIES_URL = (os.environ.get("FIX_COPIES_URL") or "").rstrip("/")
+    FIX_COPIES_SECRET = os.environ.get("FIX_COPIES_SECRET") or None
+    # Which addresses the page around a copy may show in its frame, as a
+    # Content-Security-Policy source ("https://*.copies.example").
+    FIX_COPIES_FRAME_SRC = (
+        os.environ.get("FIX_COPIES_FRAME_SRC") or "").strip()
+    # Whether a person may bring their own entries into a copy. Off until
+    # somebody who didn't build the copies has tested their walls
+    # (docs/FIX-COPIES.md); a sample person and an empty Loore work without.
+    FIX_COPIES_OWN_ENTRIES = os.environ.get(
+        "FIX_COPIES_OWN_ENTRIES", "false").lower() in ("1", "true", "yes")
 
     # GCP Cloud KMS configuration for content encryption at rest
     # Format: projects/{project}/locations/{location}/keyRings/{keyring}/cryptoKeys/{key}

@@ -457,10 +457,13 @@ struct SaveAsNodeResponse: Decodable, Sendable {
     /// Why the reply was skipped, as a code: `thread_too_long` (#648),
     /// `auto_generate_off`, `ai_usage_none`, `model_read_only`.
     var llmErrorCode: String?
+    /// Who reads the entry is chosen already (Send pressed again): there is no second step.
+    var audienceSet: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, content
         case llmErrorCode = "llm_error_code"
+        case audienceSet = "audience_set"
         case userNodeId = "user_node_id"
         case tipId = "tip_id"
         case parentId = "parent_id"
@@ -502,6 +505,7 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)
         llmErrorCode = c.tolerant(.llmErrorCode)
+        audienceSet = c.tolerant(.audienceSet, default: false)
     }
 }
 
@@ -532,10 +536,13 @@ struct TextmodeStartResponse: Decodable, Sendable {
     /// Why the reply was skipped, as a code: `thread_too_long` (#648),
     /// `auto_generate_off`.
     var llmErrorCode: String?
+    /// As in `SaveAsNodeResponse`.
+    var audienceSet: Bool
 
     enum CodingKeys: String, CodingKey {
         case conversationId = "conversation_id"
         case llmErrorCode = "llm_error_code"
+        case audienceSet = "audience_set"
         case promptNodeId = "prompt_node_id"
         case userNodeId = "user_node_id"
         case tipId = "tip_id"
@@ -568,6 +575,7 @@ struct TextmodeStartResponse: Decodable, Sendable {
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)
         llmErrorCode = c.tolerant(.llmErrorCode)
+        audienceSet = c.tolerant(.audienceSet, default: false)
     }
 }
 

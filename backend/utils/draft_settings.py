@@ -34,12 +34,12 @@ own start is forgotten with the text it was made for, a stricter one stays.
 A recording's draft holds the settings the recording started with
 (/streaming/init), chosen by hand or not, and what is chosen before its text
 is in (/streaming/<id>/settings). It answers one only when it is stricter
-than the form's own start, else null. A page can start with something else than
-the server thinks: its copy of the account or of the entry is older. So each
-answer about a recording also names what it has, never null (``recorded``,
-settings_of_recording), and the form takes the stricter of that and its start.
-When the recording is finished on the Voice screen instead, its AI usage counts
-there too (voice_turn_ai_usage).
+than the form's own start, else null. Except Circles where the form starts at
+Private: nothing begins at Circles there, so the person chose it, and the form
+has to know. The device keeps the people for a place, and they may be those of
+another draft. Where the form gets its own start instead, ``recorded`` says so
+too (recorded_for_form). When the recording is finished on the Voice screen
+instead, its AI usage counts there too (voice_turn_ai_usage).
 
 Words of a recording never stand in a draft with more open settings than the
 recording's, unless the person chose them since (A.247): null clears none of a
@@ -47,6 +47,7 @@ recording's draft, and a text that a form made of a recording keeps both as a
 typed draft too (settings_as_typed). A form that puts a recording's words to
 another text saves the stricter of the two for the whole.
 """
+from backend.utils.circles import circles_enabled
 from backend.utils.privacy import (
     account_allows_ai, can_user_access_node, chat_at_most, shown_ai_usage,
     shown_ai_usage_to, train_refused, validate_ai_usage,
@@ -120,17 +121,20 @@ def settings_for_form(draft, user, node=None, parent=None):
     if parent is not None and not can_user_access_node(parent, user.id):
         parent = None
     entry = node or parent
-    limited = (
-        recorded
-        or (node is None and not user.craft_mode)
+    stricter = (
+        (node is None and not user.craft_mode)
         or (entry is None and draft.parent_id is not None)
         or (entry is not None and _changed_since(entry, draft.created_at)))
     for field, value in chosen.items():
         if field == "ai_usage" and node is not None and train_refused(node):
             value = chat_at_most(value)
-        if limited or (field == "ai_usage" and not account_allows_ai(user)):
+        if (recorded or stricter
+                or (field == "ai_usage" and not account_allows_ai(user))):
             start = _own_start(field, user, node, parent)
-            if _openness(field, start) <= _openness(field, value):
+            for_people = (recorded and not stricter and value == "circles"
+                          and start == "private" and circles_enabled(user))
+            if (_openness(field, start) <= _openness(field, value)
+                    and not for_people):
                 value = None if recorded else start
         settings[field] = value
     return settings
@@ -139,6 +143,29 @@ def settings_for_form(draft, user, node=None, parent=None):
 def settings_of_recording(draft):
     """Both settings of *draft*'s recording as they are now."""
     return dict(zip(("privacy_level", "ai_usage"), settings_now(draft)))
+
+
+def recorded_for_form(draft, user):
+    """``recorded`` of an answer: both settings of *draft*'s recording as they
+    are now. Circles only where settings_for_form answers it, or where the
+    form starts at it (a reply in a shared thread): the form takes that
+    together with the people kept on the device. Where the entry changed since,
+    or the form has no pickers, it is as strict as the form's own start."""
+    now = settings_of_recording(draft)
+    if now["privacy_level"] != "circles":
+        return now
+    from backend.extensions import db
+    from backend.models import Node
+    node, parent = (number and db.session.get(Node, number)
+                    for number in (draft.node_id, draft.parent_id))
+    shown = settings_for_form(draft, user, node=node, parent=parent)
+    if shown["privacy_level"] is None:
+        if parent is not None and not can_user_access_node(parent, user.id):
+            parent = None
+        start = _own_start("privacy_level", user, node, parent)
+        now["privacy_level"] = min(
+            "circles", start, key=lambda one: _openness("privacy_level", one))
+    return now
 
 
 def only_where_stricter(draft, settings, fields):

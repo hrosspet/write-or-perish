@@ -21,9 +21,13 @@ enum class AppTab(val title: String) {
 sealed interface AppRoute {
     data object Home : AppRoute
     data class Voice(val parentId: Int? = null, val resumeLLMId: Int? = null, val glean: Boolean = false) : AppRoute
+    /** A live call (`docs/LIVE-CALL.md`): [nodeId] is the thread it goes on in, null for a new one. */
+    data class Call(val nodeId: Int? = null) : AppRoute
     data class TextMode(val glean: Boolean = false) : AppRoute
     data object Log : AppRoute
     data class Thread(val id: Int, val awaitLLM: Int? = null) : AppRoute
+    /** One errand's page (A.240). */
+    data class Errand(val id: Int) : AppRoute
     data object Profile : AppRoute
     data object Todo : AppRoute
     /** null = the web's default kind (`memory`). */
@@ -57,13 +61,13 @@ sealed interface AppRoute {
     /** The tab a route belongs to when opened from outside a stack; null keeps the current tab. */
     val preferredTab: AppTab?
         get() = when (this) {
-            Home, is Voice, is TextMode, Welcome, Share -> AppTab.REFLECT
+            Home, is Voice, is Call, is TextMode, Welcome, Share -> AppTab.REFLECT
             Profile, Todo, is Artifacts, NewArtifact -> AppTab.ARTIFACTS
             Log -> AppTab.LOG
             Commons -> AppTab.COMMONS
             is Account, is ImportData, is References, is Reference, Prompts, is Prompt, Admin, is ConfirmEmail,
             is ConfirmAccountDeletion -> AppTab.MORE
-            is Thread, Waitlist, is WebPage, is BrowserPage, is External -> null
+            is Thread, is Errand, Waitlist, is WebPage, is BrowserPage, is External -> null
         }
 
     /** Opens outside the app: the sheet or screen the link was tapped in stays as it is (the changelog). */
@@ -94,9 +98,11 @@ sealed interface AppRoute {
         get() = when (this) {
             Home -> "Home"
             is Voice -> "Voice"
+            is Call -> "Call"
             is TextMode -> "Text"
             Log -> "Log"
             is Thread -> "Thread"
+            is Errand -> "Errand"
             Profile -> "Profile"
             Todo -> "Todo"
             is Artifacts -> "Artifacts"
@@ -123,9 +129,11 @@ sealed interface AppRoute {
         get() = when (this) {
             Home -> "/"
             is Voice -> "/voice"
+            is Call -> nodeId?.let { "/call?node=$it" } ?: "/call"
             is TextMode -> "/textmode"
             Log -> "/log"
             is Thread -> "/node/$id"
+            is Errand -> "/errands/$id"
             Profile -> "/profile"
             Todo -> "/todo"
             is Artifacts -> kind?.let { "/artifacts/$it" } ?: "/artifacts"
@@ -191,7 +199,9 @@ sealed interface AppRoute {
             if (first.startsWith("@")) return if (first.length > 1) WebPage(url.path) else Home
             return when {
                 first == "node" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Thread(it, int("awaitLlm")) } ?: Home
+                first == "errands" && parts.size == 2 -> parts[1].toIntOrNull()?.let { Errand(it) } ?: Home
                 first == "voice" && parts.size == 1 -> Voice(int("parent"), int("resume"), query("glean") == "1")
+                first == "call" && parts.size == 1 -> Call(int("node"))
                 first == "textmode" && parts.size == 1 -> TextMode(query("glean") == "1")
                 (first == "log" || first == "feed") && parts.size == 1 -> Log
                 (first == "profile" || first == "dashboard") && parts.size == 1 -> Profile

@@ -1,5 +1,5 @@
 // The record button of the writing form: what its `disabled` keeps from
-// happening, and the session it tells the form of (A.245).
+// happening, and the session and the state it tells the form of (A.245).
 import React from 'react';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import StreamingMicButton from './StreamingMicButton';
@@ -61,4 +61,14 @@ test('the form learns the session once the server has given it', () => {
   Object.assign(mockSession, { sessionState: 'recording', sessionId: 's' });
   rerender(<StreamingMicButton onSession={onSession} />);
   expect(onSession.mock.calls).toEqual([['s']]);
+});
+
+test('it tells the page around it which state it is in, each one once', () => {
+  const heard = jest.fn();
+  const { rerender } = render(<StreamingMicButton onStateChange={heard} />);
+  ['recording', 'recording', 'finalizing'].forEach((sessionState) => {
+    Object.assign(mockSession, { sessionState });
+    rerender(<StreamingMicButton onStateChange={heard} />);
+  });
+  expect(heard.mock.calls.map(([told]) => told)).toEqual(['idle', 'recording', 'finalizing']);
 });

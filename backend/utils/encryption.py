@@ -13,6 +13,7 @@ Legacy format (v1) is still supported for decryption only.
 """
 import base64
 import binascii
+import contextvars
 import logging
 import os
 import re
@@ -223,6 +224,87 @@ def _reset_kms_client():
     global _kms_client
     with _kms_client_lock:
         _kms_client = None
+
+
+# ---------------------------------------------------------------------------
+# Work that has all its keys before it begins
+#
+# Some work (utils/row_locks.locked) must not ask KMS on the way. Inside
+# ``with keys:`` (KeysAtHand) whatever needs a data key that is neither in
+# *keys* nor in memory raises KeyNeeded instead of asking; the caller ends
+# its transaction, calls keys.fetch(needed) and starts again.
+# ---------------------------------------------------------------------------
+_at_hand = contextvars.ContextVar("keys_at_hand", default=None)
+
+
+class KeyNeeded(BaseException):
+    """A data key is missing in the work of a KeysAtHand. No Exception:
+    it is no failure, and nothing on the way may handle it as one."""
+
+    def __init__(self, wrapped=(), direct=None, new=0):
+        super().__init__("a data key is needed first")
+        self.wrapped, self.direct, self.new = list(wrapped), direct, new
+
+
+class KeysAtHand:
+    """The data keys of one piece of work. *new*: how many texts it is
+    expected to encrypt; it may be more."""
+
+    def __init__(self, new=0):
+        self._deks = {}      # wrapped DEK, base64 -> DEK
+        self._direct = {}    # a v1 value -> its text
+        self._new, self._used = [], 0
+        self._expected = new
+        self._token = None
+
+    def __enter__(self):
+        # What an attempt that was given up encrypted was never stored.
+        self._used = 0
+        self._token = _at_hand.set(self)
+        return self
+
+    def __exit__(self, *exc):
+        _at_hand.reset(self._token)
+
+    def fetch(self, needed=None):
+        """Get what *needed* (a KeyNeeded) asks for; without it, the new
+        keys that are expected. Not inside ``with``."""
+        new = needed.new if needed is not None else self._expected
+        if needed is not None:
+            if len(needed.wrapped) > 1:
+                list(_get_unwrap_pool().map(_unwrap_quietly, needed.wrapped))
+            for wrapped in needed.wrapped:
+                self._deks[base64.b64encode(wrapped).decode("ascii")] = (
+                    _unwrap_dek(wrapped))
+            if needed.direct is not None:
+                self._direct[needed.direct] = _decrypt_v1(needed.direct)
+        if new and is_encryption_enabled():
+            for _ in range(new):
+                dek, wrapped_b64 = new_dek()
+                self._new.append((dek, base64.b64decode(wrapped_b64)))
+
+    def dek(self, wrapped_dek):
+        dek = self._deks.get(base64.b64encode(wrapped_dek).decode("ascii"))
+        if dek is None:
+            raise KeyNeeded([wrapped_dek])
+        return dek
+
+    def text(self, direct):
+        if direct not in self._direct:
+            raise KeyNeeded(direct=direct)
+        return self._direct[direct]
+
+    def has(self, wrapped_b64):
+        return wrapped_b64 in self._deks
+
+    def new(self):
+        """(a new DEK, its wrapped form), used for one text."""
+        if self._used == len(self._new):
+            # Twice as many each time, so that many texts nobody counted
+            # are a few beginnings and not one for each.
+            raise KeyNeeded(new=max(1, self._used))
+        self._used += 1
+        return self._new[self._used - 1]
 
 
 def _dek_expired(entry, now) -> bool:
@@ -504,6 +586,9 @@ def _unwrap_dek(wrapped_dek: bytes) -> bytes:
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
+    keys = _at_hand.get()
+    if keys is not None:
+        return keys.dek(wrapped_dek)
 
     # Cache miss — call KMS
     response = _kms_decrypt({"name": get_kms_key_name(), "ciphertext": wrapped_dek})
@@ -587,6 +672,11 @@ def prefetch_deks(ciphertexts):
         key = base64.b64encode(wrapped).decode("ascii")
         if key not in missing and _cache_get(key) is None:
             missing[key] = wrapped
+    keys = _at_hand.get()
+    if keys is not None:
+        missing = {k: w for k, w in missing.items() if not keys.has(k)}
+        if missing:
+            raise KeyNeeded(missing.values())
     if not missing:
         return 0
     # list() waits for every unwrap; failures were swallowed per item.
@@ -612,6 +702,15 @@ def is_encrypted(value) -> bool:
     """True when *value* carries a v1/v2 encryption envelope."""
     return bool(value) and isinstance(value, str) and value.startswith(
         (ENCRYPTED_PREFIX_V1, ENCRYPTED_PREFIX_V2))
+
+
+def _fresh_dek():
+    """(a new data key, its form wrapped by KMS)."""
+    keys = _at_hand.get()
+    if keys is not None:
+        return keys.new()
+    dek = os.urandom(DEK_SIZE)
+    return dek, _wrap_dek(dek)
 
 
 def encrypt_content(plaintext: str) -> str:
@@ -646,11 +745,8 @@ def encrypt_content(plaintext: str) -> str:
         return plaintext
 
     try:
-        # Generate a random DEK
-        dek = os.urandom(DEK_SIZE)
-
-        # Wrap the DEK with KMS
-        wrapped_dek = _wrap_dek(dek)
+        # A random DEK, wrapped with KMS
+        dek, wrapped_dek = _fresh_dek()
 
         # Encrypt content locally with AES-GCM
         nonce = os.urandom(NONCE_SIZE)
@@ -681,8 +777,8 @@ def new_dek():
     unwrap cache, so this process decrypts its own writes without KMS."""
     if not is_encryption_enabled():
         return None
-    dek = os.urandom(DEK_SIZE)
-    wrapped_b64 = base64.b64encode(_wrap_dek(dek)).decode("ascii")
+    dek, wrapped = _fresh_dek()
+    wrapped_b64 = base64.b64encode(wrapped).decode("ascii")
     _cache_put(wrapped_b64, dek)
     return dek, wrapped_b64
 
@@ -762,6 +858,9 @@ def decrypt_content(ciphertext: str) -> str:
 
 def _decrypt_v1(ciphertext: str) -> str:
     """Decrypt legacy v1 format (direct KMS encryption)."""
+    keys = _at_hand.get()
+    if keys is not None:
+        return keys.text(ciphertext)
     ciphertext_b64 = ciphertext[len(ENCRYPTED_PREFIX_V1):]
     ciphertext_bytes = base64.b64decode(ciphertext_b64)
     response = _kms_decrypt({"name": get_kms_key_name(), "ciphertext": ciphertext_bytes})
@@ -795,7 +894,7 @@ def is_content_encrypted(content: str) -> bool:
     return content.startswith((ENCRYPTED_PREFIX_V1, ENCRYPTED_PREFIX_V2))
 
 
-def encrypt_file(filepath: str) -> str:
+def encrypt_file(filepath: str, dek=None) -> str:
     """
     Encrypt a file in place using envelope encryption.
 
@@ -804,6 +903,9 @@ def encrypt_file(filepath: str) -> str:
 
     Args:
         filepath: Path to the file to encrypt
+        dek: a (key, wrapped key) pair from new_dek() or dek_of() to use
+            instead of a new key, which costs a KMS call (the parts of a
+            live call's speech); the file is read back like any other
 
     Returns:
         Path to the encrypted file (with .enc extension)
@@ -819,12 +921,15 @@ def encrypt_file(filepath: str) -> str:
             plaintext = f.read()
 
         # Generate and wrap DEK
-        dek = os.urandom(DEK_SIZE)
-        wrapped_dek = _wrap_dek(dek)
+        if dek is not None:
+            key, wrapped_dek = dek[0], base64.b64decode(dek[1])
+        else:
+            key = os.urandom(DEK_SIZE)
+            wrapped_dek = _wrap_dek(key)
 
         # Encrypt content locally
         nonce = os.urandom(NONCE_SIZE)
-        aesgcm = AESGCM(dek)
+        aesgcm = AESGCM(key)
         ciphertext = aesgcm.encrypt(nonce, plaintext, None)
 
         # Write: [4-byte wrapped DEK length][wrapped DEK][nonce][ciphertext]

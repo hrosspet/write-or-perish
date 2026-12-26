@@ -35,7 +35,7 @@ export function mark(stage, nodeId = null) {
 }
 
 // Server clock minus the browser's, from the fastest of a few round trips.
-async function measureClock() {
+export async function measureClock() {
   let best = null;
   for (let i = 0; i < 3; i += 1) {
     const t0 = now();

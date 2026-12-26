@@ -14,6 +14,8 @@ export const SOURCE_LABEL = {
   // the news, an item of Sentinel's digest.
   news_pick: 'Article',
   world_risk_pick: 'Item',
+  // The text of an introduction, attached to an entry (INTRODUCTIONS_V1).
+  introduction: 'Introduction',
 };
 
 export function sourceLabel(item) {
@@ -58,6 +60,7 @@ export function sourceLine(item) {
     return host ? `Article from ${host}` : 'Article';
   }
   if (item.source === 'world_risk_pick') return "Item of Sentinel's digest";
+  if (item.source === 'introduction') return 'Introduction';
   // A PDF the user uploaded as someone else's writing (backend
   // SOURCE_DOCUMENT): no URL, so nothing to name but the upload.
   if (item.source === 'document') return 'Document you uploaded';
@@ -76,7 +79,7 @@ export function sourceLinkLabel(item) {
 
 // Sources whose author is a byline (a name, or a site), not an @handle
 // (the backend's BYLINE_SOURCES).
-export const BYLINE_SOURCES = ['web_clip', 'document'];
+export const BYLINE_SOURCES = ['web_clip', 'document', 'introduction'];
 
 // Tweets carry an @handle, after the display name when the archive has
 // one (#435); a page's or a document's author is a byline or the site.

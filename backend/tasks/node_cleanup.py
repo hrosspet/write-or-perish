@@ -5,8 +5,9 @@ Runs once per day. Two distinct actions per soft-deleted candidate:
 
 1. **Full purge** when the row has zero children in DB. Deletes the
    node's audio files, then NodeVersion / NodeTranscriptChunk / TTSChunk /
-   Draft references, what is remembered of its recording
-   (utils/recording_pieces) and the row itself. Same body as the legacy
+   Draft references, the errands agreed in it, what is remembered of its
+   recording (utils/recording_pieces) and the row itself. Same body as the
+   legacy
    `delete_node()` cleanup minus the orphan-children step (which is
    unnecessary by the predicate).
 
@@ -52,7 +53,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from celery.utils.log import get_task_logger
-from sqlalchemy import exists, or_
+from sqlalchemy import and_, exists, or_
 
 from backend.celery_app import celery, flask_app
 from backend.constants import SOFT_DELETE_GRACE_DAYS
@@ -122,6 +123,13 @@ def _full_purge(node):
     # below, through Node.context_artifacts' cascade (#786). A bulk
     # delete here as well left any pins already loaded on the node for
     # that cascade to delete a second time.
+    # Circles: who the entry was shared with, and the notes about it (no
+    # ORM relationship on Node holds these rows).
+    from backend.utils.circles import node_rows_filters
+    for model, cond in node_rows_filters([node.id]):
+        model.query.filter(cond).delete(synchronize_session=False)
+    from backend.utils import thread_of_two
+    thread_of_two.forget_entry(node.id)
     # What the reader did with the reply's recommendations (#352). Its
     # FeedPick rows go with the node (ORM cascade); the actions are
     # deleted rather than set to NULL, which would read as done outside
@@ -155,6 +163,10 @@ def _full_purge(node):
         {"public_node_id": None}
     )
 
+    # Errands agreed in it (A.240), and what one brought back into it.
+    from backend.utils.errands import entries_gone
+    entries_gone([node.id])
+
     # No orphan-children: predicate guarantees zero child rows.
     db.session.delete(node)
     return audio
@@ -166,7 +178,7 @@ def _full_purge(node):
 # error and warning texts shown under the entry. The same columns the
 # account purge clears on the rows it keeps (utils/user_purge._tombstone).
 _KEPT_TEXT_COLUMNS = (
-    "tool_calls_meta", "streaming_content", "llm_task_error",
+    "tool_calls_meta", "written_with", "streaming_content", "llm_task_error",
     "llm_task_warnings", "transcription_error",
 )
 
@@ -197,11 +209,63 @@ def _wipe_content_and_versions(node):
     # Edit drafts' copies of the entry's text (#799); their own text stays.
     Draft.query.filter_by(node_id=node.id).update(
         {"base_content": None}, synchronize_session=False)
+    # Where they spoke over it (a live call): says nothing without the text.
+    node.heard_chars = None
+    # The errands agreed in it (A.240), and what one brought back into it.
+    from backend.utils.errands import entries_gone
+    entries_gone([node.id])
     # The files are gone; clear the URL columns too so the frontend
     # doesn't try to fetch them.
     node.audio_original_url = None
     node.audio_tts_url = None
     return audio
+
+
+def sweep_answers_of_deleted_entries(cutoff):
+    """Mark as deleted, as of *cutoff*, every AI reply a member asked
+    for in someone else's shared thread whose entry is gone: the row no longer exists, its content was
+    wiped (a tombstone of the author's purge), or it was deleted before
+    *cutoff* (its own grace period is over). The run that follows wipes
+    or purges them like any deleted node. Until then they are already
+    closed to everyone, their owner included
+    (privacy.CircleSets.closed_answers). Ids and timestamps only. Returns how
+    many were marked; commits."""
+    from sqlalchemy.orm import aliased
+    from backend.utils.privacy import others_thread_answer_filter
+    entry = aliased(Node)
+    ids = [nid for (nid,) in (
+        db.session.query(Node.id)
+        .outerjoin(entry, entry.id == Node.audience_root_id)
+        .filter(Node.deleted_at.is_(None),
+                Node.audience_root_id.isnot(None),
+                others_thread_answer_filter(Node),
+                or_(entry.id.is_(None),
+                    and_(entry.deleted_at.isnot(None),
+                         or_(entry.deleted_at <= cutoff,
+                             entry.content.is_(None))))))]
+    for start in range(0, len(ids), 500):
+        Node.query.filter(Node.id.in_(ids[start:start + 500])).update(
+            {Node.deleted_at: cutoff, Node.updated_at: Node.updated_at},
+            synchronize_session=False)
+    db.session.commit()
+    return len(ids)
+
+
+def _forget_suggestions():
+    """What Loore suggested a person could give goes with the entries it
+    was made from (utils/share_looks.tidy). It does so whenever they open
+    it; this is for whoever does not. Never raises."""
+    from backend.models import ShareLook, ShareSuggestion
+    from backend.utils.share_looks import tidy
+    for (user_id,) in db.session.query(ShareSuggestion.user_id).union(
+            db.session.query(ShareLook.user_id).filter(
+                ShareLook.note.isnot(None))).all():
+        try:
+            tidy(user_id)
+        except Exception as e:  # noqa: BLE001 - the next one goes on
+            db.session.rollback()
+            logger.error("cleanup_deleted_nodes: share suggestions of user "
+                         "%s: %s", user_id, type(e).__name__)
 
 
 def finalize_deleted_nodes(now=None):
@@ -210,9 +274,32 @@ def finalize_deleted_nodes(now=None):
     (deleted SOFT_DELETE_GRACE_DAYS or more before *now*, a POSIX time,
     default the current time), purge deleted artifacts, then sweep the
     audio folders left behind."""
+    _forget_suggestions()
     now = time.time() if now is None else now
     cutoff = (datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None)
               - timedelta(days=SOFT_DELETE_GRACE_DAYS))
+
+    # Introductions: what Loore wrote about a person whose account an older
+    # version of Loore deleted.
+    try:
+        from backend.utils.thread_of_two import forget_unnamed
+        unnamed = forget_unnamed()
+        db.session.commit()
+        if unnamed:
+            logger.info("cleanup_deleted_nodes: %d opening(s) of deleted "
+                        "accounts wiped", unnamed)
+    except Exception as e:  # noqa: BLE001 - the clean-up goes on
+        db.session.rollback()
+        logger.error("cleanup_deleted_nodes: openings of deleted accounts: "
+                     "%s", type(e).__name__)
+
+    # Circles: an AI reply a member asked for in someone else's shared
+    # thread goes with the entry (it holds the thread's content in
+    # derived form).
+    swept = sweep_answers_of_deleted_entries(cutoff)
+    if swept:
+        logger.info("cleanup_deleted_nodes: %d AI repl(ies) in shared "
+                    "threads of deleted entries marked for deletion", swept)
 
     # "Has any child row in DB" subquery — true when the node still
     # has children referencing it (alive or soft-deleted, doesn't
@@ -286,6 +373,20 @@ def finalize_deleted_nodes(now=None):
             )
             errors += 1
             continue
+
+    # The quotes of entries whose text is gone go from the stored years
+    # (YEAR_V1): of every such entry, not only today's.
+    try:
+        from backend.utils.year_page import forget_deleted
+        years_changed, years_failed = forget_deleted()
+    except Exception:
+        db.session.rollback()
+        logger.exception("cleanup_deleted_nodes: quotes in years failed")
+        years_changed, years_failed = 0, 1
+    if years_changed or years_failed:
+        logger.info("cleanup_deleted_nodes: years without the quotes of "
+                    "deleted entries: %d, failed: %d", years_changed,
+                    years_failed)
 
     # Deleted artifacts (#603) go for good after the same grace
     # period, with the sessions' pins to their versions.

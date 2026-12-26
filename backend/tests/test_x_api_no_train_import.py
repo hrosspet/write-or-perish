@@ -7,8 +7,9 @@
   in its result (``kept_from_train``); its own new tweets get Train.
 - backend/scripts/cap_x_api_train.py: lowers stored Train to Chat on the
   X API entries (dry run by default, counts only, idempotent), reports
-  the unlabelled tweets of accounts with an X API pre-fill, and labels
-  them only for the accounts named.
+  the unlabelled tweets of accounts with an X API pre-fill, labels them
+  only for the accounts named, and gives shares made from a marked reply
+  the reply's mark.
 
 Uses the minimal Flask app of test_twitter_import.
 """
@@ -20,7 +21,8 @@ from backend.tests.test_twitter_import import (  # noqa: F401 (fixture)
     app, _make_user, _rows,
 )
 from backend.extensions import db as _db
-from backend.models import APICostLog, Node
+from backend.models import APICostLog, Node, ShareDraft
+from backend.utils.privacy import shown_ai_usage
 
 
 def _import(user, provenance, ai_usage, include_replies=True,
@@ -259,6 +261,48 @@ def test_the_command_labels_only_the_accounts_named(app):  # noqa: F811
     assert Node.query.get(own.id).provenance == "archive_upload"
     assert Node.query.get(bobs.id).provenance is None
     assert dict(script.label_user(alice.id, apply=True)) == {}
+
+
+def test_the_command_gives_older_shares_the_mark_of_their_reply(app):  # noqa: F811
+    """Published before a share kept the mark: the share and its public
+    entry get it from the reply. A share of an unmarked reply, and one
+    whose reply is gone, stay as they are."""
+    script = _script()
+    alice = _make_user("alice")
+    marked, plain = _row(alice, "r1", None, "chat"), _row(alice, "r2", None, "chat")
+    marked.unlicensed_input = "x_api"
+    out = {}
+    for name, reply in (("marked", marked), ("plain", plain), ("gone", None)):
+        entry = _row(alice, f"p-{name}", None, "train")
+        entry.privacy_level = "public"
+        share = ShareDraft(user_id=alice.id, status="published",
+                           source_node_id=reply and reply.id,
+                           public_node_id=entry.id)
+        share.set_content("text")
+        _db.session.add(share)
+        out[name] = (share, entry)
+    draft = ShareDraft(user_id=alice.id, source_node_id=marked.id)
+    draft.set_content("text")
+    _db.session.add(draft)
+    _db.session.commit()
+
+    def marks():
+        _db.session.expire_all()
+        return {name: [row.unlicensed_input for row in rows]
+                for name, rows in out.items()}
+
+    assert script.mark_shares() == (2, 1)                 # dry run
+    assert marks()["marked"] == [None, None]
+    entry = out["marked"][1]
+    changed_at = entry.updated_at
+
+    assert script.mark_shares(apply=True) == (2, 1)
+    assert marks() == {"marked": ["x_api", "x_api"],
+                       "plain": [None, None], "gone": [None, None]}
+    assert draft.unlicensed_input == "x_api"
+    assert shown_ai_usage(entry) == "chat"
+    assert entry.updated_at == changed_at
+    assert script.mark_shares(apply=True) == (0, 0)       # idempotent
 
 
 # ── review of #691: a claim replaces the text; dumps; --label-user ───────

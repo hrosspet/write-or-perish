@@ -17,7 +17,9 @@ never content.
 A letter's page (/invitation/<code>, first letters) renders no content
 either: its head names the invitation's X handle while the letter is
 open, which the letter's own API gives anyone holding the link then, and
-nothing of the letter (letter_page below).
+nothing of the letter (letter_page below). The page of a person somebody
+wrote to (/introduction/<token>, introductions) gets the web app's page
+unchanged (introduction_page below).
 
 Status codes: 200 published, 404 unknown/private (identical on purpose),
 410 for a permalink whose node was revoked or deleted (tombstone rows
@@ -894,6 +896,22 @@ def letter_page(code):
                 "Letter page: the built index.html could not be read")
             return _no_store_noindex(Response(
                 "Service unavailable", status=503, mimetype="text/plain"))
+    return _no_store_noindex(_html(body))
+
+
+@public_pages_bp.route("/introduction/<token>")
+def introduction_page(token):
+    """The page a user made for the person they wrote to (introductions):
+    the web app's page unchanged, for a token that works and one that
+    does not alike, private, no-store and noindex. Nothing is looked up
+    here; a preview never tells who wrote to whom."""
+    try:
+        body = app_shell()
+    except Exception:  # noqa: BLE001 - nginx has its own copy
+        current_app.logger.exception(
+            "Introduction page: the built index.html could not be read")
+        return _no_store_noindex(Response(
+            "Service unavailable", status=503, mimetype="text/plain"))
     return _no_store_noindex(_html(body))
 
 

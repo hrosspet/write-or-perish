@@ -1155,14 +1155,21 @@ OWN, RULE, PREPARED, RECORD = "own", "rule", "prepared", "record"
 ACCOUNT_COLUMNS = {
     "api_token.user_id": OWN,
     "checkout_session.user_id": OWN,
+    # Circles: the circles they made and the people they chose not to see.
+    "circle.user_id": OWN,
+    "circle_mute.user_id": OWN,
     # The clipper's one-time Connect code (A.175): the person pressed
     # Connect, signed in, as for a token (api_token above).
     "clipper_connect_code.user_id": OWN,
     "cohort.owner_user_id": OWN,
+    # An inferred intention the person deleted on their page.
+    "deleted_intention.user_id": OWN,
     "discount_code.created_by_id": OWN,
     "discount_code_attempt.user_id": OWN,
     "discount_redemption.user_id": OWN,
     "draft.user_id": OWN,
+    # Errands (A.240): each one began with a press or a yes of the person.
+    "errand.user_id": OWN,
     "external_account.user_id": OWN,
     # Saved references: a clip, an uploaded PDF, imported or synced
     # bookmarks, a Community Archive fetch, a Glean pick. Preparing an
@@ -1170,17 +1177,34 @@ ACCOUNT_COLUMNS = {
     "external_item.user_id": OWN,
     "external_item_embedding.user_id": OWN,
     "feed_pick.user_id": OWN,
+    # Introductions (INTRODUCTIONS_V1): only the person asks for them.
+    "introduction.user_id": OWN,
+    "introduction_card.user_id": OWN,
+    "introduction_search.user_id": OWN,
+    # What the person asked for and what they said about a version of it
+    # (FIX_REQUESTS_V1): each row is an act of theirs.
+    "fix_answer.user_id": OWN,
+    "fix_request.user_id": OWN,
     "invite.inviter_id": OWN,
     "node.pinned_by": OWN,
+    # Their own Home page: what it keeps, and one asked for.
+    "own_home.user_id": OWN,
+    "own_home_proposal.user_id": OWN,
     "poll.created_by": OWN,
     "poll_response.user_id": OWN,
     # Read marks, opens and verdicts on references.
     "reference_action.user_id": OWN,
     "referral.inviter_id": OWN,
     "share_draft.user_id": OWN,
+    # Share suggestions (SHARE_SUGGEST_V1): only the person asks for them.
+    "share_look.user_id": OWN,
+    "share_suggestion.user_id": OWN,
     "trial_card.user_id": OWN,
     "user_feedback.user_id": OWN,
     "user_todo.user_id": OWN,
+    # Your year (YEAR_V1): made only at the person's press, with their
+    # corrections in it.
+    "year_review.user_id": OWN,
     "node.user_id": RULE,
     "node.human_owner_id": RULE,
     "user_artifact.user_id": RULE,
@@ -1197,7 +1221,21 @@ ACCOUNT_COLUMNS = {
     "artifact_view.user_id": RECORD,
     "billing_request.user_id": RECORD,
     "changelog_read_state.user_id": RECORD,
+    # Circles: what other people did about the account: a place in their
+    # circle, its name on their entry, their choice not to see it, a note
+    # about something the account shared (the entry itself is the node
+    # columns above).
+    "circle_member.user_id": RECORD,
+    "circle_mute.muted_user_id": RECORD,
+    # A thread Loore opened for two people (utils/thread_of_two).
+    "thread_of_two.first_user_id": RECORD,
+    "thread_of_two.second_user_id": RECORD,
+    "node_reader.user_id": RECORD,
+    "user_notification.actor_user_id": RECORD,
     "cohort_invitation.user_id": RECORD,
+    # Which private copy was made and when; there is none without a
+    # request (fix_request above).
+    "fix_copy.user_id": RECORD,
     # An intentions run an admin or the letter screen started (A.167):
     # ids, dates, counts, model ids and sentences; its list is a version
     # of the intentions artifact (user_artifact above).
@@ -1206,6 +1244,9 @@ ACCOUNT_COLUMNS = {
     # fill it (A.202, utils/prefill_offer): codes, counts and times; what
     # a Yes brought in is the node columns above.
     "prefill_offer.user_id": RECORD,
+    # Shown to somebody else in an introduction, for what they published
+    # (share_draft above).
+    "introduction.other_user_id": RECORD,
     "referral.friend_id": RECORD,
     # An uninvited person's first question (utils/signup_reflection):
     # ids and times; its thread is the node columns above.
@@ -1398,12 +1439,20 @@ def loore_message_ids(owner_id):
 
 
 def by_loore_fields(node):
-    """``{"by_loore": True}`` for a message Loore prepared (above), else
+    """``{"by_loore": True}`` for a message Loore prepared (above) and for
+    the entry Loore opened a thread of two with (utils/thread_of_two), else
     nothing: the key only where it applies, so every other node's JSON is
     as it was."""
+    from backend.utils.thread_of_two import is_opening
+    if is_opening(node):
+        return {"by_loore": True}
     if node is None or node.node_type != "llm" or not node.human_owner_id:
         return {}
     if node.id in loore_message_ids(node.human_owner_id):
+        return {"by_loore": True}
+    # The question a thread from the person's own Home page opens with.
+    from backend.utils.own_home import is_question
+    if is_question(node):
         return {"by_loore": True}
     return {}
 

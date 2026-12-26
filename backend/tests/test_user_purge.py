@@ -42,13 +42,14 @@ import backend.models as _real_backend_models  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
     APICostLog, ApiToken, ArtifactView, ChangelogReadState, Draft,
-    ExternalAccount, ExternalDigestBatchJob, ExternalItem,
+    Errand, ExternalAccount, ExternalDigestBatchJob, ExternalItem,
     ExternalItemEmbedding, FeedPick, FeedRender, Node, NodeContextArtifact,
     NodeEmbedding, NodeTranscriptChunk, NodeVersion, Poll,
     PollDraftBatchJob, PollResponse, ProfileBatchJob, RecentContextBatchJob,
     ReferenceAction, ShareDraft, StreamingPiece, StreamingRecording,
     TTSChunk, Thread, User, UserArtifact, UserDataPurge, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
+    YearReview,
 )
 from backend.utils import user_purge as up  # noqa: E402
 from backend.utils.system_accounts import (  # noqa: E402
@@ -301,10 +302,21 @@ def world(app, stubs):
         kw = {"kind": "memory", "title": "Memory"} if model is UserArtifact else {}
         _add(model(user_id=a.id, content="x", generated_by="m", **kw))
         _add(model(user_id=b.id, content="x", generated_by="m", **kw))
+    # A year looked back at (A.232), begun a session from.
+    _add(YearReview(user_id=a.id, year=2026, state="done", content="{}",
+                    session_node_id=w.A2.id))
+    _add(YearReview(user_id=b.id, year=2026, state="done", content="{}"))
     _add(ArtifactView(user_id=a.id, kind="memory"))
     _add(ArtifactView(user_id=b.id, kind="memory"))
     _add(UserPrompt(user_id=a.id, prompt_key="voice", title="v", content="p"))
     _add(UserPrompt(user_id=b.id, prompt_key="voice", title="v", content="p"))
+    # Errands (A.240): one of alice's under way, one that came back; bob's.
+    w.E1 = _add(Errand(user_id=a.id, node_id=w.L1.id, offer_node_id=w.L1.id,
+                       state="away", note="{}", work="conversation"))
+    w.E2 = _add(Errand(user_id=a.id, node_id=w.L1.id, again_of=w.E1.id,
+                       result_node_id=w.L2.id, state="back", result="{}"))
+    w.EB = _add(Errand(user_id=b.id, node_id=w.LB.id, state="away",
+                       note='{"hers": "bob n"}', work="bob w"))
     _add(UserFeedback(user_id=a.id, content="f"))
     _add(UserFeedback(user_id=b.id, content="f"))
     _add(UserNotification(user_id=a.id, type="profile_ready", title="t"))
@@ -415,7 +427,7 @@ def _bob_snapshot(w):
         "user_tables": {m.__name__: rows(m, m.user_id == b) for m in (
             UserProfile, UserRecentContext, UserTodo, UserArtifact,
             ArtifactView, UserPrompt, UserFeedback, UserNotification,
-            PollResponse, ExternalItem, APICostLog)},
+            PollResponse, ExternalItem, YearReview, APICostLog, Errand)},
         "user": rows(User, User.id == b),
     }
 
@@ -532,7 +544,7 @@ def test_all_of_alices_data_is_gone(world, stubs):
     for model in (UserProfile, UserRecentContext, UserTodo, UserArtifact,
                   ArtifactView, UserPrompt, UserFeedback, UserNotification,
                   PollResponse, ExternalItem, ExternalItemEmbedding,
-                  ExternalAccount, Draft, ShareDraft, FeedPick,
+                  YearReview, ExternalAccount, Draft, ShareDraft, FeedPick, Errand,
                   ReferenceAction, NodeEmbedding, APICostLog,
                   StreamingRecording, StreamingPiece):
         assert model.query.filter_by(user_id=a).count() == 0, model.__name__
@@ -661,6 +673,20 @@ def test_in_flight_work_is_stopped(world, stubs):
     rj = _db.session.get(RecentContextBatchJob, world.RJ.id)
     assert rj.status == "pending"
     assert rj.items == [{"custom_id": "r2", "user_id": world.bob.id}]
+
+
+def test_an_errand_under_way_is_stopped_before_anything_is_deleted(
+        world, stubs):
+    """A.240: a worker that has the errand asks for its state before every
+    request, so it sends nothing more; bob's goes on."""
+    inflight = up.stop_in_flight(world.alice.id)
+    _db.session.commit()
+    _db.session.expire_all()
+    assert inflight.counts["errands_stopped"] == 1
+    mine = _db.session.get(Errand, world.E1.id)
+    assert (mine.state, mine.work) == ("stopped", None)
+    bobs = _db.session.get(Errand, world.EB.id)
+    assert (bobs.state, bobs.work) == ("away", "bob w")
 
 
 def test_read_batch_of_a_node_is_cancelled(world, stubs):

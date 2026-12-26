@@ -2,6 +2,7 @@ package org.loore.app
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import android.view.KeyEvent
 import android.view.View
@@ -193,6 +195,60 @@ class ScreensTest {
         compose.onNodeWithTag("privacy.select").assertTextContains("Private · No other user can see this", substring = true)
         compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
         compose.onNodeWithText("This note is private. No other user can see it.").assertExists()
+        models.close()
+    }
+
+    /** Circles off: the level's sentence is the one it had. On: it never says that no other user can see the note. */
+    @Test
+    fun theLevelCirclesSaysWhoCanReadTheNote() {
+        val note = androidx.compose.runtime.mutableStateOf<String?>(null)
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                org.loore.app.feature.write.PrivacySelector(
+                    privacy = org.loore.core.model.PrivacyLevel.CIRCLES, aiUsage = org.loore.core.model.AIUsage.CHAT,
+                    onPrivacy = {}, onAIUsage = {}, circlesNote = note.value,
+                )
+            }
+        }
+        compose.onNodeWithText("Circles is coming soon. Until then no other user can see this note.").assertExists()
+        compose.runOnIdle { note.value = org.loore.core.model.CirclesWording.CHOSEN_PEOPLE }
+        compose.onNodeWithText("The people you chose can see this note.").assertExists()
+        compose.onNodeWithText("no other user can see", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("privacy.select").assertTextContains("Circles · Shared with specific groups (coming soon)", substring = true)
+    }
+
+    /** A reply in a shared thread: who will see it in place of a level, and the question that names them before Send. */
+    @Test
+    fun aReplyInASharedThreadNamesItsReaders() {
+        val app = modelApp(signInModel())
+        app.useForTesting(
+            org.loore.core.model.CurrentUser(
+                id = 5, username = "tom", approved = true, termsUpToDate = true, craftMode = true, circlesEnabled = true,
+            ),
+        )
+        val models = org.loore.app.state.SessionModels(app)
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                androidx.compose.foundation.layout.Column {
+                    org.loore.app.feature.write.NodeForm(
+                        "test",
+                        org.loore.core.feature.NodeFormConfig(
+                            parentId = 7, parentPrivacy = org.loore.core.model.PrivacyLevel.CIRCLES,
+                            parentAudience = org.loore.core.model.NodeAudience(7, "anna", listOf("ben", "tom"), isEntry = true),
+                        ),
+                        app, models, onSuccess = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("privacy.sharedThread")
+            .assertTextContains("@anna and @ben will see it, with your name. No other user can.")
+        compose.onNodeWithTag("privacy.select").assertDoesNotExist()
+        compose.onNodeWithTag("nodeForm.text.new").performTextInput("Thank you.")
+        compose.onNodeWithTag("nodeForm.send.new").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Send this reply?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("@anna and @ben will see it, with your name.").assertExists()
+        compose.onNodeWithText("Don't ask again in this thread").assertExists()
         models.close()
     }
 

@@ -5,11 +5,16 @@ import { entryQuestion } from '../utils/entryPrompt';
 import { afterWaitLine } from '../utils/tweetSeed';
 import useFirstQuestion from '../hooks/useFirstQuestion';
 import { TextIcon, VoiceIcon } from '../components/ModeIcons';
+import HomeThreadLine from '../components/HomeThreadLine';
+import HomeRequestLine from '../components/introductions/HomeRequestLine';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
 import PreparedAccountNotice from '../components/PreparedAccountNotice';
+import YearLine from '../components/YearLine';
+import { useHomeLine } from '../utils/homeLine';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
+import { whenShown } from '../utils/whenOpened';
 
 function useOnScreen(ref, threshold = 0.1) {
   const [isVisible, setIsVisible] = useState(false);
@@ -431,7 +436,12 @@ function ModeCard({ card, delay, sources = [], source = null, onSourceChange, on
   );
 }
 
-export default function HomePage() {
+const OwnHome = whenShown(() => import('../ownHome/OwnHome'));
+
+// Loore's own Home. *foot*: a line below the cards (a person's own Home
+// page, OWN_HOME_V1). *still*: a copy that is only looked at, beside
+// another page: without the dialogs that open over Home.
+function LooreHome({ foot = null, still = false }) {
   const greetingRef = useRef(null);
   const questionRef = useRef(null);
   const greetingVisible = useOnScreen(greetingRef);
@@ -454,10 +464,11 @@ export default function HomePage() {
     setPickedSource(key);
     saveGleanSource(key, setUser);
   };
-  const shares = !!user?.share_v1_enabled;
+  const shares = !!user?.share_v1_enabled || !!user?.share_suggest_available;
   const first = useFirstQuestion();
   // What the wait for the person's tweets left to say (A.202).
   const afterWait = first.waits ? afterWaitLine(user) : null;
+  const { onThread, requestTurn, onRequest, ownTurn } = useHomeLine(user);
   const displayCards = gleans
     ? purposeCards
     : [...cards, ...(shares ? [shareCard] : [])];
@@ -474,11 +485,15 @@ export default function HomePage() {
     }}>
       {/* A new account with no entries at all, once (A.202): a dialog over
           Home, after any other dialog of the app has closed. */}
-      <EmptyAccountNotice />
+      {!still && <EmptyAccountNotice />}
       {/* An account Loore prepared ahead of its owner, whose owner got no
           letter: Loore started it from their tweets, once (Peter,
           2026-12-15). Never together with the one above. */}
-      <PreparedAccountNotice />
+      {!still && <PreparedAccountNotice />}
+      {/* Somebody wrote in a thread of two (Circles). */}
+      {!still && <HomeThreadLine onLine={onThread} />}
+      {/* Somebody waits for an answer (Introductions). */}
+      {!still && requestTurn && <HomeRequestLine onLine={onRequest} />}
       {afterWait && (
         <p role="status" data-testid="home-after-wait" style={{
           fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.88rem",
@@ -571,6 +586,17 @@ export default function HomePage() {
           {first.error}
         </p>
       )}
+      {/* Loore's own line, when no person had something to say and the
+          wait for the tweets left nothing: one line at a time. */}
+      {!still && ownTurn && !afterWait && <YearLine />}
+      {foot}
     </div>
   );
+}
+
+// Home: Loore's own, or the page the person had written for themselves
+// (OWN_HOME_V1, src/ownHome; the user's data has `own_home` only then).
+export default function HomePage() {
+  const { user } = useUser();
+  return user?.own_home ? <OwnHome LooreHome={LooreHome} /> : <LooreHome />;
 }

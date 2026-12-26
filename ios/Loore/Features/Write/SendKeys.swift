@@ -36,6 +36,39 @@ enum SendKeys {
     static func name(_ parentId: Int?) -> String { "loore_send_key:" + (parentId.map(String.init) ?? "new") }
 }
 
+/// Who a new entry's draft is to be shared with ("Circles" in the form): kept on the phone per place,
+/// like the draft's key, and gone with it (web `utils/draftReaders.js`). A form that opens with the
+/// draft takes both: with the text alone it would name nobody, and Send would save the text a second
+/// time instead of finding the entry the first press shared. Only for the account that chose. The
+/// level and the AI usage are kept with the draft on the server (A.245).
+struct DraftReaders: Codable, Equatable {
+    var user: Int
+    var circleIds: [Int]
+    var namesText: String
+    var threadOnly: Bool
+    var sharePath: Bool
+
+    static let prefix = "loore_draft_readers:"
+    static func name(_ parentId: Int?) -> String { prefix + (parentId.map(String.init) ?? "new") }
+
+    static func copy(parentId: Int?, user: Int?, defaults: UserDefaults) -> DraftReaders? {
+        guard let data = defaults.data(forKey: name(parentId)),
+              let kept = try? JSONDecoder().decode(DraftReaders.self, from: data) else { return nil }
+        if kept.user == user { return kept }
+        keep(nil, parentId: parentId, defaults: defaults)
+        return nil
+    }
+
+    /// nil forgets.
+    static func keep(_ readers: DraftReaders?, parentId: Int?, defaults: UserDefaults) {
+        if let data = readers.flatMap({ try? JSONEncoder().encode($0) }) {
+            defaults.set(data, forKey: name(parentId))
+        } else {
+            defaults.removeObject(forKey: name(parentId))
+        }
+    }
+}
+
 /// The automatic reply to a new entry, where the app itself asks for it once the entry is saved:
 /// once for each press of Send (web `utils/askOnce.js`). Two forms can get the entry of the same
 /// press (the page left and opened again while Send is under way, Send again), and the second one
