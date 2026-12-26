@@ -270,36 +270,16 @@ private struct NodeFormBody: View {
             .accessibilityIdentifier("nodeForm.text.\(idSuffix)")
     }
 
-    /// What the form says of its text (web `SavedMeanwhileNotice`, `DraftNotCheckedNotice`).
+    /// The place's draft could not be asked for (web `DraftNotCheckedNotice`).
     @ViewBuilder private var notices: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let saved = model.savedMeanwhile {
-                Group {
-                    if config.isEdit {
-                        Text("What you sent is saved. Send saves this change too.")
-                    } else {
-                        (Text("What you sent is saved as ")
-                         + Text("[an entry](loore-app://entry)").foregroundColor(LooreColor.accent)
-                         + Text(". Send saves this text as a new one."))
-                            .environment(\.openURL, OpenURLAction { _ in
-                                // A form in a sheet closes first; its text is a draft.
-                                if let entry = saved.entry { model.openQuoted(entry) }
-                                return .handled
-                            })
-                    }
-                }
+        if model.draftNotChecked, !model.isGone {
+            Text("Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile.")
+                .font(LooreFont.sans(13.6, .light))
+                .foregroundStyle(LooreColor.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
-                .accessibilityIdentifier("nodeForm.savedMeanwhile")
-            }
-            if model.draftNotChecked, !model.isGone {
-                Text("Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile.")
-                    .padding(.top, 10)
-                    .accessibilityIdentifier("nodeForm.draftNotChecked")
-            }
+                .accessibilityIdentifier("nodeForm.draftNotChecked")
         }
-        .font(LooreFont.sans(13.6, .light))
-        .foregroundStyle(LooreColor.textPrimary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Another draft of the place, under the editor (web `OlderDraftBox`): to copy from or to
@@ -458,6 +438,34 @@ private struct StatusBox: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(LooreColor.bgSurface, in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
+    }
+}
+
+/// What was sent is saved, and the form stays for what was written since (web `SavedMeanwhileNotice`).
+/// Just above Send: the person is typing when it comes, and the keyboard's row covers what stands under the text.
+struct NodeFormSavedNotice: View {
+    let model: NodeFormModel
+    let saved: Writing.SavedMeanwhile
+
+    var body: some View {
+        Group {
+            if model.config.isEdit {
+                Text("What you sent is saved. Send saves this change too.")
+            } else {
+                (Text("What you sent is saved as ")
+                 + Text("[an entry](loore-app://entry)").foregroundColor(LooreColor.accent)
+                 + Text(". Send saves this text as a new one."))
+                    .environment(\.openURL, OpenURLAction { _ in
+                        // A form in a sheet closes first; its text is a draft.
+                        if let entry = saved.entry { model.openQuoted(entry) }
+                        return .handled
+                    })
+            }
+        }
+        .font(LooreFont.sans(13.6, .light))
+        .foregroundStyle(LooreColor.textPrimary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("nodeForm.savedMeanwhile")
     }
 }
 

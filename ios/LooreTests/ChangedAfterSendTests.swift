@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Loore
 
@@ -116,6 +117,25 @@ class WritingFormTestCase: StubbedAppTestCase {
 
 /// The answer to Send is for what was sent. What was written since stays, in the form and as a draft (#1014).
 final class ChangedAfterSendTests: WritingFormTestCase {
+    /// The answer comes while the person types on: above the keyboard they see what became of what they sent.
+    func testWhatWasSentIsSaidAboveTheKeyboard() async {
+        func rowAboveTheKeyboard(_ model: NodeFormModel) -> CGFloat {
+            let host = PinnedFormActions()
+            host.pin(PinnedFormRow(owner: ObjectIdentifier(model), model: model, slot: DictationSlot(), idSuffix: "new",
+                                   send: {}, upload: {}))
+            let bar = PinnedFormActionsBar(host: host, horizontalPadding: 24, background: .black).environment(app)
+            return UIHostingController(rootView: bar).sizeThatFits(in: CGSize(width: 390, height: 2000)).height
+        }
+        for place in places {
+            let model = await open(place)
+            write("First.", in: model)
+            let before = rowAboveTheKeyboard(model)
+            await send(model, place) { write("First. And more.", in: model) }
+            XCTAssertNotNil(model.savedMeanwhile, place.name)
+            XCTAssertGreaterThan(rowAboveTheKeyboard(model), before + 15, place.name)
+        }
+    }
+
     func testMoreIsTypedInTheSameFormItStaysToBeSentOnItsOwn() async {
         for place in places {
             (goesOn, stays) = ([], [])
