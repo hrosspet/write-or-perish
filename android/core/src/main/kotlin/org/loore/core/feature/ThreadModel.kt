@@ -788,6 +788,18 @@ class ThreadModel(
         }
     }
 
+    /** The same when a form stays open with what was changed since (#1014): the reply is asked for, and this page stays. */
+    suspend fun inlineReplySavedMeanwhile(result: NodeFormResult) {
+        val newId = result.tipId ?: result.id ?: return
+        try {
+            tryAutoGenerate(newId, chainAIUsages, result.privacy, result.sendKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleLLMRequestError(e)
+        }
+    }
+
     // Glean (#435; the product name is Glean, the routes say "read")
 
     private val _readLoading = MutableStateFlow(false)
@@ -1126,16 +1138,34 @@ class ThreadModel(
     // Edit
 
     suspend fun editSaved(result: NodeFormResult) {
-        val node = node ?: return
-        val wasFocal = _state.value.editTarget?.id == node.id
-        changes++
+        val wasFocal = _state.value.editTarget?.id == node?.id
         _state.update { it.copy(showEditForm = false, editTarget = null) }
+        showEdit(result, wasFocal)
+        val updated = node ?: return
+        if (!wasFocal || updated.isLLM || updated.llmModel != null) return
+        try {
+            tryAutoGenerate(updated.id, chainAIUsages, updated.privacyLevel)?.let { openThread(it, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The edit is saved. An edit that made the thread too long switches this page's form to the limit (#747).
+            handleLLMRequestError(e)
+        }
+    }
+
+    /** The edit is saved, and its form stays open with what was changed since (#1014): no reply is asked for before its Save. */
+    suspend fun editSavedMeanwhile(result: NodeFormResult) = showEdit(result, _state.value.editTarget?.id == node?.id)
+
+    /** The page shows the entry as it is saved now. [isFocal]: it is this page's own. */
+    private suspend fun showEdit(result: NodeFormResult, isFocal: Boolean) {
+        val node = node ?: return
+        changes++
         if (result.descendantsUpdated > 0) {
             val n = result.descendantsUpdated
             app.toasts.show("Applied to $n repl${if (n == 1) "y" else "ies"} too")
         }
         keptFromTrainRepliesNote(result.keptFromTrain, result.keptFromTrainMessage)?.let { app.toasts.show(it) }
-        if (!wasFocal) {
+        if (!isFocal) {
             reload()
             return
         }
@@ -1155,16 +1185,6 @@ class ThreadModel(
         // An older server's answer does not name that value (under a gleaning it is the thread's): the page asks.
         if (result.descendantsUpdated > 0 || (usageChanged && edited?.replyAIUsage == null)) load()
         refreshQuotesIfNeeded()
-        val updated = this.node ?: return
-        if (updated.isLLM || updated.llmModel != null) return
-        try {
-            tryAutoGenerate(updated.id, chainAIUsages, updated.privacyLevel)?.let { openThread(it, it) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // The edit is saved. An edit that made the thread too long switches this page's form to the limit (#747).
-            handleLLMRequestError(e)
-        }
     }
 
     // Delete

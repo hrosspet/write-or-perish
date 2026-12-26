@@ -132,8 +132,13 @@ class SessionModels(
 
     private val forms = mutableMapOf<String, NodeFormModel>()
 
-    /** What forms off the screen could not save, for the session. */
-    val unsavedDrafts = UnsavedDrafts(scope)
+    /** The writing forms and what they have that Loore doesn't yet, for the session. */
+    val unsavedDrafts = UnsavedDrafts(app.api, scope, online = app.online, onPhone = app.unsentTexts)
+
+    init {
+        // What an app that has ended left on the phone is saved once its account is signed in.
+        scope.launch { app.user.collect { unsavedDrafts.restore(it?.id) } }
+    }
 
     /** A writing form's model, kept under [key] while its screen exists (a rotation keeps the text). */
     fun form(key: String, make: () -> NodeFormModel): NodeFormModel = forms.getOrPut(key, make)
@@ -153,10 +158,7 @@ class SessionModels(
      * it is left for recovery (#753).
      */
     fun dropForm(key: String) {
-        forms.remove(key)?.let { form ->
-            form.drafts.close(sending = form.loading)
-            form.leave()
-        }
+        forms.remove(key)?.close()
     }
 
     /** Drops the models of pages no longer on any stack. */

@@ -103,9 +103,58 @@ final class VoiceRefusalSpeechTurnTests: XCTestCase {
         XCTAssertEqual(errorSounds, 0)
     }
 
+    /// No answer, or a server that can't answer now (#1032).
+    func testAStartThatDidNotReachLooreIsSaid() async {
+        let failures: [(Error, String)] = [
+            (APIError.transport(code: NSURLErrorTimedOut, description: "The request timed out."),
+             "Recording didn't start: Loore can't be reached. Check your connection and try again."),
+            (APIError.server(status: 502, body: nil),
+             "Recording didn't start: Loore can't be reached right now. Try again in a moment."),
+            (apiError(500, #"{"error":"boom"}"#),
+             "Recording didn't start: Loore can't be reached right now. Try again in a moment."),
+        ]
+        for (error, toast) in failures {
+            (audio.events, notices.toasts) = ([], [])
+            backend.startResult = .failure(error)
+            turn.start()
+            await wait("said") { !self.spoken.isEmpty }
+            XCTAssertEqual(spoken, ["Recording didn't start. Loore can't be reached."])
+            XCTAssertEqual(notices.toasts, [toast])
+            XCTAssertTrue(recorder.calls.isEmpty, "the mic never opens")
+            XCTAssertEqual(turn.state, .idle)
+            XCTAssertTrue(turn.hasError)
+            XCTAssertEqual(errorSounds, 0)
+            // Said first, then the session ends.
+            await wait("deactivated") { self.audio.events.last == "deactivate" }
+        }
+    }
+
+    /// "Continue recording": the microphone ran already while the server was asked (#388).
+    func testAContinueThatDidNotReachLooreIsSaid() async throws {
+        backend.claimResult = .failure(APIError.transport(code: NSURLErrorNotConnectedToInternet, description: "offline"))
+        turn.resumeInterrupted(try decode(InterruptedDraft.self,
+            #"{"id":3,"session_id":"old","chunk_count":4,"streaming_mime_type":"audio/mp4"}"#))
+        await wait("said") { !self.spoken.isEmpty }
+        XCTAssertEqual(spoken, [SpokenRefusal.notReached.text])
+        XCTAssertEqual(notices.toasts, [VoiceTurnController.claimFailedMessage])
+        XCTAssertEqual(recorder.calls.last, "cancel", "it doesn't hear the sentence")
+        XCTAssertEqual(turn.state, .idle)
+    }
+
+    /// Refused in the server's words, or no microphone: the toast alone, as before.
     func testAStartThatFailedForAnotherReasonSaysNothing() async throws {
-        backend.startResult = .failure(apiError(500, #"{"error":"boom"}"#))
+        let open = "Loore is still working on your last recordings. Please try again in a few minutes."
+        for error in [apiError(503, #"{"error":"\#(open)","code":"usage_catching_up"}"#), apiError(410, #"{"error":"\#(open)"}"#)] {
+            notices.toasts = []
+            backend.startResult = .failure(error)
+            turn.start()
+            await wait("idle") { self.turn.state == .idle }
+            XCTAssertEqual(notices.toasts, [open])
+        }
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        recorder.startError = NSError(domain: "mic", code: 1)
         turn.start()
+        await wait("tried") { !self.recorder.calls.isEmpty }
         await wait("idle") { self.turn.state == .idle }
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertTrue(spoken.isEmpty)
@@ -392,6 +441,8 @@ final class VoiceRefusalSpeechTurnTests: XCTestCase {
         XCTAssertEqual(SpokenRefusal(code: "approval_pending"), .approvalWaiting)
         XCTAssertNil(SpokenRefusal(code: "model_read_only"))
         XCTAssertNil(SpokenRefusal(code: nil))
+        // The web's own (`spokenRefusal.js`).
+        XCTAssertEqual(SpokenRefusal.notReached.text, "Recording didn't start. Loore can't be reached.")
         XCTAssertEqual(SpokenRefusal.usageLimit.clipPath, "/api/voice/refusal/monthly_spend_limit_reached.mp3")
     }
 }
@@ -438,6 +489,13 @@ final class RefusalVoiceTests: XCTestCase {
     func testNoClipMeansTheDevicesSpeech() async {
         await voice.say(.approvalWaiting)
         XCTAssertEqual(said, ["device \(SpokenRefusal.approvalWaiting.text)"])
+    }
+
+    /// There is none where the server can't be reached: nothing is waited for.
+    func testOneWithoutAClipIsSaidByTheDeviceAtOnce() async {
+        await voice.say(.notReached)
+        XCTAssertFalse(log.contains { $0.hasPrefix("fetch") })
+        XCTAssertEqual(said, ["device Recording didn't start. Loore can't be reached."])
     }
 
     func testAClipThatCannotPlayIsSaidByTheDevice() async {

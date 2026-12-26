@@ -179,7 +179,7 @@ class AccountModel(private val app: AppState) {
         if (_state.value.xSaving) return
         _state.update { it.copy(xSaving = true, xMessage = null) }
         try {
-            app.applyDataDeletion(app.api.get(ApiPath.ACCOUNT_DATA) { it })
+            app.forThisSignIn({ app.api.get(ApiPath.ACCOUNT_DATA) { it } }, app::applyDataDeletion)
         } catch (_: ApiError) {
         }
         _state.update { it.copy(xSaving = false) }
@@ -206,8 +206,9 @@ class AccountModel(private val app: AppState) {
             ApiRequest("DELETE", ApiPath.DISCONNECT_X)
         }
         val message = try {
-            val answer = app.api.send(request, DisconnectXAnswer::from)
-            app.markXDisconnected(bookmarkSyncKept = answer.bookmarkSync == DisconnectXAnswer.BookmarkSync.KEPT)
+            val answer = app.forThisSignIn({ app.api.send(request, DisconnectXAnswer::from) }) {
+                app.markXDisconnected(bookmarkSyncKept = it.bookmarkSync == DisconnectXAnswer.BookmarkSync.KEPT)
+            }
             Message(Kind.SUCCESS, disconnectXMessage(answer))
         } catch (e: ApiError) {
             Message(Kind.ERROR, e.userMessage("Could not disconnect X."))
@@ -242,7 +243,7 @@ class AccountModel(private val app: AppState) {
         if (_state.value.emailSaving) return false
         _state.update { it.copy(emailSaving = true, emailMessage = null) }
         return try {
-            app.applyEmailState(call())
+            app.forThisSignIn(call, app::applyEmailState)
             _state.update { it.copy(emailSaving = false, emailMessage = success?.let { s -> Message(Kind.SUCCESS, s) }) }
             true
         } catch (e: ApiError) {

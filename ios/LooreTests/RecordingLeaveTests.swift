@@ -20,12 +20,15 @@ private func toneFile(in root: URL, seconds: Double) throws -> URL {
     return url
 }
 
-/// The chunk index in an upload's multipart body.
-private func chunkIndex(_ body: Data) -> Int {
+/// A field in an upload's multipart body.
+private func field(_ name: String, _ body: Data) -> String? {
     let text = String(decoding: body, as: UTF8.self)
-    guard let r = text.range(of: "name=\"chunk_index\"\r\n\r\n") else { return -1 }
-    return Int(text[r.upperBound...].prefix { $0.isNumber }) ?? -1
+    guard let r = text.range(of: "name=\"\(name)\"\r\n\r\n") else { return nil }
+    return String(text[r.upperBound...].prefix { $0.isLetter || $0.isNumber })
 }
+
+/// The chunk index in an upload's multipart body.
+private func chunkIndex(_ body: Data) -> Int { field("chunk_index", body).flatMap { Int($0) } ?? -1 }
 
 private struct StoredChunk {
     var session: String
@@ -311,6 +314,8 @@ final class DictationLeaveTests: XCTestCase {
     private var initDelay: TimeInterval = 0
     /// Whose account a sign-in loads.
     private var dashboard = "{}"
+    /// What the server says about the recording after its Stop.
+    private var status = "completed"
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString)")
@@ -333,7 +338,7 @@ final class DictationLeaveTests: XCTestCase {
             case ("GET", APIPath.dashboard):
                 return .json(200, self.dashboard)
             case ("GET", APIPath.streamingStatus("d1")):
-                return .json(200, #"{"session_id":"d1","streaming_status":"completed","content":"hello","chunks":[]}"#)
+                return .json(200, #"{"session_id":"d1","streaming_status":"\#(self.status)","content":"hello","chunks":[]}"#)
             case (_, _) where path.contains("/sse/"):
                 return .eventStream(": waiting\n\n", delay: 30)
             default:
@@ -454,6 +459,46 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") || $0.hasSuffix("/discard") })
     }
 
+    // A.249: no wait after Stop ends without a word, or never: the server gives
+    // the recording back, or its text takes too long.
+    func testAWaitForTheTextThatEndsWithoutItIsSaid() async throws {
+        for (answer, sentence) in [("recording", VoiceTurnController.givenBackMessage),
+                                   ("finalizing", VoiceTurnController.transcriptionSlowMessage)] {
+            status = answer
+            let dictation = DictationController(app: app, uploader: uploader)
+            dictation.statusPoll = 0.05
+            dictation.statusGiveUp = 0.5
+            var said: [String?] = []
+            dictation.callbacks.failed = { message, _ in said.append(message) }
+            dictation.start(parentId: nil, privacy: "private", aiUsage: "chat")
+            await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+            dictation.stop()
+            await wait(answer) { !said.isEmpty }
+            XCTAssertEqual(said, [sentence])
+            XCTAssertNotEqual(dictation.state, .finalizing)
+        }
+    }
+
+    // A.249: said while it lasts, not only when the phone gives up.
+    func testATextThatIsLateIsShownUntilItIsThere() async throws {
+        status = "finalizing"
+        let dictation = DictationController(app: app, uploader: uploader)
+        dictation.statusPoll = 0.05
+        dictation.textLateAfter = 0.2
+        var text: String?
+        dictation.callbacks.finished = { _, content in text = content }
+        dictation.start(parentId: nil, privacy: "private", aiUsage: "chat")
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+        dictation.stop()
+        await wait("said") { !app.toasts.toasts.isEmpty }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(app.toasts.toasts.map(\.message), [RecordingLimits.textLateMessage], "once")
+        XCTAssertEqual(dictation.state, .finalizing)
+        status = "completed"
+        await wait("the text") { text != nil }
+        await wait("gone") { app.toasts.toasts.isEmpty }
+    }
+
     // #768: Logout while a recording runs asks first, and what was said since
     // the last cut piece reaches the server before the sign-in ends.
     func testLogoutWhileRecordingAsksAndSendsTheLastPieceFirst() async throws {
@@ -462,7 +507,7 @@ final class DictationLeaveTests: XCTestCase {
         let (dictation, _) = start()
         await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
         XCTAssertTrue(app.signOutDeletesUnsentAudio)
-        XCTAssertEqual(app.logoutQuestion, .whileRecording)
+        XCTAssertEqual(app.logoutQuestion, .whileRecording(.audio))
 
         await app.signOut()
 
@@ -540,9 +585,12 @@ final class DictationLeaveTests: XCTestCase {
         uploader.transport = works
         let began = Date()
 
-        await app.signOut()
-
+        // Measured until all of it is on the server: WebKit, which forgets the web sheets' sign-in
+        // after that, takes up to ten seconds on GitHub's Macs.
+        let signingOut = Task { await app.signOut() }
+        await wait("sent") { stored.count >= 3 }
         XCTAssertLessThan(Date().timeIntervalSince(began), 4)
+        await signingOut.value
         XCTAssertEqual(stored.filter { $0.session == "old" }.map(\.index), [0])
         XCTAssertEqual(stored.filter { $0.session != "old" }.map(\.index).sorted(), [0, 7])
     }
@@ -576,6 +624,7 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertTrue(uploader.holdsUnsentAudio(account: 7), "another account's audio is never this Logout's")
         XCTAssertFalse(uploader.holdsUnsentAudio(account: 5))
+        XCTAssertEqual(app.toasts.toasts, [], "nothing says that it is kept (A.249)")
     }
 
     // ...and another account signs in meanwhile: its session and its audio are
@@ -604,9 +653,73 @@ final class DictationLeaveTests: XCTestCase {
         await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
 
         await app.signOutLocally()
+        // On a slow Mac that takes longer than a piece, and the first one is cut and sent meanwhile.
+        let sent = stored.map(\.index)
 
         await wait("the last piece queued") { uploader.holdsUnsentAudio(account: nil) }
-        XCTAssertTrue(stored.isEmpty, "held until the account signs in again")
+        XCTAssertEqual(stored.map(\.index), sent, "held until the account signs in again")
+    }
+
+    // ...and says so on the sign-in screen, once, however many requests were
+    // refused at that moment, until somebody signs in (A.249).
+    func testASignInThatEndsDuringARecordingIsSaidUntilTheNextSignIn() async throws {
+        app.audio.uploader = uploader
+        uploader.resumePending(account: 5)
+        dashboard = #"{"user":\#(StubbedAppTestCase.userJSON)}"#
+        let (dictation, _) = start()
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+
+        async let one: Void = app.signOutLocally()
+        async let two: Void = app.signOutLocally()
+        _ = await (one, two)
+        app.handle(.unauthorized())
+
+        XCTAssertEqual(app.phase, .signedOut)
+        XCTAssertEqual(app.toasts.toasts.map(\.message), [
+            "You’ve been signed out, so recording stopped here. What you recorded is kept on this phone; sign in again to send it to Loore.",
+        ])
+        XCTAssertEqual(app.toasts.toasts.map(\.lasting), [true])
+
+        await app.signInCompleted()
+        XCTAssertEqual(app.toasts.toasts, [])
+        await wait("sent") { stored.map(\.index) == [0] }
+    }
+
+    // Audio of an earlier recording that waits on this phone is named too.
+    func testASignInThatEndsWithUnsentAudioOnThePhoneSaysThatItIsKept() async throws {
+        app.audio.uploader = uploader
+        gate.open = false
+        uploader.resumePending(account: 5)
+        uploader.open(sessionId: "s5", uploadURL: URL(string: "http://x/s5/c")!)
+        uploader.enqueue(sessionId: "s5", chunk: RecordedChunk(index: 0, data: Data(repeating: 5, count: 32), duration: 15))
+
+        await app.signOutLocally()
+
+        XCTAssertEqual(app.toasts.toasts.map(\.message), ["You’ve been signed out. " + AudioCenter.keptAfterSignOut])
+        XCTAssertEqual(LocalNotice.signedOut.title, "You’ve been signed out")
+        XCTAssertEqual(LocalNotice.signedOut.body, AudioCenter.keptAfterSignOut)
+    }
+
+    func testASignInThatEndsWithNothingUnsentSaysNothing() async throws {
+        app.audio.uploader = uploader
+        await app.signOutLocally()
+        XCTAssertEqual(app.toasts.toasts, [])
+    }
+
+    // A.249: a dictation says where its text ends when it gets there, not only
+    // when the server's next batch is refused; that adds nothing.
+    func testADictationSaysWhenItsTextEnds() async throws {
+        XCTAssertEqual(DictationController(app: app).untranscribedAfter, 2 * 60 * 60)
+        let dictation = DictationController(app: app, uploader: uploader)
+        dictation.untranscribedAfter = 1
+        dictation.start(parentId: nil, privacy: "private", aiUsage: "chat")
+        await wait("said") { !app.toasts.toasts.isEmpty }
+        XCTAssertGreaterThanOrEqual(dictation.elapsed, 1)
+        dictation.noticeUntranscribed("recording_too_long")
+
+        XCTAssertEqual(app.toasts.toasts.map(\.message), [RecordingLimits.tooLongMessage])
+        XCTAssertEqual(dictation.state, .recording, "the recording goes on")
+        await dictation.leave()?.value
     }
 
     // #755: the server refuses the first piece. The dictation stops at once with
@@ -634,6 +747,96 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertFalse(calls.contains { $0.hasSuffix("/finalize") || $0.hasSuffix("/discard") })
         XCTAssertTrue(uploader.holdsUnsentAudio(account: nil), "the audio stays on the phone")
         XCTAssertTrue(dictation.hasRecording, "and can be saved")
+    }
+
+    // MARK: Ended or continued elsewhere, and a full storage (A.247)
+
+    /// A dictation of 2.5 s whose pieces the server takes and answers like this.
+    private func dictate(_ state: String, _ words: String?) async -> (DictationController, () -> String?) {
+        uploader.transport = { [unowned self] request, file in
+            let body = try Data(contentsOf: file)
+            self.stored.append(StoredChunk(session: "d1", index: chunkIndex(body), body: body))
+            var answer: [String: Any] = ["sha256": field("sha256", body) ?? "", "recording": state]
+            answer["message"] = words
+            return (try JSONSerialization.data(withJSONObject: answer),
+                    HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+        }
+        let (dictation, _) = start()
+        var failure: String?
+        dictation.callbacks.failed = { message, _ in failure = message }
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+        return (dictation, { failure })
+    }
+
+    /// The app asked the server to finalize, release or discard a recording.
+    private var askedToClose: Bool {
+        calls.contains { $0.hasSuffix("/finalize") || $0.hasSuffix("/release") || $0.hasSuffix("/discard") }
+    }
+
+    func testADictationAnotherDeviceGoesOnWithStopsInTheServersWords() async throws {
+        let words = "This recording goes on elsewhere. What you said here is part of it."
+        let (dictation, failure) = await dictate("continued_elsewhere", words)
+
+        // A call takes the microphone: the first piece is cut and sent now.
+        dictation.systemInterruptionBegan()
+
+        await wait("stopped") { dictation.state == .error }
+        XCTAssertEqual(failure(), words)
+        XCTAssertNil(app.audio.activeDictation)
+        await wait("its last piece is sent too") { !VoiceRecorder.hasInHand("d1") }
+        await wait("nothing of it is left here") { !uploader.holdsUnsentAudio(account: nil) }
+        XCTAssertEqual(stored.first?.index, 0)
+        XCTAssertTrue(dictation.hasRecording, "and can be saved")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(askedToClose, "it is the other device's")
+    }
+
+    func testAStopThatHearsOfTheEndFinalizesNothing() async throws {
+        let words = "This recording was ended elsewhere. What you said here is kept as a draft of its own."
+        let (dictation, failure) = await dictate("ended", words)
+
+        dictation.stop()
+
+        await wait("said") { dictation.state == .error }
+        XCTAssertEqual(failure(), words)
+        XCTAssertEqual(stored.map(\.index), [0], "what was said is sent first")
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: nil))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(askedToClose)
+    }
+
+    func testAStopRefusedForAnEndedRecordingSaysWhereTheWordsAre() async throws {
+        let (dictation, failure) = await dictate("open", nil)
+        StubURLProtocol.install { request in
+            request.url?.path(percentEncoded: true) == APIPath.streamingFinalize("d1")
+                ? .json(409, #"{"code":"session_ended","error":"It was ended elsewhere. What you said is kept on Loore."}"#)
+                : .json(200, "{}")
+        }
+
+        dictation.stop()
+
+        await wait("said") { dictation.state == .error }
+        XCTAssertEqual(failure(), "It was ended elsewhere. What you said is kept on Loore.")
+        XCTAssertFalse(VoiceRecorder.hasInHand("d1"))
+    }
+
+    func testADictationTheStorageHasNoRoomForStopsAndItsTextComes() async throws {
+        uploader.writeFile = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        uploader.memoryTransport = { [unowned self] request, body in
+            self.stored.append(StoredChunk(session: "d1", index: chunkIndex(body), body: body))
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+        }
+        let (dictation, _) = start()
+        var text: String?
+        dictation.callbacks.finished = { _, content in text = content }
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+
+        dictation.systemInterruptionBegan()
+
+        await wait("its text") { text == "hello" }
+        XCTAssertEqual(app.toasts.toasts.map(\.message).filter { $0 == ChunkUploader.storageFullMessage }.count, 1)
+        XCTAssertEqual(stored.first?.index, 0)
+        XCTAssertTrue(calls.contains("POST /api/drafts/streaming/d1/finalize"))
     }
 
     func testLeavingAnIdleFormDoesNothing() {

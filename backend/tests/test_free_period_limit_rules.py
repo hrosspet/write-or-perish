@@ -21,7 +21,7 @@ reflection to its limit before the start, through the real app's gate.
   a time; a recording's audio is taken while the recorded time lasts.
 - Interrupted recordings offered before the start are the reflection's.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from backend.tests.test_free_period_gate import (  # noqa: F401 (fixture)
     _client, _gate, _held, real_app,
@@ -56,9 +56,12 @@ def test_the_limit_is_counted_per_account_not_per_thread(real_app):
     inv.set_first_message("Welcome. Are you ready for the question?")
     _db.session.commit()
     real_app.config["FIRST_REFLECTION_TURNS"] = 1
-    parent = opening.id
+    # Two turns, a second apart: a write made exactly PART_STEP after the one
+    # it follows would count as the next part of a long entry.
+    parent = opening
     for _ in range(2):
-        parent = _write(mara, parent).id
+        parent = _at(_write(mara, parent.id),
+                     parent.created_at + timedelta(seconds=1))
     assert free_period.reflection_usage(mara).reached
     # Its thread cannot be deleted before the start.
     r = _client(real_app, mara).delete(f"/api/nodes/{root.id}")
@@ -494,7 +497,6 @@ def _cost_at(user, seconds, when):
 
 def test_the_voice_turn_that_crosses_the_recorded_time_gets_its_reply(
         real_app):
-    from datetime import timedelta
     from backend.utils import free_period
     mara, root, opening = _held()
     real_app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = 1

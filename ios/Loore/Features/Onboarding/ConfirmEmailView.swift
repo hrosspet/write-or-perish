@@ -146,8 +146,9 @@ final class ConfirmEmailModel {
         state = .confirming
         confirmTask = Task {
             do {
-                let answer: EmailState = try await app.api.post(APIPath.emailConfirm, json: ["token": .string(token)])
-                app.applyEmailState(answer)
+                let answer: EmailState = try await app.forThisSignIn({
+                    try await app.api.post(APIPath.emailConfirm, json: ["token": .string(token)])
+                }, take: app.applyEmailState)
                 state = .confirmed(email: answer.email)
             } catch let error as APIError {
                 let reason = error.reason ?? "failed"

@@ -51,6 +51,7 @@ import {
 import VoicePage, { VOICE_NEEDS_AI_TEXT, FINISH_WITHOUT_REPLY_TEXT } from './VoicePage';
 import { WELCOME_QUESTION } from '../utils/entryPrompt';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
+import { AUDIO_ARRIVED, holdRecording } from '../utils/unsentAudio';
 
 const byThisPage = { params: { device_key: RECORDING_DEVICE_KEY } };
 
@@ -151,6 +152,45 @@ test('"Start a call" only for those who have live calls; it goes on in the threa
   open('/voice?parent=7', { live_call: true });
   fireEvent.click(await screen.findByRole('button', { name: 'Start a call' }));
   expect(screen.getByText('at /call?node=7')).toBeInTheDocument();
+});
+
+// A.254: the account is read again when a new conversation opens, and when
+// the page comes back to the front.
+test('a fresh thread reads the account again, a thread\'s own does not', async () => {
+  const refreshAccountDefaults = jest.fn();
+  mockUserCtx = { user: { username: 'alice', default_ai_usage: 'chat' }, refreshAccountDefaults };
+  const at = (path) => (
+    <MemoryRouter key={path} initialEntries={[path]}><VoicePage /></MemoryRouter>
+  );
+  const { rerender } = render(at('/voice?parent=42'));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(refreshAccountDefaults).not.toHaveBeenCalled();
+  rerender(at('/voice'));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(refreshAccountDefaults).toHaveBeenCalledTimes(1);
+});
+
+test('the account set to None elsewhere does not take a running recording away', async () => {
+  let ends = 0;
+  mockUseVoiceSession.mockImplementation(() => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    React.useEffect(() => () => { ends += 1; }, []);
+  });
+  mockPhase = 'recording';
+  const page = () => <MemoryRouter initialEntries={['/voice']}><VoicePage /></MemoryRouter>;
+  mockUserCtx = { user: { username: 'alice', default_ai_usage: 'chat' } };
+  const { rerender } = render(page());
+  await waitFor(() => expect(mockUseVoiceSession).toHaveBeenCalled());
+
+  mockUserCtx = { user: { username: 'alice', default_ai_usage: 'none' } };
+  rerender(page());
+  expect(ends).toBe(0);
+  expect(screen.queryByText('Voice mode needs AI')).not.toBeInTheDocument();
+  // Nothing runs any more: Voice says why it can't record now.
+  mockPhase = 'ready';
+  rerender(page());
+  expect(await screen.findByText(VOICE_NEEDS_AI_TEXT.account)).toBeInTheDocument();
+  expect(ends).toBe(0);
 });
 
 test('a thread set to None explains, with the way back to it', async () => {
@@ -391,6 +431,46 @@ test('the reply plays on once nothing is offered any more, not into a recording'
   fireEvent.click(screen.getByRole('button', { name: 'Continue recording' }));
   await waitFor(() => expect(screen.queryByText(OFFERED)).not.toBeInTheDocument());
   expect(mockPlay).toHaveBeenCalledTimes(1);
+});
+
+// #127: what this browser kept of a recording reaches Loore while Voice is
+// open: the recording is offered then too.
+test('a recording whose last audio has just arrived is offered, and none twice', async () => {
+  answerGets({ interrupted: [INTERRUPTED] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+
+  answerGets({ interrupted: [INTERRUPTED, { ...INTERRUPTED, id: 6, session_id: 'sess-6' }] });
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(mockDelete.mock.calls.map(([url]) => url)).toEqual([
+    '/drafts/streaming/sess-1/discard', '/drafts/streaming/sess-6/discard']);
+});
+
+test('one that this page still sends is offered once it has arrived', async () => {
+  const letGo = holdRecording('sess-1');
+  answerGets({ interrupted: [INTERRUPTED] });
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(screen.queryByText(OFFERED)).not.toBeInTheDocument();
+  letGo();
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  expect(await screen.findByText(OFFERED)).toBeInTheDocument();
+});
+
+test('one that arrives in the middle of a conversation is offered after it', async () => {
+  mockPhase = 'playback';
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  await waitFor(() => expect(mockUseVoiceSession).toHaveBeenCalled());
+  answerGets({ interrupted: [INTERRUPTED] });
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  expect(screen.queryByText(OFFERED)).not.toBeInTheDocument();
+
+  mockPhase = 'ready';
+  await act(async () => { mockSessionOptions.onEntrySaved({}); });
+  expect(await screen.findByText(OFFERED)).toBeInTheDocument();
 });
 
 // #391: a fresh Voice session asks the welcome page's question until the

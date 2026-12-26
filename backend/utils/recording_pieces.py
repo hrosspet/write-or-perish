@@ -57,7 +57,7 @@ from backend.extensions import db
 
 # INTRODUCED HEURISTIC: the first numbers of two stretches of a recording
 # are this far apart. More pieces than one recording may ever hold
-# (recording_limits.MAX_STREAMING_CHUNKS), and round, so that a number can
+# (recording_limits.MOST_STREAMING_CHUNKS), and round, so that a number can
 # be read: 20003 is the fourth piece after the second "Continue".
 STRETCH_STEP = 10_000
 # A number no app hands out (100,000 times "Continue" in one recording): the
@@ -352,9 +352,9 @@ def why_no_place(draft, memory, piece):
     """Why *piece* can't go into *draft* (ENDED, FULL, TAKEN), or None when
     it can. A piece is what an upload carries: ``session_id`` (the recording
     it was recorded for, which may be another one than *draft*), ``number``,
-    ``digest``, ``mime``, ``writer_key``."""
+    ``digest``, ``mime``, ``writer_key``, ``sent_digest``."""
     from backend.models import NodeTranscriptChunk
-    from backend.utils.recording_limits import length_refusal
+    from backend.utils.recording_limits import CHUNKS_AFTER_FULL, length_refusal
     if not is_open(draft):
         return ENDED
     number = piece.number
@@ -379,7 +379,8 @@ def why_no_place(draft, memory, piece):
             and highest_number(draft.session_id) is not None):
         # Two audio formats can't be joined into one recording.
         return TAKEN
-    if row is None and length_refusal(draft) is not None:
+    more = CHUNKS_AFTER_FULL if piece.sent_digest else 0
+    if row is None and length_refusal(draft, more_chunks=more) is not None:
         return FULL
     return None
 

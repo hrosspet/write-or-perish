@@ -28,7 +28,8 @@ from backend.utils.audio_processing import (
     OPENAI_MAX_DURATION_SEC
 )
 from backend.utils.recording_limits import (
-    MAX_UPLOAD_TRANSCRIBED_SECONDS, UPLOAD_NOTE_PART, with_note,
+    MAX_UPLOAD_TRANSCRIBED_SECONDS, UPLOAD_NOTE_PART, request_timeout,
+    with_note,
 )
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.encryption import decrypt_file_to_temp
@@ -290,7 +291,8 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
                     resp = client.audio.transcriptions.create(
                         model="gpt-4o-transcribe",
                         file=audio_file,
-                        response_format="text"
+                        response_format="text",
+                        timeout=request_timeout(decoded_sec)
                     )
 
                     if hasattr(resp, "text"):
@@ -347,7 +349,8 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
                             resp = client.audio.transcriptions.create(
                                 model="gpt-4o-transcribe",
                                 file=audio_file,
-                                response_format="text"
+                                response_format="text",
+                                timeout=request_timeout(piece_seconds)
                             )
 
                             if hasattr(resp, "text"):

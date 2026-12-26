@@ -33,6 +33,8 @@ sys.modules.setdefault("celery.utils.log", MagicMock())
 sys.modules.setdefault("celery.result", MagicMock())
 sys.modules.setdefault("ffmpeg", MagicMock())
 
+import httpx  # noqa: E402
+import openai  # noqa: E402
 from flask import Flask  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 
@@ -118,6 +120,7 @@ class _Task:
     def apply_async(self, kwargs=None, countdown=0, **_more):
         task_id = f"task-{len(self.world.sent_tasks) + 1}"
         self.world.sent_tasks.append(self.name)
+        self.world.pauses[task_id] = countdown
         self.world.queue.append((self, dict(kwargs or {}), task_id))
         return SimpleNamespace(id=task_id)
 
@@ -141,9 +144,13 @@ class World:
         self.root.mkdir()
         self.queue = []         # tasks waiting: (task, kwargs, id)
         self.sent_tasks = []
+        self.pauses = {}        # by task id: the seconds before it may run
         self.failed_tasks = []
         self.heard = []         # words sent to the provider, in order
+        self.silent = 0         # requests the provider will not answer
+        self.timeouts = []      # how long each request may take, in seconds
         self.streams = 0
+        self.piece_seconds = 15.0   # how long a piece is, once measured
         self.between = None     # called while an upload's file is encrypted
         self._load(tmp_path, monkeypatch)
         with self.app.app_context():
@@ -234,8 +241,7 @@ class World:
         monkeypatch.setattr(tasks, "concat_fragmented_media", join)
         monkeypatch.setattr(tasks, "compress_audio_if_needed",
                             lambda path, log: path)
-        monkeypatch.setattr(tasks, "decoded_audio_seconds",
-                            lambda path, **k: 15.0)
+        monkeypatch.setattr(tasks, "decoded_audio_seconds", self._measure)
         monkeypatch.setattr(tasks, "get_openai_chat_key", lambda cfg: "key")
         provider = MagicMock()
         provider.return_value.audio.transcriptions.create = self._transcribe
@@ -247,10 +253,20 @@ class World:
         import time
         monkeypatch.setattr(tasks, "time", SimpleNamespace(
             time=time.time, monotonic=lambda: self.clock, sleep=sleep))
-        # A look or two in each run of the finalize.
-        monkeypatch.setattr(tasks, "FINALIZE_LOOK_SECS", 0.5)
+        # A look or two in the first run of the finalize.
+        monkeypatch.setattr(tasks, "WAIT_IN_PLACE_SECS", 0.5)
 
-    def _transcribe(self, model=None, file=None, response_format=None):
+    def _measure(self, path, **_more):
+        with open(path, "rb") as f:
+            return self.piece_seconds * len(words_in(f.read()))
+
+    def _transcribe(self, model=None, file=None, response_format=None,
+                    timeout=None):
+        self.timeouts.append(timeout.read)
+        if self.silent:
+            self.silent -= 1
+            raise openai.APITimeoutError(
+                request=httpx.Request("POST", "https://provider.example"))
         words = words_in(file[1].read())
         self.heard += words
         return SimpleNamespace(text=" ".join(words))
@@ -285,10 +301,13 @@ class World:
 
     def clean_up(self):
         """The daily clean-up."""
-        from backend.utils import recording_limits, recording_pieces
+        from backend.utils import (
+            recording_files, recording_limits, recording_pieces,
+        )
         with self.app.app_context():
             recording_limits.remove_empty_recordings(root=self.root)
             recording_pieces.forget_ended()
+            recording_files.remove_half_finished(root=self.root)
 
     def pass_time(self, **delta):
         """Time goes by: every stored time is that much further back."""
@@ -307,6 +326,14 @@ class World:
                     if values:
                         db.session.execute(table.update().where(
                             table.c.id == row.id).values(**values))
+            for draft in Draft.query.filter(
+                    Draft.streaming_finish_at.isnot(None)):
+                Draft.query.filter_by(id=draft.id).update({
+                    Draft.updated_at: Draft.updated_at,
+                    Draft.streaming_finish: {
+                        **draft.streaming_finish,
+                        "stopped_at": draft.streaming_finish["stopped_at"]
+                        - gone.total_seconds()}})
             db.session.commit()
         for _task, kwargs, _id in self.queue:
             wait = (kwargs.get("carried") or {}).get("wait")

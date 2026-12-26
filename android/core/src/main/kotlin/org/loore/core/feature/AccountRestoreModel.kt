@@ -80,9 +80,9 @@ class AccountRestoreModel(private val app: AppState) {
                     it.int("user_id"),
                 )
             }
-            // Recordings of this account that wait on this phone stay only while it can be
-            // restored; "Restore my account" signs in and sends them (#777).
-            offer.deletedAccount?.let { app.recordingHooks?.accountDeleted(it) }
+            // Recordings and texts of this account that wait on this phone stay only while it can
+            // be restored; "Restore my account" signs in and sends them (#777).
+            offer.deletedAccount?.let(app::accountDeleted)
             State(Status.Offer(offer))
         } catch (e: ApiError) {
             // The web: any failure means there is nothing to restore here.

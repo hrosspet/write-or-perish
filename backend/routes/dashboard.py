@@ -70,6 +70,7 @@ def get_latest_profile(user):
     """Get the most recent profile for a user, or None if no profile exists."""
     # A large build's windows and groups are never shown: the previous
     # profile stays until the build's final merge (#545).
+    from backend.utils.profile_edits import waiting_ids
     from backend.utils.profile_versions import current_profile_query
     profile = current_profile_query(user.id).first()
     if profile:
@@ -85,6 +86,9 @@ def get_latest_profile(user):
                 iso_utc(profile.source_data_cutoff)
             ),
             "generation_type": profile.generation_type,
+            # An edit of the user's is not in this text and waits to be
+            # merged into it (#619): the page says so.
+            "edits_waiting": bool(waiting_ids(user)),
             # Whether this profile has generated TTS audio — drives the
             # "regenerate audio?" edit prompt (#66), and the speaker plays
             # it whatever the AI usage.

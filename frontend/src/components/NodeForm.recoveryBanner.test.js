@@ -22,10 +22,11 @@ jest.mock('../api', () => ({
 }));
 
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import NodeForm from './NodeForm';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
+import { AUDIO_ARRIVED } from '../utils/unsentAudio';
 
 const byThisPage = { params: { device_key: RECORDING_DEVICE_KEY } };
 const draftResponse = {
@@ -257,6 +258,28 @@ test('after Discard the next recording is offered', async () => {
 
 const ELSEWHERE = { id: 8, session_id: 'sess-8', label: 'Voice', chunk_count: 3 };
 const ELSEWHERE_TITLE = 'You have a recording open in another tab or on another device.';
+
+test('a dictation whose last audio has just reached Loore is offered', async () => {
+  answerDrafts([null]);
+  renderForm();
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'typed' } });
+  answerDrafts([draftResponse]);
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  expect(await screen.findByText('Unfinished Voice recording')).toBeInTheDocument();
+  expect(box().value).toBe('typed');
+
+  // While its text comes into the box, nothing else is looked for.
+  let begin;
+  mockPost.mockImplementationOnce(() => new Promise((resolve) => { begin = () => resolve({ data: {} }); }));
+  fireEvent.click(screen.getByText('Recover'));
+  await waitFor(() => expect(begin).toBeDefined());
+  const looks = () => mockGet.mock.calls.filter(([url]) => url.startsWith('/drafts/?')).length;
+  const before = looks();
+  await act(async () => { window.dispatchEvent(new Event(AUDIO_ARRIVED)); });
+  expect(looks()).toBe(before);
+  begin();
+  await waitFor(() => expect(box().value).toBe('typed\n\nrecovered words'), { timeout: 5000 });
+});
 
 test('a recording that another device holds can be left there', async () => {
   answerDrafts([null], { elsewhere: ELSEWHERE });

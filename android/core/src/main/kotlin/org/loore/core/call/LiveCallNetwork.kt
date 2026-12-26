@@ -54,12 +54,13 @@ class LiveCallNetwork(
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        val asked = api.signIn()
         client.newCall(api.buildRequest(request, streamed)).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = onThread { done(CallAnswer.Failed(CallFailure(null))) }
 
             override fun onResponse(call: Call, response: Response) {
                 val answer = try {
-                    response.use(::read)
+                    response.use { read(it, asked) }
                 } catch (_: IOException) {
                     CallAnswer.Failed(CallFailure(null))
                 }
@@ -68,11 +69,11 @@ class LiveCallNetwork(
         })
     }
 
-    private fun read(response: Response): CallAnswer {
+    private fun read(response: Response, asked: Int): CallAnswer {
         val text = response.body.string()
         val body = runCatching { LooreJson.parseObject(text) }.getOrNull() ?: JsonObject(emptyMap())
         if (response.isSuccessful) return CallAnswer.Ok(body)
-        api.noteRefusal(response.code, response.header("Content-Type"), text)
+        api.noteRefusal(response.code, response.header("Content-Type"), text, asked)
         return CallAnswer.Failed(CallFailure(response.code, body))
     }
 

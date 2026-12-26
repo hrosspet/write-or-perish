@@ -99,6 +99,13 @@ celery.conf.update(
             'task': 'backend.tasks.recording_cleanup.remove_abandoned_empty_recordings',
             'schedule': schedules.crontab(hour=3, minute=37),  # daily, 03:37 UTC
         },
+        # A stopped recording whose finalize task was lost with its worker is
+        # finished by another run (utils/recording_finish). One query when
+        # nothing is lost.
+        'finish-lost-recordings': {
+            'task': 'backend.tasks.streaming_transcription.finish_lost_recordings',
+            'schedule': 60.0,  # every minute
+        },
         # Backstop for the {ca_tweets} batch poll: a hard worker kill loses
         # the scheduled retry; this re-dispatches nodes whose poll
         # heartbeat stopped (see llm_completion.resume_stuck_feed_batches).

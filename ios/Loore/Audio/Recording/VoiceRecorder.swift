@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 import os
 
 /// The live recorder: a PCM source (microphone, or the Debug file) → converter →
@@ -20,6 +21,7 @@ final class VoiceRecorder: VoiceRecording {
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
     var onRefused: (() -> Void)?
+    var onOver: ((String?) -> Void)?
     var onSourceFailed: (() -> Void)?
     /// Sees every chunk in order (dictation keeps a local copy for "Save audio").
     var chunkObserver: ((RecordedChunk) -> Void)?
@@ -128,14 +130,22 @@ final class VoiceRecorder: VoiceRecording {
             self.onFatal?(message)
         }
         uploader.onLimit = { [weak self] sid, message in
-            guard let self, sid == self.sessionId else { return }
+            guard let self, sid == self.sessionId, self.isRecording || Self.finishing.contains(sid) else { return false }
             self.onLimit?(message)
+            return true
         }
         uploader.onRefusedRecording = { [weak self] sid in
             // After Stop, `stop()` answers with it, also while the next recording runs.
             if Self.finishing.contains(sid) { return true }
             guard let self, sid == self.sessionId, self.isRecording else { return false }
             self.onRefused?()
+            return true
+        }
+        uploader.onOver = { [weak self] sid, words in
+            // As above.
+            if Self.finishing.contains(sid) { return true }
+            guard let self, sid == self.sessionId, self.isRecording else { return false }
+            self.onOver?(words)
             return true
         }
         if !holdChunks {
@@ -219,6 +229,8 @@ final class VoiceRecorder: VoiceRecording {
         gate.set(open: false)
         writer?.flush()
         if debugFile != nil { source?.pause() }
+        // The microphone keeps the app running, also in the background.
+        if isRecording, let sessionId { uploader.paused(sessionId: sessionId, asleep: false) }
     }
 
     func resume() throws {
@@ -231,6 +243,7 @@ final class VoiceRecorder: VoiceRecording {
         try source.resume()
         gate.set(open: true)
         recordingLog.note("recorder resume")
+        if let sessionId { uploader.resumed(sessionId: sessionId) }
     }
 
     func interrupt() {
@@ -238,6 +251,10 @@ final class VoiceRecorder: VoiceRecording {
         gate.set(open: false)
         writer?.flush()
         source?.pause()
+        // Without the microphone iOS suspends an app that is in the background.
+        if isRecording, let sessionId {
+            uploader.paused(sessionId: sessionId, asleep: UIApplication.shared.applicationState == .background)
+        }
     }
 
     /// Another recording may begin on this recorder while this one is still being sent.
@@ -252,11 +269,10 @@ final class VoiceRecorder: VoiceRecording {
             // nothing was sent, nothing is finalized (#388).
             cancel()
             return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [],
-                                         fatalMessage: VoiceTurnController.claimFailedMessage,
-                                         prior: heldFirstIndex)
+                                         fatalMessage: VoiceTurnController.claimFailedMessage)
         }
         guard let sessionId else {
-            return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil)
+            return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil, gone: true)
         }
         drain(inbox, sessionId: sessionId, indexShift: indexShift)
         let outcome = await uploader.settle(sessionId: sessionId)
@@ -296,9 +312,11 @@ final class VoiceRecorder: VoiceRecording {
     /// - `discard` is called for a recording under `shortestKeptRecording`
     ///   with no earlier piece (`.empty`, as before #753);
     /// - `release` is called once the server has every piece (`.stored`).
-    /// Chunks still on the phone stay queued (`.pending`). A continued
-    /// recording still held for its claim sends nothing (#388), and nothing
-    /// running is only cancelled: `.nothing`.
+    /// Chunks still on the phone stay queued (`.pending`), and the uploader
+    /// releases the recording once they are sent. One that is not this phone's
+    /// any more (A.247) is kept whatever its length, and neither released nor
+    /// discarded: `.over`. A continued recording still held for its claim sends
+    /// nothing (#388), and nothing running is only cancelled: `.nothing`.
     @discardableResult
     func leave(release: @escaping @MainActor (String) async -> Void,
                discard: @escaping @MainActor (String) async -> Void) -> Task<RecordingLeft, Never> {
@@ -319,6 +337,7 @@ final class VoiceRecorder: VoiceRecording {
         // which numbers after its stored chunks), or enough audio not cut yet.
         let recorded = secondsBeforeWriter + (writer?.secondsWritten ?? 0)
         let keep = (writer?.nextChunkIndex ?? 0) > 0 || recorded >= Self.shortestKeptRecording
+            || uploader.isOver(sessionId)
         // Detached: a chunk the writer hands over from now on lands in its own
         // inbox, never in the next recording's. The session stays this leave's
         // (its token) until the task below ends.
@@ -338,11 +357,15 @@ final class VoiceRecorder: VoiceRecording {
                 }
                 let outcome = await uploader.settle(sessionId: sessionId)
                 recordingLog.note("recorder left: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
-                if outcome.fatalMessage != nil || outcome.produced == 0 {
-                    // Nothing queued at all: the queue was deleted meanwhile (sign-out).
+                if outcome.over != nil {
+                    left = .over(sessionId: sessionId)
+                } else if outcome.fatalMessage != nil || outcome.gone || outcome.produced == 0 && !outcome.continued {
+                    // Dead, or its queue was deleted meanwhile (sign-out).
                     left = .nothing
                 } else {
-                    left = outcome.failed.isEmpty ? .stored(sessionId: sessionId) : .pending(sessionId: sessionId)
+                    // A piece of an earlier stretch that still waits here belongs to its text too.
+                    left = uploader.waits(sessionId) || !outcome.failed.isEmpty
+                        ? .pending(sessionId: sessionId) : .stored(sessionId: sessionId)
                 }
             } else {
                 recordingLog.note("recorder left: \(String(format: "%.1f", recorded)) s, not kept")
@@ -360,9 +383,11 @@ final class VoiceRecorder: VoiceRecording {
                 uploader.forget(sessionId: sessionId)
                 await discard(sessionId)
             case .stored:
-                uploader.forget(sessionId: sessionId)
+                uploader.finish(sessionId: sessionId)
                 await release(sessionId)
-            case .pending, .nothing, .reopened:
+            case .pending, .over:
+                uploader.letGo(sessionId: sessionId)
+            case .nothing, .reopened:
                 break
             }
             return left
@@ -370,8 +395,16 @@ final class VoiceRecorder: VoiceRecording {
     }
 
     func forget(sessionId: String) {
-        uploader.forget(sessionId: sessionId)
+        uploader.finish(sessionId: sessionId)
         if self.sessionId == sessionId { self.sessionId = nil }
+    }
+
+    func letGo(sessionId: String) { uploader.letGo(sessionId: sessionId) }
+
+    /// The transcription stream says that another device goes on with the
+    /// recording (`onOver`).
+    func takenOver() {
+        if let sessionId { uploader.takenOver(sessionId) }
     }
 
     private var nextIndex: Int { writer?.nextChunkIndex ?? 0 }

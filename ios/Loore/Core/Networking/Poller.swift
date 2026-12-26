@@ -113,24 +113,24 @@ enum Poller {
 }
 
 /// A broadcast "wake up" for sleeping pollers. `.foreground` fires whenever the
-/// app becomes active.
+/// app becomes active, `.online` when the connection is back.
 final class WakeSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var _count = 0
     private var observer: NSObjectProtocol?
 
     init() {}
 
-    /// Fires on `UIApplication.didBecomeActiveNotification`.
-    static let foreground: WakeSignal = {
-        let signal = WakeSignal()
-        signal.observer = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
-        ) { [weak signal] _ in
-            signal?.fire()
+    static let foreground = WakeSignal(on: UIApplication.didBecomeActiveNotification)
+    static let online = WakeSignal(on: NetworkStatus.cameBack)
+
+    private convenience init(on name: Notification.Name) {
+        self.init()
+        observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+            self?.fire()
         }
-        return signal
-    }()
+    }
 
     /// Suspends until the next `fire()` or until the task is cancelled.
     func wait() async {
@@ -154,9 +154,17 @@ final class WakeSignal: @unchecked Sendable {
         }
     }
 
+    /// How often it has fired, for one who couldn't wait for it meanwhile.
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _count
+    }
+
     /// Wakes every current waiter.
     func fire() {
         lock.lock()
+        _count += 1
         let pending = waiters
         waiters.removeAll()
         lock.unlock()

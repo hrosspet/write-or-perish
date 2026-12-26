@@ -4387,7 +4387,8 @@ def upload_audio_chunk(node_id):
         return jsonify({"error": "Invalid chunk_index"}), 400
     if chunk_index < 0:
         return jsonify({"error": "Invalid chunk_index"}), 400
-    if chunk_index >= limits.MAX_STREAMING_CHUNKS:
+    if (chunk_index * limits.STREAMING_CHUNK_SECONDS
+            >= limits.MAX_RECORDED_SECONDS):
         return jsonify({"error": limits.LONGEST_RECORDING_TEXT,
                         "code": "chunk_index_out_of_range"}), 400
 

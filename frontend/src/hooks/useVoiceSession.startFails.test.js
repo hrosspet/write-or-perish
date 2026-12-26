@@ -53,6 +53,7 @@ jest.mock('../api', () => ({
 import { renderHook, act } from '@testing-library/react';
 import { useVoiceSession } from './useVoiceSession';
 import { resetSpeechForTests } from '../utils/spokenRefusal';
+import { forgetRecording } from '../utils/unsentAudio';
 
 let spoken;
 
@@ -79,6 +80,8 @@ beforeEach(() => {
   window.SpeechSynthesisUtterance = function Utterance(text) { this.text = text; };
   window.Audio = jest.fn();
 });
+// What a test's recording still sends.
+afterEach(() => forgetRecording('s'));
 afterEach(() => {
   console.error.mockRestore();
   jest.useRealTimers();

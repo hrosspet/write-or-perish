@@ -46,11 +46,12 @@ final class CircleAudienceState {
     var entryId: Int?
     /// The entry being edited has an original recording (`has_recording`).
     var entryHasRecording = false
-    /// The form holds a recording or an audio upload for a new entry.
-    var formHasRecording = false
+    /// The text of a new entry is a recording's, or an audio file is chosen for it.
+    var holdsRecording = false
+    var holdsFile = false
     /// Its readers can play the original recording, also after the text is
     /// edited, and the picker says so (Peter, 2026-11-23: "keep & say so").
-    var showsRecordingNote: Bool { entryHasRecording || formHasRecording }
+    var showsRecordingNote: Bool { entryHasRecording || holdsRecording || holdsFile }
     @ObservationIgnored private var request = 0
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var loaded = false
@@ -106,10 +107,10 @@ final class CircleAudienceState {
     }
 
     /// The entry has a discussion above it: offer the toggle, on when that
-    /// path is already shared (edit).
+    /// path is already shared (edit), or was for the draft that came back before.
     func offerSharePath(shared: Bool = false) {
         offersSharePath = true
-        sharePath = shared
+        sharePath = sharePath || shared
         pathWasShared = shared
     }
 
@@ -170,8 +171,21 @@ final class CircleAudienceState {
         namesText = kept.namesText
         committed = names
         readsOnlyThread = kept.threadOnly
-        if offersSharePath { sharePath = kept.sharePath }
+        // The parent may be read after this: until then nothing is said about the discussion above.
+        sharePath = kept.sharePath
         schedulePreview()
+    }
+
+    /// Nobody was chosen here yet.
+    var isUntouched: Bool { circleIds.isEmpty && namesText.isEmpty }
+
+    /// The entry of the open edit form was saved with these people; nil: not for Circles.
+    func saved(_ readers: DraftReaders?) {
+        startedCircleIds = readers?.circleIds ?? []
+        startedNames = readers.map { CirclesWording.splitNames($0.namesText) }
+        savedReadsOnlyThread = readers?.threadOnly ?? false
+        pathWasShared = offersSharePath && readers?.sharePath == true
+        savedKey = readers.map { Self.key(circleIds: $0.circleIds, names: CirclesWording.splitNames($0.namesText)) }
     }
 
     /// "Discard draft": the people an edited entry has, or nobody.

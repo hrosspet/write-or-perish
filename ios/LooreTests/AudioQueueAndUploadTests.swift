@@ -113,6 +113,23 @@ final class ChunkUploaderTests: XCTestCase {
         RecordedChunk(index: i, data: Data(repeating: UInt8(i), count: 32), duration: 15)
     }
 
+    /// The audio that waits is in no backup of the phone, also in a folder that is there already.
+    func testTheAudioThatWaitsIsInNoBackup() throws {
+        func isKeptOut(_ folder: URL) throws -> Bool? {
+            // A new URL: one that was read before keeps what it read.
+            try URL(fileURLWithPath: folder.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
+        XCTAssertEqual(try isKeptOut(root), true)
+        let old = root.appendingPathComponent("from-before", isDirectory: true)
+        let recording = old.appendingPathComponent("s1", isDirectory: true)
+        try FileManager.default.createDirectory(at: recording, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: recording.appendingPathComponent("0.body"))
+        XCTAssertEqual(try isKeptOut(old), false)
+        _ = ChunkUploader(root: old, useBackgroundSession: false)
+        XCTAssertEqual(try isKeptOut(old), true)
+        XCTAssertEqual(try Data(contentsOf: recording.appendingPathComponent("0.body")), Data("audio".utf8))
+    }
+
     func testUploadsInOrderWithCookiesAndMultipartFields() async throws {
         var requests: [URLRequest] = []
         uploader.transport = { [unowned self] request, file in
@@ -125,8 +142,7 @@ final class ChunkUploaderTests: XCTestCase {
         for i in 0..<3 { uploader.enqueue(sessionId: "s1", chunk: chunk(i)) }
         let outcome = await uploader.settle(sessionId: "s1")
         XCTAssertEqual(sent.map(\.0), [0, 1, 2])
-        XCTAssertEqual(outcome, .init(produced: 3, stored: 3, failed: [], fatalMessage: nil))
-        XCTAssertEqual(outcome.totalForFinalize, 3)
+        XCTAssertEqual(outcome, .init(produced: 3, stored: 3, failed: [], fatalMessage: nil, totalForFinalize: 3))
         XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Cookie"), "session=test")
         XCTAssertTrue(requests.first?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
         XCTAssertEqual(requests.first?.url, url)
@@ -137,29 +153,30 @@ final class ChunkUploaderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("s1").path))
     }
 
-    // The 4-hour bound (backend/utils/recording_limits, 960 chunks): the chunk
-    // the server refuses as past what one recording may hold, and every later
-    // one, are never sent again, not at Stop and not after a relaunch. The
-    // recording is finalized with the chunks the server holds.
-    func testAChunkPastTheRecordingsLimitEndsItsUploadsForGood() async throws {
+    // The 4-hour bound of an older server (backend/utils/recording_limits, 960
+    // chunks): the chunk it refuses as past what one recording may hold, and
+    // every later one, wait on this phone for the next launch. The recording is
+    // finalized with the chunks the server holds.
+    func testAChunkPastTheRecordingsLimitWaitsForTheNextLaunch() async throws {
         let words = "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."
         var sentIndexes: [Int] = []
-        uploader.transport = { [unowned self] request, file in
+        let older: (URLRequest, URL) async throws -> (Data, HTTPURLResponse) = { [unowned self] request, file in
             let i = self.index(of: request, file: file)
             sentIndexes.append(i)
-            if i >= 3 {
-                let body = #"{"error":"\#(words)","code":"chunk_index_out_of_range"}"#
-                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
-            }
-            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return i >= 3 ? self.answer(request, 400, #"{"error":"\#(words)","code":"chunk_index_out_of_range"}"#)
+                : self.answer(request, 202)
         }
+        uploader.transport = older
         var said: [String] = []
-        uploader.onLimit = { sid, message in said.append("\(sid): \(message)") }
+        uploader.onLimit = { sid, message in
+            said.append("\(sid): \(message)")
+            return true
+        }
         uploader.onRefused = { _, _ in XCTFail("not a refusal to retry later") }
+        uploader.onMessage = { _, message in XCTFail("the recorder says it: \(message)") }
         uploader.open(sessionId: "s20", uploadURL: URL(string: "http://x/c")!)
         for i in 0..<5 { uploader.enqueue(sessionId: "s20", chunk: chunk(i)) }
-        let deadline = Date().addingTimeInterval(3)
-        while said.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        try await waitUntil { !said.isEmpty }
         // A chunk the recorder hands over after the refusal is not sent either.
         uploader.enqueue(sessionId: "s20", chunk: chunk(5))
         let outcome = await uploader.settle(sessionId: "s20")
@@ -171,20 +188,21 @@ final class ChunkUploaderTests: XCTestCase {
         XCTAssertEqual(outcome.beyond, 3)
         XCTAssertEqual(outcome.produced, 6)
         XCTAssertEqual(outcome.totalForFinalize, 3, "the chunks the server holds, not the ones recorded")
-        let files = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("s20").path)
-        XCTAssertEqual(files, ["manifest.json"], "the refused chunks are not kept for another try")
+        // Finalized: forgotten, but for the audio the server didn't take.
+        uploader.finish(sessionId: "s20")
+        let kept = ["chunk_3.body", "chunk_4.body", "chunk_5.body", "manifest.json"]
+        XCTAssertEqual(files("s20"), kept)
 
-        // A relaunch sends nothing of it and drops what is left.
+        // The next launch, the server unchanged: tried once, kept, not said again.
+        sentIndexes = []
         let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
         relaunched.delay = { _ in 0.001 }
-        var resent: [Int] = []
-        relaunched.transport = { [unowned self] request, file in
-            resent.append(self.index(of: request, file: file))
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
-        }
-        relaunched.resumePending()
-        _ = await relaunched.settle(sessionId: "s20")
-        XCTAssertEqual(resent, [])
+        relaunched.transport = older
+        relaunched.onMessage = { _, message in said.append(message) }
+        await relaunched.resumePending().value
+        XCTAssertEqual(sentIndexes, [3])
+        XCTAssertEqual(files("s20"), kept)
+        XCTAssertEqual(said.count, 1)
     }
 
     func testTheRecordingsByteLimitEndsItsUploadsTooAndOtherRefusalsDoNot() async throws {
@@ -196,7 +214,10 @@ final class ChunkUploaderTests: XCTestCase {
                                                      httpVersion: nil, headerFields: nil)!)
         }
         var said: [String] = []
-        uploader.onLimit = { _, message in said.append(message) }
+        uploader.onLimit = { _, message in
+            said.append(message)
+            return true
+        }
         uploader.open(sessionId: "s21", uploadURL: URL(string: "http://x/c")!)
         for i in 0..<3 { uploader.enqueue(sessionId: "s21", chunk: chunk(i)) }
         let outcome = await uploader.settle(sessionId: "s21")
@@ -213,7 +234,10 @@ final class ChunkUploaderTests: XCTestCase {
              HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
         }
         var otherSaid: [String] = []
-        other.onLimit = { _, message in otherSaid.append(message) }
+        other.onLimit = { _, message in
+            otherSaid.append(message)
+            return true
+        }
         other.open(sessionId: "s22", uploadURL: URL(string: "http://x/c")!)
         other.enqueue(sessionId: "s22", chunk: chunk(0))
         let failed = await other.settle(sessionId: "s22")
@@ -226,47 +250,32 @@ final class ChunkUploaderTests: XCTestCase {
                        "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved.")
     }
 
-    // A chunk that came after the recording's finalize (`chunk_not_announced`)
-    // is not the four-hour bound: nothing is said, it is not sent again, and
-    // the chunks after it still go (keyed on the code, not the words).
-    func testAChunkAfterTheFinalizeIsDroppedQuietlyNotTheBound() async throws {
+    // An older server's answer to a chunk that came after the recording's
+    // finalize (`chunk_not_announced`): not the four-hour bound. Nothing is
+    // said, the chunks after it still go, and it stays on the phone: a server
+    // that keeps every piece (A.247) takes it at a later launch.
+    func testAChunkAnOlderServerHasNoPlaceForStaysOnThePhone() async throws {
         var sentIndexes: [Int] = []
         uploader.transport = { [unowned self] request, file in
             let i = self.index(of: request, file: file)
             sentIndexes.append(i)
-            let body = i == 1
-                ? #"{"error":"This recording was already finished, so this part was not added to it.","code":"chunk_not_announced"}"#
-                : "{}"
-            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: i == 1 ? 400 : 202,
-                                                     httpVersion: nil, headerFields: nil)!)
+            return i == 1
+                ? self.answer(request, 400, #"{"error":"This recording was already finished, so this part was not added to it.","code":"chunk_not_announced"}"#)
+                : self.answer(request, 202)
         }
-        var said: [String] = []
-        uploader.onLimit = { _, message in said.append(message) }
-        uploader.onRefused = { _, message in said.append(message) }
+        uploader.onLimit = { _, message in
+            XCTFail(message)
+            return false
+        }
+        uploader.onRefused = { _, message in XCTFail(message) }
+        uploader.onMessage = { _, message in XCTFail(message) }
         uploader.open(sessionId: "s23", uploadURL: URL(string: "http://x/c")!)
-        for i in 0..<2 { uploader.enqueue(sessionId: "s23", chunk: chunk(i)) }
-        let deadline = Date().addingTimeInterval(3)
-        while uploader.outcome("s23").beyond == 0 && Date() < deadline {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        // A chunk handed over after the drop is still sent.
-        uploader.enqueue(sessionId: "s23", chunk: chunk(2))
+        for i in 0..<3 { uploader.enqueue(sessionId: "s23", chunk: chunk(i)) }
+        try await waitUntil { uploader.outcome("s23").stored == 2 }
+        XCTAssertEqual(sentIndexes, [0, 1, 2], "not tried again and again; later chunks go")
         let outcome = await uploader.settle(sessionId: "s23")
-        XCTAssertEqual(said, [])
-        XCTAssertEqual(sentIndexes, [0, 1, 2], "sent once, not again at Stop; later chunks go")
-        XCTAssertEqual(outcome.stored, 2)
-        XCTAssertEqual(outcome.failed, [])
-
-        let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
-        relaunched.delay = { _ in 0.001 }
-        var resent: [Int] = []
-        relaunched.transport = { [unowned self] request, file in
-            resent.append(self.index(of: request, file: file))
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
-        }
-        relaunched.resumePending()
-        _ = await relaunched.settle(sessionId: "s23")
-        XCTAssertEqual(resent, [])
+        XCTAssertEqual(outcome.failed, [1])
+        XCTAssertEqual(files("s23"), ["chunk_1.body", "manifest.json"])
     }
 
     func testRetriesThenGivesUpAndReportsStoredCount() async throws {
@@ -275,7 +284,7 @@ final class ChunkUploaderTests: XCTestCase {
             let i = self.index(of: request, file: file)
             attempts[i, default: 0] += 1
             let status = i == 1 ? 503 : 202
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s2", uploadURL: URL(string: "http://x/c")!)
         for i in 0..<3 { uploader.enqueue(sessionId: "s2", chunk: chunk(i)) }
@@ -292,7 +301,7 @@ final class ChunkUploaderTests: XCTestCase {
             let i = self.index(of: request, file: file)
             attempts[i, default: 0] += 1
             if i == 0 {
-                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+                return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
             }
             throw URLError(.notConnectedToInternet)
         }
@@ -300,9 +309,36 @@ final class ChunkUploaderTests: XCTestCase {
         for i in 0..<4 { uploader.enqueue(sessionId: "s7", chunk: chunk(i)) }
         let outcome = await uploader.settle(sessionId: "s7")
         XCTAssertEqual(attempts[1], 6, "5 attempts, then one more at Stop")
-        XCTAssertEqual(attempts[2], 2, "one attempt once the network is known down, one more at Stop")
-        XCTAssertEqual(attempts[3], 2)
+        XCTAssertNil(attempts[2], "the pass ends at the first piece without an answer (A.247)")
+        XCTAssertNil(attempts[3])
         XCTAssertEqual(outcome.failed, [1, 2, 3])
+    }
+
+    // While recording, the connection may be back with any piece: each is
+    // tried once more, and the first one the server takes brings the others.
+    func testWhatGotNoAnswerWhileRecordingGoesWithTheNextPieceTheServerTakes() async throws {
+        var online = false
+        var stored: [Int] = []
+        var refused: [Int] = []
+        uploader.transport = { [unowned self] request, file in
+            let i = self.index(of: request, file: file)
+            if i > 0 && !online {
+                refused.append(i)
+                throw URLError(.notConnectedToInternet)
+            }
+            stored.append(i)
+            return self.answer(request, 202)
+        }
+        uploader.open(sessionId: "s7b", uploadURL: URL(string: "http://x/c")!)
+        for i in 0..<3 { uploader.enqueue(sessionId: "s7b", chunk: chunk(i)) }
+        try await waitUntil { refused.contains(2) }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(refused, [1, 1, 1, 1, 1, 2], "one attempt once the network is known down")
+        online = true
+        uploader.enqueue(sessionId: "s7b", chunk: chunk(3))
+        try await waitUntil { stored.count == 4 }
+        XCTAssertEqual(stored, [0, 3, 1, 2])
+        XCTAssertEqual(uploader.outcome("s7b").failed, [])
     }
 
     // B1: a later chunk must never reach the server before chunk 0 (the init segment).
@@ -312,7 +348,7 @@ final class ChunkUploaderTests: XCTestCase {
             let i = self.index(of: request, file: file)
             sentOrder.append(i)
             let failing = i == 0 && sentOrder.filter { $0 == 0 }.count <= 7
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: failing ? 503 : 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: failing ? 503 : 202, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s8", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s8", chunk: chunk(0))
@@ -334,7 +370,7 @@ final class ChunkUploaderTests: XCTestCase {
         uploader.transport = { [unowned self] request, file in
             let i = self.index(of: request, file: file)
             attempts[i, default: 0] += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: i == 0 ? 503 : 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: i == 0 ? 503 : 202, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s9", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s9", chunk: chunk(0))
@@ -352,7 +388,7 @@ final class ChunkUploaderTests: XCTestCase {
         var sentIndexes: [Int] = []
         relaunched.transport = { [unowned self] request, file in
             sentIndexes.append(self.index(of: request, file: file))
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         relaunched.resumePending()
         let resumed = await relaunched.settle(sessionId: "s9")
@@ -366,7 +402,7 @@ final class ChunkUploaderTests: XCTestCase {
         uploader.transport = { request, _ in
             calls += 1
             if calls < 3 { throw URLError(.networkConnectionLost) }
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         uploader.open(sessionId: "s3", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s3", chunk: chunk(0))
@@ -389,86 +425,93 @@ final class ChunkUploaderTests: XCTestCase {
         uploader.enqueue(sessionId: "s4", chunk: chunk(1))
         let outcome = await uploader.settle(sessionId: "s4")
         XCTAssertEqual(calls, 1, "no retry, and chunk 1 is not sent into a dead session")
-        XCTAssertEqual(fatal, "Your audio recording could not be processed. Please try recording again. (No moof/mdat)")
+        XCTAssertEqual(fatal, "Your audio recording could not be processed. Please try recording again. (No moof/mdat) "
+                       + ChunkUploader.keptMessage)
         XCTAssertNotNil(outcome.fatalMessage)
+        XCTAssertEqual(files("s4"), ["chunk_0.body", "chunk_1.body", "manifest.json"], "kept for the next launch")
     }
 
-    // #388: another device continued the session: no retry, the recorder is told.
-    func testTakenOverIsFatalAndSaysTheRecordingContinuedElsewhere() async throws {
-        var fatal: String?
-        uploader.onFatal = { _, message in fatal = message }
+    // #388: another device continued the session, and an older server refuses
+    // this phone's audio of it: the recorder is told once, nothing is finalized,
+    // and the audio stays on the phone (A.247).
+    func testAnOlderServerRefusesTheAudioOfARecordingContinuedElsewhereAndItIsKept() async throws {
+        var over: [String?] = []
+        uploader.onOver = { _, words in
+            over.append(words)
+            return true
+        }
         var calls = 0
         var bodies: [String] = []
-        uploader.transport = { request, file in
+        uploader.transport = { [unowned self] request, file in
             calls += 1
             bodies.append((try? String(contentsOf: file, encoding: .isoLatin1)) ?? "")
-            let body = #"{"error":"This recording was continued in another tab or on another device.","code":"session_taken_over"}"#
-            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+            return self.answer(request, 409, #"{"error":"This recording was continued in another tab or on another device.","code":"session_taken_over"}"#)
         }
         uploader.open(sessionId: "s5", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s5", chunk: chunk(0))
         uploader.enqueue(sessionId: "s5", chunk: chunk(1))
-        let outcome = await uploader.settle(sessionId: "s5")
+        try await waitUntil { !over.isEmpty }
+        try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(calls, 1, "no retry, and nothing more is sent into the session")
-        XCTAssertEqual(fatal, RecordingDevice.takenOverMessage)
-        XCTAssertEqual(outcome.fatalMessage, RecordingDevice.takenOverMessage)
+        let outcome = await uploader.settle(sessionId: "s5")
+        XCTAssertEqual(over.compactMap { $0 }, [ChunkUploader.continuedKeptMessage], "said once")
+        XCTAssertEqual(outcome.over, ChunkUploader.continuedKeptMessage)
+        XCTAssertNil(outcome.fatalMessage)
+        XCTAssertEqual(files("s5"), ["chunk_0.body", "chunk_1.body", "manifest.json"])
         // Every chunk carries this phone's key.
         XCTAssertTrue(bodies.first?.contains("name=\"device_key\"\r\n\r\n\(RecordingDevice.key)") == true)
     }
 
     // #388: the phone lost the session to another device, then claimed it back in
-    // the same run: the continuation's chunks are sent, not dropped as a dead session's.
+    // the same run: the continuation's chunks are sent, and what the server
+    // refused before is tried again.
     func testASessionClaimedBackAfterATakeoverUploadsAgain() async throws {
         var takenOver = true
         var sent: [Int] = []
         uploader.transport = { [unowned self] request, file in
-            if takenOver {
-                let body = #"{"error":"x","code":"session_taken_over"}"#
-                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
-            }
+            if takenOver { return self.answer(request, 409, #"{"error":"x","code":"session_taken_over"}"#) }
             sent.append(self.index(of: request, file: file))
-            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return self.answer(request, 202)
         }
         uploader.open(sessionId: "s7", uploadURL: URL(string: "http://x/c")!, firstIndex: 3)
         uploader.enqueue(sessionId: "s7", chunk: chunk(3))
         let lost = await uploader.settle(sessionId: "s7")
-        XCTAssertEqual(lost.fatalMessage, RecordingDevice.takenOverMessage)
+        XCTAssertNotNil(lost.over)
 
         takenOver = false
         uploader.open(sessionId: "s7", uploadURL: URL(string: "http://x/c")!, firstIndex: 5)
         for i in 5...7 { uploader.enqueue(sessionId: "s7", chunk: chunk(i)) }
         let outcome = await uploader.settle(sessionId: "s7")
-        XCTAssertEqual(sent, [5, 6, 7])
-        XCTAssertNil(outcome.fatalMessage)
-        XCTAssertEqual(outcome.produced, 3)
+        XCTAssertEqual(sent, [3, 5, 6, 7])
+        XCTAssertNil(outcome.over)
+        XCTAssertEqual(outcome.produced, 4)
         XCTAssertEqual(outcome.totalForFinalize, 8)
     }
 
-    // M2: a dead session keeps no audio on disk and is not "resumed" at every launch.
-    func testFatalSessionKeepsNoAudioAndIsNotResumed() async throws {
-        uploader.transport = { request, _ in
-            let body = #"{"error":"Could not parse init segment","detail":"x","code":"init_parse_failed"}"#
-            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+    // The server could not read the recording's first piece: it and what was
+    // said after it stay on the phone, and the next launch tries them again.
+    func testAnUnreadableFirstPieceIsTriedAgainAtTheNextLaunch() async throws {
+        uploader.transport = { [unowned self] request, _ in
+            self.answer(request, 400, #"{"error":"Could not parse init segment","detail":"x","code":"init_parse_failed"}"#)
         }
         uploader.open(sessionId: "s10", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s10", chunk: chunk(0))
         uploader.enqueue(sessionId: "s10", chunk: chunk(1))
         _ = await uploader.settle(sessionId: "s10")
+        // The unfinished piece, cut when the recorder stopped.
         uploader.enqueue(sessionId: "s10", chunk: chunk(2))
-        let dir = root.appendingPathComponent("s10")
-        let bodies = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".body") }
-        XCTAssertEqual(bodies, [], "no audio of a dead session stays on disk")
+        uploader.finish(sessionId: "s10")
+        XCTAssertEqual(files("s10"), ["chunk_0.body", "chunk_1.body", "chunk_2.body", "manifest.json"])
 
         let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
-        var sent = 0
-        relaunched.transport = { request, _ in
-            sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+        var sent: [Int] = []
+        relaunched.transport = { [unowned self] request, file in
+            sent.append(self.index(of: request, file: file))
+            return self.answer(request, 202)
         }
-        relaunched.resumePending()
-        try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(sent, 0)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        await relaunched.resumePending().value
+        XCTAssertEqual(sent, [0, 1, 2])
+        XCTAssertEqual(files("s10"), [])
     }
 
     // M2: sign-out deletes the queue; the next user never sends (or keeps) these chunks.
@@ -489,7 +532,7 @@ final class ChunkUploaderTests: XCTestCase {
         var sent = 0
         nextUser.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         nextUser.resumePending()
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -551,7 +594,7 @@ final class ChunkUploaderTests: XCTestCase {
             sent.append(self.index(of: request, file: file))
             return self.answer(request, 202)
         }
-        XCTAssertEqual(relaunched.resumePending(account: 8), [])
+        relaunched.resumePending(account: 8)
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertEqual(sent, [], "never sent with another account's sign-in")
         XCTAssertEqual(files("s30").count, 4, "and kept for its own")
@@ -607,7 +650,7 @@ final class ChunkUploaderTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: manifest, encoding: .utf8).contains("account"))
 
         let first = ChunkUploader(root: root, useBackgroundSession: false)
-        first.transport = { request, _ in (Data(), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!) }
+        first.transport = { request, _ in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!) }
         first.resumePending(account: 7)
         _ = await first.settle(sessionId: "s33")
 
@@ -615,7 +658,7 @@ final class ChunkUploaderTests: XCTestCase {
         let other = ChunkUploader(root: root, useBackgroundSession: false)
         other.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         other.resumePending(account: 8)
         try await Task.sleep(nanoseconds: 30_000_000)
@@ -911,99 +954,77 @@ final class ChunkUploaderTests: XCTestCase {
         XCTAssertEqual(uploader.outcome("s43").produced, 1)
     }
 
-    private let notFoundBody = #"{"error":"Streaming session not found","code":"session_not_found"}"#
-
-    // Review of #765: the server has no such recording for the account signed
-    // in (it was discarded on the web, or cleaned up). Its pieces leave the
-    // phone and no longer count as unsent audio, nothing more is sent into it,
-    // and a relaunch does not bring it back.
-    func testARecordingTheServerNoLongerHasLeavesThePhone() async throws {
-        uploader.resumePending(account: 7)
-        var sent: [Int] = []
-        uploader.transport = { [unowned self] request, file in
-            let i = self.index(of: request, file: file)
-            sent.append(i)
-            return i == 0 ? self.answer(request, 202) : self.answer(request, 404, self.notFoundBody)
+    // An older server has no such recording any more (it was sent, or cleaned
+    // up) and no place for what this phone still holds of it: the audio stays,
+    // also when the answer names no code, and the next launch tries again.
+    func testAudioOfARecordingTheServerNoLongerHasStaysOnThePhone() async throws {
+        let bodies = [#"{"error":"Streaming session not found","code":"session_not_found"}"#: true,
+                      #"{"error":"x","code":"session_unknown"}"#: false, "<html>Not Found</html>": false]
+        for (n, (body, ended)) in bodies.enumerated() {
+            // A queue of its own: opening a recording tries what waits of the others again.
+            try await tearDown()
+            try await setUp()
+            uploader.resumePending(account: 7)
+            let id = "s34\(n)"
+            var sent: [Int] = []
+            uploader.transport = { [unowned self] request, file in
+                let i = self.index(of: request, file: file)
+                sent.append(i)
+                return i == 0 ? self.answer(request, 202) : self.answer(request, 404, body)
+            }
+            uploader.open(sessionId: id, uploadURL: URL(string: "http://x/c")!)
+            for i in 0..<3 { uploader.enqueue(sessionId: id, chunk: chunk(i)) }
+            let outcome = await uploader.settle(sessionId: id)
+            XCTAssertEqual(sent, [0, 1, 1], "one more try at Stop, and nothing more is sent into it")
+            XCTAssertEqual(outcome.failed, [1, 2])
+            XCTAssertEqual(outcome.over, ended ? ChunkUploader.endedKeptMessage : nil)
+            XCTAssertEqual(files(id), ["chunk_1.body", "chunk_2.body", "manifest.json"])
+            XCTAssertTrue(uploader.holdsUnsentAudio(account: 7))
         }
-        uploader.open(sessionId: "s34", uploadURL: URL(string: "http://x/c")!)
-        for i in 0..<3 { uploader.enqueue(sessionId: "s34", chunk: chunk(i)) }
-        let outcome = await uploader.settle(sessionId: "s34")
-        XCTAssertEqual(sent, [0, 1], "not retried, and nothing more is sent into it")
-        XCTAssertEqual(outcome.fatalMessage, ChunkUploader.sessionNotFoundMessage)
-        XCTAssertEqual(files("s34"), ["manifest.json"])
-        XCTAssertFalse(uploader.holdsUnsentAudio(account: 7))
-
-        let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
-        relaunched.transport = { [unowned self] request, file in
-            sent.append(self.index(of: request, file: file))
-            return self.answer(request, 202)
-        }
-        XCTAssertEqual(relaunched.resumePending(account: 7), [])
-        try await Task.sleep(nanoseconds: 30_000_000)
-        XCTAssertEqual(sent, [0, 1])
-        XCTAssertEqual(files("s34"), [])
-
-        // A 404 without the code (not the server's answer about the recording) deletes nothing.
-        uploader.transport = { [unowned self] request, _ in self.answer(request, 404, "<html>Not Found</html>") }
-        uploader.open(sessionId: "s37", uploadURL: URL(string: "http://x/c")!)
-        uploader.enqueue(sessionId: "s37", chunk: chunk(0))
-        let plain = await uploader.settle(sessionId: "s37")
-        XCTAssertNil(plain.fatalMessage)
-        XCTAssertEqual(files("s37"), ["chunk_0.body", "manifest.json"])
     }
 
-    // ...but only for a recording made under the account signed in now, while
-    // it still is. A queue an earlier build left may be another account's; a
-    // recording of another account is never sent, so it gets no answer; an
-    // answer that comes after a sign-out the server caused deletes nothing.
-    func testANotFoundAnswerDeletesNothingUnlessTheRecordingsAccountIsSignedIn() async throws {
-        // 1. A queue from an earlier build, taken by account 8.
-        uploader.transport = { _, _ in throw URLError(.notConnectedToInternet) }
+    // The person discarded the recording on this phone (the answer names it by
+    // this phone's key): the only answer that deletes audio. What the recorder
+    // still hands over goes nowhere.
+    func testARecordingDiscardedOnThisPhoneLeavesIt() async throws {
+        uploader.resumePending(account: 7)
+        var sent: [Int] = []
+        var over = 0
+        uploader.onOver = { _, words in
+            XCTAssertNil(words)
+            over += 1
+            return false
+        }
+        uploader.transport = { [unowned self] request, file in
+            sent.append(self.index(of: request, file: file))
+            return self.answer(request, 404, #"{"error":"This recording was discarded.","code":"session_discarded"}"#)
+        }
         uploader.open(sessionId: "s35", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s35", chunk: chunk(0))
-        _ = await uploader.settle(sessionId: "s35")
-        let adopter = ChunkUploader(root: root, useBackgroundSession: false)
-        adopter.delay = { _ in 0.001 }
-        var answered = 0
-        adopter.transport = { [unowned self] request, _ in
-            answered += 1
-            return self.answer(request, 404, self.notFoundBody)
-        }
-        adopter.resumePending(account: 8)
-        let adopted = await adopter.settle(sessionId: "s35")
-        XCTAssertGreaterThan(answered, 0)
-        XCTAssertNil(adopted.fatalMessage)
-        XCTAssertEqual(files("s35"), ["chunk_0.body", "manifest.json"], "kept: it may be another account's")
-        uploader.forget(sessionId: "s35")
+        uploader.enqueue(sessionId: "s35", chunk: chunk(1))
+        let outcome = await uploader.settle(sessionId: "s35")
+        uploader.enqueue(sessionId: "s35", chunk: chunk(2))
+        XCTAssertEqual(sent, [0])
+        XCTAssertEqual(over, 1)
+        XCTAssertTrue(outcome.gone, "nothing to finalize, and nothing to discard")
+        XCTAssertEqual(files("s35"), [])
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: 7))
+    }
 
-        // 2. Account 7's recording while account 8 is signed in: never sent.
+    // An answer that comes after a sign-out the server caused changes nothing
+    // on the phone.
+    func testAnAnswerAfterASignOutDeletesNothing() async throws {
         uploader.resumePending(account: 7)
-        uploader.open(sessionId: "s36", uploadURL: URL(string: "http://x/c")!)
-        uploader.enqueue(sessionId: "s36", chunk: chunk(0))
-        _ = await uploader.settle(sessionId: "s36")
-        uploader.hold()
-        var sentUnderEight = 0
-        uploader.transport = { [unowned self] request, _ in
-            sentUnderEight += 1
-            return self.answer(request, 404, self.notFoundBody)
-        }
-        uploader.resumePending(account: 8)
-        try await Task.sleep(nanoseconds: 30_000_000)
-        XCTAssertEqual(sentUnderEight, 0)
-        XCTAssertEqual(files("s36"), ["chunk_0.body", "manifest.json"])
-
-        // 3. Account 7 again; its request is in flight when the server refuses
-        // the sign-in and the app holds the queue; then the answer comes.
-        uploader.hold()
         var inFlight = false
         uploader.transport = { [unowned self] request, _ in
             inFlight = true
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { done.resume() }
             }
-            return self.answer(request, 404, self.notFoundBody)
+            return self.answer(request, 404, #"{"error":"x","code":"session_not_found"}"#)
         }
-        uploader.resumePending(account: 7)
+        uploader.open(sessionId: "s36", uploadURL: URL(string: "http://x/c")!)
+        uploader.enqueue(sessionId: "s36", chunk: chunk(0))
         try await waitUntil { inFlight }
         uploader.hold()
         try await Task.sleep(nanoseconds: 250_000_000)
@@ -1130,73 +1151,46 @@ final class ChunkUploaderTests: XCTestCase {
     /// A session whose recorder was running when "the app was killed": chunk 0
     /// stored, the manifest left open on disk.
     private func leaveRecordingSession(_ sid: String) async throws {
-        uploader.transport = { request, _ in
-            (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
-        }
+        uploader.transport = { [unowned self] request, _ in self.answer(request, 202) }
         uploader.open(sessionId: sid, uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: sid, chunk: chunk(0))
-        for _ in 0..<200 where uploader.outcome(sid).stored < 1 {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        try await waitUntil { uploader.outcome(sid).stored == 1 }
         XCTAssertEqual(uploader.outcome(sid).stored, 1)
     }
 
-    private func relaunch(at offset: TimeInterval = 0) -> ChunkUploader {
-        let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
-        relaunched.now = { Date().addingTimeInterval(offset) }
-        return relaunched
-    }
-
-    // #423 walk test: the app crashed mid-recording and relaunched inside the
-    // server's window. Its session is released (nothing records into it any
-    // more), once; a recording that was stopped is not.
-    func testRelaunchInsideTheWindowReleasesTheRecordingTheKilledAppLeft() async throws {
+    // #423 walk test: the app crashed mid-recording and was opened again. Nothing
+    // records into its session any more, so it is released and offered at once,
+    // whenever that is (A.247): the server knows whether another device has it.
+    // One whose Stop did not get through is released too. Both once.
+    func testARelaunchReleasesTheRecordingsTheKilledAppLeft() async throws {
         try await leaveRecordingSession("s10")
         uploader.open(sessionId: "s11", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s11", chunk: chunk(0))
         _ = await uploader.settle(sessionId: "s11")
-        XCTAssertEqual(relaunch().resumePending(releaseMargin: AudioCenter.releaseTimeout), ["s10"])
-        XCTAssertEqual(relaunch().resumePending(releaseMargin: AudioCenter.releaseTimeout), [], "released once")
-    }
-
-    // Review of #424: after the window another device may have continued the
-    // session; releasing it then would let the phone discard or clash with it.
-    func testRelaunchAfterTheWindowDoesNotRelease() async throws {
-        try await leaveRecordingSession("s13")
-        let later = relaunch(at: ChunkUploader.serverLiveWindow - AudioCenter.releaseTimeout)
-        XCTAssertEqual(later.resumePending(releaseMargin: AudioCenter.releaseTimeout), [])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("s13").path),
-                       "nothing left to upload: the session's files go either way")
-    }
-
-    // A manifest from an earlier build has no upload record: no release.
-    func testRelaunchWithNoUploadRecordDoesNotRelease() async throws {
-        try await leaveRecordingSession("s14")
-        let file = root.appendingPathComponent("s14").appendingPathComponent("manifest.json")
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        XCTAssertNotNil(json.removeValue(forKey: "lastUploadAt"))
-        try JSONSerialization.data(withJSONObject: json).write(to: file)
-        XCTAssertEqual(relaunch().resumePending(releaseMargin: AudioCenter.releaseTimeout), [])
-    }
-
-    func testMayReleaseOnlyInsideTheWindowLessTheMargin() {
-        let stored = Date()
-        let window = ChunkUploader.serverLiveWindow
-        func may(after age: TimeInterval, margin: TimeInterval = 5) -> Bool {
-            ChunkUploader.mayRelease(lastUploadAt: stored, now: stored.addingTimeInterval(age), margin: margin)
+        var released: [String] = []
+        func relaunch(answers: Bool = true) async {
+            let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
+            relaunched.release = { id in
+                released.append(id)
+                return answers
+            }
+            await relaunched.resumePending().value
         }
-        XCTAssertTrue(may(after: 0))
-        XCTAssertTrue(may(after: window - 5 - 0.5))
-        XCTAssertFalse(may(after: window - 5))
-        XCTAssertFalse(may(after: window + 60))
-        XCTAssertTrue(may(after: window - 0.5, margin: 0))
-        XCTAssertFalse(may(after: -1), "a clock that went back")
-        XCTAssertFalse(ChunkUploader.mayRelease(lastUploadAt: nil, now: stored, margin: 0), "no record")
+        await relaunch(answers: false)
+        XCTAssertEqual(released.sorted(), ["s10", "s11"])
+        XCTAssertEqual(files("s10"), ["manifest.json"], "no answer: again at the next launch")
+        released = []
+        await relaunch()
+        XCTAssertEqual(released.sorted(), ["s10", "s11"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        released = []
+        await relaunch()
+        XCTAssertEqual(released, [])
     }
 
-    // Its chunks still uploading: not reported. Recovered before they land, the
-    // continuation would reuse their indexes.
-    func testRelaunchDoesNotReportARecordingWithChunksStillToUpload() async throws {
+    // Its chunks still to be sent: released only after them. A form that took it
+    // before would end it without them.
+    func testARelaunchReleasesARecordingOnlyOnceAllOfItIsSent() async throws {
         uploader.transport = { _, _ in
             try await Task.sleep(nanoseconds: 30_000_000_000)
             throw URLError(.timedOut)
@@ -1204,15 +1198,28 @@ final class ChunkUploaderTests: XCTestCase {
         uploader.open(sessionId: "s12", uploadURL: URL(string: "http://x/c")!)
         uploader.enqueue(sessionId: "s12", chunk: chunk(0))
         try await Task.sleep(nanoseconds: 20_000_000)
+        uploader.hold()
+
         let relaunched = ChunkUploader(root: root, useBackgroundSession: false)
         relaunched.delay = { _ in 0.001 }
-        relaunched.transport = { request, _ in
-            (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+        var online = false
+        var log: [String] = []
+        relaunched.release = { id in
+            log.append("release \(id)")
+            return true
         }
-        XCTAssertEqual(relaunched.resumePending(), [])
-        let outcome = await relaunched.settle(sessionId: "s12")
-        XCTAssertEqual(outcome.stored, 1)
-        uploader.forget(sessionId: "s12")
+        relaunched.transport = { [unowned self] request, file in
+            if !online { throw URLError(.notConnectedToInternet) }
+            log.append("chunk \(self.index(of: request, file: file))")
+            return self.answer(request, 202)
+        }
+        await relaunched.resumePending().value
+        XCTAssertEqual(log, [])
+        // The connection is back.
+        online = true
+        relaunched.sendWaiting()
+        try await waitUntil { files("s12").isEmpty }
+        XCTAssertEqual(log, ["chunk 0", "release s12"])
     }
 
     func testRelaunchResumesPendingChunks() async throws {
@@ -1230,7 +1237,7 @@ final class ChunkUploaderTests: XCTestCase {
         var sentIndexes: [Int] = []
         relaunched.transport = { [unowned self] request, file in
             sentIndexes.append(self.index(of: request, file: file))
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         relaunched.resumePending()
         let outcome = await relaunched.settle(sessionId: "s6")
@@ -1384,7 +1391,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
     }
 
     private func status(_ code: Int) -> (URLRequest, URL) async throws -> (Data, HTTPURLResponse) {
-        { request, _ in (Data(), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!) }
+        { request, _ in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!) }
     }
 
     /// A recording whose only piece the server refused with a 401.
@@ -1415,7 +1422,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         var sent = 0
         uploader.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         try signInAgain()
         let outcome = await uploader.settle(sessionId: "s50")
@@ -1438,6 +1445,29 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         await app.accountDeletionScheduled(deleteOn: nil)
         log.note("recorder stopped")
         XCTAssertEqual(log.files(), [])
+    }
+
+    /// A refusal for the sign-in before (A.254): the next one stays, and what it says about a deleted
+    /// account counts for that one's audio.
+    func testALate401EndsOnlyTheDeletedAccountsAudio() async throws {
+        app.audio.didSignIn(account: 5)
+        await recordWhileTheSignInIsRefused("s58")
+        let before = app.signIns
+        await app.signOutLocally()
+        try signInAgain()
+        app.handle(.unauthorized(), askedBy: before)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(app.phase, .signedIn)
+        XCTAssertFalse(uploader.isHeld)
+
+        await app.signOutLocally()
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, Self.userJSON.replacingOccurrences(of: "\"id\":5", with: "\"id\":9")))
+        app.audio.didSignIn(account: 9)
+        app.handle(.unauthorized(DeletedAccount(account: 5, deleteOn: nil, restorable: false)), askedBy: before)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(app.phase, .signedIn)
+        XCTAssertEqual(app.user?.id, 9)
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: 5))
     }
 
     func testA401ToWhoAmIAndLeavingTheRestoreQuestionKeepTheAudioToo() async throws {
@@ -1474,7 +1504,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertFalse(uploader.holdsUnsentAudio(account: nil), "confirmed: deleted")
         // Where the account is not known, the question says every account's audio goes.
-        XCTAssertTrue(SignOutQuestion.everyAccount.message.contains("deletes all of it from this phone, for every account"))
+        XCTAssertTrue(SignOutQuestion.everyAccount(.audio).message.contains("deletes all of it from this phone, for every account"))
     }
 
     /// The Terms screen's own button (#986), pressed in the real screen.
@@ -1502,7 +1532,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
             asked = window.rootViewController?.presentedViewController as? UIAlertController
         }
-        XCTAssertEqual(asked?.message, SignOutQuestion.signOut.message)
+        XCTAssertEqual(asked?.message, SignOutQuestion.signOut(.audio).message)
         XCTAssertEqual(app.phase, .signedIn, "nothing happens before the answer")
         XCTAssertTrue(uploader.holdsUnsentAudio(account: 5))
     }
@@ -1558,7 +1588,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         var sent = 0
         uploader.transport = { request, _ in
             sent += 1
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
         }
         return { sent }
     }

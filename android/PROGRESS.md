@@ -247,8 +247,9 @@ wrapper jar; backups leave the web views' store out.
   Reply and Auto-generate (locked off for public and circles entries).
   Server drafts: saved 1 s after typing and every 3 s, one save at a time, a
   delete waiting for a save on its way (#425), saved when the form leaves the
-  screen and from `ON_STOP`; an edit draft older than the entry offered,
-  never loaded over it (#761, #766), the edit's `base_content` and the
+  screen and from `ON_STOP` (since A.246 more, below); an edit draft older than
+  the entry offered, never loaded over it (#761, #766), the edit's
+  `base_content` and the
   newer-version refusal (#799). The send order: content required,
   Regenerate audio?, Apply to replies too?, the 100,000-character cap and
   Long entry, This reply will be public (with Don't show this again); Not
@@ -1918,7 +1919,9 @@ only once the Terms are accepted. Tests: `TermsWaysOutTest` (9),
   is told of a deleted account when the person deletes it here, when the
   server refuses its sign-in and says so, at the restore question
   (`AccountRestoreModel`), and by an answer that names it while nobody is
-  signed in (`AppState.handle`).
+  signed in (`AppState.handle`). What the person wrote and Loore doesn't have
+  (A.246) goes the same way at the same places (`AppState.accountDeleted`,
+  `UnsentTexts.accountDeleted`).
 - Tests: `DeletionSheetsTest`, `AppContainerTest`, `RestoreQuestionTest`,
   `TermsWaysOutTest`, `TermsTextTest`.
 
@@ -1981,6 +1984,32 @@ For an account that signed up without an invitation (`free_period.source`
 - Tests: core `FirstQuestionTest`, `FreePeriodStartTest`, `OnboardingTest`,
   `VoiceTurnTest`, `VoiceScreenModelTest`; app `FirstVisitScreensTest`,
   `BetaWalkScreensTest`.
+
+## The account's defaults are read again (A.254, 2026-12-25)
+
+- Default privacy and Default AI usage can be set on another device.
+  `AppState.refreshOnReturn` reads them again whenever the app is in front again
+  or its connection is back; `refreshAccountDefaults` when a new entry's form
+  opens and when Voice opens without a thread, at most once in 30 seconds after
+  the last reading that succeeded. Nothing waits for it. Only the two are taken
+  from the answer. A failure changes nothing. The same on the web and the
+  iPhone.
+- With payments on every return reads the whole user, as before.
+- Only the answer to the newest request counts, and only if nothing of the user
+  was changed here since it was asked for; otherwise the account is read once
+  more (`askForUser`, `readUserAgain`).
+- An answer that sets the user or a part of it counts only for the sign-in that
+  asked for it (`forThisSignIn`). So does a refusal: one for an ended sign-in no
+  longer signs out the one that follows (`AppState.handle`, `asked`).
+- An open form follows them where nothing was picked (`followAccountDefaults`).
+  A form that holds text or a recording takes only what is stricter; where it
+  then differs from the account's default, the form without craft mode shows its
+  two selectors until "Discard draft" or Send.
+- What a text was written under stays with it on this phone, in every form that
+  takes it, also after a restart (`Writing.under`; `UnsavedDrafts.note` and
+  `noted`, in `UnsentTexts` by the draft's version; docs/DRAFTS.md, "A new entry
+  keeps the stricter defaults"). Nothing is saved at the server for it.
+- Tests: `AccountDefaultsTest`, `HeldDefaultsTest`, `AccountDefaultsScreenTest`.
 
 ## Glean asks its own question (2026-12-22)
 
@@ -2067,7 +2096,8 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   new entry. A draft that could not be read keeps the key.
 - Another form at the same place (Write New Entry beside Text mode, a reply
   open in two tabs) that is sent or discarded takes only the phone's copy
-  away: a text still waiting for its second press keeps its key.
+  away: a text still waiting for its second press keeps its key. While another
+  form's Send is on the way, the phone's copy stays (A.246).
 - A form that opens with the server's draft takes the phone's key with it (not
   an edit). Without that, Send on a slow connection, the thread page left (or
   Write New Entry closed) and opened again during the press saved the entry
@@ -2197,9 +2227,11 @@ Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`
   nothing is saved: the first text takes the choice along.
 - While the form dictates, and until the text is in it, a choice is also saved
   at once with the recording's own draft (`RecordingSettings`, `POST
-  …/streaming/<id>/settings`): everything chosen so far, one request at a
-  time, as soon as the recording has its id. Without an answer or with a 5xx
-  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  …/streaming/<id>/settings`): each choice once, one request at a time, as
+  soon as the recording has its id. What the server has answered does not go
+  again with the next choice, because something else can have been chosen for
+  the recording on another device since. Without an answer or with a 5xx it
+  goes again after 3 s, also when the form is gone; a refusal (4xx: an
   entry already, or discarded) is final, and the choice stays in the form. The
   same while a recording that waited is turned into text. After a failure the
   recording waits in this place, so a later choice still reaches it, but never
@@ -2211,12 +2243,8 @@ Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`
   dictation has its own draft, which takes the choice too. None chosen
   meanwhile is for the text: the recording goes on to its end. AI usage None
   locks only the start: Stop, Resume, "Stop & save" and Retry always work.
-- What a form could not save when it left the screen, without a connection, is
-  kept for the session (`UnsavedDrafts`): it is tried again every 3 s, as in
-  an open form, until it is saved or refused (4xx), and the next form at the
-  same place goes on with it. Not when the draft was written on or removed on
-  another device meanwhile, nor when the entry being edited was changed: then
-  what the server has stands.
+- What a form could not save when it left the screen, without a connection,
+  stays with its settings (A.246, below).
 - Opened again, the form takes over what the server answers with the draft
   (`NodeFormModel.takeSettings`), as if it had been chosen in it; null leaves
   the form's own start. What is chosen in the form before the draft arrives was
@@ -2243,6 +2271,66 @@ Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`
   sheet with its two selectors and Discard draft, with and without craft
   mode, and without a connection), `DictationButtonTest` (the buttons with
   None chosen while it records).
+
+## What a person writes stays until they send or discard it (2026-12-25, A.246)
+
+Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
+
+- **A form's text and what it knows of its draft** are one object (`Writing`):
+  the form's name (`form_key`), the number of its last change (`revision`), the
+  stored draft it goes on with (`version`, sent as `continues`), the settings,
+  an edit's `base_content`, a recording's `session_id` and the account. A
+  deletion names what was sent (`Sent`) or shown, never more.
+- **The answer to Send is for what was sent.** The box stays open while it is
+  awaited. A form at the place that holds something else by then, this one or
+  one opened since, stays open with it and says so just above Send, also over
+  the keyboard ("What you sent is saved as an entry. Send saves this text as a
+  new one."); the page does what doesn't leave it (`onSavedMeanwhile`). The
+  others let go of the same text (`NodeFormModel.succeed`, `OpenForm`). The
+  deletion names the new entry
+  (`entry_id`): the server then takes an earlier state of its text along. After
+  an edit's Save the edit on offer goes only if it was written on an older
+  version of the entry, and a form that stays open goes on from the entry's text
+  as the server answers it: it doesn't store a change of the spaces around one.
+- **A draft that comes in late** never takes the place of what was begun here: a
+  typed text, a dictation, a Send that waits (`hasBegun`). It is offered below
+  the box, like any other draft that lies under the one shown, and the line
+  above it names the settings chosen for it that are stricter than the form's
+  (`olderDraftNotice`), because a copied text gets the form's. When the server
+  doesn't say whether there is a draft, the form says so and asks again after 3,
+  6, 12, 24 and then every 30 s, and at once when the connection is back
+  (`DraftAutosaver.askUntilAnswered`).
+- **What the server doesn't have yet** stays when the form closes
+  (`UnsavedDrafts`): saved at once, tried again every 3 s and when the
+  connection is back, and the next form at the place goes on with it. It is on
+  the phone, too (`UnsentTexts`, in `noBackupFilesDir`, a file for each text in
+  its account's folder), because Android can end the app without a word: at the
+  next launch it is saved, or stands in the form. It goes once the server has it
+  or it is sent or discarded, and with the person's own sign-out, which asks
+  first as it does for recorded audio (`SignOutQuestion`, `UnsentHere`).
+- **Forms at one place that show the same** follow each other
+  (`UnsavedDrafts.together`): Text mode's stays open behind Write New Entry, and
+  a setting chosen in the one counts in the other before it sends. Also while
+  the text isn't saved yet: the form that changes or discards it takes over what
+  is to be saved from the one it was written in (`UnsavedDrafts.takeOver`).
+- **A text stays under what it was written under:** two pages can have different
+  copies of one entry, and without a connection nobody knows which one is older.
+  A reply or an edit that another form goes on with starts there with the
+  stricter one of what was shown when it was written and of what this page has
+  (`Writing.under`, on the phone too), unless something was chosen by hand. A
+  form that couldn't read the entry when it opened does so once the server
+  answers about its draft, and takes the settings where they are stricter.
+- **An older server** names no `version` and keeps one draft for a new entry and
+  for each reply. A draft that comes in late goes before what was typed there,
+  because the next save would replace it (`showBefore`); each deletion names
+  the draft's `draft_id` for it.
+- Heuristics (the web's): the pauses above, and a form waits at most 5 s for
+  what is on its way before it asks for its draft.
+- What is left: what the server or the form said about a recording (its note)
+  is not kept over an ended app.
+- **Tests:** core `ChangedAfterSendTest`, `DraftNotLoadedTest`,
+  `LeavingFormsTest` (all three against `DraftServer`, the server's rules in
+  small), `SignOutQuestionTest`; app `ChangedAfterSendScreenTest`.
 
 ## Recorded audio stays on the phone until the server has it (2026-12-25, A.247)
 
@@ -2300,9 +2388,7 @@ Android's half of #769, #752 and #987; the server's is
   offers there what it left behind.
 - A typed text and a recording in one place (#1027): whichever is newer, the
   text stands in the box and the recording is offered (`older_draft`,
-  `interrupted`). `older_draft` comes only to a request with a `form_key`, so
-  the form asks a second time with one when a recording lies on top; its other
-  requests stay without. "Discard" at the offer leaves the text.
+  `interrupted`). "Discard" at the offer leaves the text.
 - A recording's words never stand in the form, or in its draft, with more open
   settings than the recording has (`docs/DRAFTS.md`, "The words of a recording
   keep its settings"; `NodeFormModel.takeRecorded`, `recorded`). In a dictation
@@ -2310,15 +2396,17 @@ Android's half of #769, #752 and #987; the server's is
   form shows the stricter of the two, without craft mode too, each save names
   both, and it stays so when the entry above becomes more open. A choice made
   after the recording began, or after "Recover", counts for the whole and goes
-  to the recording at once; one from before only where it is stricter. The
-  recording's settings are those the server names beside it (`recorded`), after
-  "Recover" the ones that come with its text: what a new text starts with here
-  can be older than what the server has. An older server names only a chosen
-  setting that is stricter than that; one it leaves out stays as the offer had
-  it. A choice that is still on its way to the recording counts in the next
-  form, too (`RecordingChoices.newest`). A text that doesn't come, or is
-  discarded, leaves the form with its own settings, and so does a dictation that
-  is left with Text mode's form, unless words of it are in what the person wrote.
+  to the recording at once; one from before only where it is stricter, which the
+  request says (`only_stricter`), because something stricter can have been
+  chosen for the recording elsewhere. The recording's settings are those the
+  server names beside it (`recorded`), after "Recover" the ones that come with
+  its text: what a new text starts with here can be older than what the server
+  has. An older server names only a chosen setting that is stricter than that;
+  one it leaves out stays as the offer had it. A choice that is still on its way
+  to the recording counts in the next form, too (`RecordingChoices.newest`). A
+  text that doesn't come, or is discarded, leaves the form with its own
+  settings, and so does a dictation that is left with Text mode's form, unless
+  words of it are in what the person wrote.
 - The box can be changed while a dictation becomes text, and what was changed
   stays (`SpokenText`, the web's `utils/lateWords.js`): only paragraphs that are
   new are added, at their place in the recording, or at the end where the person
@@ -2368,8 +2456,6 @@ Android's half of #769, #752 and #987; the server's is
 
 Behaviours the iPhone app has too, kept the same on Android for now:
 
-- A draft that arrives after the person started typing in a new form
-  replaces the typing (B8).
 - An inline reply set to AI usage None still asks for the automatic reply
   when auto-generate is on; the server refuses it and a toast says why,
   instead of "Turning off auto-generate" (B9).
@@ -2414,6 +2500,18 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
 | More | the Logout and craft-mode questions |
 | Proposal card | the row "+" text |
 | Sign-in | session (unchanged) |
+
+## The Profile page says when an edit waits (2026-12-25, #619, A.248)
+
+While an edit the person saved is not in the profile yet, the page says
+between the meta line and the divider, over the text and over the editor:
+"Some of your edits are not in this version yet. The next update adds
+them." The same words, place and look as on the web and the iPhone
+(`DocStatusLine`; TalkBack reads it when it appears). It reads
+`edits_waiting` of the dashboard's `latest_profile`; a server that doesn't
+send the field means no line. The version history shows single versions and
+has no line. Tests: `ProfileWaitingEditTest` (core), `ProfileScreenTest`
+(app, with a server of its own; draws the page to `LOORE_SNAPSHOT_DIR`).
 
 ## Decisions taken while building
 

@@ -94,20 +94,27 @@ class DictationFormTest : StubbedAppTest() {
         assertNull("AI usage None asks for no reply", sent["auto_generate"])
         assertEquals("hello", sent.str("content"))
         assertNull("sent once", model.streamingSessionId)
-        assertTrue(calls.contains("DELETE /api/drafts/"))
+        assertNotNull("whose text it is", sent.str("form_key"))
+        assertEquals("0", sent.str("revision"))
     }
 
     @Test
     fun textModeSavesARecordedEntryWithTheFormsSettings() = test {
         backend.stub { json(201, """{"id":31,"user_node_id":31}""") }
-        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.OFF, "k", streamingSessionId = "s2"), app)
+        TextMode.submit(
+            NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.OFF, "k", streamingSessionId = "s2", formKey = "f", revision = 3), app,
+        )
         val plain = body("POST /api/drafts/streaming/s2/save-as-node")!!
+        assertEquals("f 3", "${plain.str("form_key")} ${plain.str("revision")}")
         assertEquals("private", plain.str("privacy_level"))
         assertEquals("none", plain.str("ai_usage"))
         assertNull(plain["agentic"])
         assertNull(plain["auto_generate"])
-        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PUBLIC, AIUsage.TRAIN, "k", streamingSessionId = "s3"), app)
+        TextMode.submit(
+            NodeFormSubmission("hi", null, PrivacyLevel.PUBLIC, AIUsage.TRAIN, "k", streamingSessionId = "s3", formKey = "f", revision = 4), app,
+        )
         val agentic = body("POST /api/drafts/streaming/s3/save-as-node")!!
+        assertEquals("f 4", "${agentic.str("form_key")} ${agentic.str("revision")}")
         assertEquals("public", agentic.str("privacy_level"))
         assertEquals("train", agentic.str("ai_usage"))
         assertEquals(true, agentic.flag("agentic"))
@@ -174,7 +181,7 @@ class DictationFormTest : StubbedAppTest() {
         model.streamingSessionId = "s1"
         model.submit()
         val sent = body(saveAsNode)!!
-        assertEquals(setOf("content", "privacy_level", "ai_usage", "send_key", "parent_id"), sent.keys)
+        assertEquals(setOf("content", "privacy_level", "ai_usage", "send_key", "parent_id", "form_key", "revision"), sent.keys)
         assertEquals(40, captured?.id)
         assertEquals(PrivacyLevel.PRIVATE, captured?.privacy)
         assertFalse(calls.contains("POST /api/nodes/"))

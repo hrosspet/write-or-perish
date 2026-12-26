@@ -182,6 +182,25 @@ class ProfileTextsTest {
     }
 }
 
+/** The page says when an edit of the person's waits to be merged into the text it shows (#619). */
+class ProfileWaitingEditTest {
+    private fun line(field: String): String? =
+        ProfileTexts.waitingLine(LatestProfile.from(LooreJson.parseObject("""{"id":1,"content":"c"$field}"""))!!)
+
+    @Test
+    fun aWaitingEditHasItsLine() =
+        assertEquals("Some of your edits are not in this version yet. The next update adds them.", line(",\"edits_waiting\":true"))
+
+    @Test
+    fun withNothingWaitingThereIsNoLine() = assertNull(line(",\"edits_waiting\":false"))
+
+    @Test
+    fun aServerThatDoesNotSayMeansNoLine() {
+        assertNull(line(""))
+        assertNull(line(",\"edits_waiting\":null"))
+    }
+}
+
 /** The page's saves against a stubbed backend. */
 class ProfileModelTest : StubbedAppTest() {
     private fun dashboard(id: Int, content: String, tts: Boolean = false) =

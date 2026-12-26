@@ -88,6 +88,8 @@ final class AppState {
     let audio = AudioCenter()
     /// Settings chosen for a recording's text, on their way to its draft (A.245).
     let recordingSettings = RecordingSettings()
+    /// The writing forms and what they have that Loore doesn't yet (A.246).
+    let writings: Writings
     /// Node-link titles for markdown bodies (session cache, M2).
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
@@ -100,7 +102,9 @@ final class AppState {
     let shareSignIn: ShareSignIn
 
     private(set) var phase: Phase = .launching
-    private(set) var user: CurrentUser?
+    private(set) var user: CurrentUser? {
+        didSet { userChanges += 1 }
+    }
     /// Session flag: block cost actions up front (web `utils/spendCap` `isSpendBlocked`).
     private(set) var spendCapped = false
     /// The "LIMIT REACHED" banner text while it shows.
@@ -117,6 +121,14 @@ final class AppState {
     /// it shows over the Terms screen, which is there when it closes.
     private(set) var updatesBeforeTerms = false
 
+    /// How often `user` was set, how often it was asked for, whether the newest answer is on
+    /// its way, and when the last one that counted was asked for (`askForUser`).
+    @ObservationIgnored private var userChanges = 0
+    @ObservationIgnored private var usersAsked = 0
+    @ObservationIgnored private var isUserUnderWay = false
+    @ObservationIgnored private var accountReadAt: Date?
+    /// The time (tests set their own).
+    @ObservationIgnored var clock: () -> Date = { Date() }
     private var updatesFetched = false
     private var changelogBeforeTermsFetched = false
     /// Sections shown before the terms this launch: the ask after them leaves
@@ -137,7 +149,8 @@ final class AppState {
          secureStore: SecureStore = KeychainStore(),
          defaults: UserDefaults = .standard,
          earlierInstallData: Bool? = nil,
-         shareSignIn: ShareSignIn? = nil) {
+         shareSignIn: ShareSignIn? = nil,
+         unsavedTexts: UnsavedTextFiles? = nil) {
         self.launch = launch
         self.secureStore = secureStore
         self.defaults = defaults
@@ -149,6 +162,10 @@ final class AppState {
         // Read before `ChunkUploader.shared` (below) creates its folder.
         self.earlierInstallData = earlierInstallData
             ?? InstallCheck.hasEarlierData(defaults: defaults, uploadsFolder: ChunkUploader.defaultRoot)
+        // On the phone's storage; in tests in memory only, unless they give a folder.
+        writings = Writings(files: unsavedTexts
+            ?? (secureStore is KeychainStore ? UnsavedTextFiles(UnsavedTextFiles.defaultFolder) : nil),
+                            recordingSettings: recordingSettings)
         let env = AppEnvironment.resolveCurrent(launch: launch)
         environment = env
         let api = APIClient(environment: env)
@@ -224,8 +241,9 @@ final class AppState {
             for cookie in api.cookieStorage.cookies ?? [] { api.cookieStorage.deleteCookie(cookie) }
         }
         #endif
-        // Recorded audio of a deleted account whose 30 days have ended (#777).
+        // Recorded audio and unsaved text of a deleted account whose 30 days have ended (#777).
         audio.uploader.removeEnded()
+        writings.removeEnded()
         // The first launch after an install forgets the sign-in an earlier install
         // left in the Keychain; an update keeps it (`InstallCheck`). Not while the
         // phone's storage is locked: UserDefaults may not be readable then, and the
@@ -262,10 +280,11 @@ final class AppState {
     /// Only `user` is read here, so the server leaves out the profile and decrypts
     /// nothing (#481); the Profile page asks for the profile itself.
     func loadUser() async {
+        let signIn = signIns
         do {
-            let dashboard: DashboardResponse = try await api.get(
-                APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")])
-            didLoad(dashboard.user)
+            if let answer = try await askForUser() { didLoad(whole(answer)) }
+        } catch _ where signIn != signIns {
+            return
         } catch APIError.unauthorized(let deleted) {
             await signOutLocally(deleted: deleted)
         } catch let error as APIError {
@@ -307,6 +326,7 @@ final class AppState {
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
         audio.didSignIn(account: newUser.id)
+        writings.signedIn(account: newUser.id, api: api)
         if newUser.approved, !newUser.notLetIn { profileWatcher.userLoaded(newUser) }
         keepShareSignIn()
     }
@@ -361,15 +381,94 @@ final class AppState {
 
     static let paymentFailedMessage = "Your last payment didn't go through, so Loore doesn't reply for now."
 
+    /// An answer that sets the user or a part of it counts only for the sign-in that asked for
+    /// it: `take` doesn't get one that comes after that has ended, also when the same account
+    /// has signed in again.
+    @discardableResult
+    func forThisSignIn<T>(_ ask: () async throws -> T, take: (T) -> Void) async rethrows -> T {
+        let signIn = signIns
+        let answer = try await ask()
+        if signIn == signIns { take(answer) }
+        return answer
+    }
+
+    /// An answer about the user. It counts if no newer one was asked for and nothing was
+    /// changed here meanwhile.
+    private struct UserAnswer {
+        let user: CurrentUser
+        let isNewest: Bool
+        let counts: Bool
+    }
+
+    /// nil when the sign-in that asked has ended meanwhile.
+    private func askForUser() async throws -> UserAnswer? {
+        usersAsked += 1
+        let (signIn, number, changes, at) = (signIns, usersAsked, userChanges, clock())
+        isUserUnderWay = true
+        defer { if number == usersAsked { isUserUnderWay = false } }
+        let dashboard: DashboardResponse = try await api.get(
+            APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")])
+        guard signIn == signIns else { return nil }
+        let isNewest = number == usersAsked
+        let counts = isNewest && changes == userChanges
+        if counts { accountReadAt = at }
+        return UserAnswer(user: dashboard.user, isNewest: isNewest, counts: counts)
+    }
+
+    /// For a reading that takes all of the answer whenever it comes: the account's defaults
+    /// stay as they are here if it doesn't count.
+    private func whole(_ answer: UserAnswer) -> CurrentUser {
+        var fresh = answer.user
+        if !answer.counts, let user, user.id == fresh.id {
+            fresh.defaultPrivacyLevel = user.defaultPrivacyLevel
+            fresh.defaultAIUsage = user.defaultAIUsage
+        }
+        return fresh
+    }
+
+    /// The user as the account has it now; nil for an answer that doesn't count. One that was
+    /// asked for before something was changed here can be older than that: then it is asked for
+    /// once more.
+    private func readUserAgain() async -> CurrentUser? {
+        let signIn = signIns
+        while phase == .signedIn, user != nil, signIn == signIns {
+            guard let answer = try? await askForUser(), answer.isNewest, answer.user.id == user?.id else { return nil }
+            if answer.counts { return answer.user }
+        }
+        return nil
+    }
+
+    /// The app is in front again, or its connection is back: the account may have changed on
+    /// another device. It is always read, also while an earlier request hangs; with payments
+    /// on the user as a whole.
+    func refreshOnReturn() async {
+        if user?.paymentsEnabled == true { await refreshPayments() } else { await readAccountDefaults() }
+    }
+
+    /// A new entry's form or Voice opens: the account's defaults are read again, not while an
+    /// answer is on its way, nor within `AccountDefaults.readEvery` of the last reading that
+    /// succeeded.
+    func refreshAccountDefaults() async {
+        if !isUserUnderWay, AccountDefaults.isDue(last: accountReadAt, now: clock()) { await readAccountDefaults() }
+    }
+
+    /// Default privacy and Default AI usage as the account has them now: they may have
+    /// changed on another device (A.254). Nothing waits for the answer. Only the two are
+    /// taken from it, so no screen changes under the person for another reason. A failure
+    /// changes nothing.
+    private func readAccountDefaults() async {
+        guard let fresh = await readUserAgain() else { return }
+        if fresh.defaultPrivacyLevel != user?.defaultPrivacyLevel { user?.defaultPrivacyLevel = fresh.defaultPrivacyLevel }
+        if fresh.defaultAIUsage != user?.defaultAIUsage { user?.defaultAIUsage = fresh.defaultAIUsage }
+    }
+
     /// Payments (#438): read the user again when the app comes back to the
     /// foreground or a reply was refused, so a subscription started or ended
     /// on the web shows without a relaunch. Nothing while payments are off.
     func refreshPayments() async {
-        guard phase == .signedIn, user?.paymentsEnabled == true else { return }
-        guard let dashboard: DashboardResponse = try? await api.get(
-            APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")]) else { return }
-        replaceUser(dashboard.user)
-        if !dashboard.user.aiRepliesPaused { subscriptionBannerMessage = nil }
+        guard user?.paymentsEnabled == true, let fresh = await readUserAgain() else { return }
+        replaceUser(fresh)
+        if !fresh.aiRepliesPaused { subscriptionBannerMessage = nil }
     }
 
     func applyEmailState(_ state: EmailState) {
@@ -390,16 +489,16 @@ final class AppState {
             await running.value
             return
         }
-        guard phase == .signedIn, let account = user?.id else { return }
-        let api = api
+        guard phase == .signedIn else { return }
+        let (api, signIn) = (api, signIns)
         let task = Task { [weak self] in
             let status: DataDeletionStatus? = try? await api.get(APIPath.accountData)
-            guard let self, let status, self.phase == .signedIn, self.user?.id == account else { return }
+            guard let self, let status, signIn == self.signIns else { return }
             self.applyDataDeletion(status)
         }
         dataDeletionRefresh = task
         await task.value
-        dataDeletionRefresh = nil
+        if dataDeletionRefresh == task { dataDeletionRefresh = nil }
     }
 
     /// The app came back to the foreground: a deletion that waits or runs may
@@ -414,11 +513,9 @@ final class AppState {
     /// the user is read again. A failure keeps the user as it is (the deletion
     /// state is set already); a 401 signs out as anywhere.
     func reloadUser() async {
-        guard phase == .signedIn,
-              let dashboard: DashboardResponse = try? await api.get(
-                APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")]),
-              phase == .signedIn, dashboard.user.id == user?.id else { return }
-        replaceUser(dashboard.user)
+        guard phase == .signedIn, let answer = try? await askForUser(),
+              phase == .signedIn, answer.user.id == user?.id else { return }
+        replaceUser(whole(answer))
     }
 
     /// The account's content was hidden or came back ("Delete all my content",
@@ -469,10 +566,11 @@ final class AppState {
         guard let user, user.approved else { return }
         let deviceZone = TimeZone.current.identifier
         guard deviceZone != user.timezone else { return }
+        let signIn = signIns
         Task {
             do {
                 let answer: TimezoneResponse = try await api.patch(APIPath.timezone, json: ["timezone": .string(deviceZone)])
-                self.user?.timezone = answer.timezone
+                if signIn == signIns { self.user?.timezone = answer.timezone }
             } catch {
                 log.info("timezone sync failed (non-fatal)")
             }
@@ -553,8 +651,10 @@ final class AppState {
     /// once they are accepted, so the first who-am-I had none and the
     /// no-subscription screen would stay until the next launch).
     func acceptTerms() async throws {
+        let signIn = signIns
         let _: TermsAcceptResponse = try await api.post(
             APIPath.termsAccept, json: ["version": .string(TermsText.version)])
+        guard signIn == signIns else { return }
         user?.termsUpToDate = true
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
@@ -571,8 +671,10 @@ final class AppState {
     /// form. Throws a refusal (No AI, the period not running) for Home to say.
     func openFirstQuestion(byVoice: Bool) async throws {
         let mode = byVoice ? "voice" : "text"
+        let signIn = signIns
         let thread: FirstQuestionThread = try await api.post(
             APIPath.freePeriodReflection, json: .object(["mode": .string(mode)]))
+        guard signIn == signIns else { return }
         if let freePeriod = thread.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
         if let path = byVoice ? thread.voicePath : thread.textPath,
            let route = AppRoute.parse(path, environment: environment) {
@@ -585,8 +687,9 @@ final class AppState {
     /// The person just wrote an entry (Voice or Text): Home no longer asks an
     /// uninvited person their first question (web `markHasOwnEntries`). Set
     /// here rather than read from the server again.
-    func markHasOwnEntries() {
-        if user?.hasOwnEntries == false { user?.hasOwnEntries = true }
+    /// - Parameter signIn: the one the entry was written in; nil: this one.
+    func markHasOwnEntries(signIn: Int? = nil) {
+        if signIn ?? signIns == signIns, user?.hasOwnEntries == false { user?.hasOwnEntries = true }
     }
 
     /// Home is the one an uninvited person lands on right after the start (the
@@ -620,8 +723,8 @@ final class AppState {
     /// `PUT /api/dashboard/user` with only the changed fields; replaces the user.
     @discardableResult
     func updateUser(_ fields: [String: JSONValue]) async throws -> CurrentUser {
-        let answer: UpdateUserResponse = try await api.put(APIPath.user, json: .object(fields))
-        replaceUser(answer.user)
+        let answer: UpdateUserResponse = try await forThisSignIn({ try await api.put(APIPath.user, json: .object(fields)) },
+                                                                 take: { replaceUser($0.user) })
         return answer.user
     }
 
@@ -639,10 +742,10 @@ final class AppState {
     /// choice wins). A failed save keeps the choice until the user loads again.
     func setGleanSource(_ key: String) {
         user?.gleanSource = key
-        let api = api
+        let (api, signIn) = (api, signIns)
         Task { [weak self] in
             let answer: UpdateUserResponse? = try? await api.put(APIPath.user, json: .object(["glean_source": .string(key)]))
-            guard let self, let answer, self.user?.gleanSource == key else { return }
+            guard let self, let answer, signIn == self.signIns, self.user?.gleanSource == key else { return }
             self.replaceUser(answer.user)
         }
     }
@@ -726,6 +829,7 @@ final class AppState {
     /// deletion grace period, and the restore question shows instead.
     func signInCompleted(landing: String? = nil) async {
         signIns += 1
+        audio.signInBegan()
         if AccountDeletion.isRestoreLanding(landing) {
             pendingLandingPath = nil
             phase = .restoreOffer
@@ -747,8 +851,8 @@ final class AppState {
     /// (401s) do not start a second sign-out, and leaving the page never
     /// waits for the web data removal.
     func accountDeletionScheduled(deleteOn: Date?) async {
-        // Recorded audio not yet on the server stays while the account can
-        // be restored, and goes when it no longer can (#777). Without the
+        // Recorded audio and text not yet on the server stay while the account
+        // can be restored, and go when it no longer can (#777). Without the
         // server's date: the grace period from now, as the page says.
         let deleted = user.map { user in
             DeletedAccount(account: user.id,
@@ -782,21 +886,28 @@ final class AppState {
     }
 
     /// Logout: `GET /auth/logout`, then forget everything local, with this
-    /// account's recorded audio that has not reached the server (#763: a
-    /// button asks first, `requestSignOut`).
+    /// account's recorded audio and text that have not reached the server (#763,
+    /// A.246: a button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
         let signIn = signIns
-        // A running recording's last piece goes while the session works (#768).
+        loggingOut = true
+        defer { loggingOut = false }
+        // A running recording's last piece goes while the session works (#768), and text not saved yet.
+        async let texts: Void = writings.saveAll()
         await audio.leaveRecordingBeforeSignOut()
+        await texts
         // The share sheet's token ends first, while the session still works.
         if signIn == signIns { await shareSignIn.end(api: api) }
         if signIn == signIns { await auth.signOut(while: { self.signIns == signIn }) }
         guard signIn == signIns else {
             // This sign-in ended by itself during a wait (a 401). The person
-            // agreed that its account's unsent audio goes; whoever signed in
-            // meanwhile keeps their session and their audio.
-            if phase == .signedOut { audio.uploader.reset(account: account) }
+            // agreed that its account's unsent audio and text go; whoever signed
+            // in meanwhile keeps their session and theirs.
+            if phase == .signedOut {
+                audio.uploader.reset(account: account)
+                writings.reset(account: account)
+            }
             return
         }
         resetSessionState(unsentAudio: .delete(account: account))
@@ -804,7 +915,11 @@ final class AppState {
 
     /// Raised when a sign-in ends on this phone and when one begins, so a
     /// sign-out that waited sees whether it is still about the same one.
-    @ObservationIgnored private var signIns = 0
+    @ObservationIgnored private(set) var signIns = 0 { didSet { api.asks(for: signIns) } }
+
+    /// A Logout is under way: the person knows, and has agreed that the unsent
+    /// audio goes, so a sign-in that ends meanwhile says nothing (A.249).
+    @ObservationIgnored private var loggingOut = false
 
     /// A file of the signed-in person on its way to `tmp/` (the export, an
     /// entry's audio). Nil when that sign-in ended meanwhile: the sign-out
@@ -827,10 +942,10 @@ final class AppState {
     /// of the account, this phone's too, and the share sheet's tokens with them.
     /// The app forgets its session as a Logout does and shows the sign-in
     /// screen. The phase changes before anything waits, so answers still in
-    /// flight (401s) do not start a second sign-out. Recorded audio not yet on
-    /// the server stays on the phone and is sent when the same account signs in
-    /// again, as after any sign-in the server ended (`signOutLocally`): the
-    /// question was about other devices, not about that audio.
+    /// flight (401s) do not start a second sign-out. Recorded audio and text not
+    /// yet on the server stay on the phone and are sent when the same account
+    /// signs in again, as after any sign-in the server ended (`signOutLocally`):
+    /// the question was about other devices, not about those.
     func signedOutEverywhere() async {
         resetSessionState(unsentAudio: .keep)
         shareSignIn.forget()
@@ -839,14 +954,25 @@ final class AppState {
 
     /// Forget everything local without calling the server: the server refused
     /// the sign-in (a 401), or the person left the restore question. Recorded
-    /// audio not yet on the server stays on the phone and is sent when the same
-    /// account signs in again (#763). When the 401 said the account is
-    /// deleted (`deleted`), it stays only while the account can be restored
-    /// (#777).
+    /// audio and text not yet on the server stay on the phone and are sent when
+    /// the same account signs in again (#763, A.246), which is said of the audio
+    /// (A.249). When the 401 said the account is deleted (`deleted`), they stay
+    /// only while the account can be restored (#777).
     func signOutLocally(deleted: DeletedAccount? = nil) async {
+        let signIn = signIns
+        let recording = audio.isRecording
+        let sending = audio.recordingInProgress
+        let unsent = phase == .signedIn && !loggingOut && signOutDeletesUnsentAudio
         shareSignIn.forget()
         await auth.clearLocalSession()
+        guard signIn == signIns, !audio.saysRecordingKept else {
+            // A second 401 of the same moment: the first one's sign-out is done,
+            // and what it said stays on the screen.
+            if let deleted { accountIsDeleted(deleted) }
+            return
+        }
         resetSessionState(unsentAudio: deleted.map(AudioCenter.UnsentAudio.keepUntilDeleted) ?? .keep)
+        if unsent { audio.sayRecordingKept(stopped: recording, alert: recording || sending) }
     }
 
     /// Whether Logout would delete recorded audio of this account that has not
@@ -856,19 +982,29 @@ final class AppState {
         audio.isRecording || audio.uploader.holdsUnsentAudio(account: user?.id)
     }
 
-    /// What the More screen's Logout asks; nil: its plain question.
-    var logoutQuestion: SignOutQuestion? {
-        if audio.isRecording { return .whileRecording }
-        return signOutDeletesUnsentAudio ? .logOut : nil
+    /// What of this account (of any, when the user could not be loaded) a sign-out would delete, as
+    /// Loore doesn't have it yet.
+    var unsentHere: UnsentHere? {
+        let audio = signOutDeletesUnsentAudio, text = writings.holdsUnsaved(account: user?.id)
+        return audio ? text ? .both : .audio : text ? .text : nil
     }
 
+    /// What the More screen's Logout asks; nil: its plain question.
+    var logoutQuestion: SignOutQuestion? {
+        unsentHere.map { audio.isRecording ? .whileRecording($0) : .logOut($0) }
+    }
+
+    /// What the question on a screen is about (`signOutQuestion`).
+    private(set) var signOutAsksAbout = UnsentHere.audio
+
     /// A sign-out button (#763): signs out at once, or, when this phone holds
-    /// audio of the account that has not reached Loore, sets `question` so
-    /// the screen asks first (`signOutQuestion`).
+    /// audio or text of the account that has not reached Loore, sets `question`
+    /// so the screen asks first (`signOutQuestion`).
     /// - Returns: the sign-out when it started at once.
     @discardableResult
     func requestSignOut(question: Binding<Bool>) -> Task<Void, Never>? {
-        guard !signOutDeletesUnsentAudio else {
+        if let unsentHere {
+            signOutAsksAbout = unsentHere
             question.wrappedValue = true
             return nil
         }
@@ -878,6 +1014,7 @@ final class AppState {
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
         signIns += 1
         audio.signedOut(unsentAudio: unsentAudio)
+        writings.signedOut(unsentAudio)
         recordingSettings.forget()
         user = nil
         phase = newPhase
@@ -897,6 +1034,8 @@ final class AppState {
         gleanWaitingTask?.cancel()
         gleanWaitingTask = nil
         gleanWaiting = nil
+        // The next sign-in asks for its own.
+        dataDeletionRefresh = nil
         pendingLandingPath = nil
         homeAfterStart = false
         router.reset()
@@ -933,28 +1072,40 @@ final class AppState {
         installEventHandler()
         self.user = user
         phase = user == nil ? .signedOut : .signedIn
+        writings.signedIn(account: user?.id, api: api)
     }
     #endif
 
     // MARK: API events
 
     private func installEventHandler() {
-        api.setEventHandler { [weak self] event in
-            Task { @MainActor in self?.handle(event) }
+        api.asks(for: signIns)
+        api.setEventHandler { [weak self] event, signIn in
+            Task { @MainActor in self?.handle(event, askedBy: signIn) }
         }
     }
 
-    func handle(_ event: APIEvent) {
+    /// The phone learned that an account, not the one signed in here, is deleted (#777).
+    func accountIsDeleted(_ deleted: DeletedAccount) {
+        audio.uploader.accountDeleted(deleted)
+        writings.accountDeleted(deleted)
+    }
+
+    /// - Parameter signIn: the sign-in whose request was answered so (nil: the present one). For
+    ///   another one it says nothing.
+    func handle(_ event: APIEvent, askedBy signIn: Int? = nil) {
+        let isOfThisSignIn = signIn ?? signIns == signIns
         switch event {
         case .unauthorized(let deleted):
-            guard phase == .signedIn else {
+            guard isOfThisSignIn, phase == .signedIn else {
                 // Signed out already, or while one is under way: what the
                 // answer says about a deleted account still applies (#777).
-                if let deleted { audio.uploader.accountDeleted(deleted) }
+                if let deleted { accountIsDeleted(deleted) }
                 return
             }
             if audio.call.waitsWithSignOut(event) { return }
             Task { await signOutLocally(deleted: deleted) }
+        case _ where !isOfThisSignIn: break
         case .spendCapped(let message):
             spendCapped = true
             spendCapBannerMessage = message

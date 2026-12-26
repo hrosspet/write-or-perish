@@ -783,9 +783,9 @@ final class CirclesFormTests: StubbedAppTestCase {
     func testANewEntryWithARecordingOrAnUploadNamesIt() {
         let (model, _) = form(NodeFormConfig(parentId: nil))
         XCTAssertFalse(model.audience.showsRecordingNote)
-        model.streamingSessionId = "s1"
+        model.writing.sessionId = "s1"
         XCTAssertTrue(model.audience.showsRecordingNote)
-        model.streamingSessionId = nil
+        model.writing.sessionId = nil
         XCTAssertFalse(model.audience.showsRecordingNote)
         model.uploadedFile = PickedAudioFile(url: URL(fileURLWithPath: "/tmp/x.m4a"), name: "x.m4a", size: 10)
         XCTAssertTrue(model.audience.showsRecordingNote)
@@ -803,7 +803,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         }
         let (model, result) = form(NodeFormConfig(parentId: nil))
         model.content = "to my friends"
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         model.audience.circleIds = [3]
         model.audience.namesChanged("@dana")   // not yet looked up: the sentence does not name dana
         XCTAssertTrue(model.sharesEntry)
@@ -845,7 +845,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         }
         let (model, result) = form(NodeFormConfig(parentId: nil))
         model.content = "see {quote:7}"
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         model.audience.circleIds = [3]
         await model.submit()
         XCTAssertNil(result())
@@ -876,7 +876,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         }
         let (model, result) = form(NodeFormConfig(parentId: nil))
         model.content = "x"
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         await model.submit()
         XCTAssertEqual(model.error, CircleAudienceState.noReadersMessage)
         model.audience.namesChanged("@nobody")
@@ -899,7 +899,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         defaults.set(true, forKey: DefaultsKey.agenticReply)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
         model.content = "agentic and shared"
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         model.audience.namesChanged("ben ")
         await waitForSentence(model)
         await model.submit()
@@ -1006,20 +1006,23 @@ final class CirclesFormTests: StubbedAppTestCase {
             default: return .json(200, "{}")
             }
         }
-        let (model, result) = form(NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .circles,
-                                                               initialAIUsage: .chat, hasChildren: true)))
-        await model.start()
-        XCTAssertEqual(model.audience.circleIds, [3])
-        XCTAssertEqual(model.audience.namesText, "@ben")
-        XCTAssertFalse(model.audience.changed)
+        let shared = NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .circles,
+                                                initialAIUsage: .chat, hasChildren: true))
+        let (first, _) = form(shared)
+        await first.start()
+        XCTAssertEqual(first.audience.circleIds, [3])
+        XCTAssertEqual(first.audience.namesText, "@ben")
+        XCTAssertFalse(first.audience.changed)
         // Unchanged: saved without asking about the replies.
-        await model.submit()
-        XCTAssertNil(model.dialog)
+        await first.submit()
+        XCTAssertNil(first.dialog)
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_ids"] as? [Int], [3])
         // The save names the people the form started with, so a person who
         // left meanwhile is not named again (the server leaves them off).
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_usernames_from"] as? [String], ["ben"])
-        // A changed audience on an entry with replies asks whether they follow.
+        // A changed audience on an entry with replies asks whether they follow. (A saved form has closed.)
+        let (model, result) = form(shared)
+        await model.start()
         model.audience.namesChanged("@ben, @chidi ")
         XCTAssertTrue(model.audience.changed)
         await waitForSentence(model)
@@ -1059,14 +1062,16 @@ final class CirclesFormTests: StubbedAppTestCase {
 
     func testTheDiscussionAboveAnEntryIsSharedOnlyWhenChosen() async {
         StubURLProtocol.install(pathEdit(shared: false))
-        let model = editForm()
-        await model.start()
-        XCTAssertTrue(model.audience.offersSharePath)
-        XCTAssertFalse(model.audience.sharePath, "off by default: sharing an entry does not share what is above it")
-        await model.submit()
+        let first = editForm()
+        await first.start()
+        XCTAssertTrue(first.audience.offersSharePath)
+        XCTAssertFalse(first.audience.sharePath, "off by default: sharing an entry does not share what is above it")
+        await first.submit()
         let plain = body(of: "PUT /api/nodes/9")
         XCTAssertNotNil(plain)
         XCTAssertNil(plain?["share_path"], "not shared before and not chosen: the flag is left out")
+        let model = editForm()
+        await model.start()
         model.audience.sharePath = true
         await model.submit()
         let sent = body(of: "PUT /api/nodes/9")
@@ -1076,11 +1081,13 @@ final class CirclesFormTests: StubbedAppTestCase {
 
     func testASharedPathShowsOnAndCanBeTakenBack() async {
         StubURLProtocol.install(pathEdit(shared: true))
+        let first = editForm()
+        await first.start()
+        XCTAssertTrue(first.audience.sharePath)
+        await first.submit()
+        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["share_path"] as? Bool, true)
         let model = editForm()
         await model.start()
-        XCTAssertTrue(model.audience.sharePath)
-        await model.submit()
-        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["share_path"] as? Bool, true)
         model.audience.sharePath = false
         await model.submit()
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["share_path"] as? Bool, false)
@@ -1105,16 +1112,19 @@ final class CirclesFormTests: StubbedAppTestCase {
 
     func testTheTickIsOffAndIsSentWhenSet() async {
         StubURLProtocol.install(threadOnlyEdit(saved: false))
-        let (model, _) = form(NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .circles,
-                                                         initialAIUsage: .chat, hasChildren: true)))
-        await model.start()
-        XCTAssertFalse(model.audience.readsOnlyThread)
-        await waitForSentence(model)
+        let edit = NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .circles,
+                                              initialAIUsage: .chat, hasChildren: true))
+        let (first, _) = form(edit)
+        await first.start()
+        XCTAssertFalse(first.audience.readsOnlyThread)
+        await waitForSentence(first)
         // An entry that never had it sends nothing about it.
-        await model.submit()
+        await first.submit()
         XCTAssertNotNil(body(of: "PUT /api/nodes/9"))
         XCTAssertNil(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"])
         // The tick is the thread's: set alone, it asks nothing about the replies.
+        let (model, _) = form(edit)
+        await model.start()
         model.audience.readsOnlyThread = true
         XCTAssertFalse(model.audience.changed)
         await model.submit()
@@ -1146,7 +1156,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         for on in [false, true] {
             let (model, result) = form(NodeFormConfig(parentId: nil))
             model.content = "to ben"
-            model.privacy = .circles
+            model.choosePrivacy(.circles)
             model.audience.namesChanged("ben ")
             model.audience.readsOnlyThread = on
             await waitForSentence(model)
@@ -1186,7 +1196,7 @@ final class CirclesFormTests: StubbedAppTestCase {
             }
             let (model, result) = form(NodeFormConfig(parentId: nil))
             model.content = "to ben"
-            model.privacy = .circles
+            model.choosePrivacy(.circles)
             model.audience.namesChanged("ben ")
             await waitForSentence(model)
             await model.submit()
@@ -1277,7 +1287,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         let (refused, _) = form(NodeFormConfig(parentId: 20))
         await refused.start()
         refused.content = "refused"
-        refused.privacy = .circles
+        refused.choosePrivacy(.circles)
         refused.audience.toggle(3)
         await waitForSentence(refused)
         await refused.submit()
@@ -1766,7 +1776,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertTrue(model.hidePublic)
         XCTAssertEqual(model.threadAudienceNames, ["anna", "ben"])
         XCTAssertFalse(model.sharesEntry, "Circles here is the thread's people: no picker, no other circle")
-        model.privacy = .circles
+        model.choosePrivacy(.circles)
         await model.submit()
         let sent = body(of: "PUT /api/nodes/40")
         XCTAssertEqual(sent?["privacy_level"] as? String, "circles")

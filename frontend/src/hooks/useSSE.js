@@ -359,9 +359,11 @@ export function useDraftTranscriptionSSE(sessionId, options = {}) {
   // Include last_chunk param for reconnection support - only add if we've received chunks
   const params = new URLSearchParams();
   if (deviceKey) params.set('device_key', deviceKey);
+  // This page keeps what it has not sent when another device continues the
+  // recording, so the stream may tell it (A.247).
+  params.set('keeps_audio', '1');
   if (reconnectChunkIndex >= 0) params.set('last_chunk', String(reconnectChunkIndex));
-  const query = params.toString() ? `?${params.toString()}` : '';
-  const url = sessionId ? `${backendUrl}/api/sse/drafts/${sessionId}/transcription-stream${query}` : null;
+  const url = sessionId ? `${backendUrl}/api/sse/drafts/${sessionId}/transcription-stream?${params}` : null;
 
   // Memoize eventHandlers to prevent unnecessary reconnections
   // Handlers use refs internally to always call latest callbacks

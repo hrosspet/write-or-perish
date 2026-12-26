@@ -2,7 +2,7 @@
 (#421, option (c); Peter, voice review 2026-11-10: "let's go with c)").
 
 A rebuild merges every round of the user's own edits, oldest first, each
-at its date (tasks/exports.user_versions_to_merge). The newest round is
+at its date (tasks/exports.next_user_merge). The newest round is
 merged whole. An older round contributes only what no newer round changed:
 its version without every line a newer round of the user's changed or
 deleted (or inserted lines inside), and no merge at all when none of its
@@ -37,9 +37,17 @@ The rule, line by line:
   whitespace-collapsed lines.
 - What the merge reads: the older version without its touched lines. An
   own change whose lines are touched is dropped; none left means no merge.
+
+This holds for a newer round written on a text that has the older one: what
+is left of the older one's words is in it. Two edits that never saw each
+other (#619: one was made on a rebuild's unfinished step, or in a form open
+since before the other) are compared by sentences instead (below): a line of
+a profile is often a whole paragraph, and what each of the two changed in it
+stands in one of them only.
 """
 import difflib
 import re
+import unicodedata
 from dataclasses import dataclass
 
 # difflib.Differ's cutoff for two lines being versions of one line, applied
@@ -48,6 +56,47 @@ from dataclasses import dataclass
 SIMILAR_LINE_RATIO = 0.75
 
 _WORD = re.compile(r"\w")
+
+# What a line of a profile begins with that is no word of it: a list's sign,
+# or an item's number (``_sentences`` tells it from a date's).
+_BULLET = re.compile(r"\s*(?:[-*+]\s+)?")
+_ITEM = re.compile(r"(\d+)([.)])\s+(?=\S)")
+# A heading is one sentence, its signs included ("#1 is my family" is none).
+_HEADING = re.compile(r"\s*#{1,6}\s+\S")
+# Not the profile's text: the dates above a generated one
+# (utils/tokens.format_date_metadata).
+_DATES = re.compile(r"\s*\[Covers (?:data through )?\d{4}-\d\d-\d\d"
+                    r"(?: to \d{4}-\d\d-\d\d)?(?: \([^()]* tokens\))?"
+                    r"\.?\]\s*$")
+
+# Where a sentence may end: a full stop, a question or an exclamation mark
+# (also the Arabic, Urdu and Hindi ones), with what closes after it.
+_STOP = re.compile(
+    r"[.!?\u2026\u061f\u06d4\u0964]+[\"'\u201d\u2019)\]*_]*(?=\s)"
+    r"|[\u3002\uff01\uff1f]+[\u201d\u300d\uff09]*")
+_LAST_WORD = re.compile(r"[^\s([\"'\u201c\u201e\u2018\u201a/\u2013-]*$")
+_LETTERS = re.compile(r"(?:[^\W\d_]\.)*[^\W\d_]")   # J. / e.g. / s.r.o.
+_MONTH = re.compile(
+    r"(?:Jan(?:uary?|uar)?|Feb(?:ruary?|ruar)?|Mar(?:ch)?|M\u00e4rz"
+    r"|Apr(?:il)?|Ma[yi]|Jun[ei]?|Jul[yi]?|Aug(?:ust)?|Sept?(?:ember)?"
+    r"|O[ck]t(?:ober)?|Nov(?:ember)?|De[cz](?:ember)?)\b")
+# Abbreviations after which the sentence goes on, whatever comes; and those
+# that also end one, before a capital letter. In English, Czech and German;
+# what is in neither list is no loss (``_goes_on``: None).
+_BEFORE_MORE = frozenset(
+    "dr mr mrs ms prof st ing mgr judr mudr mvdr phdr rndr bc doc "
+    "vs cf viz approx ca cca nap\u0159 tj tzn tzv resp pop\u0159 "
+    "p\u0159\u00edp bzw evtl ggf inkl sog".split())
+_SHORTENED = frozenset(
+    "etc no nr vol pp ed al est dept ave rd jr sr inc ltd co corp "
+    "hod min sec tel atd apod aj \u010d \u010dl str odst sv max mil "
+    "usw std jh jhd geb".split())
+# A piece shorter than this many words stays with the one next to it when
+# the point between them may stand inside a sentence (heuristic, #619).
+SHORT_PIECE_WORDS = 3
+
+# Above the sentences the user removed, in ``only_changes``.
+REMOVED_BY_USER = "Removed by the user:"
 
 
 def line_key(line):
@@ -272,3 +321,218 @@ def _without(lines, gone):
     while out and not out[-1].strip():
         out.pop()
     return "\n".join(out)
+
+
+# ── by sentences: edits that never saw each other (#619) ─────────────────
+
+def _says_something(text):
+    """Whether there is more than markup: a letter, a number, an emoji."""
+    return any(c.isalnum() or unicodedata.category(c) == "So" for c in text)
+
+
+def _goes_on(before, stop, after):
+    """Whether the sentence goes on after ``stop``, between the texts
+    ``before`` and ``after`` of one line: True, False, or None when a
+    reader could not tell without knowing the words ("Mjr. Novak",
+    "about 5 hrs. a day")."""
+    if stop[0] in "\u3002\uff01\uff1f":
+        return False
+    first = next((c for c in after if c.isalnum()), "")
+    if not first:       # a sign or an emoji after the last sentence
+        return True
+    small = first.islower() or first.isdigit()
+    word = _LAST_WORD.search(before).group() if stop == "." else ""
+    low = word.lower()
+    if low in _BEFORE_MORE or (small and low in _SHORTENED):
+        return True
+    if word.isdecimal() and len(word) <= 2:     # a date, "the 2. floor"
+        return True if small or _MONTH.match(after) else None
+    if _LETTERS.fullmatch(word) and word != "I":    # J. / e.g. / s.r.o.
+        return True if small or len(word) == 1 else None
+    if small:
+        return None
+    if word.isalpha() and len(word) <= 4:       # Mjr. / Capt. / kpt.
+        plain = unicodedata.normalize("NFD", low)
+        if word[0].isupper() or not set(plain) & set("aeiouy"):
+            return None
+    # A script without capital letters does not show where one begins.
+    return None if first.isalpha() and not first.isupper() else False
+
+
+@dataclass(frozen=True)
+class _Sentence:
+    """Of a line: ``key`` (its words), ``start``, ``end``, and ``joined``:
+    whether it may be the second half of the one before it."""
+    key: str
+    start: int
+    end: int
+    joined: bool = False
+
+
+def _sentences(line):
+    """The sentences of a line of a profile."""
+    if _DATES.match(line):
+        return []
+    if _HEADING.match(line):
+        return [_Sentence(line_key(line), 0, len(line))]
+    start = _BULLET.match(line).end()
+    item = _ITEM.match(line, start)
+    if item and (item[2] == ")" or not _goes_on(
+            item[1], ".", line[item.end():])):
+        start = item.end()
+    found, joined = [], False       # [start, end, joined]
+    for stop in _STOP.finditer(line, start):
+        after = line[stop.end():].lstrip()
+        goes_on = _goes_on(line[start:stop.start()], stop.group(), after)
+        if after and not goes_on:
+            found.append([start, stop.end(), joined])
+            start, joined = len(line) - len(after), goes_on is None
+    found.append([start, len(line.rstrip()), joined])
+    whole = found[:1]
+    for piece in found[1:]:
+        if piece[2] and min(len(line[i:j].split()) for i, j, _joined in (
+                whole[-1], piece)) < SHORT_PIECE_WORDS:
+            whole[-1][1] = piece[1]
+        else:
+            whole.append(piece)
+    return [_Sentence(line_key(line[i:j]), i, j, joined)
+            for i, j, joined in whole if _says_something(line[i:j])]
+
+
+def _sentence_keys(text):
+    return [s.key for line in (text or "").splitlines()
+            for s in _sentences(line)]
+
+
+def changed_sentences(before, after):
+    """What an edit changed, from the text ``before`` to ``after``: (the
+    sentences the user wrote, those they removed). One they moved is
+    neither. A heading to which they only added words is not removed: its
+    section is there."""
+    was, now = _sentence_keys(before), _sentence_keys(after)
+    written = [key for key in now if key not in was]
+    longer = [key for key in written if _HEADING.match(key)]
+    return written, [key for key in was if key not in now and not (
+        _HEADING.match(key)
+        and any(key.lstrip("# ") in heading for heading in longer))]
+
+
+def headings_in_place(before, after):
+    """The headings an edit put in another's place: {the old one's key:
+    the new one's line}."""
+    was, now = (before or "").splitlines(), (after or "").splitlines()
+    found = {}
+    for _tag, i1, i2, j1, j2 in _opcodes(_keys(before), _keys(after)):
+        old, new = ([line for line in lines if _HEADING.match(line)]
+                    for lines in (was[i1:i2], now[j1:j2]))
+        if len(old) == len(new):
+            found.update((line_key(a), b) for a, b in zip(old, new)
+                         if line_key(a) != line_key(b))
+    return found
+
+
+def without_sentences(text, gone, instead=None):
+    """``text`` without the sentences ``gone``, and without the lines of
+    which nothing is left. A heading under which something stands stays,
+    as ``instead`` has it (``headings_in_place``). ``text`` itself when it
+    has none of them."""
+    lines, empty = (text or "").splitlines(), []
+    changed = False
+    for i, line in enumerate(lines):
+        found = [] if _HEADING.match(line) else _sentences(line)
+        left = [line[s.start:s.end] for s in found if s.key not in gone]
+        empty.append(bool(found) and not left)
+        if len(left) < len(found):
+            changed = True
+            lines[i] = line[:found[0].start] + " ".join(left)
+    under = False       # whether something stands under the heading
+    for i in reversed(range(len(lines))):
+        if _HEADING.match(lines[i]):
+            if line_key(lines[i]) in gone:
+                changed = True
+                empty[i] = not under
+                lines[i] = (instead or {}).get(line_key(lines[i]), lines[i])
+            under = False
+        else:
+            under = under or bool(lines[i].strip() and not empty[i])
+    return _without(lines, empty) if changed else text
+
+
+def _rest(line, changed):
+    """The key of ``line`` without the sentences ``changed``, and without
+    a list's sign. "" when that leaves no words."""
+    found = _sentences(line)
+    if not found:
+        return ""
+    left = [line[_BULLET.match(line).end():found[0].start]] + [
+        s.key for s in found if s.key not in changed]
+    return line_key(" ".join(left)) if _says_something(" ".join(left)) else ""
+
+
+def _changed_otherwise(before, after, written, removed):
+    """The numbers of the lines of ``after`` in which the user changed more
+    than the sentences ``written`` and ``removed`` tell: the number in
+    front, the order, one of two equal sentences, a line taken apart. So
+    no change of theirs goes unseen."""
+    was, now = before.splitlines(), after.splitlines()
+    found = set()
+    for change in line_changes(_keys(before), _keys(after)):
+        if change.added:
+            rest = _rest(now[change.after[0]], written)
+            if rest and all(_rest(line, removed) != rest
+                            for line in was[slice(*change.before)]):
+                found.add(change.after[0])
+    return found
+
+
+def _with_other_half(found, own, gone):
+    """Of the sentences ``found`` of a line those in ``own``, each with what
+    may be its other half: a point between two may stand inside a
+    sentence. Not one of ``gone``: that stands no more."""
+    shown = {i for i, s in enumerate(found) if s.key in own}
+    for i in sorted(shown):
+        while found[i].joined and found[i - 1].key not in gone:
+            i -= 1
+            shown.add(i)
+    for i in sorted(shown):
+        while (i + 1 < len(found) and found[i + 1].joined
+               and found[i + 1].key not in gone):
+            i += 1
+            shown.add(i)
+    return [found[i] for i in sorted(shown)]
+
+
+def only_changes(before, after, stands, gone=(), only_removed=False):
+    """What the user changed from ``before`` to ``after`` and nothing else,
+    as a text: the sentences they wrote, each under the heading it stands
+    under, then the sentences they removed (``only_removed``: these alone).
+    A line they changed in another way is there whole
+    (``_changed_otherwise``). ``stands``: the sentences that are theirs
+    now, ``gone``: those they removed; one they wrote here and removed
+    later is left out, and one they removed here and wrote again later.
+    None when nothing is left."""
+    before, after = before or "", after or ""
+    written, removed = changed_sentences(before, after)
+    own, whole = set(), set()
+    if not only_removed:
+        own = stands.intersection(written)
+        whole = _changed_otherwise(before, after, written, removed)
+    out, heading = [], None
+    for i, line in enumerate(after.splitlines()):
+        found = _sentences(line)
+        shown = ([s for s in found if s.key not in gone] if i in whole
+                 else _with_other_half(found, own, gone))
+        if _HEADING.match(line):
+            heading = line
+        if not shown:
+            continue
+        if heading is not None:
+            out += ["", heading]
+        if heading != line:
+            out.append((line[:found[0].start].lstrip() if i in whole else "")
+                       + " ".join(line[s.start:s.end] for s in shown))
+        heading = None
+    removed = [key for key in removed if key not in stands]
+    if removed:
+        out += ["", REMOVED_BY_USER, *removed]
+    return "\n".join(out).strip("\n") or None

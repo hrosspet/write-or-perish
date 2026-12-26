@@ -246,6 +246,7 @@ private fun ThreadContent(
                                 models.dropForm(key)
                                 models.scope.launch { model.inlineReplySent(result) }
                             },
+                            onSavedMeanwhile = { result -> models.scope.launch { model.inlineReplySavedMeanwhile(result) } },
                             modifier = Modifier.padding(start = 8.dp, top = 8.dp),
                         )
                     }
@@ -652,6 +653,7 @@ private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModel
             models = models,
             onSuccess = { result -> models.scope.launch { model.editSaved(result) } },
             onClose = model::cancelEdit,
+            onSavedMeanwhile = { result -> models.scope.launch { model.editSavedMeanwhile(result) } },
         )
     }
     if (state.showPromptEditConfirm) {

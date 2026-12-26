@@ -27,6 +27,7 @@ import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 import org.loore.core.state.PrefKey
 import org.loore.core.state.ThemeManager
+import org.loore.core.voice.LocalNotice
 import java.io.File
 
 /**
@@ -81,6 +82,10 @@ class AppContainer(context: Context, val options: LaunchOptions, private val pro
         app.launchRoute = options.route
         app.skipUpdates = options.skipUpdates
         app.recordingHooks = uploads
+        app.unsentTexts = org.loore.core.state.UnsentTexts(
+            File(appContext.noBackupFilesDir, "unsent-texts/${environment.id}"),
+            CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1)),
+        )
     }
 
     /** A sign-in session's models; its writing forms dictate through the app's audio. */
@@ -133,11 +138,18 @@ class AppContainer(context: Context, val options: LaunchOptions, private val pro
         // A Logout while a recording runs asks, and sends its last piece first (#768).
         app.recordingRunning = { audioCenter?.isRecording == true }
         app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
-        // Payments (#438): a subscription started or ended on the web shows
-        // when the app comes back, not only at the next launch.
+        // A sign-in that ends by itself during a recording is said, also with the screen off (A.249).
+        app.alertSignedOut = { audioCenter?.alertSignedOut() }
+        app.withdrawSignedOut = { audioCenter?.withdraw(LocalNotice.SIGNED_OUT) }
+        // The first request after a return can fail because the connection isn't back yet.
+        scope.launch {
+            app.online.drop(1).collect { if (it && org.loore.app.audio.Alerts.appInFront) launch { app.refreshOnReturn() } }
+        }
+        // What changed on another device shows when the app comes back, not only at the next launch: a
+        // subscription started or ended on the web (#438), the account's defaults (A.254).
         process.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                scope.launch { app.refreshPayments() }
+                scope.launch { app.refreshOnReturn() }
                 // A deletion of the content may have reached its date or finished (#268).
                 scope.launch { app.refreshDataDeletionIfPending() }
                 // A deleted account's date may have passed since: its recorded audio goes (#777). At the app's start too.
@@ -146,6 +158,7 @@ class AppContainer(context: Context, val options: LaunchOptions, private val pro
                 app.profileWatcher.resume()
                 org.loore.app.audio.Alerts.appInFront = true
                 uploads.cameToFront()
+                scope.launch(Dispatchers.IO) { app.unsentTexts?.removeEnded() }
                 audioCenter?.appBecameActive()
             }
 

@@ -116,17 +116,17 @@ final class SendOnceSharedTests: StubbedAppTestCase {
         defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(DraftReaders.prefix) || $0.hasPrefix("loore_send_key") }
     }
 
+    /// The key and the people go once the draft is deleted, shortly after Send.
+    private func nothingIsKept(_ name: String) async {
+        for _ in 0..<200 where !kept.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(kept, [], name)
+    }
+
     private func form(_ config: NodeFormConfig, recorded: Bool = false) -> NodeFormModel {
         let model = NodeFormModel(config: config, app: app, defaults: defaults)
         model.onSuccess = { [unowned self] in opened.append($0) }
-        if recorded { model.streamingSessionId = "s1" }
+        if recorded { model.writing.sessionId = "s1" }
         return model
-    }
-
-    private func write(_ text: String, in model: NodeFormModel) {
-        let old = model.content
-        model.content = text
-        model.contentChanged(from: old, to: text)
     }
 
     private func readersAreNamed(_ model: NodeFormModel) async {
@@ -181,7 +181,7 @@ final class SendOnceSharedTests: StubbedAppTestCase {
             }
             XCTAssertEqual(opened.count, 1, it.name)
             XCTAssertEqual(said, [], it.name)
-            XCTAssertEqual(kept, [], it.name)
+            await nothingIsKept(it.name)
         }
     }
 
@@ -239,7 +239,7 @@ final class SendOnceSharedTests: StubbedAppTestCase {
             server.treatNext(lost)
             let ended = await filled(it.config)
             ended.chooseAIUsage(.train)
-            await ended.drafts.flush()
+            await ended.writing.flush()
             await ended.submit()
             server.draft = "To my friends."
 
@@ -258,7 +258,7 @@ final class SendOnceSharedTests: StubbedAppTestCase {
             XCTAssertEqual(server.sent.first, server.sent.last, it.name)
             XCTAssertEqual(server.shares.count, it.inOneStep ? 0 : 1, it.name)
             XCTAssertEqual(said, [], it.name)
-            XCTAssertEqual(kept, [], it.name)
+            await nothingIsKept(it.name)
         }
     }
 
@@ -269,7 +269,7 @@ final class SendOnceSharedTests: StubbedAppTestCase {
             opened = []
             server.treatNext { var answer = $0; answer.chunkDelay = 0.6; return answer }
             let first = await filled(it.config)
-            await first.drafts.flush()
+            await first.writing.flush()
             let sending = Task { await first.submit() }
             for _ in 0..<200 where server.sent.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
             server.draft = "To my friends."
@@ -292,12 +292,16 @@ final class SendOnceSharedTests: StubbedAppTestCase {
     func testWhereTheReadersAreNotTaken() async throws {
         let mine = DraftReaders(user: 5, circleIds: [3], namesText: "@dana", threadOnly: false, sharePath: true)
         let write = WriteNewEntrySheet.config(craftMode: true), reply = NodeFormConfig(parentId: 7)
+        var before: NodeFormModel?
         func openedWith(_ readers: DraftReaders, _ config: NodeFormConfig, draft: String? = "Later.",
                         level: String? = "circles") async -> NodeFormModel {
+            // The form before is closed: while two are open, both have the same text and settings.
+            before?.closed()
             DraftReaders.keep(readers, parentId: config.parentId, defaults: defaults)
             server.draft = draft
             server.settings = level.map { ["privacy_level": $0] } ?? [:]
             let model = form(config)
+            before = model
             await model.start()
             return model
         }
@@ -357,6 +361,7 @@ final class SendOnceSharedTests: StubbedAppTestCase {
         await without.start()
         XCTAssertEqual(without.privacy, .private)
         XCTAssertEqual(without.audience.circleIds, [])
+        without.closed()
         server.settings = ["privacy_level": "circles"]
         let with = form(write)
         await with.start()
@@ -404,6 +409,48 @@ final class SendOnceSharedTests: StubbedAppTestCase {
         changed.choosePrivacy(.private)
         changed.keepDraftReaders()
         XCTAssertEqual(kept, [])
+    }
+
+    /// The people are chosen for a text like its settings: others chosen after Send are for what is sent next.
+    func testOtherPeopleChosenAfterSendAreNotTheSentEntrys() async {
+        for it in forms() where !it.recorded {
+            server.clear()
+            opened = []
+            server.treatNext { var answer = $0; answer.chunkDelay = 0.4; return answer }
+            let model = await filled(it.config)
+            var stayed = 0
+            model.onSavedMeanwhile = { _ in stayed += 1 }
+            let sending = Task { await model.submit() }
+            for _ in 0..<200 where server.sent.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
+            model.audience.namesChanged("@dana, @ben ")
+            model.keepDraftReaders()  // the view, when the choice changes
+            await sending.value
+            let first = it.inOneStep ? server.sent.first : server.shares.first
+            XCTAssertEqual(first?["circle_usernames"] as? [String], ["dana"], it.name)
+            XCTAssertEqual(stayed, 1, it.name)
+            XCTAssertEqual(opened.count, 0, it.name)
+            XCTAssertEqual(model.content, "To my friends.", it.name)
+            XCTAssertEqual(model.privacy, .circles, it.name)
+            XCTAssertEqual(model.audience.names, ["dana", "ben"], it.name)
+            for _ in 0..<200 where !kept.contains(DraftReaders.name(it.config.parentId)) || kept.count > 1 {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            XCTAssertEqual(kept, [DraftReaders.name(it.config.parentId)], it.name)
+            model.discardDraft()
+        }
+    }
+
+    /// A recording made for Circles that is recovered into an empty box is still for its people. Beside a
+    /// text for the author alone the whole is Private.
+    func testARecoveredRecordingIsForCirclesOnlyWithoutAnotherText() {
+        for (typed, level) in [("", PrivacyLevel.circles), ("Mine.", .private)] {
+            let writing = Writing(at: .newEntry, account: 5, api: app.api, in: app.writings)
+            writing.placeSettings.take(ChosenSettings(privacy: .private, aiUsage: .chat), from: .known(Writing.moment()))
+            writing.content = typed
+            writing.recoveryBegins("s1", has: ChosenSettings(privacy: .circles, aiUsage: .chat))
+            writing.recovered("Spoken.", note: nil)
+            XCTAssertEqual(writing.settings.privacy, level, typed)
+        }
     }
 
     /// "Discard draft" while a dictation records takes the typed text alone. The people chosen are for

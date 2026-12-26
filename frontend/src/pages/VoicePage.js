@@ -31,6 +31,7 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
+import RecordingNotice from '../components/RecordingNotice';
 import { isExplained, keepPress } from '../call/press';
 import loadCallPage from '../call/page';
 import '../call/startACall.css';
@@ -379,7 +380,7 @@ function fetchVoiceRefusal(parent) {
 export default function VoicePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user } = useUser();
+  const { user, refreshAccountDefaults } = useUser();
   const threadId = searchParams.get('parent') || searchParams.get('resume');
   // undefined while the server is asked; null: record; else the scope.
   const [refusal, setRefusal] = useState(threadId ? undefined : null);
@@ -430,12 +431,22 @@ export default function VoicePage() {
     navigate('/voice', { replace: true });
   }, [navigate]);
 
+  // A new conversation goes by the account's AI usage, which can have changed
+  // on another device (A.254).
+  useEffect(() => {
+    if (!threadId) refreshAccountDefaults?.();
+  }, [threadId, refreshAccountDefaults]);
+
   const accountRefuses = !threadId && !!user && !isAiAllowed(user.default_ai_usage);
   const shown = accountRefuses ? 'account' : refusal;
+  // The account can turn to None while a conversation is open here. The session
+  // stays then, or its recording would be lost: its ready phase shows the block.
+  const sessionOpenRef = useRef(false);
+  const staysOpen = accountRefuses && !refusal && sessionOpenRef.current;
   if (shown === undefined || (shown && !recovery.checked)) {
     return <div style={containerStyle} />;
   }
-  if (shown && !recovery.interruptedDraft && !finishing) {
+  if (shown && !recovery.interruptedDraft && !finishing && !staysOpen) {
     return (
       <VoiceNeedsAi
         scope={shown} threadId={threadId} onNewThread={startNewThread}
@@ -443,6 +454,7 @@ export default function VoicePage() {
       />
     );
   }
+  sessionOpenRef.current = true;
   return (
     <VoiceSession
       key={`${sessionKey}:${threadId || ''}`}
@@ -519,7 +531,7 @@ function VoiceSession({
 
   const {
     interruptedDraft, checked: recoveryChecked, problem: recoveryProblem,
-    handleDiscard, leaveThere, clearInterrupted,
+    handleDiscard, leaveThere, clearInterrupted, setAtStart,
   } = recovery;
   const finishRefusal = useFinishRefusal(blocked ? interruptedDraft : null, parentId);
 
@@ -868,6 +880,8 @@ function VoiceSession({
     transition: 'opacity 0.2s',
   });
 
+  useEffect(() => { setAtStart(phase === 'ready'); }, [phase, setAtStart]);
+
   // Pause audio while recovery banner is visible
   const showRecovery = interruptedDraft && phase !== 'recording';
   const playAfterDismissRef = useRef(false);
@@ -999,7 +1013,8 @@ function VoiceSession({
             // mode is blocked, the same holds: this reopens the mic only for
             // that recording, and finalize decides whether a reply follows.
             const {
-              session_id, id, chunk_count, parent_id, streaming_mime_type, live_elsewhere,
+              session_id, id, chunk_count, parent_id, streaming_mime_type,
+              recorded_seconds, live_elsewhere,
             } = interruptedDraft;
             if (blocked && onFinishInterrupted) onFinishInterrupted();
             playAfterDismissRef.current = false;
@@ -1010,6 +1025,7 @@ function VoiceSession({
               chunkCount: chunk_count,
               parentId: parent_id,
               mimeType: streaming_mime_type,
+              recordedSeconds: recorded_seconds,
               takeOver: live_elsewhere,
             });
           }}
@@ -1131,8 +1147,23 @@ function VoiceSession({
             maxWidth: '320px',
             lineHeight: 1.5,
           }}>
-            Recording paused — another app took the microphone.
-            Everything up to the interruption is saved.
+            {streaming.interruptionLine || 'Recording paused — another app took the microphone. '
+              + 'Everything up to the interruption is saved.'}
+          </p>
+        )}
+
+        {phase === 'recording' && streaming.notice && (
+          <p role="status" style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--accent)',
+            margin: '0 0 24px 0',
+            maxWidth: '320px',
+            lineHeight: 1.5,
+            textAlign: 'center',
+          }}>
+            <RecordingNotice notice={streaming.notice} />
           </p>
         )}
 

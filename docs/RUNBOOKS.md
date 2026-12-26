@@ -684,13 +684,11 @@ afterwards). Change the numbers in `deploy/systemd/` in the repo, not in
 the repo's files over the installed ones (a drop-in, as in "Memory
 limits", stays).
 
-Concurrency. The interactive worker's 3 pool processes are also how many
-voice turns can end at the same moment: a finishing voice turn holds one
-process while it waits (up to 10 minutes) for its last chunks, and their
-transcription needs another. When every process is held by a waiting
-turn, the transcriptions wait until those turns time out. Before the split
-the limit was 4 minus the background jobs running at that moment; with
-memory to spare, 4 interactive processes keep it at 4. The background
+Concurrency. The interactive worker's 3 pool processes are how many
+replies, transcriptions and speech jobs run at the same moment. A finishing
+voice turn waits for its text for at most five seconds in its process; then
+its task ends and is queued again every one to five seconds
+(`utils/recording_finish`), and holds no process in between. The background
 worker's 2 processes let one long job (an import, an export, the Community
 Archive download) run while the every-minute polls go on.
 

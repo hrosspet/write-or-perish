@@ -46,7 +46,7 @@ class RecordedSettingsTest : StubbedAppTest() {
     @Before
     fun standIn() {
         backend.stub { r -> answers[r.call]?.invoke() ?: json(404, """{"error":"unexpected ${r.call}"}""") }
-        answers[SAVE] = { json(200, """{"id":5,"content":"","updated_at":"2026-12-25T10:00:00Z"}""") }
+        answers[SAVE] = { json(200, """{"id":5,"content":"","version":"5-saved","updated_at":"2026-12-25T10:00:00Z"}""") }
         answers["POST /api/drafts/streaming/init"] = { json(201, """{"session_id":"s1"}""") }
         for (call in listOf(SETTINGS, "POST /api/drafts/streaming/s1/transcribe-remaining", "DELETE /api/drafts/")) {
             answers[call] = { json(200, "{}") }
@@ -63,9 +63,9 @@ class RecordedSettingsTest : StubbedAppTest() {
 
     /** A recording that waits in the form's place, [its] settings, and what was typed there before it ([typed]: settings). */
     private fun leftBehind(its: String, typed: String? = null) {
-        val older = typed?.let { ""","older_draft":{"id":4,"content":"Typed before.","updated_at":"2026-12-24T09:00:00Z"$it}""" }
+        val older = typed?.let { ""","older_draft":{"id":4,"content":"Typed before.","version":"4-a","updated_at":"2026-12-24T09:00:00Z"$it}""" }
         answers[PLACE] = {
-            json(200, """{"id":5,"content":"","session_id":"s1","has_stored_chunks":true$its${older.orEmpty()}}""")
+            json(200, """{"id":5,"content":"","version":"5-a","session_id":"s1","has_stored_chunks":true$its${older.orEmpty()}}""")
         }
         status("recording", "Said")
     }
@@ -187,14 +187,15 @@ class RecordedSettingsTest : StubbedAppTest() {
 
     /**
      * A form kept for its next visit (Text mode's) is left while it dictates. The recording takes its words along, and
-     * the form has its own settings again; words in what the person has written keep theirs.
+     * the form has its own settings again; words in what the person has written keep theirs, and what was typed the
+     * account's default from before that one was made more open (A.254).
      */
     @Test
     fun aFormThatIsLeftHasItsOwnAgainUnlessWordsStayInIt() = test {
-        for (corrected in listOf(false, true)) {
+        for ((typed, corrected) in listOf(false to false, true to false, true to true)) {
             account(PrivacyLevel.PRIVATE, AIUsage.CHAT)
             val model = open(newEntry)
-            model.type("Typed.")
+            if (typed) model.type("Typed.")
             model.chooseAIUsage(AIUsage.TRAIN)
             model.record()
             model.dictationTranscript("Said")
@@ -206,9 +207,21 @@ class RecordedSettingsTest : StubbedAppTest() {
                 model.dictationTranscript("Said\n\nMore.")
             }
             model.leave()
-            assertEquals(if (corrected) "Typed.\n\nSaid, corrected." else "Typed.", model.content)
-            assertEquals(if (corrected) "private train" else "public train", model.shown)
+            assertEquals(if (corrected) "Typed.\n\nSaid, corrected." else if (typed) "Typed." else "", model.content)
+            assertEquals(if (typed) "private train" else "public train", model.shown)
         }
+    }
+
+    @Test
+    fun aFormThatIsLeftWithNothingInItFollowsTheAccountAgain() = test {
+        account(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        val model = open(newEntry)
+        model.record()
+        account(PrivacyLevel.PUBLIC, AIUsage.CHAT)
+        model.followAccountDefaults()
+        assertEquals("private chat", model.shown)
+        model.leave()
+        assertEquals("public chat", model.shown)
     }
 
     // A recording on offer

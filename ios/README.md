@@ -524,6 +524,14 @@ Account → Voice → "Sound while Loore thinks" on Soft.
       upload session finishes the queued chunks without the app), open Loore →
       Voice: "Unfinished Voice recording" → Continue → record a few seconds → stop.
       The reply's transcript contains all three parts.
+- [ ] **A recording paused in the pocket (#752).** Record 20 s, pause, lock the phone for
+      10 minutes. Meanwhile Voice on the web says "You have a recording open in another tab
+      or on another device." Resume on the phone, record a few seconds, stop: the
+      transcript has both parts.
+- [ ] **A recording that goes on elsewhere (#769).** Record 20 s, airplane mode, record 20 s
+      more. "Continue here" on the web, say a sentence, then turn airplane mode off on the
+      phone: it stops and says so, and the entry made on the web has all three parts in the
+      order they were said.
 - [ ] **Headphones unplugged / AirPods removed during playback** pause the reply.
 - [ ] **Bluetooth headphones on a walk (#423).** Record several voice turns of a few
       minutes with the phone locked in a pocket: the transcripts are complete, and

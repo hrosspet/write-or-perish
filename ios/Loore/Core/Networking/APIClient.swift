@@ -88,7 +88,8 @@ final class APIClient: @unchecked Sendable {
 
     private let delegate = APISessionDelegate()
     private let eventLock = NSLock()
-    private var eventHandler: (@Sendable (APIEvent) -> Void)?
+    private var eventHandler: (@Sendable (APIEvent, _ signIn: Int) -> Void)?
+    private var signIn = 0
     private let log = Logger(subsystem: "org.loore.app", category: "api")
 
     static let defaultTimeout: TimeInterval = 60
@@ -142,23 +143,22 @@ final class APIClient: @unchecked Sendable {
         session.finishTasksAndInvalidate()
     }
 
-    /// Installs the handler for `APIEvent`s (AppState does this once).
-    func setEventHandler(_ handler: (@Sendable (APIEvent) -> Void)?) {
+    /// Installs the handler for `APIEvent`s (AppState does this once). It hears which sign-in had asked.
+    func setEventHandler(_ handler: (@Sendable (APIEvent, _ signIn: Int) -> Void)?) {
         eventLock.lock()
         eventHandler = handler
         eventLock.unlock()
     }
 
-    private func emit(_ event: APIEvent) {
-        eventLock.lock()
-        let handler = eventHandler
-        eventLock.unlock()
-        handler?(event)
-    }
+    /// Which sign-in of the app asks from now on: an answer is for that one, also when it comes after
+    /// another began.
+    func asks(for signIn: Int) { eventLock.withLock { self.signIn = signIn } }
 
-    /// For the live call (`APIClient+Call.swift`): it reads the answer itself
-    /// instead of throwing on a bad status, and still raises the same events.
-    func emitEvent(_ event: APIEvent) { emit(event) }
+    /// Reports what one request is answered with. Taken before it is sent (also by `answer(for:)`, in a file of its own).
+    func emitter() -> (APIEvent) -> Void {
+        let asked = eventLock.withLock { signIn }
+        return { event in self.eventLock.withLock { self.eventHandler }?(event, asked) }
+    }
 
     // MARK: Building requests
 
@@ -197,6 +197,7 @@ final class APIClient: @unchecked Sendable {
     /// 3xx answer for non-/api paths (redirects are not followed there).
     /// Throws `APIError` otherwise.
     func data(for request: APIRequest) async throws -> (Data, HTTPURLResponse) {
+        let emit = emitter()
         let urlRequest = urlRequest(for: request)
         let data: Data
         let response: URLResponse
@@ -295,6 +296,7 @@ final class APIClient: @unchecked Sendable {
 
     /// Downloads a (possibly large) body to a temporary file, e.g. the export.
     func download(_ request: APIRequest) async throws -> (URL, HTTPURLResponse) {
+        let emit = emitter()
         let urlRequest = urlRequest(for: request)
         let fileURL: URL
         let response: URLResponse
@@ -320,6 +322,7 @@ final class APIClient: @unchecked Sendable {
     /// Sends a (possibly large) body from a file, streamed by `URLSession`
     /// instead of held in memory (imports). Same error mapping as `data(for:)`.
     func upload(_ request: APIRequest, fromFile fileURL: URL) async throws -> (Data, HTTPURLResponse) {
+        let emit = emitter()
         var urlRequest = urlRequest(for: request)
         urlRequest.httpBody = nil
         let data: Data

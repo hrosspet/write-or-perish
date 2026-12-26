@@ -27,7 +27,9 @@ struct ThreadSheets: ViewModifier {
                                     initialAIUsage: target.aiUsage, detachPrompt: target.hasPromptArtifact,
                                     hasGeneratedTTS: target.hasTTS, hasChildren: target.hasChildren,
                                     isAIReply: target.isAIReply,
-                                    trainRefused: target.trainRefused))) { result in
+                                    trainRefused: target.trainRefused)), onSavedMeanwhile: { result in
+                        Task { await model.editSavedMeanwhile(result) }
+                    }) { result in
                         Task { await model.editSaved(result, autoGenerate: $autoGenerate) }
                     } onClose: {
                         model.showEditForm = false
@@ -107,6 +109,7 @@ struct ThreadSheets: ViewModifier {
 struct NodeFormSheet: View {
     let title: String
     let config: NodeFormConfig
+    var onSavedMeanwhile: (NodeFormResult) -> Void = { _ in }
     let onSuccess: (NodeFormResult) -> Void
     let onClose: () -> Void
 
@@ -126,7 +129,7 @@ struct NodeFormSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     SheetTitleBar(title: title, onClose: onClose)
-                    NodeFormView(config: sheetConfig, onSuccess: onSuccess)
+                    NodeFormView(config: sheetConfig, onSavedMeanwhile: onSavedMeanwhile, onSuccess: onSuccess)
                 }
                 .padding(LooreSpacing.lg)
             }

@@ -37,7 +37,7 @@ from backend.models import (
 
 STEPS = 60
 SEEDS = range(12)
-FOUND = [1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763, 3788]
+FOUND = [1016, 1045, 1160, 1411, 1480, 2027, 2191, 2606, 2763, 3788]
 
 _WORD = re.compile(r"\bw\d+\b")
 
@@ -440,18 +440,26 @@ class Run:
         return words
 
     def lose_task(self):
-        """The worker goes away with a batch."""
-        batches = [i for i, (task, _k, _i) in enumerate(self.world.queue)
-                   if task.name == "transcribe_chunk_batch"]
-        if not self.trouble or not batches:
+        """The worker goes away with a batch, or with what finishes a
+        recording."""
+        tasks = [i for i, (task, _k, _i) in enumerate(self.world.queue)
+                 if task.name in ("transcribe_chunk_batch",
+                                  "finalize_draft_streaming")]
+        if not self.trouble or not tasks:
             return False
-        self.world.lose_task(self.rng.choice(batches))
+        self.world.lose_task(self.rng.choice(tasks))
 
     def time_goes_by(self):
-        self.world.pass_time(**self.rng.choice([
+        self._pass_time(**self.rng.choice([
             {"seconds": 20}, {"seconds": 50}, {"seconds": 50},
             {"minutes": 2}, {"minutes": 4}, {"minutes": 16}, {"hours": 4},
             {"days": 1}, {"days": 8}, {"days": 46}]))
+
+    def _pass_time(self, **delta):
+        """With the look for stopped recordings that nobody finishes,
+        which is taken every minute (A.249)."""
+        self.world.pass_time(**delta)
+        self.world.tasks.finish_lost_recordings()
 
     def clean_up(self):
         settings = {s: self.settings_of(s) for s in self.world.drafts()}
@@ -526,7 +534,7 @@ class Run:
                     device.key, device.queue)
         for _ in range(12):
             self.work_off()
-            self.world.pass_time(minutes=16)
+            self._pass_time(minutes=16)
             if not self.world.queue:
                 break
         assert self.world.queue == []
@@ -675,7 +683,10 @@ def test_nothing_said_is_lost(seed, tmp_path, monkeypatch):
     run = Run(world, seed)
     if run.rng.random() < 0.3:
         from backend.utils import recording_limits
-        monkeypatch.setattr(recording_limits, "MAX_STREAMING_CHUNKS", 9)
+        monkeypatch.setattr(recording_limits, "MOST_STREAMING_CHUNKS", 7)
+        monkeypatch.setattr(recording_limits, "CHUNKS_AFTER_FULL", 2)
+        # What is so small soon is more recordings than may be open at once.
+        monkeypatch.setattr(recording_limits, "MAX_OPEN_RECORDINGS", 1000)
     if run.rng.random() < 0.5:
         # Batches of three, so that text is made while recording.
         from backend.utils import recording_limits

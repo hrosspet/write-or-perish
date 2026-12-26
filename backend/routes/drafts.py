@@ -16,22 +16,22 @@ import pathlib
 import os
 from datetime import datetime
 from typing import NamedTuple
-from backend.utils import recording_pieces
+from backend.utils import recording_finish, recording_pieces
 from backend.utils.audio_storage import (
     is_storage_id, move_session_audio_to_node, storage_path,
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
 from backend.utils.draft_settings import (
-    chosen_settings, recorded_for_form, settings_for_form,
-    store_settings,
+    chosen_settings, only_where_stricter, recorded_for_form,
+    settings_for_form, store_settings,
 )
 from backend.utils.recording_files import piece_name
 from backend.utils.recording_finish import (
     announced_and_missing, text_left_behind,
 )
 from backend.utils.recording_limits import (
-    FORM_OVERHEAD_BYTES, MAX_STREAMING_CHUNK_BYTES,
+    FORM_OVERHEAD_BYTES, MAX_STREAMING_CHUNK_BYTES, recorded,
 )
 from backend.utils.request_size import LONG_TEXT_MAX_BODY_BYTES, body_limit
 from backend.utils.recording_device import (
@@ -576,10 +576,14 @@ def _on_offer(draft, node, parent):
     """A recording as GET names it beside the draft (``interrupted``,
     ``live_elsewhere``), or None. *node*, *parent*: as for
     settings_for_form."""
-    return draft and {
+    if draft is None:
+        return None
+    recorded_seconds, chunk_count = recorded(draft.session_id)
+    return {
         "id": draft.id,
         "label": draft.label,
-        "chunk_count": _chunk_count(draft.session_id),
+        "chunk_count": chunk_count,
+        "recorded_seconds": round(recorded_seconds),
         "streaming_mime_type": draft.streaming_mime_type,
         "updated_at": draft.updated_at.isoformat() + "Z",
         **settings_for_form(draft, current_user, node=node, parent=parent),
@@ -636,6 +640,9 @@ def get_interrupted_drafts():
     person may go on with it here, and it stops there (a claim with
     take_over). The asking device's own of these are ordinary ones: its app
     was closed and opened again.
+
+    ``recorded_seconds`` is how long the recording is: the clock of an app
+    that continues it goes on from there (A.249).
 
     Returns the most recent interrupted draft regardless of parent context,
     so recovery works from any entry point (Reflect, Orient, Log resume).
@@ -700,7 +707,7 @@ def get_interrupted_drafts():
         if draft.node_id and draft.node_id in deleted_node_ids:
             continue
 
-        chunk_count = _chunk_count(draft.session_id)
+        recorded_seconds, chunk_count = recorded(draft.session_id)
         if chunk_count == 0:
             continue
 
@@ -723,6 +730,7 @@ def get_interrupted_drafts():
             "label": draft.label,
             "content": draft.get_content(),
             "chunk_count": chunk_count,
+            "recorded_seconds": round(recorded_seconds),
             "has_stored_chunks": stored_count > 0,
             "streaming_mime_type": draft.streaming_mime_type,
             "created_at": draft.created_at.isoformat() + "Z",
@@ -1989,9 +1997,9 @@ def upload_streaming_chunk(session_id):
       ``session_discarded``: the person discarded it on this device.
 
     Limits on one recording (utils/recording_limits; a recording of four
-    hours reaches MAX_STREAMING_CHUNKS, and the apps then stop and finalize
+    hours reaches MAX_RECORDED_SECONDS, and the apps then stop and finalize
     with the chunks taken): a chunk over MAX_STREAMING_CHUNK_BYTES gets 413
-    ``chunk_too_large``, one past MAX_STREAMING_CHUNKS a recording of its
+    ``chunk_too_large``, one past MAX_RECORDED_SECONDS a recording of its
     own (from an app that sends no sha256 400 ``chunk_index_out_of_range``
     with LONGEST_RECORDING_TEXT), and a chunk
     that would take the recording past MAX_STREAMING_SESSION_BYTES 413
@@ -2103,7 +2111,9 @@ def finalize_streaming(session_id):
     # A count no recording can have would keep the finalize task waiting
     # for chunks that never come (utils/recording_limits): the stretch must
     # have begun, and its own part be one a recording can have.
-    from backend.utils.recording_limits import MAX_STREAMING_CHUNKS, int_in_range
+    from backend.utils.recording_limits import (
+        CHUNKS_AFTER_FULL, MOST_STREAMING_CHUNKS, int_in_range,
+    )
     if int_in_range(total_chunks, 0, recording_pieces.MAX_NUMBER) is None:
         return jsonify({"error": "Invalid total_chunks"}), 400
 
@@ -2121,11 +2131,13 @@ def finalize_streaming(session_id):
         db.session.rollback()
         return ended
     stretch, own_chunks = divmod(total_chunks, recording_pieces.STRETCH_STEP)
-    if (own_chunks > MAX_STREAMING_CHUNKS
+    if (own_chunks > MOST_STREAMING_CHUNKS + CHUNKS_AFTER_FULL
             or stretch >= recording_pieces.ensure_memory(draft).stretches):
         db.session.rollback()
         return jsonify({"error": "Invalid total_chunks"}), 400
     draft.streaming_status = "finalizing"
+    recording_finish.asked(draft, label=label, parent_id=parent_id,
+                           model=model, client=request_client(), entry=entry)
     draft.streaming_end_index = total_chunks
     # The whole recording's chunks: what the devices before this one left,
     # and this one's own.
@@ -2137,31 +2149,37 @@ def finalize_streaming(session_id):
     # Queue finalization task
     from backend.tasks.streaming_transcription import finalize_draft_streaming
 
-    task = finalize_draft_streaming.delay(
-        session_id=session_id,
-        total_chunks=all_chunks,
-        label=label,
-        user_id=current_user.id,
-        parent_id=parent_id,
-        model=model,
-        # The reply placeholder is made in the task, outside this
-        # request: hand it the app the user is talking from.
-        client=request_client(),
-        entry=entry,
-    )
+    try:
+        task_id = finalize_draft_streaming.delay(
+            session_id=session_id,
+            total_chunks=all_chunks,
+            label=label,
+            user_id=current_user.id,
+            parent_id=parent_id,
+            model=model,
+            # The reply placeholder is made in the task, outside this
+            # request: hand it the app the user is talking from.
+            client=request_client(),
+            entry=entry,
+        ).id
+    except Exception as e:  # noqa: BLE001 - finish_lost_recordings sends it
+        current_app.logger.error(
+            f"Streaming session {session_id}: the finalize task was not "
+            f"queued: {type(e).__name__}")
+        task_id = None
 
     # Log chunk status at time of finalize request
     existing_chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).all()
     chunk_summary = [(c.chunk_index, c.status) for c in existing_chunks]
     current_app.logger.info(
         f"Finalizing streaming session {session_id}, "
-        f"total_chunks: {total_chunks}, task: {task.id}, "
+        f"total_chunks: {total_chunks}, task: {task_id}, "
         f"existing_chunks_in_db: {chunk_summary}"
     )
 
     return jsonify({
         "message": "Finalization started",
-        "task_id": task.id,
+        "task_id": task_id,
         "draft_id": draft_id,
         "total_chunks": total_chunks
     }), 202
@@ -2415,6 +2433,9 @@ def save_recording_settings(session_id):
 
     Request body: {"privacy_level": "private", "ai_usage": "none"}. One left
     out, or null, stays as it is.
+    - only_stricter: optional, the names of those that weren't chosen for this
+      recording but are the form's that takes it up ("Recover"): each counts
+      only where it is stricter than what the recording has now
 
     Returns both as the draft has them now; 404 once the recording is an
     entry or was discarded.
@@ -2424,12 +2445,16 @@ def save_recording_settings(session_id):
                          else (None, "Invalid settings"))
     if invalid:
         return jsonify({"error": invalid}), 400
+    # Locked: of two devices' choices the second one sees the first.
     draft = Draft.query.filter_by(
         session_id=session_id,
         user_id=current_user.id,
-    ).first()
+    ).with_for_update().first()
     if not draft:
         return jsonify({"error": "Streaming session not found"}), 404
+    only_stricter = data.get("only_stricter")
+    if isinstance(only_stricter, list):
+        settings = only_where_stricter(draft, settings, only_stricter)
     store_settings(draft, settings, current_user)
     db.session.commit()
     return jsonify({"privacy_level": draft.privacy_level,

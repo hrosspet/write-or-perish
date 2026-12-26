@@ -1,6 +1,7 @@
 import api from '../api';
 import { moment, putUnderWay } from './openForms';
 import makeKey from './randomKey';
+import { noteUnder } from './writtenUnder';
 
 // What the writing forms hold that the server doesn't have yet: typed a moment
 // ago, or without a connection (docs/DRAFTS.md). It stays in this page's
@@ -14,8 +15,9 @@ const AGAIN_MS = 3000;
 
 // A form's text and what the form knows of its draft at the server: one object,
 // which goes from a form that was closed to the next one at the place. `form`
-// has it now. It says what else a save carries (`more()`) and hears of the
-// saves (`onSaving(is)`, `onSaved(draft)`).
+// has it now. It says what else a save carries (`more()`) and what a new
+// entry's text is under (`under()`, utils/writtenUnder), and hears of the saves
+// (`onSaving(is)`, `onSaved(draft)`).
 export const newWriting = (place, user, form) => ({
   place,
   // Whose it is: somebody else can sign in while it waits.
@@ -31,6 +33,8 @@ export const newWriting = (place, user, form) => ({
   revision: 0,
   // The text of this form's draft, null while it has none.
   text: null,
+  // A new entry: the strictest of the account's defaults that it was under here.
+  under: null,
   // The stored draft it goes on with, as the server named it when the form
   // took it as its text, or saved it last. Null: none.
   version: null,
@@ -47,12 +51,49 @@ export const newWriting = (place, user, form) => ({
 });
 
 const unsaved = new Set();
+// Those of the forms that are open on this page.
+const open = new Set();
 
 export const isUnsaved = (writing) => unsaved.has(writing);
+
+const versionsOf = (writings) => writings.map(({ version }) => version).filter(Boolean);
+const newHere = () => [...open, ...unsaved].filter(({ place }) => place === 'new');
+
+// The names of the drafts that the forms for a new entry have here.
+export const versionsHere = () => versionsOf(newHere());
+
+// What the others say of the draft with this *id*, which *writing* takes:
+// `others`, the names of the drafts that aren't it, and `unders`, what the texts
+// are under that are of it, or can be: no answer has named their draft yet.
+export const besides = (writing, id) => {
+  const here = newHere().filter((one) => one !== writing && one.user === writing.user);
+  const isAnother = (one) => !!one.id && one.id !== id;
+  return {
+    others: versionsOf(here.filter(isAnother)),
+    unders: here.filter((one) => !isAnother(one) && one.text !== null && one.under)
+      .map(({ under }) => under),
+  };
+};
+
+export const note = (writing, was) => {
+  if (writing.place === 'new' && writing.text !== null && writing.under) {
+    noteUnder(writing.user, writing.version, writing.under, was);
+  }
+};
+
+// The text is *under* these settings now: the account's defaults were changed,
+// or a form has taken it from a draft.
+export function holdUnder(writing, under) {
+  if (writing.place !== 'new' || writing.text === null) return;
+  writing.under = under;
+  // An unsaved one that has no draft yet has it beside it.
+  if (writing.version || !isUnsaved(writing)) note(writing);
+}
 
 // The text, or a setting chosen for it, is another one now.
 export function change(writing, text) {
   writing.text = text;
+  writing.under = writing.form.under?.() || null;
   writing.revision += 1;
   unsaved.add(writing);
   watch();
@@ -78,7 +119,9 @@ async function post(writing) {
   writing.form.onSaving(true);
   try {
     const { data } = await api.post('/drafts/', bodyOf(writing));
+    const was = writing.version;
     writing.version = data.version || writing.version;
+    note(writing, was);
     writing.id = data.id || writing.id;
     writing.error = null;
     // Unless it was changed while this request was on its way.
@@ -112,6 +155,7 @@ const saveClosed = (writing) => putUnderWay(writing.place, saveNow(writing));
 
 // Its form is closed.
 export function leave(writing) {
+  open.delete(writing);
   writing.closed = moment();
   writing.kept = writing.kept || writing.form.more();
   if (isUnsaved(writing)) saveClosed(writing);
@@ -129,6 +173,7 @@ export function enter(own, form) {
   const writing = left.find(({ kept }) => kept.base_content === base) || own;
   writing.form = form;
   writing.closed = 0;
+  open.add(writing);
   if (!isUnsaved(writing)) writing.kept = null;
   left.filter((one) => one !== writing).forEach(saveClosed);
   return writing;
@@ -153,6 +198,8 @@ const sendAlong = () => unsaved.forEach((writing) => {
     const body = new Blob([JSON.stringify(bodyOf(writing))], { type: 'application/json' });
     // False: the browser doesn't take it along (it takes 64 KB).
     if (navigator.sendBeacon(SAVE_URL, body)) writing.sentAlong = writing.revision;
+    // Its answer, with the draft's new version, never comes here.
+    note(writing);
   } catch (_) { /* a browser that can't */ }
 });
 const whenHidden = () => { if (document.visibilityState === 'hidden') sendAlong(); };

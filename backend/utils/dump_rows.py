@@ -87,8 +87,8 @@ def record_x_api_posts(user_id, ref):
 
 
 def new_profile(pf, user_id):
-    """A UserProfile for a dumped version (``parent_profile_id`` and
-    ``merged_profile_id`` point at dumped ids: the caller remaps them)."""
+    """A UserProfile for a dumped version (the ids of other versions in it
+    are dumped ids: the caller remaps them, ``remap_profile_links``)."""
     from backend.models import UserProfile
     row = UserProfile(
         user_id=user_id, generated_by=pf.get("generated_by") or "import",
@@ -254,10 +254,11 @@ def pin_prompt(node, ref, user_id, cache):
 
 
 def remap_profile_links(profiles, profile_map):
-    """Point loaded versions' parent_profile_id and merged_profile_id at
-    the loaded rows (``profile_map``: dumped id -> new id), for the
-    dumped versions in ``profiles`` that were loaded. A link to a version
-    the dump does not carry is left unset."""
+    """Point loaded versions' parent_profile_id, merged_profile_id and the
+    lists of merged and waiting versions (#619) at the loaded rows
+    (``profile_map``: dumped id -> new id), for the dumped versions in
+    ``profiles`` that were loaded. A link to a version the dump does not
+    carry is left unset."""
     from backend.models import UserProfile
     for pf in profiles:
         if pf["id"] not in profile_map:
@@ -267,6 +268,10 @@ def remap_profile_links(profiles, profile_map):
             old = pf.get(col)
             if old in profile_map:
                 values[col] = profile_map[old]
+        for col in ("merged_profile_ids", "waiting_profile_ids"):
+            if pf.get(col) is not None:
+                values[col] = [profile_map[old] for old in pf[col]
+                               if old in profile_map]
         if values:
             db.session.query(UserProfile).filter(
                 UserProfile.id == profile_map[pf["id"]]).update(

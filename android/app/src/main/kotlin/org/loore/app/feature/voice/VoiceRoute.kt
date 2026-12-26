@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import org.loore.app.call.CallPermissions
 import org.loore.app.state.AppContainer
 import org.loore.app.state.SessionModels
@@ -90,6 +91,8 @@ fun VoiceRoute(route: AppRoute.Voice, tab: org.loore.core.nav.AppTab, index: Int
     }
     DisposableEffect(model) {
         model.appear()
+        // A new conversation goes by the account's AI usage, which can have changed on another device.
+        if (model.routeThreadId == null) models.scope.launch { container.app.refreshAccountDefaults() }
         onDispose { model.disappear() }
     }
     LaunchedEffect(model) { model.load() }

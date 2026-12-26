@@ -34,7 +34,7 @@ class LiveCallNetworkTest {
     )
 
     init {
-        backend.client.eventHandler = { events += it }
+        backend.client.eventHandler = { event, _ -> events += event }
     }
 
     @After

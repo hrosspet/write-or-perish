@@ -4,6 +4,8 @@
 // (`live_elsewhere`). The server's side: backend/utils/recording_pieces.py.
 import api from '../api';
 import { RECORDING_DEVICE_KEY } from './recordingDevice';
+import { unsentMessage } from './recordingSender';
+import { forgetRecording, isRecordedHere, sendRestOf } from './unsentAudio';
 
 const DISCARD_FAILED = "The recording couldn't be discarded. Please try again.";
 const TEXT_FAILED = "The recording couldn't be turned into text. Please try again.";
@@ -44,13 +46,15 @@ const wordsOf = (err) => {
  * in Voice's list the same field marks it. *draft* is the text for the box. A
  * recording left behind isn't: the newest text beside it is, whether it was
  * typed before (`older_draft`) or after (then it is the draft, and the
- * recording is in `interrupted`; #1027). */
+ * recording is in `interrupted`; #1027). None that this page still sends:
+ * the form asks again when it has arrived. */
 export function draftAndRecording({ live_elsewhere: held, interrupted, ...found } = {}) {
   const newest = 'content' in found ? found : null;
   const left = newest?.session_id && newest.has_stored_chunks ? newest : null;
+  const offered = left || interrupted || (held ? { ...held, live_elsewhere: true } : null);
   return {
     draft: left ? left.older_draft || null : newest,
-    recording: left || interrupted || (held ? { ...held, live_elsewhere: true } : null),
+    recording: offered && !isRecordedHere(offered.session_id) ? offered : null,
   };
 }
 
@@ -64,6 +68,7 @@ export async function discardRecording(sessionId) {
   } catch (err) {
     if (err.response?.status !== 404) return wordsOf(err) || DISCARD_FAILED;
   }
+  await forgetRecording(sessionId);
   return null;
 }
 
@@ -79,6 +84,7 @@ async function takeFromElsewhere(sessionId) {
 
 /**
  * The text of a recording for the form that takes it over, which ends it.
+ * *userId*: whose it is; what this browser still has of it goes first.
  * *onStart*: called when the server begins to make it. *onText*: called with
  * the text so far. *isOver*: the form is gone; the recording then stays where
  * it is, and is offered again.
@@ -88,9 +94,15 @@ async function takeFromElsewhere(sessionId) {
  * the settings the recording has now. *problem*: a sentence for the person, or
  * null.
  */
-export async function recordingText(recording, { onStart, onText, isOver }) {
+export async function recordingText(recording, { userId, onStart, onText, isOver }) {
   const { session_id: sessionId } = recording;
   const notHere = (problem) => ({ text: null, problem, stays: false });
+  const waits = await sendRestOf(sessionId, userId);
+  if (waits) {
+    // Its text would lack that: nothing is ended.
+    const problem = unsentMessage({ ...waits, kept: true, stage: 'stopped' });
+    return { text: null, problem, stays: true };
+  }
   try {
     if (recording.live_elsewhere) await takeFromElsewhere(sessionId);
     await api.post(`${pathOf(sessionId)}/transcribe-remaining`);
