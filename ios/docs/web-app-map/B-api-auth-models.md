@@ -1216,7 +1216,8 @@ LatestProfile = {                      // newest UserProfile row (including pipe
   "source_origin_stats": object | null, // {origin_or_"loore": {"nodes": int, "tokens": int}}
   "source_data_cutoff": iso | null,
   "generation_type": string | null,    // "initial" | "update" | "iterative" | "revert" | "integration" | null ...
-  "has_tts": bool                      // TTS audio exists; drives the "regenerate audio?" prompt on edit
+  "has_tts": bool,                     // TTS audio exists; drives the "regenerate audio?" prompt on edit
+  "edits_waiting": bool                // an edit the user saved is not in this text yet (#619); absent on an older server
 }
 ```
 - Errors: 401 unauthenticated. No other error paths.

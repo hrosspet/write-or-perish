@@ -1955,6 +1955,15 @@ closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
 `TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
 `M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).
 
+## The Profile page says when an edit waits (2026-12-25, #619, A.248)
+
+While an edit the person saved is not in the profile yet, the page says between the meta line and the divider, over the
+text and over the editor: "Some of your edits are not in this version yet. The next update adds them." The same words,
+place and look as on the web. It reads `edits_waiting` of the dashboard's `latest_profile`; a server that doesn't send
+the field means no line. The version history shows single versions and has no line. Tests:
+`FeaturePageModelTests.testProfileSaysWhenAnEditWaits`, `ProfileWaitingEditPageTests` (draws the page to
+`TEST_RUNNER_LOORE_SNAPSHOT_DIR`).
+
 ## A link to /pricing opens in Safari (2026-12-22)
 
 `AppRoute` did not know `/pricing`, so a tapped link (the Beta announcement's) closed the changelog and opened

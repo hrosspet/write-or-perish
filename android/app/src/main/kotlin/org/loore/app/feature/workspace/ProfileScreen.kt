@@ -127,7 +127,10 @@ fun ProfileScreen(
                 )
             }
         }
-        if (profile != null) DocMetaLine(ProfileTexts.metaLine(profile))
+        if (profile != null) {
+            DocMetaLine(ProfileTexts.metaLine(profile))
+            ProfileTexts.waitingLine(profile)?.let { DocStatusLine(it, tag = "profile.editsWaiting") }
+        }
         DocDivider()
         when {
             s.editing -> {

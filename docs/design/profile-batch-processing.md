@@ -504,7 +504,8 @@ deployed again.
 
 **On the page.** While an edit waits, the Profile page says: "Some of your
 edits are not in this version yet. The next update adds them."
-(`edits_waiting` in `/dashboard`'s `latest_profile`).
+(`edits_waiting` in `/dashboard`'s `latest_profile`). The iPhone and Android
+say the same at the same place.
 
 **Tests.** `tests/test_profile_edits_kept.py` tells random stories in a small
 world (`tests/profile_world.py`: the real routes and jobs, and a stand-in

@@ -2385,6 +2385,18 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
 | Proposal card | the row "+" text |
 | Sign-in | session (unchanged) |
 
+## The Profile page says when an edit waits (2026-12-25, #619, A.248)
+
+While an edit the person saved is not in the profile yet, the page says
+between the meta line and the divider, over the text and over the editor:
+"Some of your edits are not in this version yet. The next update adds
+them." The same words, place and look as on the web and the iPhone
+(`DocStatusLine`; TalkBack reads it when it appears). It reads
+`edits_waiting` of the dashboard's `latest_profile`; a server that doesn't
+send the field means no line. The version history shows single versions and
+has no line. Tests: `ProfileWaitingEditTest` (core), `ProfileScreenTest`
+(app, with a server of its own; draws the page to `LOORE_SNAPSHOT_DIR`).
+
 ## Decisions taken while building
 
 - **Tolerant JSON by hand, not `@Serializable`:** payloads are parsed to
