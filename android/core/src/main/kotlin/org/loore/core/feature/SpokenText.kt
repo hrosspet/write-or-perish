@@ -45,6 +45,15 @@ internal class SpokenText(box: String = "") {
         return shown
     }
 
+    /** The text for the [box] when an earlier [text] of the place comes in while the recording goes on: before all of it. */
+    fun putBefore(text: String, box: String): String {
+        fun before(rest: String) = if (rest.isEmpty()) text else text + gapAfter(text) + rest
+        typed = before(typed)
+        written = before(written)
+        shown = before(shown)
+        return before(box)
+    }
+
     /** The text for the [box] when the form doesn't get the recording after all: as the person last left it. */
     fun without(box: String): String = if (box == shown) written else box
 
