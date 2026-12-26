@@ -74,6 +74,8 @@ class LeftRecordingScreenTest {
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         val call = chain.request().run { "$method ${url.encodedPath}" }
         asked += call
+        // The form's own draft is no news to it.
+        if (call == "POST /api/drafts/") answers["GET /api/drafts/"] = 404 to """{"error":"No draft found"}"""
         val (code, body) = answers[call] ?: (200 to """{"id":5,"content":""}""")
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("stand-in")
             .body(body.toResponseBody("application/json".toMediaType())).build()

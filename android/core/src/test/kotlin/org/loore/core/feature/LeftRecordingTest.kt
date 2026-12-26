@@ -60,7 +60,7 @@ class LeftRecordingTest : StubbedAppTest() {
         app.recordingHooks = hooks
         backend.stub { r -> answers[r.call]?.invoke() ?: json(404, """{"error":"unexpected ${r.call}"}""") }
         place(null)
-        answer(SAVE, 200, """{"id":5,"content":"","updated_at":"2026-12-25T10:00:00Z"}""")
+        answer(SAVE, 200, """{"id":5,"content":"","version":"5-saved","updated_at":"2026-12-25T10:00:00Z"}""")
         for (call in listOf(CLAIM, RELEASE, SETTINGS, ASK, DISCARD, "DELETE /api/drafts/")) answer(call)
         answer(SEND, 201, """{"id":20}""")
         answer(SEND_TYPED, 202, """{"user_node_id":21}""")
@@ -77,7 +77,7 @@ class LeftRecordingTest : StubbedAppTest() {
     )
 
     private fun draft(content: String, vararg more: String): String =
-        (listOf(""""id":5,"content":"$content","updated_at":"2026-12-25T09:00:00Z"""") + more).joinToString(",")
+        (listOf(""""id":5,"content":"$content","version":"5-$content","updated_at":"2026-12-25T09:00:00Z"""") + more).joinToString(",")
 
     private fun privacy(level: String) = """"privacy_level":"$level""""
     private fun usage(ai: String) = """"ai_usage":"$ai""""
@@ -99,11 +99,13 @@ class LeftRecordingTest : StubbedAppTest() {
         LOOK, 200, """{"session_id":"s1","streaming_status":"$state","content":"${text.replace("\n", "\\n")}","chunks":[]$more}""",
     )
 
-    /** What the app keeps for its forms while it runs. */
-    private val unsaved = UnsavedDrafts(scope, intervalMs = 60_000)
-
-    private fun form(config: NodeFormConfig = WriteNewEntry.config(craftMode = true), againMs: Long = 60_000) = NodeFormModel(
-        config, app, scope, debounceMs = 60_000, intervalMs = againMs, unsavedDrafts = unsaved,
+    /** [running]: the app's, for forms that know of each other. */
+    private fun form(
+        config: NodeFormConfig = WriteNewEntry.config(craftMode = true),
+        running: UnsavedDrafts = UnsavedDrafts(app.api, scope, intervalMs = 60_000),
+        againMs: Long = 60_000,
+    ) = NodeFormModel(
+        config, app, scope, debounceMs = 60_000, intervalMs = againMs, unsavedDrafts = running,
         leftRecording = LeftRecording(app.api, hooks, lookAgainAfterMs = 20) { System.currentTimeMillis() + ahead },
     )
 
@@ -189,6 +191,7 @@ class LeftRecordingTest : StubbedAppTest() {
         model.submit()
         assertEquals("Typed.\n\nOne.\n\nTwo.", body(SEND)?.str("content"))
         assertNull(model.error)
+        assertTrue("the deletion names the entry", eventually { "entry_id=20" in backend.seen.lastOrNull { it.method == "DELETE" }?.query.orEmpty() })
     }
 
     @Test
@@ -449,6 +452,7 @@ class LeftRecordingTest : StubbedAppTest() {
             assertNull(model.offer)
             assertEquals(typed.ifEmpty { "Typed yesterday." }, model.content)
             assertEquals(if (typed.isEmpty()) "private chat" else "public chat", model.shown)
+            assertEquals("offered below what was typed since", if (typed.isEmpty()) null else "Typed yesterday.", model.olderDraft?.content)
             assertNull(model.streamingSessionId)
         }
     }
@@ -482,7 +486,7 @@ class LeftRecordingTest : StubbedAppTest() {
     /** Typed, then dictated, and the app was ended before Stop. */
     private fun typedAndLeftBehind(recordingIsNewer: Boolean) {
         if (recordingIsNewer) {
-            val text = """{"id":4,"content":"Typed.","updated_at":"2026-12-24T09:00:00Z",${usage("none")}}"""
+            val text = """{"id":4,"content":"Typed.","version":"4-Typed.","updated_at":"2026-12-24T09:00:00Z",${usage("none")}}"""
             leftBehind("Spok", privacy("private"), """"older_draft":$text""")
         } else {
             place(draft("Typed.", usage("none"), """"interrupted":{"id":8,"session_id":"s1","chunk_count":2,${privacy("private")}}"""))
@@ -526,31 +530,16 @@ class LeftRecordingTest : StubbedAppTest() {
         assertFalse(calls.contains("DELETE /api/drafts/"))
     }
 
-    /** Only then: a draft the server answers to a form without a name is that form's to go on in and to delete. */
+    /** What lies under a recording comes with the same answer. */
     @Test
-    fun theFormNamesItselfOnlyToAskWhatLiesUnderARecording() = test {
-        /** The questions for the draft, and how many of them named the form. */
-        suspend fun asked(open: suspend () -> Unit): Pair<Int, Int> {
+    fun theFormAsksOnceAndNamesItselfAndThisPhone() = test {
+        for (find in listOf({ place(draft("Typed.")) }, { typedAndLeftBehind(false) }, { typedAndLeftBehind(true) })) {
             backend.seen.clear()
-            open()
-            val asked = backend.seen.filter { it.call == PLACE }
-            assertTrue(asked.all { it.query.orEmpty().contains("device_key=PHONE") })
-            return asked.size to asked.count { it.query.orEmpty().contains("form_key=") }
+            find()
+            val model = open()
+            val asked = backend.seen.single { it.call == PLACE }.query.orEmpty()
+            assertTrue(asked, "device_key=PHONE" in asked && "form_key=${model.drafts.writing.key}" in asked)
         }
-        place(draft("Typed."))
-        assertEquals(1 to 0, asked { open() })
-        typedAndLeftBehind(recordingIsNewer = false)
-        assertEquals(1 to 0, asked { open() })
-        typedAndLeftBehind(recordingIsNewer = true)
-        assertEquals(2 to 1, asked { open() })
-        val model = open()
-        backend.seen.clear()
-        model.type("Typed. And more.")
-        model.drafts.flush()
-        model.discardDraft()
-        assertTrue(eventually { calls.contains("DELETE /api/drafts/") })
-        assertTrue(calls.contains(SAVE))
-        assertTrue(backend.seen.none { "form_key" in it.query.orEmpty() || "form_key" in it.body })
     }
 
     /** Also where nothing is typed. A choice made with its words in view counts as any other. */
@@ -729,7 +718,9 @@ class LeftRecordingTest : StubbedAppTest() {
         leftBehind("")
         status("finalizing", "One.")
         answer(SETTINGS, 503)
-        val first = open()
+        val running = UnsavedDrafts(app.api, scope, intervalMs = 60_000)
+        val first = form(running = running)
+        first.start()
         first.takeRecording()
         assertTrue(eventually { first.content == "One." })
         first.chooseAIUsage(AIUsage.OFF)
@@ -737,7 +728,8 @@ class LeftRecordingTest : StubbedAppTest() {
         first.leave()
         first.drafts.close()
         place(draft("One.", ended()))
-        val next = open()
+        val next = form(running = running)
+        next.start()
         assertEquals("One.", next.content)
         assertEquals("public none", next.shown)
         assertTrue("and is saved with the text", eventually { calls.contains(SAVE) })
@@ -922,7 +914,7 @@ class LeftRecordingTest : StubbedAppTest() {
     fun theTextOfARecordingThatEndedIsSentWithItsAudio() = test {
         val note = "This part of a recording reached Loore after it had ended."
         val its = listOf(privacy("private"), ended(), """"note":"$note"""")
-        val older = """"older_draft":{"id":4,"content":"Spoken.","updated_at":"2026-12-24T09:00:00Z",${its.joinToString(",")}}"""
+        val older = """"older_draft":{"id":4,"content":"Spoken.","version":"4-Spoken.","updated_at":"2026-12-24T09:00:00Z",${its.joinToString(",")}}"""
         // Alone, and under another one that nobody ended: that is offered once this one is sent or discarded.
         for (found in listOf(draft("Spoken.", *its.toTypedArray()), draft("", unfinished("s2"), older))) {
             place(found)
@@ -1062,11 +1054,14 @@ class LeftRecordingTest : StubbedAppTest() {
         }
     }
 
-    /** The draft of the place arrives after the dictation was begun, maybe after its first words. */
+    /**
+     * The draft of the place arrives after the dictation was begun, maybe after its first words. A server from before has
+     * one draft for the place: there it goes before the dictated words.
+     */
     @Test
     fun aDraftThatComesInDuringADictationTakesNoWordsAway() = test {
-        for (words in listOf("", "One.")) {
-            place(draft("Yesterday."))
+        for ((words, isOld) in listOf("" to false, "One." to false, "" to true, "One." to true)) {
+            place(draft("Yesterday.").let { if (isOld) it.replace(""""version":"5-Yesterday.",""", "") else it })
             answers[PLACE] = answers[PLACE]!!.let { found -> { found().setHeadersDelay(200, TimeUnit.MILLISECONDS) } }
             val model = form()
             val opens = launch { model.start() }
@@ -1075,7 +1070,8 @@ class LeftRecordingTest : StubbedAppTest() {
             model.dictationTranscript(words)
             opens.join()
             model.dictationFinished("s1", "One.\n\nTwo.")
-            assertEquals("Yesterday.\n\nOne.\n\nTwo.", model.content)
+            assertEquals(if (isOld) "Yesterday.\n\nOne.\n\nTwo." else "One.\n\nTwo.", model.content)
+            assertEquals(if (isOld) null else "Yesterday.", model.olderDraft?.content)
         }
     }
 

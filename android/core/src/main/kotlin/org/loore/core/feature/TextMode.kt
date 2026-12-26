@@ -47,6 +47,8 @@ object TextMode {
                     put("privacy_level", s.privacy.raw)
                     put("ai_usage", s.aiUsage.raw)
                     put("send_key", s.sendKey)
+                    put("form_key", s.formKey)
+                    put("revision", s.revision)
                 }, SaveAsNodeResponse::from)
                 app.signals.postNodeCreated(saved.id)
                 return NodeFormResult(id = saved.id)
@@ -71,6 +73,8 @@ object TextMode {
                 put("auto_generate", autoGenerate)
                 if (gleanEntry) put("entry", "glean")
                 put("send_key", s.sendKey)
+                put("form_key", s.formKey)
+                put("revision", s.revision)
             }, SaveAsNodeResponse::from)
             app.signals.postNodeCreated(saved.userNodeId ?: saved.id)
             return NodeFormResult(

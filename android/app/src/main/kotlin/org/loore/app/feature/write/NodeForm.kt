@@ -8,7 +8,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import kotlinx.coroutines.CoroutineScope
 import org.loore.core.audio.DictationPermissions
 import androidx.compose.foundation.layout.WindowInsets
@@ -94,6 +99,7 @@ import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.SharedThread
@@ -101,7 +107,7 @@ import org.loore.core.state.AppState
 import org.loore.core.text.JsText
 
 /**
- * The writing form (port of `NodeFormView.swift`): the editor, an older edit
+ * The writing form (port of `NodeFormView.swift`): the editor, an older draft
  * on offer, the privacy and AI usage selectors
  * ([NodeFormModel.showsSelectors]), Write New
  * Entry's toggles, the status lines, Send and Discard draft, the dictation
@@ -118,6 +124,8 @@ fun NodeForm(
     models: SessionModels,
     onSuccess: (NodeFormResult) -> Unit,
     modifier: Modifier = Modifier,
+    /** The entry is saved, and a form at the place stays open with what was changed since (#1014): the page stays, too. */
+    onSavedMeanwhile: (NodeFormResult) -> Unit = {},
 ) {
     val model = models.form(key) {
         NodeFormModel(
@@ -125,13 +133,16 @@ fun NodeForm(
             unsavedDrafts = models.unsavedDrafts,
         )
     }
-    SideEffect { model.onSuccess = onSuccess }
+    SideEffect {
+        model.onSuccess = onSuccess
+        model.onSavedMeanwhile = onSavedMeanwhile
+    }
     DisposableEffect(model) {
         // Not tied to the composition: leaving the screen must not cancel the draft load.
         models.scope.launch { model.start() }
         model.formAppeared()
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) model.drafts.flushInBackground(models.scope)
+            if (event == Lifecycle.Event.ON_STOP) model.drafts.saveSoon()
         }
         val process = ProcessLifecycleOwner.get().lifecycle
         process.addObserver(observer)
@@ -198,7 +209,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (pinned) host?.pin(sendInView, actions)
         onDispose { host?.unpin(sendInView) }
     }
-    KeepSendInView(sendInView, host, pinned)
+    KeepSendInView(sendInView, host, pinned, saidAbove = s.savedMeanwhile != null)
     Column(
         modifier.fillMaxWidth().bringIntoViewRequester(sendInView.requester)
             .onGloballyPositioned {
@@ -214,14 +225,18 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
             )
         }
         Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
+        if (drafts.notChecked) FormLine(AnnotatedString(NodeFormModel.DRAFT_NOT_CHECKED), "nodeForm.notChecked")
         s.olderDraft?.let { older ->
             Column(
                 Modifier.padding(top = 10.dp).fillMaxWidth()
                     .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)).padding(12.dp)
-                    .semantics { contentDescription = "Your unsaved edit" },
+                    .semantics { contentDescription = if (config.isEdit) "Your unsaved edit" else "Older draft" },
             ) {
                 Text(
-                    NodeFormModel.olderDraftNotice(older, s.entryChangedAt, formShowsNewerText = s.content != s.base),
+                    NodeFormModel.olderDraftNotice(
+                        older, s.entryChangedAt, config.isEdit, formShowsNewerText = s.content != s.base,
+                        shown = ChosenSettings(s.privacy, s.aiUsage),
+                    ),
                     style = LooreType.sans(13f), color = c.textMuted,
                 )
                 Text(older.content, style = LooreType.sans(14f), color = c.textSecondary, maxLines = 8, modifier = Modifier.padding(top = 6.dp))
@@ -303,6 +318,27 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
     FormDialogs(model, s)
 }
 
+/** A line about the text's draft (below it) or about what was sent (above Send). */
+@Composable
+private fun FormLine(text: AnnotatedString, tag: String) {
+    Text(
+        text, style = LooreType.sans(13.6f), color = Loore.colors.textPrimary,
+        modifier = Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag(tag),
+    )
+}
+
+/** What was sent is saved, and the form stays open with what was changed since. "an entry" leads to it. */
+@Composable
+private fun savedMeanwhile(saved: NodeFormModel.SavedMeanwhile, model: NodeFormModel): AnnotatedString {
+    if (model.config.isEdit) return AnnotatedString(NodeFormModel.EDIT_SAVED)
+    val link = TextLinkStyles(SpanStyle(color = Loore.colors.accent))
+    return buildAnnotatedString {
+        append(NodeFormModel.SAVED_AS)
+        withLink(LinkAnnotation.Clickable("entry", link) { saved.entryId?.let(model::open) }) { append(NodeFormModel.AN_ENTRY) }
+        append(NodeFormModel.SENDS_A_NEW_ONE)
+    }
+}
+
 /** A box of its own among the form's status lines. */
 @Composable
 private fun Modifier.statusBox(): Modifier {
@@ -327,8 +363,9 @@ private fun RecordingOfferBox(offer: RecordingOffer, model: NodeFormModel, enabl
 }
 
 /**
- * The notice above Send, a recording's notices and the row with Send, in the
- * form or pinned above the keyboard ([PinnedFormActions]); its height goes to
+ * What became of the text sent before (A.246), the notice above Send, a
+ * recording's notices and the row with Send, in the form or pinned above the
+ * keyboard ([PinnedFormActions]); its height goes to
  * [SendInView.blockHeight] wherever it is drawn.
  */
 @Composable
@@ -344,6 +381,8 @@ private fun FormActions(
     val s by model.state.collectAsState()
     val online by app.online.collectAsState()
     Column(Modifier.fillMaxWidth().onSizeChanged { sendInView.blockHeight = it.height }) {
+        // The person is typing when it comes: under the text the keyboard's row would cover it.
+        s.savedMeanwhile?.let { FormLine(savedMeanwhile(it, model), "nodeForm.savedMeanwhile") }
         // Without the selectors a new entry that will be public says so (Peter, 2026-12-11), also when that
         // changes while the form is on screen (its draft arrives, or is discarded).
         remember(s) { model.hiddenPrivacyNotice }?.let { notice ->
@@ -398,10 +437,10 @@ private fun FormActions(
  * ([pinned]) unless the whole form fits above it or TalkBack runs.
  *
  * When the keyboard opens or changes, the text gains focus or its height
- * changes, the row is pinned or unpinned, or the caret moves to the end (never
- * when only a status line comes or goes), the form asks its container to show
- * ([keepInView]): the whole form when it fits (the row is then in view with
- * it); with the row pinned, the caret's line (with the caret at the end, the
+ * changes, the row is pinned or unpinned, what was sent is said above Send, or
+ * the caret moves to the end (never when only a status line comes or goes),
+ * the form asks its container to show ([keepInView]): the whole form when it
+ * fits (the row is then in view with it); with the row pinned, the caret's line (with the caret at the end, the
  * text's last [KEPT_LINES] lines); otherwise, with the caret at the end, the
  * last lines down to the row with Send. Moving the caret within the text,
  * typing within a line and the person's own scrolling ask nothing, so a
@@ -553,12 +592,13 @@ internal class SendInView {
 
 /** Asks for [SendInView]'s target once the keyboard has settled (a small scope: the keyboard's size changes every frame). */
 @Composable
-private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean) {
+private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean, saidAbove: Boolean) {
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
     // Not the form's height: a status line that comes or goes must not undo the person's own scrolling
-    // (the iPhone's rule: the keyboard, focus, the text's height).
-    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned) {
+    // (the iPhone's rule: the keyboard, focus, the text's height). [saidAbove]: the sentence about the text
+    // sent makes the pinned row higher, over the line that is being typed.
+    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned, saidAbove) {
         if (!sendInView.focused || imeBottom == 0) return@LaunchedEffect
         delay(SendInView.SETTLE_MILLIS)
         val target = with(density) {

@@ -267,6 +267,7 @@ class AppState(
     fun didLoad(newUser: CurrentUser) {
         // Before any form reads them: remembered choices stay with their account.
         DeviceChoices.signedIn(newUser.id, prefs)
+        unsentTexts?.signedIn(newUser.id)
         _user.value = newUser
         _phase.value = Phase.SignedIn
         // Waiting for approval, the account cannot open the page its link pointed to (#704).
@@ -612,24 +613,34 @@ class AppState(
     val signOutDeletesUnsentAudio: Boolean
         get() = recordingRunning() || recordingHooks?.holdsUnsentAudio(_user.value?.id) == true
 
+    /** What it would delete, audio and text (A.246); null: nothing. */
+    val unsentHere: UnsentHere?
+        get() {
+            val text = unsentTexts?.holds(_user.value?.id) == true
+            return if (signOutDeletesUnsentAudio) if (text) UnsentHere.BOTH else UnsentHere.AUDIO else UnsentHere.TEXT.takeIf { text }
+        }
+
     /**
      * The question a sign-out button asks first (#763, the iPhone's
      * `requestSignOut`): null when nothing unsent is on this phone; the
      * every-account words when the user could not be loaded; Logout's words
-     * for a running recording (#768); else [words].
+     * for a running recording (#768); else [words], which name what there is.
      */
-    fun signOutQuestion(words: SignOutQuestion = SignOutQuestion.SIGN_OUT): SignOutQuestion? = when {
-        !signOutDeletesUnsentAudio -> null
-        _user.value == null -> SignOutQuestion.EVERY_ACCOUNT
-        words == SignOutQuestion.LOG_OUT && recordingRunning() -> SignOutQuestion.WHILE_RECORDING
-        else -> words
+    fun signOutQuestion(words: SignOutQuestion = SignOutQuestion.SIGN_OUT): SignOutQuestion? {
+        val unsent = unsentHere ?: return null
+        return when {
+            _user.value == null -> SignOutQuestion.everyAccount(unsent)
+            words != SignOutQuestion.LOG_OUT -> SignOutQuestion.signOut(unsent)
+            recordingRunning() -> SignOutQuestion.whileRecording(unsent)
+            else -> SignOutQuestion.logOut(unsent)
+        }
     }
 
     /**
      * The person's own sign-out (Logout, a gate's Sign out): `GET
      * /auth/logout`, then everything local goes, with this account's recorded
-     * audio that has not reached the server; any account's when the user
-     * could not be loaded. Every button asks first ([signOutQuestion]). A
+     * audio and text that have not reached the server; any account's when the
+     * user could not be loaded. Every button asks first ([signOutQuestion]). A
      * running recording's last piece goes first, while the session works
      * (#768). In the app's scope: leaving the screen that asked while that
      * piece is on its way does not stop the sign-out.
@@ -643,17 +654,34 @@ class AppState(
             leaveRecording()
             if (signIn != signIns) {
                 // This sign-in ended by itself during the wait (a 401). The
-                // person agreed that its account's unsent audio goes; whoever
-                // signed in meanwhile keeps their session and their audio.
-                if (_phase.value == Phase.SignedOut) recordingHooks?.signedOutByPerson(account)
+                // person agreed that its account's unsent audio and text go;
+                // whoever signed in meanwhile keeps their session and theirs.
+                if (_phase.value == Phase.SignedOut) deleteUnsent(account)
                 return@launch
             }
-            recordingHooks?.signedOutByPerson(account)
+            deleteUnsent(account)
             auth.signOut { signIn == signIns }
             if (signIn != signIns) return@launch
             clearPlatformSession()
             resetSessionState()
         }.join()
+    }
+
+    private fun deleteUnsent(account: Int?) {
+        recordingHooks?.signedOutByPerson(account)
+        unsentTexts?.signedOutByPerson(account)
+    }
+
+    /** What waits stays for the same account; a deleted account's for as long as that can be restored. */
+    private fun keepUnsent(deleted: DeletedAccount?) {
+        recordingHooks?.signedOutBySystem(deleted)
+        unsentTexts?.signedOutBySystem(deleted)
+    }
+
+    /** The phone learned outside a sign-out that an account is deleted: what waits here for it gets the same end. */
+    internal fun accountDeleted(deleted: DeletedAccount) {
+        recordingHooks?.accountDeleted(deleted)
+        unsentTexts?.accountDeleted(deleted)
     }
 
     /**
@@ -668,12 +696,12 @@ class AppState(
      * of the account, this phone's too. The app forgets its session as a
      * Logout does and shows the sign-in screen; the phase changes before
      * anything waits, so answers still in flight (401s) start no second
-     * sign-out. Recorded audio not yet on the server stays and is sent when
-     * the same account signs in again, as after any sign-in the server ended
-     * (the iPhone's `signedOutEverywhere`).
+     * sign-out. Recorded audio and text not yet on the server stay and are
+     * sent when the same account signs in again, as after any sign-in the
+     * server ended (the iPhone's `signedOutEverywhere`).
      */
     suspend fun signedOutEverywhere() {
-        recordingHooks?.signedOutBySystem(null)
+        keepUnsent(null)
         resetSessionState()
         auth.clearLocalSession()
         clearPlatformSession()
@@ -681,7 +709,7 @@ class AppState(
 
     /** Forget everything local without calling the server (a 401, or leaving the restore question). */
     suspend fun signOutLocally(deleted: DeletedAccount? = null) {
-        recordingHooks?.signedOutBySystem(deleted)
+        keepUnsent(deleted)
         auth.clearLocalSession()
         clearPlatformSession()
         resetSessionState()
@@ -693,7 +721,7 @@ class AppState(
      * way from the old session change nothing (a 401 only acts while signed in).
      */
     suspend fun accountDeletionScheduled(deleteOn: Instant?) {
-        _user.value?.id?.let { recordingHooks?.signedOutBySystem(DeletedAccount(it, deleteOn, restorable = true)) }
+        _user.value?.id?.let { keepUnsent(DeletedAccount(it, deleteOn, restorable = true)) }
         resetSessionState(Phase.AccountDeleted(deleteOn))
         auth.clearLocalSession()
         clearPlatformSession()
@@ -760,6 +788,10 @@ class AppState(
     @Volatile
     var recordingHooks: RecordingHooks? = null
 
+    /** What the writing forms have that Loore doesn't, on this phone (A.246): set by the app, absent in tests that need none. */
+    @Volatile
+    var unsentTexts: UnsentTexts? = null
+
     // API events
 
     suspend fun handle(event: ApiEvent) {
@@ -768,7 +800,7 @@ class AppState(
                 // Signed out already, or while a sign-in is under way: what the
                 // answer says about a deleted account still applies (#777).
                 if (_phase.value == Phase.SignedIn) signOutLocally(event.deleted)
-                else event.deleted?.let { recordingHooks?.accountDeleted(it) }
+                else event.deleted?.let(::accountDeleted)
             }
             is ApiEvent.SpendCapped -> {
                 _spendCapped.value = true
