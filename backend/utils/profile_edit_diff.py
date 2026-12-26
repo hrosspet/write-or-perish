@@ -48,7 +48,7 @@ stands in one of them only.
 import difflib
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # difflib.Differ's cutoff for two lines being versions of one line, applied
 # as Differ applies it, to characters (of the whitespace-collapsed lines).
@@ -417,11 +417,26 @@ def changed_sentences(before, after):
         and any(key.lstrip("# ") in heading for heading in longer))]
 
 
+def _after_a_short_form(line, sentence):
+    """Whether ``sentence`` comes after a word of ``line`` that looks
+    shortened: small Latin letters after the first, and no vowel ("Mjr.",
+    "hrs."). Not a name, a number, "TV" or a whole word."""
+    before = line[:sentence.start].rstrip()
+    word = _LAST_WORD.search(before[:-1]).group()
+    plain = unicodedata.normalize("NFD", word.lower())
+    return (before.endswith(".") and plain[:1].isascii()
+            and word[1:].islower() and not set(plain) & set("aeiouy"))
+
+
 def other_halves(text, own, alone=()):
-    """What may be the other half of a sentence of ``own`` in ``text``: a
-    point between two may stand inside a sentence. Not one of ``alone``."""
+    """What is probably the other half of a sentence of ``own`` in
+    ``text``, since the point between them comes after a word that looks
+    shortened. Not one of ``alone``. A sentence the user deleted comes
+    back by this, so it asks for more than ``joined`` does."""
     return {s.key for line in (text or "").splitlines()
-            for s in _with_other_half(_sentences(line), own, alone)} - own
+            for s in _with_other_half(
+                [replace(s, joined=s.joined and _after_a_short_form(line, s))
+                 for s in _sentences(line)], own, alone)} - own
 
 
 def removed_alone(before, after, written, removed):

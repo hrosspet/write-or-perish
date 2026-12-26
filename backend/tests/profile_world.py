@@ -374,6 +374,7 @@ class Said:
         self.past = {}       # mark -> the return past it, the words
         self.unread = set()  # marks written under AI usage None
         self.replaced = {}   # mark -> the save that changed it unseen
+        self.last = {}       # mark -> the save that wrote it last
         self.without = {}    # version id -> the subjects it deleted
 
     def now(self):
@@ -398,6 +399,7 @@ class Said:
             m in left_out or subjects.get(m) in about
             for left_out, about in [(removed, changed), *again])}
         self.replaced.update(dict.fromkeys(replaced, version_id))
+        self.last.update(dict.fromkeys(added, version_id))
         self.without[version_id] = {
             subject_of(line) for _s, line in read_lines(before)} - {
             subject_of(line) for _s, line in read_lines(after)} - {None}
@@ -1149,7 +1151,7 @@ class World:
                         rows, oldest))) > 1:
                 return True
         return (self._between_two_merges(rows, waiting, mark)
-                or self._chosen_between(rows, mark))
+                or self._known_limit(rows, mark))
 
     def _between_two_merges(self, rows, waiting, mark):
         """An edit they went back past counts again, because they saved a
@@ -1170,18 +1172,35 @@ class World:
                 return True
         return False
 
-    def _chosen_between(self, rows, mark):
-        """A known limit: they changed one sentence in two forms, a merge
-        chose the later wording, and they deleted that one. The wording not
-        chosen may be back after a rebuild from scratch."""
-        by = self.said.replaced.get(mark)
-        wrote = min((i for i in self.said.changes
-                     if mark in all_marks(rows[i].get_content())), default=0)
-        return by is not None and any(
-            self.subjects.get(mark) in subjects
-            and {by, wrote} <= self._held(rows, i)
-            for i, subjects in self.said.without.items()
-            if i not in self.said.aside)
+    def _known_limit(self, rows, mark):
+        """Two cases in which a sentence may be back for good. No merge
+        records that it left one out because a later edit had another in
+        its place, so once that one no longer stands, nobody can tell."""
+        counts = [i for i in self.said.changes if i not in self.said.aside]
+        # Not one that they deleted or changed themselves on its page.
+        return not any(mark in self.said.changes[i][0] for i in counts) and (
+            self._chosen_between(rows, mark, counts)
+            or self._left_out_there(rows, mark, counts))
+
+    def _chosen_between(self, rows, mark, counts):
+        """They changed one sentence in two forms, a merge chose the later
+        wording, and they deleted that one."""
+        both = {self.said.replaced.get(mark), self.said.last.get(mark)}
+        return None not in both and any(
+            self.subjects.get(mark) in self.said.without[i]
+            and both <= self._held(rows, i) for i in counts)
+
+    def _left_out_there(self, rows, mark, counts):
+        """A rebuild merged an edit without this sentence, which a later
+        one had changed. They went back past both, then saved a page made
+        on that merge: the first edit counts again."""
+        wrote = self.said.last.get(mark)
+        back = self.said.past.get(mark, (None,))[0]
+        return None not in (wrote, back) and any(
+            mark not in all_marks(rows[v].get_content())
+            and any(wrote in self._saves(rows, merged)
+                    for merged in _recorded(rows[v]))
+            for i in counts if i > back for v in self._held(rows, i))
 
     def _one_on_the_other(self, rows, version):
         """Whether one of the person's edits that ``version`` contains was
@@ -1246,9 +1265,8 @@ class World:
                     self._fail(f"version {row.id} merged {sorted(twice)} "
                                f"again", profile, waiting)
             if at_rest:
-                self.known |= {
-                    m for m in there & set(self.said.replaced)
-                    - self.said.kept if self._chosen_between(rows, m)}
+                self.known |= {m for m in there - self.said.kept
+                               if self._known_limit(rows, m)}
             if at_rest and waiting:
                 self._fail("still waiting with nothing left to do",
                            profile, waiting)

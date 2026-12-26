@@ -913,10 +913,13 @@ def _last_word(user, version_ids, texts):
         alone = alone.difference(written).union(
             removed_alone(before, after, written, removed))
         wrote.append((after, written))
-    for after, written in wrote:
-        halves = gone & other_halves(after, stands.intersection(written),
-                                     alone)
-        stands, gone = stands | halves, gone - halves
+    seen = set()
+    for after, written in reversed(wrote):
+        # The newest save with a sentence says what its other half is.
+        own = stands.intersection(written) - seen
+        halves = other_halves(after, own, alone)
+        stands, gone = stands | (gone & halves), gone - halves
+        seen |= own | halves
     return stands, gone
 
 

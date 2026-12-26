@@ -341,9 +341,29 @@ FOUND = {
         ("rebuild", {}), ("run", {"during": (2, *edit("river"))}),
         edit("river", "trim", 3), ("rebuild", {}),
         ("run", {"during": (2, *edit("river", "reword", 2))}), REST],
+    # They give a sentence with "Mjr. Hunter" inside a new end. For two steps
+    # of the next rebuild the old end was there again.
+    1367: FINISHED + [
+        edit("clinic", "rewrite", 6, "clinic"), ("go_back", {"to": 7}),
+        edit("clinic", "reword"), edit("river", also="river"),
+        ("rebuild", {}), ("run", {}), ("go_back", {"to": 1}),
+        edit("cello", "reword", 7), writing(14, 20_000, 1), REST,
+        edit("cello", "trim", 4), edit("cello", "trim", 1),
+        edit("river", "reword", also="clinic"), writing(6, 20_000, 2), REST],
+}
+
+# What stays, until a merge records which sentence gave way to which: these
+# come back for good. The world knows the two cases (``_known_limit``).
+COMES_BACK = {
+    # They change a sentence in two forms, a merge chooses the later wording,
+    # and they delete that one. One more edit from an old form waits.
+    "the wording not chosen": FINISHED + [
+        edit("river", "rewrite"), edit("river", "reword", 1),
+        writing(14, 60_000, 2), REST, edit("cello", "rewrite", 9),
+        edit("river", "drop", 1), ("rebuild", {}), REST],
     # They go back past an edit and save the page of a rebuild that had
-    # merged it without the sentence. That one came back for good.
-    1994: FINISHED + [
+    # merged it without the sentence.
+    "one left out on the page they saved": FINISHED + [
         edit("clinic", "rewrite"), ("go_back", {"to": 1}),
         ("go_back", {"to": 1}), edit("cello"), edit("cello", "rewrite"),
         writing(6, 3_000, 2), ("go_back", {"to": 7}), ("go_back", {"to": 6}),
@@ -357,6 +377,30 @@ FOUND = {
 @pytest.mark.parametrize("seed", FOUND)
 def test_what_the_steered_stories_found(world, seed):
     pw.tell(world, seed, "chain", FOUND[seed])
+    assert not world.known
+
+
+@pytest.mark.parametrize("name", COMES_BACK)
+def test_the_known_limits(world, name):
+    pw.tell(world, 1994, "chain", COMES_BACK[name])
+    assert world.known, "It holds now: take it out of _known_limit."
+
+
+@pytest.mark.parametrize("mark", ["{u1}", "{u2}"])
+def test_a_wording_they_deleted_themselves_is_no_known_limit(world, mark):
+    """They change a sentence in two forms and delete it in both."""
+    pw.tell(world, 1, "chain", FINISHED + [
+        edit("river", "rewrite"), edit("river", "rewrite", 1),
+        edit("river", "trim", 1), REST, edit("river", "trim"), REST,
+        ("rebuild", {}), REST])
+    with world.process():
+        from backend.extensions import db
+        profile = world.profile()
+        profile.set_content("\n".join(
+            [profile.get_content(), world.said.wrote[mark][-1]]))
+        db.session.commit()
+    with pytest.raises(pw.Failure, match="came back"):
+        world.check(at_rest=True)
 
 
 def test_an_edit_that_gave_way_is_there_only_between_two_merges(
@@ -627,6 +671,19 @@ def test_a_line_they_wrote_reaches_the_merge_as_they_wrote_it(
      "Works at dawn too."),
     ("Sleeps about 5 hrs. Works at night too.", "Sleeps about 5 hrs.",
      "Sleeps about 6 hrs. Works at night too.", "Sleeps about 6 hrs."),
+    # Here too, and the word before the point is no shortened one: the
+    # sentence they deleted with its neighbour stays deleted.
+    ("Is getting over Jana. Works at night too.",
+     "Is getting over Jana. Works at dawn too.", "", "Works at dawn too."),
+    ("Is getting over Jana. Works at night too.", "",
+     "Is getting over Jana. Works at dawn too.", "Works at dawn too."),
+    ("Watches too much TV. Works at night too.",
+     "Watches too much TV. Works at dawn too.", "", "Works at dawn too."),
+    ("Lost the job at age 42. Works at night too.",
+     "Lost the job at age 42. Works at dawn too.", "", "Works at dawn too."),
+    ("i like green tea. i sing in a choir. i work at night too.",
+     "i like green tea. i sing in a choir. i work at dawn too.", "",
+     "i work at dawn too."),
 ])
 def test_a_sentence_deleted_in_one_form_and_changed_in_the_other(
         world, way, line, first, second, there):
@@ -646,8 +703,9 @@ def test_a_sentence_deleted_in_one_form_and_changed_in_the_other(
     world.do(*REST)
     assert there in world.text()
     left = world.text().replace(there, "")
-    assert not [word for word in ("Talks", "Nova", "Mondays", "Fridays",
-                                  "hrs.", "Works", "too.") if word in left]
+    assert not [word for word in (
+        "Talks", "Nova", "Mondays", "Fridays", "hrs.", "Works", "too.",
+        "Jana", "TV", "Lost", "green", "choir") if word in left]
 
 
 def test_what_the_person_changed_stands_after_all_older_writing(world):
