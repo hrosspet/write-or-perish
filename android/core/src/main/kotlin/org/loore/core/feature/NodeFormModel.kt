@@ -598,11 +598,13 @@ class NodeFormModel(
     /**
      * Words of a recording are in the box, or its sound goes with what is there. From now on the stricter one holds of
      * its settings ([has]) and the form's (A.247), except where the person chose one since the recording began, or since
-     * they took it up ([since]): a choice from before was made for something else.
+     * they took it up ([since]): that counts as the recording has it now, also where it is more open than the form's. A
+     * choice from before was made for something else.
      */
     private fun takeRecorded(has: ChosenSettings, since: ChosenSettings = ChosenSettings()) {
         val both = chosen.strictestWith(has)
-        chosen = since.after(ChosenSettings(chosen.privacy?.let { both.privacy?.let(::sendable) }, chosen.aiUsage?.let { both.aiUsage }))
+        val its = has.whereIn(since).after(both.whereIn(chosen))
+        chosen = its.copy(privacy = its.privacy?.let(::sendable))
         recorded = has.strictestWith(recorded)
         showSettings()
     }

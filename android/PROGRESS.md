@@ -2107,9 +2107,11 @@ app `VoiceScreenTest`, `ThreadGleanSourceTest`.
   nothing is saved: the first text takes the choice along.
 - While the form dictates, and until the text is in it, a choice is also saved
   at once with the recording's own draft (`RecordingSettings`, `POST
-  …/streaming/<id>/settings`): everything chosen so far, one request at a
-  time, as soon as the recording has its id. Without an answer or with a 5xx
-  it goes again after 3 s, also when the form is gone; a refusal (4xx: an
+  …/streaming/<id>/settings`): each choice once, one request at a time, as
+  soon as the recording has its id. What the server has answered does not go
+  again with the next choice, because something else can have been chosen for
+  the recording on another device since. Without an answer or with a 5xx it
+  goes again after 3 s, also when the form is gone; a refusal (4xx: an
   entry already, or discarded) is final, and the choice stays in the form. The
   same while a recording that waited is turned into text. After a failure the
   recording waits in this place, so a later choice still reaches it, but never
@@ -2220,15 +2222,17 @@ Android's half of #769, #752 and #987; the server's is
   form shows the stricter of the two, without craft mode too, each save names
   both, and it stays so when the entry above becomes more open. A choice made
   after the recording began, or after "Recover", counts for the whole and goes
-  to the recording at once; one from before only where it is stricter. The
-  recording's settings are those the server names beside it (`recorded`), after
-  "Recover" the ones that come with its text: what a new text starts with here
-  can be older than what the server has. An older server names only a chosen
-  setting that is stricter than that; one it leaves out stays as the offer had
-  it. A choice that is still on its way to the recording counts in the next
-  form, too (`RecordingChoices.newest`). A text that doesn't come, or is
-  discarded, leaves the form with its own settings, and so does a dictation that
-  is left with Text mode's form, unless words of it are in what the person wrote.
+  to the recording at once; one from before only where it is stricter, which the
+  request says (`only_stricter`), because something stricter can have been
+  chosen for the recording elsewhere. The recording's settings are those the
+  server names beside it (`recorded`), after "Recover" the ones that come with
+  its text: what a new text starts with here can be older than what the server
+  has. An older server names only a chosen setting that is stricter than that;
+  one it leaves out stays as the offer had it. A choice that is still on its way
+  to the recording counts in the next form, too (`RecordingChoices.newest`). A
+  text that doesn't come, or is discarded, leaves the form with its own
+  settings, and so does a dictation that is left with Text mode's form, unless
+  words of it are in what the person wrote.
 - The box can be changed while a dictation becomes text, and what was changed
   stays (`SpokenText`, the web's `utils/lateWords.js`): only paragraphs that are
   new are added, at their place in the recording, or at the end where the person
