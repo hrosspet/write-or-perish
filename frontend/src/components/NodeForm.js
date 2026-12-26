@@ -34,6 +34,7 @@ import { accountAiOff } from "../utils/aiUsage";
 import { WORDS_AT_THE_END, withLateWords } from "../utils/lateWords";
 import { discardRecording, recordingText } from "../utils/leftRecording";
 import { choiceOnTheWay, strictestOf } from "../utils/recordingSettings";
+import { AUDIO_ARRIVED } from "../utils/unsentAudio";
 import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
 import askOnce from "../utils/askOnce";
 import { addForm, formsAt, moment, placeOf } from "../utils/openForms";
@@ -597,6 +598,16 @@ const NodeForm = forwardRef(
       return text;
     };
 
+    // The last audio of a dictation that was left (a moment ago, or by an
+    // earlier page) has reached Loore: it may be this place's.
+    const hasRecordingRef = React.useRef(false);
+    hasRecordingRef.current = isStreamingRecording || isRecoveringAudio || !!streamingSessionId;
+    useEffect(() => {
+      const onArrived = () => { if (!hasRecordingRef.current) askAgain(); };
+      window.addEventListener(AUDIO_ARRIVED, onArrived);
+      return () => window.removeEventListener(AUDIO_ARRIVED, onArrived);
+    }, [askAgain]);
+
     const handleRecoverRecording = useCallback(async () => {
       const left = offer;
       setOffer(null);
@@ -611,6 +622,7 @@ const NodeForm = forwardRef(
         typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
 
       const { text, recorded, problem, stays } = await recordingText(left, {
+        userId: user?.id,
         // What was chosen here before counts for the recording too.
         onStart: () => saveForIt(chosenRef.current, { beside: true }),
         onText: (soFar) => setContent(withTyped(soFar)),
@@ -655,7 +667,7 @@ const NodeForm = forwardRef(
       // Another recording can be there too.
       if (!goneRef.current) askAgain();
     }, [offer, holdRecording, takeKey, beginRecording, saveForIt, recordingFailed,
-      endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow]);
+      endRecording, recordingRef, takeRecorded, settingsOfRecording, askAgain, saveDraftNow, user?.id]);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.

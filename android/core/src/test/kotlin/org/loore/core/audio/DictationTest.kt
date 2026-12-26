@@ -266,6 +266,52 @@ class DictationControllerTest : StubbedAppTest() {
         d.stop()
         assertTrue(eventually { d.state == DictationController.State.ERROR })
         assertEquals(listOf<Pair<String?, Boolean>>(DictationController.TRANSCRIPTION_FAILED_MESSAGE to false), heard.failures)
+        assertTrue(platform.events.contains("sound.error"))
+    }
+
+    // A.249: no wait after Stop ends without a word, or never.
+
+    @Test
+    fun aRecordingTheServerGaveBackIsSaidWithTheSound() = test {
+        stubServer(status = { json(200, """{"session_id":"d1","streaming_status":"recording","content":"","chunks":[]}""") })
+        val d = dictation()
+        recording(d)
+        d.stop()
+        assertTrue(eventually { d.state == DictationController.State.ERROR })
+        assertEquals(listOf<Pair<String?, Boolean>>(VoiceTurnController.GIVEN_BACK_MESSAGE to false), heard.failures)
+        assertTrue(platform.events.contains("sound.error"))
+    }
+
+    @Test
+    fun aTextThatTakesTooLongIsSaidWithTheSound() = test {
+        stubServer(status = { json(200, finalizing) })
+        val d = dictation(timings.copy(statusGiveUp = 0.15))
+        recording(d)
+        d.stop()
+        assertTrue(eventually { d.state == DictationController.State.ERROR })
+        assertEquals(listOf<Pair<String?, Boolean>>(VoiceTurnController.TRANSCRIPTION_SLOW_MESSAGE to false), heard.failures)
+        assertTrue(platform.events.contains("sound.error"))
+    }
+
+    @Test
+    fun aTextThatIsLateIsShownUntilItIsThere() = test {
+        var answer = finalizing
+        stubServer(status = { json(200, answer) })
+        val d = dictation(timings.copy(textLate = 0.1))
+        recording(d)
+        d.stop()
+        assertTrue(eventually { app.toasts.toasts.value.isNotEmpty() })
+        delay(100)
+        assertEquals("once", listOf(RecordingLimits.TEXT_LATE_MESSAGE), app.toasts.toasts.value.map { it.message })
+        assertEquals(1, platform.events.count { it == "post TEXT_LATE" })
+        assertEquals("the chime: nothing failed", 1, platform.events.count { it == "sound.59" })
+        assertFalse(platform.events.contains("sound.error"))
+        assertEquals(DictationController.State.FINALIZING, d.state)
+
+        answer = completed
+        assertTrue(eventually { d.state == DictationController.State.IDLE })
+        assertTrue(eventually { app.toasts.toasts.value.isEmpty() })
+        assertTrue(platform.events.contains("withdraw TEXT_LATE"))
     }
 
     @Test
@@ -498,6 +544,28 @@ class DictationControllerTest : StubbedAppTest() {
         assertEquals(listOf(RecordingLimits.TOO_LONG_MESSAGE), toasts)
         assertEquals(DictationController.State.RECORDING, d.state)
         assertFalse("not a failure: no error sound", platform.events.contains("sound.error"))
+        assertEquals("the chime", 1, platform.events.count { it == "sound.59" })
+        assertEquals(1, platform.events.count { it == "post TEXT_ENDED" })
+    }
+
+    // A.249: said at the moment, not when the server's next batch is refused;
+    // that one adds nothing.
+    @Test
+    fun atTwoHoursTheDictationSaysThatItsTextEnds() = test {
+        stubServer()
+        val d = dictation(timings.copy(longRecording = 59.0 * 60, untranscribed = 2.0 * 60 * 60))
+        assertEquals(2.0 * 60 * 60, DictationController.Timings().untranscribed, 0.0)
+        recording(d)
+        recorder.elapsed = 59.0 * 60
+        assertTrue(eventually { toasts == listOf(RecordingLimits.LONG_RECORDING_WARNING) })
+        recorder.elapsed = 2.0 * 60 * 60
+        assertTrue(eventually { toasts.size == 2 })
+        streams.push("chunk_error", """{"chunk_index":480,"error":"Saved as audio","status":"failed","code":"recording_too_long"}""")
+        delay(50)
+        assertEquals(listOf(RecordingLimits.LONG_RECORDING_WARNING, RecordingLimits.TOO_LONG_MESSAGE), toasts)
+        assertEquals("one chime each", 2, platform.events.count { it == "sound.59" })
+        assertEquals(listOf("post LONG_RECORDING", "post TEXT_ENDED"), platform.events.filter { it.startsWith("post") })
+        assertEquals("the recording goes on", DictationController.State.RECORDING, d.state)
     }
 
     @Test

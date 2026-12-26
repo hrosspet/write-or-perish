@@ -2,6 +2,7 @@ import React, { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import api from "../api";
 import DeleteAccountDialog, { deleteAccountSectionText } from "./DeleteAccountDialog";
+import { leaveDeletedAccount } from "../utils/dataDeletion";
 
 // "Delete my account" as a short text, a button and the dialog (#269), for
 // the pages where the Account page can't be reached: the waitlist page and
@@ -23,9 +24,7 @@ export default function DeleteAccountBlock({ user, style, dialogZIndex }) {
     const res = await api.post("/account/delete", { confirm: typed });
     setOpen(false);
     if (res.data.status === "scheduled") {
-      // Signed out on the server: a full load drops the app's state.
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
+      await leaveDeletedAccount(user, res.data);
       return;
     }
     setLinkSent(true);

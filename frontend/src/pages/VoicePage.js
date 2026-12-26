@@ -30,6 +30,7 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
+import RecordingNotice from '../components/RecordingNotice';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -599,7 +600,7 @@ function VoiceSession({
 
   const {
     interruptedDraft, checked: recoveryChecked, problem: recoveryProblem,
-    handleDiscard, leaveThere, clearInterrupted,
+    handleDiscard, leaveThere, clearInterrupted, setAtStart,
   } = recovery;
   const finishRefusal = useFinishRefusal(blocked ? interruptedDraft : null, parentId);
 
@@ -943,6 +944,8 @@ function VoiceSession({
     transition: 'opacity 0.2s',
   });
 
+  useEffect(() => { setAtStart(phase === 'ready'); }, [phase, setAtStart]);
+
   // Pause audio while recovery banner is visible
   const showRecovery = interruptedDraft && phase !== 'recording';
   const playAfterDismissRef = useRef(false);
@@ -1035,7 +1038,8 @@ function VoiceSession({
             // mode is blocked, the same holds: this reopens the mic only for
             // that recording, and finalize decides whether a reply follows.
             const {
-              session_id, id, chunk_count, parent_id, streaming_mime_type, live_elsewhere,
+              session_id, id, chunk_count, parent_id, streaming_mime_type,
+              recorded_seconds, live_elsewhere,
             } = interruptedDraft;
             if (blocked && onFinishInterrupted) onFinishInterrupted();
             playAfterDismissRef.current = false;
@@ -1046,6 +1050,7 @@ function VoiceSession({
               chunkCount: chunk_count,
               parentId: parent_id,
               mimeType: streaming_mime_type,
+              recordedSeconds: recorded_seconds,
               takeOver: live_elsewhere,
             });
           }}
@@ -1166,8 +1171,23 @@ function VoiceSession({
             maxWidth: '320px',
             lineHeight: 1.5,
           }}>
-            Recording paused — another app took the microphone.
-            Everything up to the interruption is saved.
+            {streaming.interruptionLine || 'Recording paused — another app took the microphone. '
+              + 'Everything up to the interruption is saved.'}
+          </p>
+        )}
+
+        {phase === 'recording' && streaming.notice && (
+          <p role="status" style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--accent)',
+            margin: '0 0 24px 0',
+            maxWidth: '320px',
+            lineHeight: 1.5,
+            textAlign: 'center',
+          }}>
+            <RecordingNotice notice={streaming.notice} />
           </p>
         )}
 

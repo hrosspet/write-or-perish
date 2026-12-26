@@ -344,6 +344,13 @@ def _write(path, data):
     return path
 
 
+def _stopped(session_id):
+    """What the Stop's route does to the draft before the finalize runs."""
+    Draft.query.filter_by(session_id=session_id).update(
+        {"streaming_status": "finalizing"})
+    _db.session.commit()
+
+
 def _recording(user, session_id, chunk_indices, root):
     # A Voice recording the AI may transcribe (#665).
     draft = Draft(user_id=user.id, session_id=session_id, label="Voice",
@@ -474,6 +481,7 @@ class TestCappedRecordingIsTranscribed:
         fake_llm = MagicMock()
         saved_llm = sys.modules.get("backend.tasks.llm_completion")
         sys.modules["backend.tasks.llm_completion"] = fake_llm
+        _stopped("sess-4")
         try:
             st.finalize_draft_streaming(
                 MagicMock(), "sess-4", 0, label="Voice", user_id=user.id,
@@ -634,6 +642,7 @@ class TestFinalizeWait:
         monkeypatch.setattr(st, "time", SimpleNamespace(
             time=time.time, monotonic=time.monotonic, sleep=sleep))
 
+        _stopped("sess-5")
         result = st.finalize_draft_streaming(MagicMock(), "sess-5", 1)
 
         assert result["status"] == "draft_deleted"
@@ -660,6 +669,7 @@ class TestFinalizeWait:
         monkeypatch.setattr(st, "time", SimpleNamespace(
             time=time.time, monotonic=time.monotonic, sleep=sleep))
 
+        _stopped("sess-6")
         result = st.finalize_draft_streaming(MagicMock(), "sess-6", 2)
 
         assert result["status"] == "draft_deleted"

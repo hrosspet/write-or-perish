@@ -19,8 +19,8 @@ import {
 } from "../utils/tweetSeed";
 import StartingPointProgress from "../components/StartingPointProgress";
 import {
-  formatDeletionDate, reloadUser, restoreWriting, writingRestorable,
-  X_REMOVE_ACCESS_STEPS,
+  formatDeletionDate, leaveDeletedAccount, reloadUser, restoreWriting,
+  writingRestorable, X_REMOVE_ACCESS_STEPS,
 } from "../utils/dataDeletion";
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
@@ -306,9 +306,7 @@ export default function AccountPage() {
     const res = await api.post("/account/delete", { confirm: typed });
     setAccountOpen(false);
     if (res.data.status === "scheduled") {
-      // Signed out on the server: a full load drops the app's state.
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
+      await leaveDeletedAccount(user, res.data);
       return;
     }
     setAccountLinkSent(true);

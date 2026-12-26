@@ -1,9 +1,8 @@
 // The server's limits on one recording (utils/recordingLimits): audio kept
 // without its text (past the length one recording may have transcribed) is
-// said once, with no error sound, and the recording goes on; a chunk past
-// what one recording may hold is not retried, and the recording stops as on
-// Stop, finalized with the chunks the server took; a
-// start refused while other recordings are in progress says so plainly.
+// handed to the caller, and the recording goes on; past what one recording
+// may hold it stops as on Stop, finalized with the chunks the server took;
+// a start refused while other recordings are in progress says so plainly.
 const mockStartRecording = jest.fn(() => Promise.resolve());
 const mockStopRecording = jest.fn(() => Promise.resolve());
 const mockResetRecording = jest.fn();
@@ -14,17 +13,13 @@ jest.mock('./useStreamingMediaRecorder', () => ({
     return {
       status: 'recording',
       mediaBlob: null,
-      mediaUrl: null,
       duration: 0,
-      chunkCount: 0,
-      error: null,
       interrupted: false,
       startRecording: (...a) => mockStartRecording(...a),
       stopRecording: (...a) => mockStopRecording(...a),
       pauseRecording: () => {},
       resumeRecording: () => {},
       resetRecording: (...a) => mockResetRecording(...a),
-      getTotalChunks: () => 2,
       getPartialBlob: () => null,
     };
   },
@@ -51,6 +46,8 @@ jest.mock('../utils/errorSound', () => ({
   playErrorSound: (...a) => mockPlayErrorSound(...a),
 }));
 
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: { id: 7 } }) }));
+
 const mockPost = jest.fn();
 const mockDelete = jest.fn(() => Promise.resolve({ data: {} }));
 jest.mock('../api', () => ({
@@ -64,10 +61,11 @@ jest.mock('../api', () => ({
 
 import { renderHook, act } from '@testing-library/react';
 import { useStreamingTranscription } from './useStreamingTranscription';
-import {
-  LONGEST_RECORDING_MESSAGE, RECORDING_LIMIT_MESSAGE, UNTRANSCRIBED_MESSAGES,
-} from '../utils/recordingLimits';
+import { LONGEST_RECORDING_MESSAGE, RECORDING_LIMIT_MESSAGE } from '../utils/recordingLimits';
+import { audio } from '../testing/fakeRecordingServer';
+import { forgetRecording } from '../utils/unsentAudio';
 
+const KEPT = ' Keep this page open: Loore tries again later.';   // (jsdom keeps nothing)
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const callsTo = (suffix) => mockPost.mock.calls.filter(([u]) => u.includes(suffix));
 
@@ -75,7 +73,8 @@ beforeEach(() => {
   mockDelete.mockClear();
   mockStartRecording.mockReset();
   mockStartRecording.mockImplementation(() => Promise.resolve());
-  mockStopRecording.mockClear();
+  mockStopRecording.mockReset();
+  mockStopRecording.mockImplementation(() => Promise.resolve());
   mockResetRecording.mockClear();
   mockAddToast.mockClear();
   mockPlayErrorSound.mockClear();
@@ -91,6 +90,7 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
+afterEach(() => forgetRecording('s1'));   // what a test's recording still sends
 afterEach(() => {
   console.warn.mockRestore();
   console.error.mockRestore();
@@ -105,12 +105,13 @@ async function startRecording(options = {}) {
 }
 
 describe('audio kept without its text', () => {
-  test('past the length limit: said once, no error sound, the recording goes on', async () => {
+  test('past the length limit: the caller is told, no error sound, the recording goes on', async () => {
     const onError = jest.fn();
     const banner = jest.fn();
     window.addEventListener('loore:spend-capped', banner);
     try {
       const { result } = await startRecording({ onError });
+      expect(result.current.textEnded).toBe(false);
 
       act(() => {
         for (let i = 480; i < 500; i += 1) {
@@ -121,8 +122,9 @@ describe('audio kept without its text', () => {
         }
       });
 
-      expect(mockAddToast).toHaveBeenCalledTimes(1);
-      expect(mockAddToast.mock.calls[0][0]).toBe(UNTRANSCRIBED_MESSAGES.recording_too_long);
+      // Said by useLongRecordingWarning, which may have said it already.
+      expect(result.current.textEnded).toBe(true);
+      expect(mockAddToast).not.toHaveBeenCalled();
       expect(banner).not.toHaveBeenCalled();
       expect(mockPlayErrorSound).not.toHaveBeenCalled();
       expect(onError).not.toHaveBeenCalled();
@@ -133,17 +135,36 @@ describe('audio kept without its text', () => {
     }
   });
 
-  test('control: a chunk that failed still sounds the error', async () => {
+  test('a batch whose text failed: one sound, one sentence, and the recording goes on', async () => {
     const onError = jest.fn();
-    await startRecording({ onError });
+    const { result } = await startRecording({ onError });
 
     act(() => {
-      mockSse.opts.onError({ chunk_index: 3, status: 'failed', error: 'Transcription failed' });
+      for (let i = 20; i < 40; i += 1) {
+        mockSse.opts.onError({ chunk_index: i, status: 'failed', error: 'Transcription failed' });
+      }
     });
 
     expect(mockPlayErrorSound).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledTimes(1);
+    expect(mockAddToast.mock.calls[0][0]).toBe('Part of this recording could not be turned into text. Its audio is saved.');
+    expect(onError).not.toHaveBeenCalled();
+    expect(result.current.sessionState).toBe('recording');
+  });
+});
+
+describe('a start that finds no answer', () => {
+  test('is told as a start that failed, so no screen shows a recording', async () => {
+    mockPost.mockImplementation(() => Promise.reject(new Error('Network Error')));
+    const onError = jest.fn();
+    const { result } = renderHook(() => useStreamingTranscription({ onError }));
+    await act(async () => { await result.current.startStreaming(); });
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(mockAddToast).not.toHaveBeenCalled();
+    expect(onError.mock.calls[0][0]).toMatchObject({
+      startup: true,
+      message: "Recording didn't start: Loore can't be reached. Check your connection and try again.",
+    });
+    expect(result.current.sessionState).toBe('error');
   });
 });
 
@@ -242,21 +263,25 @@ describe('Loore still transcribing earlier audio', () => {
     }
   });
 
-  test("a refused chunk is not retried and stops in the server's words", async () => {
+  test('a chunk refused meanwhile does not end the recording: it waits and goes later', async () => {
     const onError = jest.fn();
-    await startRecording({ onError });
+    const { result } = await startRecording({ onError });
+    const taken = mockPost.getMockImplementation();
     mockPost.mockImplementation((url) => (
       url.includes('/audio-chunk') ? Promise.reject(catchingUp())
         : Promise.resolve({ data: {} })));
 
     await act(async () => {
-      mockRecorderOpts.onChunkReady(new Blob(['a']), 7);
+      mockRecorderOpts.onChunkReady(audio('a'), 0);
       await flush();
     });
-
     expect(callsTo('/audio-chunk')).toHaveLength(1);
-    expect(onError.mock.calls[0][0].message).toBe(words);
-    expect(onError.mock.calls[0][0].spendCapped).toBeFalsy();
+    expect(onError).not.toHaveBeenCalled();
+    expect(result.current.sessionState).toBe('recording');
+
+    mockPost.mockImplementation(taken);
+    await act(async () => { window.dispatchEvent(new Event('online')); await flush(); });
+    expect(callsTo('/audio-chunk')).toHaveLength(2);
   });
 });
 
@@ -277,12 +302,12 @@ describe('a chunk past what one recording may hold', () => {
       });
 
       await act(async () => {
-        mockRecorderOpts.onChunkReady(new Blob(['a']), 960);
+        mockRecorderOpts.onChunkReady(audio('a'), 960);
         await flush();
       });
       // A chunk after it is not sent.
       await act(async () => {
-        mockRecorderOpts.onChunkReady(new Blob(['b']), 961);
+        mockRecorderOpts.onChunkReady(audio('b'), 961);
         await flush();
       });
 
@@ -306,6 +331,10 @@ describe('a chunk past what one recording may hold', () => {
       + 'and has stopped. Everything before this is saved.';
     const onLimitReached = jest.fn();
     const hook = await startRecording({ onLimitReached });
+    await act(async () => {
+      mockRecorderOpts.onChunkReady(audio('a'), 0);
+      await flush();
+    });
     mockPost.mockImplementation((url) => {
       if (url.endsWith('/audio-chunk')) {
         const err = new Error('Request failed');
@@ -314,9 +343,9 @@ describe('a chunk past what one recording may hold', () => {
       }
       return Promise.resolve({ data: {} });
     });
-    // Two chunks recorded (getTotalChunks); the server refuses the second.
+    // Two chunks recorded; the server refuses the second.
     await act(async () => {
-      mockRecorderOpts.onChunkReady(new Blob(['a']), 1);
+      mockRecorderOpts.onChunkReady(audio('b'), 1);
       await flush();
     });
     expect(onLimitReached).toHaveBeenCalledWith(words);
@@ -331,36 +360,22 @@ describe('a chunk past what one recording may hold', () => {
     expect(hook.result.current.errorMessage).toBeNull();
   });
 
-  test('a chunk after the finalize (chunk_not_announced) is not the bound: dropped, nothing said', async () => {
-    const onError = jest.fn();
+  test('full (the server took this chunk still): the same', async () => {
     const onLimitReached = jest.fn();
-    const { result } = await startRecording({ onError, onLimitReached });
-    mockPost.mockImplementation((url) => {
-      if (url.endsWith('/audio-chunk')) {
-        const err = new Error('Request failed');
-        err.response = {
-          status: 400,
-          data: {
-            error: 'This recording was already finished, so this part was not added to it.',
-            code: 'chunk_not_announced',
-          },
-        };
-        return Promise.reject(err);
-      }
-      return Promise.resolve({ data: {} });
-    });
-
+    const hook = await startRecording({ onLimitReached });
+    mockPost.mockImplementation((url) => Promise.resolve(url.endsWith('/audio-chunk')
+      ? { status: 202, data: { recording: 'full', message: LONGEST_RECORDING_MESSAGE } } : { data: {} }));
     await act(async () => {
-      mockRecorderOpts.onChunkReady(new Blob(['a']), 5);
+      mockRecorderOpts.onChunkReady(audio('a'), 0);
       await flush();
     });
+    expect(onLimitReached).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledWith(LONGEST_RECORDING_MESSAGE, 10000);
+    expect(mockPlayErrorSound).toHaveBeenCalledTimes(1);
 
-    expect(callsTo('/audio-chunk')).toHaveLength(1);
-    expect(onLimitReached).not.toHaveBeenCalled();
-    expect(mockAddToast).not.toHaveBeenCalled();
-    expect(mockPlayErrorSound).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
-    expect(result.current.sessionState).toBe('recording');
+    await act(async () => { await hook.result.current.stopStreaming(); });
+    expect(callsTo('/finalize')[0][1].total_chunks).toBe(1);
+    expect(onLimitReached).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -381,7 +396,7 @@ describe('a recording refused more audio', () => {
   };
 
   test.each([['the usage limit', capped], ['the account bounds', unfinished]])(
-    'a chunk refused for %s is not retried, and the recording stops in plain words',
+    'a chunk refused for %s: the recording stops in plain words that say what is kept',
     async (_, response) => {
       const onError = jest.fn();
       const { result } = await startRecording({ onError });
@@ -395,7 +410,7 @@ describe('a recording refused more audio', () => {
       });
 
       await act(async () => {
-        mockRecorderOpts.onChunkReady(new Blob(['a']), 7);
+        mockRecorderOpts.onChunkReady(audio('a'), 7);
         await flush();
       });
 
@@ -403,7 +418,7 @@ describe('a recording refused more audio', () => {
       expect(mockStopRecording).toHaveBeenCalledTimes(1);
       expect(onError).toHaveBeenCalledTimes(1);
       const expected = response.data.message || response.data.error;
-      expect(result.current.errorMessage).toBe(expected);
+      expect(result.current.errorMessage).toBe(expected + KEPT);
     },
   );
 
@@ -423,7 +438,7 @@ describe('a recording refused more audio', () => {
       await result.current.resumeStreaming('s9', 9, 4, 'audio/webm');
     });
     await act(async () => {
-      mockRecorderOpts.onChunkReady(new Blob(['a']), 4);
+      mockRecorderOpts.onChunkReady(audio('a'), 0);
       await flush();
     });
 

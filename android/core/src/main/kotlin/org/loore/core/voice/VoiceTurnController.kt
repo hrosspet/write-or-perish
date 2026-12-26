@@ -397,6 +397,7 @@ class VoiceTurnController(
     data class Timings(
         var statusPoll: Double = 1.0,
         var statusGiveUp: Double = 15.0 * 60,
+        var textLate: Double = RecordingLimits.TEXT_LATE_SECONDS,
         var llmPoll: Double = 1.5,
         var llmGiveUp: Double = 30.0 * 60,
         var reconcile: Double = 7.0,
@@ -646,7 +647,7 @@ class VoiceTurnController(
         untranscribedSaid = false
         gleaningDone = false
         turnUserNodeId = null
-        elapsed = draft?.let { it.chunkCount * 15.0 } ?: 0.0
+        elapsed = draft?.recordedSeconds ?: 0.0
         audio.refreshNowPlaying()
         try {
             audio.activateForRecording()
@@ -692,7 +693,7 @@ class VoiceTurnController(
                 val path = backend.uploadUrl(sid)
                 if (draft != null) {
                     // A continued session: its chunks wait for the claim below.
-                    recorder.startHoldingChunks(sid, path, draft.chunkCount, draft.chunkCount * 15.0)
+                    recorder.startHoldingChunks(sid, path, draft.chunkCount, draft.recordedSeconds)
                 } else {
                     recorder.start(sid, path, 0, 0.0)
                 }
@@ -907,21 +908,23 @@ class VoiceTurnController(
             var lastWhole = -1
             while (isActive && gen == generation && (state == State.RECORDING || state == State.STARTING)) {
                 elapsed = recorder.elapsed
-                if (!longRecordingWarned && elapsed >= timings.longRecording) {
+                if (!untranscribedSaid && elapsed >= timings.untranscribed) {
+                    // Past two hours of audio the server keeps the rest without its
+                    // text (#736): said when it begins, with the 59-minute warning's
+                    // chime and a notification (A.249), since a recording this long
+                    // often runs with the screen off. The message stays until
+                    // dismissed. A recording continued past two hours says it at
+                    // once, and only it.
+                    untranscribedSaid = true
+                    longRecordingWarned = true
+                    audio.playLongRecordingWarning()
+                    notices.lastingToast(RecordingLimits.TOO_LONG_MESSAGE)
+                    notices.notify(LocalNotice.TEXT_ENDED)
+                } else if (!longRecordingWarned && elapsed >= timings.longRecording) {
                     longRecordingWarned = true
                     audio.playLongRecordingWarning()
                     notices.toast(RecordingLimits.LONG_RECORDING_WARNING, 10.0)
                     notices.notify(LocalNotice.LONG_RECORDING)
-                }
-                if (!untranscribedSaid && elapsed >= timings.untranscribed) {
-                    // Past two hours of audio the server keeps the rest without its
-                    // text (#736). Voice does not read the transcription stream that
-                    // says so in dictation and on the web, so it counts the audio
-                    // itself, as the server does. Not a failure: no sound and no
-                    // notification; the message stays until dismissed. A continued
-                    // recording past two hours says it at once.
-                    untranscribedSaid = true
-                    notices.lastingToast(RecordingLimits.TOO_LONG_MESSAGE)
                 }
                 val whole = elapsed.toInt()
                 if (whole != lastWhole) {
@@ -1086,40 +1089,58 @@ class VoiceTurnController(
      * mode (it deletes the draft at `all_complete`, C §10.3).
      */
     private suspend fun waitForTranscript(sid: String, gen: Int) {
-        val deadline = now() + timings.statusGiveUp
-        var notFound = 0
-        while (currentCoroutineContext().isActive && gen == generation && now() < deadline) {
-            val result = attempt { backend.sessionStatus(sid) }
-            val status = result.getOrNull()
-            if (status != null) {
-                if (gen != generation) return
-                when (status.streamingStatus) {
-                    StreamingStatus.COMPLETED -> {
-                        transcriptReady(status, sid, gen)
-                        return
+        var lateToast: Int? = null
+        try {
+            val began = now()
+            val deadline = began + timings.statusGiveUp
+            var notFound = 0
+            while (currentCoroutineContext().isActive && gen == generation && now() < deadline) {
+                val result = attempt { backend.sessionStatus(sid) }
+                val status = result.getOrNull()
+                if (status != null) {
+                    if (gen != generation) return
+                    when (status.streamingStatus) {
+                        StreamingStatus.COMPLETED -> {
+                            transcriptReady(status, sid, gen)
+                            return
+                        }
+                        StreamingStatus.FAILED -> {
+                            endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
+                            return
+                        }
+                        StreamingStatus.RECORDING -> {
+                            endTurnWithError(GIVEN_BACK_MESSAGE, sound = true)
+                            return
+                        }
+                        else -> {}
                     }
-                    StreamingStatus.FAILED -> {
-                        endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
-                        return
+                } else {
+                    val error = result.exceptionOrNull()
+                    if (error is ApiError && error.status == 404) {
+                        notFound += 1
+                        if (notFound >= 3) {
+                            if (gen != generation) return
+                            endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
+                            return
+                        }
                     }
-                    else -> {}
+                    // Otherwise transient: poll again.
                 }
-            } else {
-                val error = result.exceptionOrNull()
-                if (error is ApiError && error.status == 404) {
-                    notFound += 1
-                    if (notFound >= 3) {
-                        if (gen != generation) return
-                        endTurnWithError(TRANSCRIPTION_FAILED_MESSAGE, sound = true)
-                        return
-                    }
+                if (lateToast == null && gen == generation && now() - began >= timings.textLate) {
+                    audio.playLongRecordingWarning()
+                    notices.notify(LocalNotice.TEXT_LATE)
+                    lateToast = notices.toast(RecordingLimits.TEXT_LATE_MESSAGE, 24.0 * 60 * 60)
                 }
-                // Otherwise transient: poll again.
+                delay(millis(timings.statusPoll))
             }
-            delay(millis(timings.statusPoll))
-        }
-        if (gen == generation && currentCoroutineContext().isActive) {
-            endTurnWithError("Transcription is taking too long. Your recording is saved; try again in a moment.", sound = true)
+            if (gen == generation && currentCoroutineContext().isActive) {
+                endTurnWithError(TRANSCRIPTION_SLOW_MESSAGE, sound = true)
+            }
+        } finally {
+            lateToast?.let {
+                notices.dismissToast(it)
+                notices.withdraw(LocalNotice.TEXT_LATE)
+            }
         }
     }
 
@@ -2427,6 +2448,12 @@ class VoiceTurnController(
         const val NOT_SENT_MESSAGE =
             "Your recording could not be sent. It is kept on the server: open Voice again to continue or discard it."
         const val TRANSCRIPTION_FAILED_MESSAGE = "Transcription failed. Please try again."
+        const val TRANSCRIPTION_SLOW_MESSAGE =
+            "Transcription is taking too long. Your recording is saved; try again in a moment."
+
+        /** After Stop the server says `recording` again: it could not finish it, and offers it as an unfinished one (A.249). */
+        const val GIVEN_BACK_MESSAGE =
+            "Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it."
         const val GLEAN_FAILED_MESSAGE = "Could not start the glean."
 
         /** "Continue recording" could not claim the session (#388) and the server gave no reason (no connection). */

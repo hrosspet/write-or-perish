@@ -4,12 +4,11 @@
 const mockStartRecording = jest.fn();
 jest.mock('./useStreamingMediaRecorder', () => ({
   useStreamingMediaRecorder: () => ({
-    status: 'idle', mediaBlob: null, mediaUrl: null, duration: 0,
-    chunkCount: 0, error: null, interrupted: false,
+    status: 'idle', mediaBlob: null, duration: 0, interrupted: false,
     startRecording: mockStartRecording,
     stopRecording: jest.fn(), pauseRecording: jest.fn(),
     resumeRecording: jest.fn(), resetRecording: jest.fn(),
-    getTotalChunks: () => 0, getPartialBlob: () => null,
+    getPartialBlob: () => null,
   }),
 }));
 jest.mock('./useSSE', () => ({
@@ -22,6 +21,7 @@ const mockAddToast = jest.fn();
 jest.mock('../contexts/ToastContext', () => ({
   useToast: () => ({ addToast: mockAddToast, removeToast: jest.fn() }),
 }));
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: { id: 7 } }) }));
 const mockPost = jest.fn();
 jest.mock('../api', () => ({
   __esModule: true,

@@ -31,7 +31,7 @@ import pytest
 from backend.tests.test_recording_ai_usage_none import (  # noqa: F401
     app, stub_tasks, alice, client, _audio_root, _files_under)
 from backend.tests.test_spend_cap_recording import (  # noqa: F401
-    st, _recording, FRAGMENT_BYTES)
+    st, _recording, _stopped, FRAGMENT_BYTES)
 from backend.tests.test_textmode_upload_agentic import tr  # noqa: F401
 from backend.extensions import db as _db
 from backend.models import Draft, Node, NodeTranscriptChunk
@@ -289,6 +289,7 @@ class TestTheRecordingIsTranscribed:
         chunk.set_text("dictated words")
         _db.session.add(chunk)
         _db.session.commit()
+        _stopped("sess-3")
 
         result = st.finalize_draft_streaming(MagicMock(), "sess-3", 1)
 

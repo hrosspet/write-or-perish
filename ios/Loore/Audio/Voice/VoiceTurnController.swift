@@ -242,6 +242,7 @@ final class VoiceTurnController {
     struct Timings {
         var statusPoll: Double = 1
         var statusGiveUp: Double = 15 * 60
+        var textLate: Double = RecordingLimits.textLateSeconds
         var llmPoll: Double = 1.5
         var llmGiveUp: Double = 30 * 60
         var reconcile: Double = 7
@@ -471,7 +472,7 @@ final class VoiceTurnController {
         untranscribedSaid = false
         gleaningDone = false
         turnUserNodeId = nil
-        elapsed = draft.map { Double($0.chunkCount) * 15 } ?? 0
+        elapsed = draft?.recordedSeconds ?? 0
         audio.refreshNowPlaying()
         do {
             try audio.activateForRecording()
@@ -555,7 +556,7 @@ final class VoiceTurnController {
                     // A continued session: its chunks wait for the claim below.
                     try self.recorder.startHoldingChunks(sessionId: sid, uploadURL: uploadURL,
                                                          firstChunkIndex: draft.chunkCount,
-                                                         elapsedOffset: Double(draft.chunkCount) * 15)
+                                                         elapsedOffset: draft.recordedSeconds)
                 } else {
                     try self.recorder.start(sessionId: sid, uploadURL: uploadURL, firstChunkIndex: 0,
                                             elapsedOffset: 0)
@@ -725,22 +726,23 @@ final class VoiceTurnController {
             var lastWhole = -1
             while let self, !Task.isCancelled, gen == self.generation, self.state == .recording || self.state == .starting {
                 self.elapsed = self.recorder.elapsed
-                if !self.longRecordingWarned && self.elapsed >= self.timings.longRecording {
+                if !self.untranscribedSaid && self.elapsed >= self.timings.untranscribed {
+                    // Past two hours of audio the server keeps the rest without its
+                    // text (#736): said when it begins, with the 59-minute warning's
+                    // chime and a notification (A.249), since a recording this long
+                    // often runs with the screen off. The message stays until
+                    // dismissed, as the four-hour one does. A recording continued
+                    // past two hours says it at once, and only it.
+                    self.untranscribedSaid = true
+                    self.longRecordingWarned = true
+                    self.audio.playLongRecordingWarning()
+                    self.notices.lastingToast(RecordingLimits.tooLongMessage)
+                    self.notices.notify(.textEnded)
+                } else if !self.longRecordingWarned && self.elapsed >= self.timings.longRecording {
                     self.longRecordingWarned = true
                     self.audio.playLongRecordingWarning()
                     self.notices.toast(RecordingLimits.longRecordingWarning, duration: 10)
                     self.notices.notify(.longRecording)
-                }
-                if !self.untranscribedSaid && self.elapsed >= self.timings.untranscribed {
-                    // Past two hours of audio the server keeps the rest without its
-                    // text (#736). Voice does not read the transcription stream that
-                    // says so in dictation and on the web, so it counts the audio
-                    // itself, as the server does. Not a failure, as there: no sound
-                    // and no notification; the message stays until dismissed, as the
-                    // four-hour one does. A continued recording past two hours says
-                    // it at once.
-                    self.untranscribedSaid = true
-                    self.notices.lastingToast(RecordingLimits.tooLongMessage)
                 }
                 let whole = Int(self.elapsed)
                 if whole != lastWhole {
@@ -880,6 +882,12 @@ final class VoiceTurnController {
     /// Stop found chunks the server does not have (no connection): nothing is finalized.
     static let missingChunksMessage = "Part of your recording hasn't reached Loore yet (no connection?). It is kept on this phone and uploads when you're back online: then open Voice to continue or discard it."
 
+    static let transcriptionSlowMessage = "Transcription is taking too long. Your recording is saved; try again in a moment."
+
+    /// After Stop the server says `recording` again: it could not finish it, and
+    /// offers it as an unfinished one (A.249).
+    static let givenBackMessage = "Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it."
+
     static func isAlreadyFinalizing(_ error: APIError) -> Bool {
         error.status == 400 && (error.userMessage(fallback: "").contains("not in recording state"))
     }
@@ -931,8 +939,16 @@ final class VoiceTurnController {
     /// Polls `/status` (~1 s) after finalize; never the draft SSE in voice mode
     /// (it deletes the draft at `all_complete`, C §10.3).
     private func waitForTranscript(_ sid: String, _ gen: Int) async {
-        let deadline = Date().addingTimeInterval(timings.statusGiveUp)
+        let began = Date()
+        let deadline = began.addingTimeInterval(timings.statusGiveUp)
         var notFound = 0
+        var lateToast: Int?
+        defer {
+            if let lateToast {
+                notices.dismissToast(lateToast)
+                notices.withdraw(.textLate)
+            }
+        }
         while !Task.isCancelled, gen == generation, Date() < deadline {
             do {
                 let status = try await backend.sessionStatus(sessionId: sid)
@@ -945,6 +961,10 @@ final class VoiceTurnController {
                 case .failed?:
                     recorder.forget(sessionId: sid)
                     endTurnWithError("Transcription failed. Please try again.", sound: true)
+                    return
+                case .recording?:
+                    recorder.forget(sessionId: sid)
+                    endTurnWithError(Self.givenBackMessage, sound: true)
                     return
                 default:
                     break
@@ -959,10 +979,15 @@ final class VoiceTurnController {
             } catch {
                 // Transient: poll again.
             }
+            if lateToast == nil, gen == generation, Date().timeIntervalSince(began) >= timings.textLate {
+                audio.playLongRecordingWarning()
+                notices.notify(.textLate)
+                lateToast = notices.toast(RecordingLimits.textLateMessage, duration: 24 * 60 * 60)
+            }
             try? await Task.sleep(nanoseconds: UInt64(timings.statusPoll * 1_000_000_000))
         }
         if gen == generation, !Task.isCancelled {
-            endTurnWithError("Transcription is taking too long. Your recording is saved; try again in a moment.", sound: true)
+            endTurnWithError(Self.transcriptionSlowMessage, sound: true)
         }
     }
 

@@ -1807,15 +1807,24 @@ class TestGleanCardThreads:
         assert Node.query.get(resp.get_json()["parent_id"]).started_from == "glean"
 
     def test_the_finalize_task_marks_a_fresh_voice_thread(self, app_glean):
-        from types import SimpleNamespace
+        from backend.models import Draft
         from backend.tasks.streaming_transcription import _create_system_node_early
+        from backend.utils import recording_finish
         ana = _glean_user(app_glean, glean_enabled=True)
-        root_id = _create_system_node_early(
-            ana.id, "voice", SimpleNamespace(ai_usage="chat"), entry="glean")
-        assert Node.query.get(root_id).started_from == "glean"
-        plain = _create_system_node_early(
-            ana.id, "voice", SimpleNamespace(ai_usage="chat"))
-        assert Node.query.get(plain).started_from is None
+
+        def begin(**kwargs):
+            draft = Draft(user_id=ana.id, session_id=f"s{kwargs}", ai_usage="chat",
+                          label="Voice", streaming_status="finalizing")
+            recording_finish.asked(draft)
+            _db.session.add(draft)
+            _db.session.commit()
+            root_id = _create_system_node_early(ana.id, "voice", draft, **kwargs)
+            # Another run of the task goes on in this thread.
+            assert draft.streaming_finish["parent_id"] == root_id
+            return Node.query.get(root_id)
+
+        assert begin(entry="glean").started_from == "glean"
+        assert begin().started_from is None
 
     def test_voice_never_plays_a_gleaning(self, app_glean):
         """Continuing by voice from a gleaning opens the record button

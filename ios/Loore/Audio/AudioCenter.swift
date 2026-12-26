@@ -397,6 +397,35 @@ final class AudioCenter {
     /// 120 KB. The app shows nothing while it waits, so it is short.
     var signOutWait: Double = 5
 
+    /// What a sign-in that ends by itself says while a recording runs, or
+    /// while audio of the account waits on this phone (A.249).
+    static let keptAfterSignOut = "What you recorded is kept on this phone; sign in again to send it to Loore."
+    static let stoppedBySignOut = "You’ve been signed out, so recording stopped here. " + keptAfterSignOut
+
+    /// The server ended the sign-in (A.249). A recording that ran has stopped,
+    /// and what had not reached the server stays for the next sign-in of this
+    /// account (#763): said on the sign-in screen until dismissed or signed in,
+    /// and, for a recording that ran or was being sent, with the sound and a
+    /// notification, since the person may be speaking with the screen off.
+    func sayRecordingKept(stopped: Bool, alert: Bool) {
+        guard let app else { return }
+        keptToast = app.toasts.showLasting(stopped ? Self.stoppedBySignOut
+                                                   : "You’ve been signed out. " + Self.keptAfterSignOut)
+        guard alert else { return }
+        sounds.playError()
+        notify(.signedOut)
+    }
+
+    /// Whether that was said since the last sign-in.
+    var saysRecordingKept: Bool { keptToast != nil }
+
+    /// Somebody signed in: what `sayRecordingKept` said is over.
+    func signInBegan() {
+        if let keptToast { app?.toasts.dismiss(keptToast) }
+        keptToast = nil
+        withdraw(.signedOut)
+    }
+
     /// The person logs out while a recording runs (#768): it stops as when its
     /// screen goes away (#753), and its last piece goes to the server while the
     /// sign-in still works. What waits on this phone is tried at once too
@@ -514,6 +543,8 @@ final class AudioCenter {
     /// (`didSignIn`); the Voice screen waits for it before it asks for
     /// unfinished recordings.
     @ObservationIgnored var releasingAbandoned: Task<Void, Never>?
+    /// The message `sayRecordingKept` shows until somebody signs in.
+    @ObservationIgnored private var keptToast: Int?
     /// The voice conversation's last toast (a lock-screen Record that failed repeats it).
     @ObservationIgnored private var lastVoiceToast: (text: String, at: Date)?
 

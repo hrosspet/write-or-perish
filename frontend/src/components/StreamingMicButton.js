@@ -4,6 +4,7 @@ import { useLongRecordingWarning } from '../hooks/useLongRecordingWarning';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { isSpendBlocked, notifySpendBlocked, spendCapToastMessage } from '../utils/spendCap';
 import { useToast } from '../contexts/ToastContext';
+import RecordingNotice from './RecordingNotice';
 
 /**
  * StreamingMicButton - A microphone button that supports real-time streaming transcription.
@@ -42,9 +43,12 @@ export default function StreamingMicButton({
     sessionState,
     sessionId,
     duration,
+    textEnded,
+    textLate,
     mediaBlob,
-    isOffline,
+    notice,
     isInterrupted,
+    interruptionLine,
     startStreaming,
     stopStreaming,
     resumeRecording,
@@ -73,7 +77,7 @@ export default function StreamingMicButton({
   // sound as well as a toast — these sessions often run with the screen off,
   // so a visual-only warning would go unnoticed.
   const { armAlertContext } = useLongRecordingWarning(
-    duration, !['idle', 'complete', 'error'].includes(sessionState));
+    duration, !['idle', 'complete', 'error'].includes(sessionState), textEnded, textLate);
 
   const { addToast } = useToast();
   const isOnline = useOnlineStatus();
@@ -228,8 +232,8 @@ export default function StreamingMicButton({
 
   return (
     <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
-      {isOffline && sessionState === 'recording' && (
-        <div style={{
+      {notice && (
+        <div role="status" style={{
           padding: '4px 10px',
           backgroundColor: 'var(--bg-card)',
           color: 'var(--accent)',
@@ -240,7 +244,7 @@ export default function StreamingMicButton({
           fontWeight: 300,
           lineHeight: '1.4',
         }}>
-          Offline — recording continues, uploads will retry when connection returns
+          <RecordingNotice notice={notice} />
         </div>
       )}
       {isInterrupted && sessionState === 'recording' && (
@@ -255,8 +259,8 @@ export default function StreamingMicButton({
           fontWeight: 300,
           lineHeight: '1.4',
         }}>
-          Recording paused — another app took the microphone. Audio up to the
-          interruption is saved.
+          {interruptionLine || 'Recording paused — another app took the microphone. '
+            + 'Audio up to the interruption is saved.'}
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

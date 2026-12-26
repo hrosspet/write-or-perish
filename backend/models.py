@@ -1725,6 +1725,12 @@ class Draft(db.Model):
     # together, or it was taken by a form or saved. What still comes gets a
     # recording of its own (utils/recording_pieces, #752, #987).
     streaming_closed_at = db.Column(db.DateTime, nullable=True)
+    # What the writer's Stop asked for (label, thread, model, app), for the
+    # task that finishes the recording, and how many of its runs began and
+    # never ended; and when that task last showed itself. When it is lost,
+    # another run follows (utils/recording_finish). NULL before the Stop.
+    streaming_finish = db.Column(db.JSON, nullable=True)
+    streaming_finish_at = db.Column(db.DateTime, nullable=True)
 
     # An edit draft (node_id): the entry's text the form was opened on, as
     # the form sends it with each autosave; encrypted like content. When it
@@ -2334,10 +2340,11 @@ class NodeTranscriptChunk(db.Model):
     # transcribed (utils/recording_limits.MAX_TRANSCRIBED_SECONDS). NULL for
     # rows transcribed before it was kept, and for the other rows of a batch.
     audio_seconds = db.Column(db.Float, nullable=True)
-    # Seconds of audio this chunk is sent with, once the transcription task
-    # has measured it (the part's length on its first chunk, 0 on the
-    # others); NULL before. While the chunk waits for its transcript it
-    # counts toward the account's usage at a start
+    # Seconds of audio of this chunk, once the transcription task has
+    # measured it (the part's length on its first chunk, 0 on the others);
+    # NULL before. Their sum is how long the recording is
+    # (utils/recording_limits.length_refusal). While the chunk waits for its
+    # transcript it counts toward the account's usage at a start
     # (utils/recording_limits.pending_audio_seconds).
     pending_seconds = db.Column(db.Float, nullable=True)
 
