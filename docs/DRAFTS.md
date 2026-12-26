@@ -12,7 +12,7 @@ What a person writes stays until they send it or discard it:
 Code: `backend/utils/draft_forms.py` (which draft a request means),
 `backend/routes/drafts.py`, `Draft.form_key`, `Draft.form_revision`;
 `frontend/src/hooks/useDraft.js`, `utils/unsavedDrafts.js`,
-`utils/openForms.js`, `components/NodeForm.js`. Tests: `test_draft_forms.py`,
+`utils/openForms.js`, `utils/writtenUnder.js`, `components/NodeForm.js`. Tests: `test_draft_forms.py`,
 `test_draft_forms_postgres.py` (needs a throwaway PostgreSQL),
 `changedAfterSend.test.js`, `NodeForm.changedAfterSend.test.js`,
 `NodeForm.draftNotLoaded.test.js`, `NodeForm.leaving.test.js`,
@@ -198,6 +198,41 @@ with can be older.
 - On the server, null clears neither setting of a recording's draft, and a text
   that a form made of a recording keeps both when it becomes a typed draft.
 
+**A new entry keeps the stricter defaults** (A.254). Where nothing was chosen, a
+form for a new entry shows the account's defaults, also when they are changed
+while it is open, here or on another device. A form that holds a text, a recording
+or a file takes only a stricter one. So a more open default never reaches a text by
+itself, in no form of this device that takes it: not in one open beside it, not
+when it is closed and opened again, not after a restart or a reload.
+
+- For each of the two settings the stricter one holds, of the account's default now
+  and of the strictest that the text has been under here. What the person chose for
+  it by hand wins over both. A form that shows a stricter one than the account's
+  shows its selectors too, without craft mode.
+- The device remembers it with the `version` of the draft: the two settings and no
+  text, for the account whose draft it is. An unsaved text has it beside it.
+- Nothing is saved at the server for it, and the draft doesn't name it: there it
+  would look like a choice, and a stricter default wouldn't reach the text any
+  more. Nor is there a save because a default changed: the text can have been sent
+  or gone on with on the other device meanwhile, and a save would bring it back, or
+  put an older state of it on top.
+- A draft that has another `version` now was changed on another device, or the
+  answer to a save didn't come. What is remembered here counts all the same, as far
+  as the draft names no settings, and so does what the open forms have of the same
+  draft, or without an answer yet. If that can have been more than one draft, the
+  strictest counts.
+- It is forgotten once the server has deleted the draft that was sent or discarded.
+  One that comes back because the server didn't hear of it, or that was changed on
+  another device meanwhile, still has it. (Not where both come together: a text
+  whose save was never answered, and whose draft was changed on another device
+  before the older state was sent here.)
+- An emptied box still has its draft: Undo brings the text back, and so does opening
+  the form again. So it keeps them too, until the draft is discarded.
+- It goes when the draft is sent or discarded, and when the server answers that the
+  place has no draft. On the phones it goes with a sign-out like the texts there.
+  What can't be read counts for nothing: the text opens with the account's defaults.
+- On another device the text starts with the account's defaults, as they are then.
+
 **A dictation becomes text while the person writes.** Its words come into the box
 while they speak and after Stop, until all of the sound is text. That can take
 minutes, and the box can be changed all the time. What the person changed stays,
@@ -286,6 +321,7 @@ gets.
 | Dictated, Stop, and the page reloaded before all of it is text | The recording is offered until then. Loaded as it is, half of the text would look like all of it. |
 | Dictated a reply, Stop, and no word was heard; the form is closed | The next form offers the recording. Taken, the form says that there are no words, and the sound goes with what is written there. |
 | Dictated under Private, and the entry above is made public meanwhile | The reply stays Private, until the person chooses Public |
+| Typed under None, and the account's default is made Chat meanwhile, here or elsewhere | The text stays None on this device, also closed, opened again or after a restart, until the person chooses Chat |
 | Dictated, and a word corrected while the rest becomes text | The correction stays. The rest comes to its place, or to the end where the person changed that place. |
 | Dictated and not sent, then dictated again and closed before Stop | The next form has the text of the first one, for an entry with its audio. The second one is offered once the first is sent or discarded. |
 | Closed right after the last letter | It is saved. The next form at the place waits for that. |

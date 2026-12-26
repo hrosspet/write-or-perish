@@ -33,6 +33,9 @@ struct NodeFormView: View {
             }
             model?.onSuccess = onSuccess
             model?.onSavedMeanwhile = onSavedMeanwhile
+            // A new entry starts with the account's defaults, which can have changed on
+            // another device.
+            if !config.isEdit, config.parentId == nil { Task { await app.refreshAccountDefaults() } }
         }
         .onDisappear {
             model?.formDisappeared()

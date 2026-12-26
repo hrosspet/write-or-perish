@@ -161,7 +161,7 @@ final class APIClientTests: XCTestCase {
         final class Box: @unchecked Sendable { var events: [APIEvent] = [] }
         let box = Box()
         let client = makeStubbedClient()
-        client.setEventHandler { box.events.append($0) }
+        client.setEventHandler { event, _ in box.events.append(event) }
 
         StubURLProtocol.install { request in
             switch request.url?.path {

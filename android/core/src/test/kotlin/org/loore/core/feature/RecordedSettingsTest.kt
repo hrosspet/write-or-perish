@@ -187,14 +187,15 @@ class RecordedSettingsTest : StubbedAppTest() {
 
     /**
      * A form kept for its next visit (Text mode's) is left while it dictates. The recording takes its words along, and
-     * the form has its own settings again; words in what the person has written keep theirs.
+     * the form has its own settings again; words in what the person has written keep theirs, and what was typed the
+     * account's default from before that one was made more open (A.254).
      */
     @Test
     fun aFormThatIsLeftHasItsOwnAgainUnlessWordsStayInIt() = test {
-        for (corrected in listOf(false, true)) {
+        for ((typed, corrected) in listOf(false to false, true to false, true to true)) {
             account(PrivacyLevel.PRIVATE, AIUsage.CHAT)
             val model = open(newEntry)
-            model.type("Typed.")
+            if (typed) model.type("Typed.")
             model.chooseAIUsage(AIUsage.TRAIN)
             model.record()
             model.dictationTranscript("Said")
@@ -206,9 +207,21 @@ class RecordedSettingsTest : StubbedAppTest() {
                 model.dictationTranscript("Said\n\nMore.")
             }
             model.leave()
-            assertEquals(if (corrected) "Typed.\n\nSaid, corrected." else "Typed.", model.content)
-            assertEquals(if (corrected) "private train" else "public train", model.shown)
+            assertEquals(if (corrected) "Typed.\n\nSaid, corrected." else if (typed) "Typed." else "", model.content)
+            assertEquals(if (typed) "private train" else "public train", model.shown)
         }
+    }
+
+    @Test
+    fun aFormThatIsLeftWithNothingInItFollowsTheAccountAgain() = test {
+        account(PrivacyLevel.PRIVATE, AIUsage.CHAT)
+        val model = open(newEntry)
+        model.record()
+        account(PrivacyLevel.PUBLIC, AIUsage.CHAT)
+        model.followAccountDefaults()
+        assertEquals("private chat", model.shown)
+        model.leave()
+        assertEquals("public chat", model.shown)
     }
 
     // A recording on offer

@@ -52,8 +52,9 @@ class ConfirmEmailModel(private val app: AppState, token: String?, private val s
         _status.value = Status.Confirming
         confirmJob = scope.launch {
             _status.value = try {
-                val answer = app.api.post(ApiPath.EMAIL_CONFIRM, buildJsonObject { put("token", t) }) { it }
-                app.applyEmailState(answer)
+                val answer = app.forThisSignIn(
+                    { app.api.post(ApiPath.EMAIL_CONFIRM, buildJsonObject { put("token", t) }) { it } }, app::applyEmailState,
+                )
                 Status.Confirmed(answer.string("email"))
             } catch (e: ApiError) {
                 Status.Failed(e.reason ?: "failed", e.serverMessage ?: "Could not confirm the address. Please try again.")

@@ -176,6 +176,7 @@ class DraftAutosaver(
         }
         // Sent or discarded meanwhile, here or in another form, the text can still be in an answer from before that.
         if (unsavedDrafts.deletionsAt(place) != before) return ask()
+        if (found.none) unsavedDrafts.noneElse(writing)
         _state.update { it.copy(notChecked = false) }
         return found
     }
@@ -202,7 +203,7 @@ class DraftAutosaver(
         unsavedDrafts.together(writing) {
             writing.text = draft.content
             writing.settings = draft.chosen
-            writing.under = ChosenSettings()
+            writing.under = unsavedDrafts.noted(draft, writing)
             writing.sessionId = draft.sessionId
             writing.note = draft.note
             writing.recorded = draft.recorded
@@ -213,11 +214,24 @@ class DraftAutosaver(
         _state.update { it.copy(lastSaved = draft.updatedAt ?: it.lastSaved) }
     }
 
+    /**
+     * The form's text is under [its] now where nothing is chosen for it: the account's defaults changed, or the text was
+     * taken from a draft (A.254). Nothing is saved for that at the server: the text can have been sent or changed on
+     * another device meanwhile.
+     */
+    internal fun holdUnder(its: ChosenSettings) {
+        if (isTaken || writing.text == null) return
+        writing.under = its
+        if (hasPendingChanges) unsavedDrafts.keep(writing)
+        // An unsaved one that has no draft yet has it beside it.
+        if (!hasPendingChanges || writing.version != null) unsavedDrafts.note(writing)
+    }
+
     // Saving
 
     /**
      * The form's text, or a setting chosen for it, is another one now. [its]: what each save says of the two settings
-     * (null: not chosen, the server keeps what the draft has); [under]: what the form shows. Saved after a pause in the
+     * (null: not chosen, the server keeps what the draft has); [under]: see [Writing.under]. Saved after a pause in the
      * typing, or at once.
      */
     fun save(content: String, its: ChosenSettings = ChosenSettings(), atOnce: Boolean = false, under: ChosenSettings = ChosenSettings()) {
@@ -227,7 +241,7 @@ class DraftAutosaver(
         unsavedDrafts.together(writing) {
             writing.text = content
             writing.settings = its
-            if (place != FormPlace(null, null)) writing.under = under
+            writing.under = under
             // While the text has words of a recording, [its] are both, and what was chosen since is in them.
             writing.recorded = null
             writing.revision += 1
@@ -286,7 +300,11 @@ class DraftAutosaver(
         writing.deleted = revision
         unsavedDrafts.deletedAt(place)
         fun isUnchanged() = writing.revision == revision
+        // What the text was written under is remembered until the server has deleted the draft: without that, or changed on
+        // another device, it can come back. One whose save was never answered has no version.
+        val versions = listOfNotNull(version, writing.version.takeIf { isUnchanged() })
         if (isUnchanged()) {
+            if (versions.isEmpty()) unsavedDrafts.note(writing)
             debounce?.cancel()
             writing.empty()
             unsavedDrafts.settle(writing)
@@ -301,7 +319,10 @@ class DraftAutosaver(
                 // drafts stay (#799).
                 (writing.row ?: row ?: 0.takeIf { nodeId != null })?.let { "draft_id" to "$it" },
             )
-            remove(query(sent?.formKey ?: writing.key) + more)
+            val isDeleted = remove(query(sent?.formKey ?: writing.key) + more)
+            if (isDeleted == true || isDeleted == false && versions.isEmpty()) {
+                unsavedDrafts.forget(writing, versions.ifEmpty { listOf(null) })
+            }
             if (isUnchanged()) {
                 writing.row = null
                 if (!isTaken) _state.update { it.copy(lastSaved = null) }
@@ -317,14 +338,14 @@ class DraftAutosaver(
         return scope.launch { remove(query(writing.key) + which) }.also { unsavedDrafts.putUnderWay(place, it) }
     }
 
-    private suspend fun remove(query: List<Pair<String, String>>) {
-        try {
-            api.send(ApiRequest("DELETE", ApiPath.DRAFTS, query))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Gone already, or it stays at the server and is offered again.
-        }
+    /** False: the server has none like that. Null: no answer; the draft stays there and is offered again. */
+    private suspend fun remove(query: List<Pair<String, String>>): Boolean? = try {
+        api.send(ApiRequest("DELETE", ApiPath.DRAFTS, query))
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if ((e as? ApiError)?.isNotFound == true) false else null
     }
 
     private fun query(key: String): List<Pair<String, String>> = listOfNotNull(

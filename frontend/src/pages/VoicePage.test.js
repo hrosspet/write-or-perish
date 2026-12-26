@@ -117,6 +117,45 @@ test('a fresh thread on a chat account records', async () => {
   expect(screen.queryByText('Voice mode needs AI')).not.toBeInTheDocument();
 });
 
+// A.254: the account is read again when a new conversation opens, and when
+// the page comes back to the front.
+test('a fresh thread reads the account again, a thread\'s own does not', async () => {
+  const refreshAccountDefaults = jest.fn();
+  mockUserCtx = { user: { username: 'alice', default_ai_usage: 'chat' }, refreshAccountDefaults };
+  const at = (path) => (
+    <MemoryRouter key={path} initialEntries={[path]}><VoicePage /></MemoryRouter>
+  );
+  const { rerender } = render(at('/voice?parent=42'));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(refreshAccountDefaults).not.toHaveBeenCalled();
+  rerender(at('/voice'));
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(refreshAccountDefaults).toHaveBeenCalledTimes(1);
+});
+
+test('the account set to None elsewhere does not take a running recording away', async () => {
+  let ends = 0;
+  mockUseVoiceSession.mockImplementation(() => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    React.useEffect(() => () => { ends += 1; }, []);
+  });
+  mockPhase = 'recording';
+  const page = () => <MemoryRouter initialEntries={['/voice']}><VoicePage /></MemoryRouter>;
+  mockUserCtx = { user: { username: 'alice', default_ai_usage: 'chat' } };
+  const { rerender } = render(page());
+  await waitFor(() => expect(mockUseVoiceSession).toHaveBeenCalled());
+
+  mockUserCtx = { user: { username: 'alice', default_ai_usage: 'none' } };
+  rerender(page());
+  expect(ends).toBe(0);
+  expect(screen.queryByText('Voice mode needs AI')).not.toBeInTheDocument();
+  // Nothing runs any more: Voice says why it can't record now.
+  mockPhase = 'ready';
+  rerender(page());
+  expect(await screen.findByText(VOICE_NEEDS_AI_TEXT.account)).toBeInTheDocument();
+  expect(ends).toBe(0);
+});
+
 test('a thread set to None explains, with the way back to it', async () => {
   answerGets({ availability: { 42: {
     allowed: false, code: 'ai_usage_none', scope: 'thread', error: 'x',

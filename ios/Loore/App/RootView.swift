@@ -37,16 +37,21 @@ struct RootView: View {
         .animation(LooreMotion.quick, value: app.phase)
         .animation(LooreMotion.quick, value: app.needsTerms)
         .task { await app.start() }
-        // Payments (#438): a subscription started or ended on the web shows
-        // when the app comes back, not only at the next launch.
+        // What changed on another device shows when the app comes back, not only at
+        // the next launch: a subscription started or ended on the web (#438), the
+        // account's defaults (A.254).
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task { await app.refreshPayments() }
+                Task { await app.refreshOnReturn() }
                 // A deletion of the content may have reached its date or finished (#268).
                 Task { await app.refreshDataDeletionIfPending() }
                 // The share sheet may have found its token refused (A.171).
                 app.keepShareSignIn()
             }
+        }
+        // The first request after a return can fail because the connection isn't back yet.
+        .onChange(of: NetworkStatus.shared.isOnline) { _, online in
+            if online, scenePhase == .active { Task { await app.refreshOnReturn() } }
         }
     }
 

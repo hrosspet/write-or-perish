@@ -114,6 +114,8 @@ struct PickedAudioFile: Equatable {
 final class NodeFormModel {
     let config: NodeFormConfig
     @ObservationIgnored private let app: AppState
+    /// The sign-in the form was opened in.
+    @ObservationIgnored private let signIn: Int
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var onSuccess: (NodeFormResult) -> Void = { _ in }
     /// Called instead when a form at this place stays open, because something else was written there
@@ -158,8 +160,8 @@ final class NodeFormModel {
     var privacyChosen: Bool { writing.chosen.privacy != nil }
     var aiUsageChosen: Bool { writing.chosen.aiUsage != nil }
     /// The simplified form has no selectors, except for a draft that brings a setting (A.245) and for
-    /// words spoken under a stricter one than the form starts with (A.247): the person sees what will
-    /// be used and can change it.
+    /// what was spoken or written under a stricter one than the form starts with (A.247, A.254): the
+    /// person sees what will be used and can change it.
     var showsSelectors: Bool {
         gone?.showsSelectors ?? (!config.hidePowerFeatures || writing.chosen != ChosenSettings()
             || writing.unlessChosen != writing.start)
@@ -181,11 +183,14 @@ final class NodeFormModel {
 
     // Audio upload (craft) and recorded transcripts (M3 dictation).
     var uploadedFile: PickedAudioFile? {
-        didSet { fileChangedAt = Writing.moment() }
+        didSet {
+            fileChangedAt = Writing.moment()
+            if uploadedFile == nil, writing.place == .newEntry { writing.holdsNothing() }
+        }
     }
     @ObservationIgnored private var fileChangedAt = Date.distantPast
     /// A file is chosen: it is sent, and the text beside it isn't.
-    private var isBesideFile: Bool { !config.isEdit && uploadedFile != nil }
+    var isBesideFile: Bool { !config.isEdit && uploadedFile != nil }
     private(set) var isUploading = false
     private(set) var uploadProgress = 0
     private(set) var transcriptionStatus: TaskStatus?
@@ -312,6 +317,7 @@ final class NodeFormModel {
         self.config = config
         leftRecording = LeftRecording(api: app.api, uploader: app.audio.uploader, lookAgainAfter: lookInterval, now: now)
         self.app = app
+        signIn = app.signIns
         self.defaults = defaults
         self.firstRetry = firstRetry
         let writing = Writing(at: WritingPlace(nodeId: config.edit?.nodeId, parentId: config.parentId),
@@ -416,7 +422,7 @@ final class NodeFormModel {
     private func join(_ other: Writing) {
         let own = writing
         writing = other
-        writing.placeSettings.take(own.placeSettings)
+        if other.place == .newEntry { other.defaultsAre(own.start) } else { other.placeSettings.take(own.placeSettings) }
         writing.chosenBefore(own.chosen)
         writing.openAgain()
         takeKey()
@@ -475,6 +481,7 @@ final class NodeFormModel {
             // The key of a text that is no longer there (the app was ended while a saved entry's draft
             // was being deleted) must not meet the same words written anew. After a press here the key
             // is this text's own.
+            if found.isNone, writing.place == .newEntry { app.writings.noneElse() }
             if found.isNone, writing.sendKey == nil,
                !app.writings.isOnTheWay(SendKeys.copy(parentId: config.parentId, defaults: defaults), at: writing.place) {
                 forgetSendKey()
@@ -596,7 +603,8 @@ final class NodeFormModel {
     /// The account's Default privacy or AI usage changed while this new-entry
     /// form was kept (in Account, with Text mode or the sheet left open): an
     /// untouched value follows the new default; one picked in the selector stays
-    /// (the review of the Android port, 2026-12-14).
+    /// (the review of the Android port, 2026-12-14). A form that holds something takes only
+    /// a stricter default (A.254).
     /// Called by the view when the defaults change, and before each send.
     func followAccountDefaults() {
         guard let user = app.user else { return }
@@ -605,8 +613,8 @@ final class NodeFormModel {
         // them again when it allows AI.
         accountAIOff = AccountAI.off(user.defaultAIUsage)
         guard !config.isEdit, config.parentId == nil else { return }
-        writing.placeSettings.take(ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel),
-                                                  aiUsage: user.defaultAIUsage), from: .known(Writing.moment()))
+        writing.defaultsAre(ChosenSettings(privacy: Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel),
+                                           aiUsage: user.defaultAIUsage))
     }
 
     /// The form left the screen: what is still in its pause is saved now.
@@ -1021,7 +1029,7 @@ final class NodeFormModel {
     private func saved(_ sent: SentText, _ result: NodeFormResult) {
         loading = false
         offerProblem = nil
-        if !config.isEdit { app.markHasOwnEntries() }
+        if !config.isEdit { app.markHasOwnEntries(signIn: signIn) }
         let showsSelectors = showsSelectors
         let own = writing
         let forms = app.writings.forms(at: own.place)

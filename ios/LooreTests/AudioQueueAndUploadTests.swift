@@ -1447,6 +1447,29 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertEqual(log.files(), [])
     }
 
+    /// A refusal for the sign-in before (A.254): the next one stays, and what it says about a deleted
+    /// account counts for that one's audio.
+    func testALate401EndsOnlyTheDeletedAccountsAudio() async throws {
+        app.audio.didSignIn(account: 5)
+        await recordWhileTheSignInIsRefused("s58")
+        let before = app.signIns
+        await app.signOutLocally()
+        try signInAgain()
+        app.handle(.unauthorized(), askedBy: before)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(app.phase, .signedIn)
+        XCTAssertFalse(uploader.isHeld)
+
+        await app.signOutLocally()
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, Self.userJSON.replacingOccurrences(of: "\"id\":5", with: "\"id\":9")))
+        app.audio.didSignIn(account: 9)
+        app.handle(.unauthorized(DeletedAccount(account: 5, deleteOn: nil, restorable: false)), askedBy: before)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(app.phase, .signedIn)
+        XCTAssertEqual(app.user?.id, 9)
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: 5))
+    }
+
     func testA401ToWhoAmIAndLeavingTheRestoreQuestionKeepTheAudioToo() async throws {
         app.audio.didSignIn(account: 5)
         await recordWhileTheSignInIsRefused("s53")

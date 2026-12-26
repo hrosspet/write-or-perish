@@ -39,6 +39,7 @@ final class DraftServer: @unchecked Sendable {
     private var edited = "An entry."
     private var answers: [String: StubResponse] = [:]
     private var delays: [String: TimeInterval] = [:]
+    private var lost: [String: Bool] = [:]
     private var nodes: [Int: [String: Any]] = [
         7: ["id": 7, "content": "p", "node_type": "user", "user": ["id": 5, "username": "seowriter"],
             "privacy_level": "public", "ai_usage": "train"],
@@ -82,6 +83,14 @@ final class DraftServer: @unchecked Sendable {
     /// All drafts of a place, the one written last first.
     func texts(_ place: String) -> [String] { locked { stored.filter { $0.place == place }.map(\.row.content) } }
 
+    /// The place's newest draft is changed on another device.
+    func change(_ content: String, at place: String) {
+        locked {
+            guard let at = stored.firstIndex(where: { $0.place == place }) else { return }
+            (stored[at].row.content, stored[at].form, stored[at].revision) = (content, "other", 1)
+        }
+    }
+
     /// A further draft of the place, another device's.
     func put(_ row: Row, at place: String) {
         locked {
@@ -105,6 +114,9 @@ final class DraftServer: @unchecked Sendable {
     func answer(_ call: String, _ status: Int, _ body: String = #"{"error":"no"}"#) { locked { answers[call] = .json(status, body) } }
     func answersAgain(_ call: String) { locked { answers[call] = nil } }
     func delay(_ call: String, _ seconds: TimeInterval) { locked { delays[call] = seconds } }
+    /// `call` gets no answer from now on. It is done all the same if it arrives.
+    func loseAnswer(to call: String, arrives: Bool) { locked { lost[call] = arrives } }
+    func losesNoAnswer() { locked { lost = [:] } }
     /// No connection, until it is there again.
     var isOffline: Bool {
         get { locked { _isOffline } }
@@ -114,6 +126,10 @@ final class DraftServer: @unchecked Sendable {
     func respond(_ request: URLRequest) -> StubResponse {
         if isOffline { return StubResponse(failWith: URLError(.notConnectedToInternet)) }
         let call = "\(request.httpMethod ?? "") \(request.url?.path(percentEncoded: true) ?? "")"
+        if let arrives = locked({ lost[call] }) {
+            if arrives { _ = standIn(call, request) }
+            return StubResponse(failWith: URLError(.networkConnectionLost))
+        }
         var stub = locked { answers[call] } ?? standIn(call, request)
         stub.chunkDelay = locked { delays[call] } ?? 0
         return stub

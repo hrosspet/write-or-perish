@@ -289,6 +289,9 @@ class NodeFormModel(
      */
     private var recorded: ChosenSettings? = null
 
+    /** A new entry's: the account's defaults as this form has last seen them. */
+    private var seenDefaults: ChosenSettings? = null
+
     /** [chosen] and [recorded] as they were before words of the dictation that runs came into the box; null: none have. */
     private var withoutItsWords: Pair<ChosenSettings, ChosenSettings?>? = null
     private var splitAcknowledged = false
@@ -307,7 +310,8 @@ class NodeFormModel(
 
     /**
      * What the text was written under in another form ([Writing.under]): their pages can have different copies of the
-     * entry. Where nothing was chosen by hand, it goes on with nothing more open.
+     * entry. A new entry: also the account's defaults that were changed while the form held something
+     * ([followAccountDefaults]). Where nothing was chosen by hand, it goes on with nothing more open.
      */
     private var writtenUnder: ChosenSettings? = null
 
@@ -345,6 +349,7 @@ class NodeFormModel(
 
     init {
         val user = app.user.value
+        if (newEntry && user != null) seenDefaults = ChosenSettings(accountPrivacy(user), user.defaultAIUsage)
         val privacy = config.edit?.initialPrivacy ?: accountPrivacy(user)
         val aiUsage = config.edit?.initialAIUsage ?: user?.defaultAIUsage ?: AIUsage.OFF
         fun persisted(key: String): Boolean = config.allowAgenticPrompt && (prefs.bool(key) ?: true)
@@ -592,6 +597,7 @@ class NodeFormModel(
         val chosenHere = chosen
         writtenUnder = drafts.writing.under
         takeSettings(draft)
+        if (newEntry) drafts.holdUnder(startsAt)
         // Chosen here before the draft was in, or not at its recording yet: saved with its text now.
         if (chosenHere.strictestWith(draft.newest(draft.chosen)) != draft.chosen) saveChoice()
     }
@@ -724,7 +730,9 @@ class NodeFormModel(
 
     /** Saves [text] with the settings chosen by hand for it, and with both while it has words of a recording. */
     private fun saveDraft(text: String = content, atOnce: Boolean = false) =
-        ChosenSettings(privacy, aiUsage).let { drafts.save(text, if (recorded == null) chosen else it, atOnce, under = it) }
+        ChosenSettings(privacy, aiUsage).let {
+            drafts.save(text, if (recorded == null) chosen else it, atOnce, under = if (newEntry) startsAt else it)
+        }
 
     /**
      * A choice counts at once: it is saved with the draft's text, also when no letter follows it. While there is none,
@@ -739,11 +747,28 @@ class NodeFormModel(
      * a form kept between visits (Text mode's, until it is sent) that the person did not change gets
      * the privacy and AI usage the account has now, so a default changed in Account in the meantime
      * reaches the entry, and Record opens once Default AI usage allows it. A value picked in the
-     * selector stays, one that came with the draft too. Replies and edits are left alone.
+     * selector stays, one that came with the draft too. A form that holds something takes only a
+     * stricter default, and so does each one that takes its text on this phone (A.254). Replies and
+     * edits are left alone.
      */
     fun followAccountDefaults(user: org.loore.core.model.CurrentUser? = app.user.value) {
-        if (newEntry && user != null) showSettings()
+        if (!newEntry || user == null) return
+        val now = ChosenSettings(accountPrivacy(user), user.defaultAIUsage)
+        val before = seenDefaults ?: now
+        seenDefaults = now
+        if (isHeld) {
+            writtenUnder = before.strictestWith(writtenUnder)
+            drafts.holdUnder(startsAt)
+        }
+        showSettings()
     }
+
+    /**
+     * The form holds something: text, or a recording that runs or whose text has come. An emptied box still has its
+     * draft: Undo brings the text back, and so does opening it again.
+     */
+    private val isHeld: Boolean
+        get() = content.isNotBlank() || isRecording || isRecoveringAudio || streamingSessionId != null || drafts.text != null
 
     /** The form left the screen: save the pending draft now; the account's defaults are read again when it returns. */
     fun formDisappeared() {
@@ -1064,9 +1089,8 @@ class NodeFormModel(
         )
         unsavedDrafts.isSending(atPlace, true)
         try {
-            val result = send(sent, regenerateTts, applyToReplies)
+            val result = app.forThisSignIn({ send(sent, regenerateTts, applyToReplies) }) { if (!config.isEdit) app.markHasOwnEntries() }
             answered()
-            if (!config.isEdit) app.markHasOwnEntries()
             succeed(sent, result)
         } catch (e: CancellationException) {
             answered()
@@ -1587,6 +1611,7 @@ class NodeFormModel(
             recordingSettings.leave()
             leftOneBehind = true
             _state.update { it.copy(isRecoveringAudio = false, content = spoken.without(it.content)) }
+            holdsNothing()
         }
         val d = dictation ?: return
         val recording = d.state == DictationController.State.RECORDING
@@ -1601,7 +1626,15 @@ class NodeFormModel(
             }
             withoutItsWords = null
             _state.update { it.copy(content = spoken.without(it.content), recordingNote = it.noteOnRecording) }
+            holdsNothing()
         }
+    }
+
+    /** A recording has left the form. With nothing else in it, a new entry's starts again with what the account has now. */
+    private fun holdsNothing() {
+        if (!newEntry || isHeld) return
+        writtenUnder = null
+        showSettings()
     }
 
     /** This opening of the form is over: another one at the place is another form. What isn't saved stays ([UnsavedDrafts]). */

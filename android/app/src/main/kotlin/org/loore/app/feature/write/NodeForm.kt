@@ -141,6 +141,8 @@ fun NodeForm(
         // Not tied to the composition: leaving the screen must not cancel the draft load.
         models.scope.launch { model.start() }
         model.formAppeared()
+        // A new entry starts with the account's defaults, which can have changed on another device.
+        if (config.edit == null && config.parentId == null) models.scope.launch { app.refreshAccountDefaults() }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) model.drafts.saveSoon()
         }

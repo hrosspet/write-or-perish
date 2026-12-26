@@ -120,10 +120,14 @@ final class Writing {
     /// What the person chose by hand for it (A.245): every save carries it, also what the draft
     /// brought, as another device may have deleted that one meanwhile.
     private(set) var chosen = ChosenSettings()
-    /// The settings of the recordings whose words are in the text, nil while there are none. Nothing
-    /// more open holds for these words (A.247), also when `start` becomes more open later, unless the
-    /// person chooses it.
+    /// The settings of the recordings whose words are in the text; nil while there are none. Nothing
+    /// more open holds for it (A.247), also when `start` becomes more open later, unless the person
+    /// chooses it.
     private(set) var recorded: ChosenSettings?
+    /// A new entry: the strictest of the account's defaults that what is here has been under (A.254).
+    /// Where nothing was chosen, nothing more open holds for it. It isn't saved as a choice: this
+    /// phone remembers it with the draft (`Writings.note`), also across a restart.
+    private(set) var under: ChosenSettings?
     /// The person has emptied the box, and nothing more of those recordings is to come: its settings
     /// are its own again. The draft has their words until another text is written.
     private var isEmptied = false
@@ -230,6 +234,8 @@ final class Writing {
         base = kept.base
         chosen = ChosenSettings(privacy: kept.privacy.map(PrivacyLevel.init(rawString:)),
                                 aiUsage: kept.aiUsage.map(AIUsage.init(rawString:)))
+        under = ChosenSettings(privacy: kept.underPrivacy.map(PrivacyLevel.init(rawString:)),
+                               aiUsage: kept.underAIUsage.map(AIUsage.init(rawString:)))
         clearsUnchosen = kept.clearsUnchosen
         revision = kept.revision
         version = kept.version
@@ -252,7 +258,8 @@ final class Writing {
                            privacy: settingsToSave.privacy?.rawString, aiUsage: settingsToSave.aiUsage?.rawString,
                            clearsUnchosen: clearsUnchosen, base: base, sessionId: sessionId, key: key,
                            revision: revision, version: version, savedId: savedId, changedAt: changedAt,
-                           isRefused: isRefused)
+                           isRefused: isRefused, underPrivacy: under?.privacy?.rawString,
+                           underAIUsage: under?.aiUsage?.rawString)
     }
 
     // MARK: The box
@@ -285,6 +292,7 @@ final class Writing {
     /// The form's text now: a draft. Saved after a pause, or at once.
     func save(_ content: String, atOnce: Bool = false) {
         text = content
+        if place == .newEntry { under = writtenUnder }
         changed()
         pause?.cancel()
         if atOnce {
@@ -308,7 +316,7 @@ final class Writing {
 
     /// A box that was emptied, opened again: it has its draft again.
     func openAgain() {
-        if content.jsTrimmed.isEmpty, let text { content = text }
+        if content.jsTrimmed.isEmpty, let text { (content, isEmptied) = (text, false) }
     }
 
     /// The entry's text as the server has it now, which the page may not know yet (#799 review).
@@ -375,7 +383,9 @@ final class Writing {
             if deleted < sent {
                 lastSaved = saved.updatedAt ?? Date()
                 savedId = saved.id
+                let was = version
                 version = saved.version ?? version
+                writings?.note(self, was: was)
             }
             // A letter typed or a setting chosen meanwhile is still to be saved.
             if revision == sent { writings?.settle(self) }
@@ -462,6 +472,11 @@ final class Writing {
         let both = chosen.stricter(than: its).after(its)
         chosen = both
         (recorded, isEmptied) = (nil, false)
+        if place == .newEntry {
+            under = writings?.noted(draft, for: self)
+            under = writtenUnder
+            writings?.note(self, was: version)
+        }
         if let words { join(words.after(start)) }
         if both != saved { saveChosen() }
     }
@@ -503,11 +518,14 @@ final class Writing {
     var settings: ChosenSettings { chosen.after(unlessChosen) }
 
     /// What it shows where nothing was chosen.
-    var unlessChosen: ChosenSettings { start.strictest(with: isEmptied ? nil : recorded) }
+    var unlessChosen: ChosenSettings { writtenUnder.strictest(with: isEmptied ? nil : recorded) }
+
+    /// The same without the words of a recording.
+    var writtenUnder: ChosenSettings { start.strictest(with: under) }
 
     /// What a save says of them: what was chosen, and both for a text with words of a recording.
     private var settingsToSave: ChosenSettings {
-        recorded == nil ? chosen : chosen.after(start.strictest(with: recorded))
+        recorded == nil ? chosen : chosen.after(writtenUnder.strictest(with: recorded))
     }
 
     /// The person chose a setting: saved at once with the draft's text, and with a recording
@@ -525,6 +543,32 @@ final class Writing {
             recordingSettings.save(new, for: sessionId, api: api)
         }
         saveChosen()
+    }
+
+    /// A new entry: the account's defaults are these now, which can have changed on another device
+    /// (A.254). What is here already, also an audio file in one of the open forms, never becomes more
+    /// open by that. Nothing is saved for it: the text can have been sent or changed on another device
+    /// meanwhile.
+    func defaultsAre(_ defaults: ChosenSettings) {
+        let before = start
+        placeSettings.take(defaults, from: .known(Self.moment()))
+        guard isHeld else { return }
+        under = before.strictest(with: under)
+        if isUnsaved { writings?.keep(self) }
+        // An unsaved one that has no draft yet has it beside it.
+        if !isUnsaved || version != nil { writings?.note(self, was: version) }
+    }
+
+    /// An emptied box still has its draft: Undo brings the text back, and so does opening it again.
+    private var isHeld: Bool {
+        !content.jsTrimmed.isEmpty || text != nil || isRecordingBusy || sessionId != nil
+            || writings?.hasFile(beside: self) == true
+    }
+
+    /// A recording or an audio file has left the form. With nothing else in it, a new entry's starts
+    /// again with what the account has now.
+    func holdsNothing() {
+        if !isHeld { under = nil }
     }
 
     /// What was chosen in a form before it had this text was for something else: it counts where it is
@@ -658,9 +702,10 @@ final class Writing {
         isRecording = false
         isRecovering = false
         let left = spoken.without(in: content)
-        if left != content { recorded = recording?.before }
+        if left != content || left.jsTrimmed.isEmpty { recorded = recording?.before }
         content = left
         spoken = SpokenText(after: content)
+        if place == .newEntry { holdsNothing() }
         recordingOnOffer = offered ?? recordingOnOffer
         offerKeepsChoice()
         if offered == nil { recording = nil } else { recordingFailed() }
@@ -695,7 +740,7 @@ final class Writing {
     private func letGoOfRecording() {
         offerKeepsChoice()
         recording = nil
-        (recorded, isEmptied) = (nil, false)
+        (recorded, under, isEmptied) = (nil, nil, false)
     }
 
     // MARK: Sent or discarded
@@ -722,7 +767,12 @@ final class Writing {
         // Nothing was written since the last deletion, or at all, and no draft was taken over.
         guard state.revision != deleted || state.version != nil || state.savedId != nil || session != nil else { return nil }
         deleted = state.revision
+        // What the text was written under is remembered until the server has deleted the draft: without
+        // that, or changed on another device, it can come back. One whose save was never answered has
+        // no version.
+        var versions = [state.version]
         if revision == deleted {
+            if version == nil { writings?.note(self, was: nil) } else { versions.append(version) }
             pause?.cancel()
             text = nil
             version = nil
@@ -734,10 +784,11 @@ final class Writing {
         if let version = state.version { more.append(URLQueryItem(name: "shown", value: version)) }
         if let session { more.append(URLQueryItem(name: "session_id", value: session)) }
         if let entry { more.append(URLQueryItem(name: "entry_id", value: String(entry))) }
-        let deleting = Task { [request, more] in
+        let deleting = Task { [request, more, versions] in
             // A save on its way could land after the deletion and bring the draft back.
             await request?.value
-            await remove(more, row: state.savedId)
+            let isDeleted = await remove(more, row: state.savedId)
+            if isDeleted == true || isDeleted == false && versions == [nil] { writings?.forget(versions, of: self) }
         }
         writings?.putUnderWay(deleting, at: place)
         return deleting
@@ -753,12 +804,18 @@ final class Writing {
         other.version.map { [URLQueryItem(name: "shown", value: $0)] } ?? []
     }
 
-    private func remove(_ more: [URLQueryItem], row: Int?) async {
+    /// - Returns: false: the server has none like that. nil: no answer; the draft stays there and is
+    ///   offered again.
+    @discardableResult
+    private func remove(_ more: [URLQueryItem], row: Int?) async -> Bool? {
         var query = query(more)
         // For a server from before, which would take every draft of the place, also another device's.
         // An edit without a row takes none.
         if let row = row ?? (place.isEdit ? 0 : nil) { query.append(URLQueryItem(name: "draft_id", value: String(row))) }
-        _ = try? await api.delete(APIPath.drafts, query: query, as: EmptyResponse.self)
+        do {
+            _ = try await api.delete(APIPath.drafts, query: query, as: EmptyResponse.self)
+            return true
+        } catch { return (error as? APIError)?.status == 404 ? false : nil }
     }
 
     /// The recording of the text can't become an entry any more: the text is one of its own.
@@ -776,7 +833,7 @@ final class Writing {
         content = base ?? ""
         spoken = SpokenText(after: content)
         if isRecordingBusy {
-            (recorded, isEmptied) = (nil, false)
+            (recorded, under, isEmptied) = (nil, nil, false)
             return
         }
         letGoOfRecording()

@@ -5,8 +5,9 @@ import { placeOf, putUnderWay, underWayAt } from '../utils/openForms';
 import { RECORDING_DEVICE_KEY } from '../utils/recordingDevice';
 import { choiceOnTheWay, saveForRecording, stricterThan } from '../utils/recordingSettings';
 import {
-  change, enter, isUnsaved, leave, newWriting, save, saveNow, settle,
+  besides, change, enter, holdUnder, isUnsaved, leave, newWriting, note, save, saveNow, settle, versionsHere,
 } from '../utils/unsavedDrafts';
+import { forgetOthers, forgetUnder, writtenUnder } from '../utils/writtenUnder';
 
 // A draft that could not be asked for is asked for again: after three
 // seconds, then after twice as long each time, at most every thirty, and as
@@ -42,6 +43,8 @@ const utcDate = (timestamp) =>
  *   hand for this draft, each only once chosen ({ privacy_level, ai_usage }),
  *   also those a draft brought back (A.245).
  * @param {Function} options.settings - What each save says of the two.
+ * @param {Function} options.under - A new entry: what the form shows where the
+ *   person chose nothing (utils/writtenUnder).
  * @param {Object} options.sessionRef - Ref to the session of the recording
  *   whose text the form holds, else null: its text is saved in its own draft.
  * @returns {Object} - { draft, recording, noDraft, saveDraft, deleteDraft, lastSaved, isSaving, loadError }
@@ -59,6 +62,7 @@ export function useDraft(options = {}) {
     baseContent = null,
     chosenRef = null,
     settings = null,
+    under = null,
     sessionRef = null
   } = options;
 
@@ -80,8 +84,11 @@ export function useDraft(options = {}) {
     ...settings?.(),
     ...(sessionRef?.current && { session_id: sessionRef.current }),
   });
+  const underRef = useRef(null);
+  underRef.current = under;
   const [form] = useState(() => ({
     more: () => moreRef.current(),
+    under: () => underRef.current?.(),
     onSaving: setIsSaving,
     onSaved: ({ updated_at }) => setLastSaved(utcDate(updated_at)),
   }));
@@ -116,7 +123,10 @@ export function useDraft(options = {}) {
     if (isUnsaved(writing)) {
       // Left by a form that was closed here: it is this one's text now, and
       // for the server this is the same form.
-      setDraft({ ...writing.kept, content: writing.text, version: writing.version, unsaved: true });
+      setDraft({
+        ...writing.kept, content: writing.text, version: writing.version, unsaved: true,
+        under: writing.under,
+      });
       setIsLoaded(true);
     }
 
@@ -156,6 +166,7 @@ export function useDraft(options = {}) {
           // No draft exists - this is fine. A recording can be open elsewhere.
           take(err.response.data, version);
           setNoDraft(true);
+          if (place === 'new') forgetOthers(writing.user, versionsHere());
         } else {
           console.error('Error loading draft:', err);
           setLoadError(worthAsking(err));
@@ -209,13 +220,25 @@ export function useDraft(options = {}) {
   }, [setText]);
 
   // The form shows this draft: its text is the form's now, and the next save
-  // goes on in it.
+  // goes on in it. Returns what a new entry's text was written under here (null:
+  // not known); the form then says what it is under now (holdDraftUnder).
   const holdDraft = useCallback((loaded) => {
-    Object.assign(writingRef.current, {
+    const writing = writingRef.current;
+    const its = place !== 'new' ? null
+      : loaded.under || writtenUnder(writing.user, loaded, besides(writing, loaded.id));
+    Object.assign(writing, {
       text: loaded.content, version: loaded.version || null, id: loaded.id, kept: null,
     });
     if (loaded.updated_at) setLastSaved(utcDate(loaded.updated_at));
-  }, []);
+    return its;
+  }, [place]);
+
+  // What the form shows where nothing was chosen has changed, or its text was
+  // taken from a draft. Nothing is saved for that at the server: the text can
+  // have been sent or changed on another device meanwhile.
+  const holdDraftUnder = useCallback(() => {
+    if (!isTaken()) holdUnder(writingRef.current, form.under());
+  }, [form, isTaken]);
 
   // What was chosen goes to the recording's own draft. *beside*: it was chosen
   // for another text, as it may be once the recording's doesn't come any more:
@@ -316,8 +339,16 @@ export function useDraft(options = {}) {
     if (revision === writing.deleted && !shown.length && !draft_id.length
       && !session_id) return Promise.resolve();
     writing.deleted = revision;
+    // What the text was written under is remembered until the server has deleted
+    // the draft: without that, or changed on another device, it can come back.
+    // One whose save was never answered has no version.
+    const versions = [...shown];
+    const forget = () => {
+      if (place === 'new') forgetUnder(writing.user, versions.length ? versions : [null]);
+    };
     const unchanged = () => writing.revision === revision;
     if (unchanged()) {
+      if (writing.version) versions.push(writing.version); else note(writing);
       writing.text = null;
       writing.version = null;
       writing.id = null;
@@ -335,10 +366,10 @@ export function useDraft(options = {}) {
           ...(session_id && { session_id }),
           ...(entryId && { entry_id: entryId }),
         })}`);
+        forget();
       } catch (err) {
-        if (err.response?.status !== 404) {
-          console.error('Error deleting draft:', err);
-        }
+        if (err.response?.status !== 404) console.error('Error deleting draft:', err);
+        else if (!versions.length) forget();
       }
       if (unchanged()) {
         setDraft(null);
@@ -379,6 +410,7 @@ export function useDraft(options = {}) {
     recordingFailed,
     isRecording,
     holdDraft,
+    holdDraftUnder,
     present,
     deleteDraft,
     discardOlder,

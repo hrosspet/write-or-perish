@@ -621,12 +621,14 @@ class LeavingFormsTest : DraftFormsTest() {
     fun sentOrDiscardedItLeavesThePhone() = test {
         for (send in listOf(true, false)) {
             writtenAndEnded(newEntry)
-            appStarts()
+            val phone = appStarts()
             val again = open(newEntry)
             connection(true)
             server.instead[SAVE] = { server.noAnswer() }
             if (send) send(again).reaches(again) else again.discardDraft()
-            becomes(0) { files() }
+            // What was still to be written is written, and the text removed after it.
+            phone.of(5)
+            assertEquals("sent: $send", 0, files())
             server.instead.clear()
             appStarts()
             assertEquals("", open(newEntry).content)

@@ -257,7 +257,7 @@ class ApiClientTest {
     @Test
     fun errorsRaiseEvents() = runBlocking {
         val events = mutableListOf<ApiEvent>()
-        backend.client.eventHandler = { events.add(it) }
+        backend.client.eventHandler = { event, _ -> events.add(event) }
         backend.enqueue(backend.json(401, """{"error":"Unauthorized"}"""))
         backend.enqueue(backend.json(402, """{"error":"monthly_spend_limit_reached","message":"capped"}"""))
         backend.enqueue(backend.json(403, """{"error":"Your account is not approved. Please wait for approval."}"""))

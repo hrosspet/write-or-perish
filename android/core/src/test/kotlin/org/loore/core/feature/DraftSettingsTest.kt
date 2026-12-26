@@ -502,28 +502,27 @@ class DraftSettingsTest : StubbedAppTest() {
     // Only what was chosen by hand
 
     @Test
-    fun whatWasNotChosenIsLeftOutAndFollowsTheAccount() = test {
+    fun whatWasNotChosenIsLeftOutAndTakesAStricterDefault() = test {
+        defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
         val first = open(newEntry)
         first.type("A first line.")
         leave(first)
         assertFalse("${saves.single()}", "privacy_level" in saves.single() || "ai_usage" in saves.single())
 
+        // Of each the stricter one (A.254).
         defaults(PrivacyLevel.PRIVATE, AIUsage.TRAIN)
         val second = open(newEntry)
         assertEquals("A first line.", second.content)
-        assertEquals(PrivacyLevel.PRIVATE to AIUsage.TRAIN, second.shown)
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.CHAT, second.shown)
         second.chooseAIUsage(AIUsage.OFF)
         leave(second)
         assertFalse("privacy_level" in saves.last())
         assertEquals("none", saves.last().str("ai_usage"))
 
-        // The one chosen stays, the other one follows, also while the form is open.
+        // The one chosen stays, and the other one is no more open than it was.
         defaults(PrivacyLevel.PUBLIC, AIUsage.CHAT)
         val third = open(newEntry)
-        assertEquals(PrivacyLevel.PUBLIC to AIUsage.OFF, third.shown)
-        defaults(PrivacyLevel.PRIVATE, AIUsage.TRAIN)
-        assertTrue(eventually { third.privacy == PrivacyLevel.PRIVATE })
-        assertEquals(AIUsage.OFF, third.aiUsage)
+        assertEquals(PrivacyLevel.PRIVATE to AIUsage.OFF, third.shown)
         leave(third)
     }
 

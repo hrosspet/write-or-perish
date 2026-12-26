@@ -3,8 +3,12 @@ package org.loore.core.state
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.loore.core.json.LooreJson
 import org.loore.core.json.int
 import org.loore.core.json.long
@@ -70,18 +74,52 @@ internal data class UnsentText(
 }
 
 /**
+ * What a new entry's text was written under on this phone, by the [version] of its draft: the two settings and no text
+ * (A.254, `docs/DRAFTS.md`).
+ */
+internal data class WrittenUnder(val version: String?, val under: ChosenSettings) {
+    companion object {
+        fun encode(notes: List<WrittenUnder>): String = buildJsonObject {
+            putJsonArray("notes") {
+                notes.forEach { note ->
+                    addJsonObject {
+                        note.version?.let { put("version", it) }
+                        note.under.privacy?.let { put("privacy_level", it.raw) }
+                        note.under.aiUsage?.let { put("ai_usage", it.raw) }
+                    }
+                }
+            }
+        }.toString()
+
+        /** What can't be read is left out: such a text opens as one from elsewhere does. */
+        fun decode(json: String): List<WrittenUnder> = runCatching {
+            LooreJson.parseObject(json)["notes"]!!.jsonArray.filterIsInstance<JsonObject>().map { o ->
+                WrittenUnder(
+                    o.string("version"),
+                    ChosenSettings(
+                        o.string("privacy_level")?.let(::PrivacyLevel)?.takeIf { it.isKnown },
+                        o.string("ai_usage")?.let(::AIUsage)?.takeIf { it.isKnown },
+                    ),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
+/**
  * What the writing forms have that Loore doesn't, on this phone (A.246), because Android may end the app at any time
  * and asks nobody. The iPhone's `UnsavedTextFiles`. One file for each text, in a folder for its account below [folder]
  * (in `noBackupFilesDir`, like recorded audio that waits). It is written with each change that isn't saved yet, and
  * goes once the server has the text or the person sends or discards it. For the rest it goes the way of that audio
  * (#763, #777): with the person's own sign-out, after a question; when the sign-in ended by itself it waits for the same
- * account, and a deleted account's for as long as that can be restored. Another account never sees it.
+ * account, and a deleted account's for as long as that can be restored. Another account never sees it. In the same
+ * folder, and for as long: what its texts for a new entry were written under ([WrittenUnder]).
  *
  * [scope] writes one file at a time, off the main thread. Of several changes it writes the last one.
  */
 class UnsentTexts(private val folder: File, private val scope: CoroutineScope, private val now: () -> Instant = Instant::now) {
-    /** To be written next, by the text's key; a null text: its file goes. */
-    private class Next(val account: Int, val text: UnsentText?)
+    /** To be written next, by the text's key; a null text: its file goes. Under [NOTES]: the [notes]. */
+    private class Next(val account: Int, val text: UnsentText?, val notes: List<WrittenUnder>? = null)
 
     private val next = LinkedHashMap<String, Next>()
     private var isWriting = false
@@ -95,6 +133,8 @@ class UnsentTexts(private val folder: File, private val scope: CoroutineScope, p
     internal fun keep(text: UnsentText) = put(text.key, Next(text.account, text))
 
     internal fun remove(account: Int, key: String) = put(key, Next(account, null))
+
+    internal fun keepNotes(account: Int, notes: List<WrittenUnder>) = put(NOTES, Next(account, null, notes))
 
     private fun put(key: String, what: Next) {
         synchronized(next) {
@@ -112,9 +152,10 @@ class UnsentTexts(private val folder: File, private val scope: CoroutineScope, p
             if (first == null) isWriting = false else next.remove(first.first)
             first
         } ?: return false
-        val file = File(folder(what.account), "$key.json")
+        val file = File(folder(what.account), if (key == NOTES) NOTES else "$key.json")
         try {
-            if (what.text == null) file.delete() else write(file, what.text.encode())
+            val content = what.text?.encode() ?: what.notes?.takeIf { it.isNotEmpty() }?.let(WrittenUnder::encode)
+            if (content == null) file.delete() else write(file, content)
         } catch (_: IOException) {
             // No room on the phone: the text is in the app, and on its way to the server.
         }
@@ -131,6 +172,10 @@ class UnsentTexts(private val folder: File, private val scope: CoroutineScope, p
     /** What waits here of [account]'s texts. */
     internal suspend fun of(account: Int): List<UnsentText> = scope.async {
         synchronized(files) { textFiles(folder(account)).mapNotNull { UnsentText.decode(it.readText()) } }
+    }.await()
+
+    internal suspend fun notesOf(account: Int): List<WrittenUnder> = scope.async {
+        synchronized(files) { runCatching { File(folder(account), NOTES).readText() }.getOrNull()?.let(WrittenUnder::decode).orEmpty() }
     }.await()
 
     /** Whether the phone has a text of [account] (of any account when null) that Loore doesn't. */
@@ -202,5 +247,8 @@ class UnsentTexts(private val folder: File, private val scope: CoroutineScope, p
     private companion object {
         /** In a deleted account's folder: when its texts leave the phone. */
         const val END = "end"
+
+        /** In an account's folder: what its texts for a new entry were written under. */
+        const val NOTES = "written-under"
     }
 }

@@ -22,11 +22,14 @@ import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.state.UnsentText
 import org.loore.core.state.UnsentTexts
+import org.loore.core.state.WrittenUnder
 import java.time.Instant
 import java.util.UUID
 
 /** Where a form writes: a new entry, the reply under one entry, or the edit of one. */
-internal data class FormPlace(val nodeId: Int?, val parentId: Int?)
+internal data class FormPlace(val nodeId: Int?, val parentId: Int?) {
+    val isNewEntry: Boolean get() = nodeId == null && parentId == null
+}
 
 /**
  * A form's text and what the form knows of its draft at the server (`docs/DRAFTS.md`): one object, which goes from a
@@ -54,7 +57,10 @@ internal class Writing(
     /** What each save says of the two settings (A.245); null: nothing. */
     var settings = ChosenSettings()
 
-    /** A reply or an edit: what its form showed when the text was changed last, also where nobody had chosen anything. */
+    /**
+     * A reply or an edit: what its form showed when the text was changed last, also where nobody had chosen anything. A
+     * new entry: the strictest of the account's defaults that the text has been under here (A.254).
+     */
     var under = ChosenSettings()
 
     /** An edit: the entry's text that this is an edit of (#799). */
@@ -252,6 +258,63 @@ class UnsavedDrafts(
         form.goOnWith(its)
     }
 
+    // What a new entry's text was written under (A.254)
+
+    /** By the drafts' versions, the one noted last at the end. */
+    private var notes = emptyList<WrittenUnder>()
+
+    private fun keepNotes(writing: Writing, all: List<WrittenUnder>) {
+        val kept = all.takeLast(MOST_NOTES)
+        if (kept == notes) return
+        notes = kept
+        writing.account?.let { onPhone?.keepNotes(it, kept) }
+    }
+
+    /**
+     * The server has the text of [writing]: what that is under stays on this phone. [was]: its draft's version before;
+     * null: it had none, and a note without one is another draft's.
+     */
+    internal fun note(writing: Writing, was: String? = writing.version) {
+        if (!writing.place.isNewEntry || writing.text == null) return
+        val (its, others) = notes.partition { (was != null && it.version == was) || it.version == writing.version }
+        keepNotes(writing, others + WrittenUnder(writing.version, its.strictestWith(writing.under)))
+    }
+
+    /**
+     * What the text of [draft] was written under here, for the form of [writing], which takes it. One that has another
+     * version now was changed elsewhere, or no answer came to its save. Which one it was isn't known, so the strictest
+     * counts of those that aren't another draft's, and of the texts here that are of this one, or can be: no answer has
+     * named their draft yet.
+     */
+    internal fun noted(draft: Draft, writing: Writing): ChosenSettings {
+        if (!writing.place.isNewEntry) return ChosenSettings()
+        notes.find { it.version == draft.version }?.let { return it.under }
+        val (others, ofIt) = newHere().filter { it !== writing && it.account == writing.account }
+            .partition { it.row != null && it.row != draft.id }
+        val known = others.mapNotNull { it.version } + listOfNotNull(draft.olderDraft?.version)
+        val (anothers, its) = notes.partition { it.version in known }
+        keepNotes(writing, anothers)
+        return ofIt.filter { it.text != null }.fold(its.strictestWith(ChosenSettings())) { all, one -> all.strictestWith(one.under) }
+    }
+
+    private fun List<WrittenUnder>.strictestWith(under: ChosenSettings) = fold(under) { all, one -> all.strictestWith(one.under) }
+
+    /** The draft that had these [versions] is gone: sent or discarded. */
+    internal fun forget(writing: Writing, versions: List<String?>) {
+        if (writing.place.isNewEntry) keepNotes(writing, notes.filter { it.version !in versions })
+    }
+
+    /** The server has no draft at the place but those of the forms that are open here. */
+    internal fun noneElse(writing: Writing) {
+        if (!writing.place.isNewEntry) return
+        val known = newHere().mapNotNull { it.version }
+        keepNotes(writing, notes.filter { it.version in known })
+    }
+
+    /** The texts for a new entry that the forms here have, or had. */
+    private fun newHere(): List<Writing> =
+        formsAt(FormPlace(null, null)).map { it.drafts.writing } + unsaved.filter { it.place.isNewEntry }
+
     // What isn't saved
 
     private val unsaved = LinkedHashSet<Writing>()
@@ -288,6 +351,8 @@ class UnsavedDrafts(
     suspend fun restore(account: Int?) {
         if (onPhone == null || account == null) return
         val job = reading ?: scope.launch {
+            val left = onPhone.notesOf(account)
+            notes = left.filter { one -> notes.none { it.version == one.version } } + notes
             onPhone.of(account).sortedBy { it.changedAt }.forEach { left ->
                 unsaved += Writing(FormPlace(left.nodeId, left.parentId), account, left.key).apply {
                     closedAt = moment()
@@ -336,9 +401,11 @@ class UnsavedDrafts(
             // Not when that text was sent or discarded meanwhile: its draft goes.
             if (writing.deleted < revision) {
                 val alike = alike(writing)
+                val was = writing.version
                 writing.version = saved.version ?: writing.version
                 writing.savedAt = saved.updatedAt ?: Instant.now()
                 writing.row = saved.id
+                note(writing, was)
                 (alike.map { it.drafts } + listOfNotNull(writing.form)).forEach { it.saved(writing) }
             }
             writing.row = saved.id
@@ -451,5 +518,8 @@ class UnsavedDrafts(
     internal companion object {
         /** INTRODUCED HEURISTIC (the web's). */
         const val LONGEST_WAIT_MS = 5_000L
+
+        /** INTRODUCED HEURISTIC (the web's and the iPhone's): of more drafts for a new entry nobody remembers what they were under. */
+        const val MOST_NOTES = 20
     }
 }

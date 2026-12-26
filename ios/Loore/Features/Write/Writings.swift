@@ -30,6 +30,12 @@ final class Writings {
     private let now: () -> Date
     private var tries: Task<Void, Never>?
     private var underWay: [WritingPlace: [UUID: Task<Void, Never>]] = [:]
+    /// What the texts for a new entry were written under, by their drafts' versions, the one noted
+    /// last at the end.
+    private var notes: [WrittenUnder] = []
+    /// INTRODUCED HEURISTIC (the web's and Android's): of more drafts for a new entry nobody
+    /// remembers what they were under.
+    static let mostNotes = 20
     private var notices = Notices()
 
     init(files: UnsavedTextFiles? = nil, recordingSettings: RecordingSettings, now: @escaping () -> Date = Date.init) {
@@ -56,6 +62,66 @@ final class Writings {
     }
 
     private func isOpen(_ writing: Writing) -> Bool { openForms.contains { $0.form?.writing === writing } }
+
+    // MARK: What a new entry's text was written under (A.254)
+
+    private func keepNotes(_ all: [WrittenUnder]) {
+        let kept = Array(all.suffix(Self.mostNotes))
+        guard kept != notes else { return }
+        notes = kept
+        if let account, let server { files?.write(kept, of: account, at: server) }
+    }
+
+    private var server: String? { api?.environment.backendOrigin.absoluteString }
+
+    /// The server has the text of `writing`: what that is under stays on this phone.
+    /// - Parameter was: its draft's version before; nil: it had none, and a note without one is another draft's.
+    func note(_ writing: Writing, was: String?) {
+        guard writing.place == .newEntry, writing.account == account, writing.text != nil else { return }
+        let isIts = { (note: WrittenUnder) in (was != nil && note.version == was) || note.version == writing.version }
+        let under = notes.filter(isIts).reduce(writing.writtenUnder) { $1.under.strictest(with: $0) }
+        keepNotes(notes.filter { !isIts($0) } + [WrittenUnder(version: writing.version, under)])
+    }
+
+    /// What the text of `draft` was written under here, for `writing`, which takes it. One that has
+    /// another version now was changed elsewhere, or no answer came to its save. Which one it was isn't
+    /// known, so the strictest counts of those that aren't another draft's, and of the texts here that
+    /// are of this one, or can be: no answer has named their draft yet.
+    func noted(_ draft: Draft, for writing: Writing) -> ChosenSettings? {
+        guard writing.place == .newEntry else { return nil }
+        if let its = notes.first(where: { $0.version == draft.version }) { return its.under }
+        let here = newHere.filter { $0 !== writing && $0.account == writing.account }
+        let hasAnother = { (one: Writing) in one.savedId != nil && one.savedId != draft.id }
+        let known = here.filter(hasAnother).map(\.version) + [draft.olderDraft?.version]
+        let isAnothers = { (note: WrittenUnder) in note.version != nil && known.contains(note.version) }
+        let its = notes.filter { !isAnothers($0) }.map(\.under)
+        keepNotes(notes.filter(isAnothers))
+        return (its + here.filter { !hasAnother($0) && $0.text != nil }.compactMap(\.under))
+            .reduce(nil) { $1.strictest(with: $0) }
+    }
+
+    /// The draft of `writing` that had these versions is gone: sent or discarded.
+    func forget(_ versions: [String?], of writing: Writing) {
+        guard writing.place == .newEntry, writing.account == account else { return }
+        keepNotes(notes.filter { !versions.contains($0.version) })
+    }
+
+    /// The server has no draft for a new entry but those of the forms that are open here.
+    func noneElse() {
+        let known = newHere.map(\.version)
+        keepNotes(notes.filter { $0.version != nil && known.contains($0.version) })
+    }
+
+    /// The texts for a new entry that the forms here have, or had.
+    private var newHere: [Writing] {
+        forms(at: .newEntry).map(\.writing) + unsaved.values.filter { $0.place == .newEntry }
+    }
+
+    /// Whether an open form that shows `writing` has an audio file, which is sent in its place. The
+    /// others at the place show the same settings.
+    func hasFile(beside writing: Writing) -> Bool {
+        openForms.compactMap(\.form).contains { $0.writing === writing && $0.isBesideFile && !$0.isGone }
+    }
 
     /// What a form that opens goes on with at once, instead of `own`: the text that was changed last
     /// among those that aren't saved (an edit only on the same text of the entry), else what another
@@ -209,6 +275,7 @@ final class Writings {
     /// An account is signed in: what waits of its texts is saved, also what an app that has ended
     /// left on the phone. Those of another account stay, unsaved and unseen, until that one is.
     func signedIn(account: Int?, api: APIClient) {
+        if account != self.account { notes = [] }
         self.account = account
         self.api = api
         lookAgain()
@@ -221,6 +288,9 @@ final class Writings {
         for kept in files?.all() ?? [] where kept.account == account && unsaved[kept.key] == nil
             && kept.server == api.environment.backendOrigin.absoluteString {
             unsaved[kept.key] = Writing(kept, api: api, in: self)
+        }
+        if let account, let server, let left = files?.notes(of: account, at: server) {
+            notes = left.filter { one in !notes.contains { $0.version == one.version } } + notes
         }
         if tryAgain() { startTries() }
     }
@@ -240,14 +310,20 @@ final class Writings {
     /// The sign-in ended without the person asking for it. Nothing is saved until the account is
     /// signed in again (`ChunkUploader.hold`).
     private func hold() {
-        unsaved.values.forEach(write)
+        for writing in unsaved.values {
+            write(writing)
+            // The save arrives, and its answer finds nobody signed in.
+            if writing.isSaving { note(writing, was: writing.version) }
+        }
         account = nil
+        notes = []
     }
 
     /// The person signed out: the texts of `account` go with the sign-in, those of every account when
     /// it isn't known whose it was (`ChunkUploader.reset`). `holdsUnsaved` lets the screen say so first.
     func reset(account owner: Int?) {
         account = nil
+        notes = []
         guard let owner else {
             unsaved = [:]
             files?.removeAll()
@@ -255,6 +331,7 @@ final class Writings {
         }
         unsaved = unsaved.filter { $1.account != owner }
         for kept in files?.all() ?? [] where kept.account == owner { files?.remove(kept.key) }
+        files?.removeNotes(of: owner)
     }
 
     /// Whether the phone has a text of `owner` (of anybody when nil) that Loore doesn't.
@@ -266,6 +343,7 @@ final class Writings {
     /// The account is deleted (#777). Its texts stay while it can be restored, as its audio does.
     func accountDeleted(_ deleted: DeletedAccount) {
         guard let end = deleted.audioRemovedAt, deleted.account != account else { return }
+        files?.endNotes(of: deleted.account, at: end)
         for var kept in files?.all() ?? [] where kept.account == deleted.account {
             kept.removedAt = end
             files?.write(kept)
@@ -275,6 +353,7 @@ final class Writings {
 
     /// Never those of the account that is signed in: it isn't deleted.
     func removeEnded() {
+        files?.removeEndedNotes(except: account, now: now())
         for kept in files?.all() ?? [] where kept.account != account {
             guard let end = kept.removedAt, end <= now() else { continue }
             unsaved[kept.key] = nil
