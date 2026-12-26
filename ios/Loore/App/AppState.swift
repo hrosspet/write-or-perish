@@ -88,6 +88,8 @@ final class AppState {
     let audio = AudioCenter()
     /// Settings chosen for a recording's text, on their way to its draft (A.245).
     let recordingSettings = RecordingSettings()
+    /// The writing forms and what they have that Loore doesn't yet (A.246).
+    let writings: Writings
     /// Node-link titles for markdown bodies (session cache, M2).
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
@@ -135,7 +137,8 @@ final class AppState {
          secureStore: SecureStore = KeychainStore(),
          defaults: UserDefaults = .standard,
          earlierInstallData: Bool? = nil,
-         shareSignIn: ShareSignIn? = nil) {
+         shareSignIn: ShareSignIn? = nil,
+         unsavedTexts: UnsavedTextFiles? = nil) {
         self.launch = launch
         self.secureStore = secureStore
         self.defaults = defaults
@@ -147,6 +150,10 @@ final class AppState {
         // Read before `ChunkUploader.shared` (below) creates its folder.
         self.earlierInstallData = earlierInstallData
             ?? InstallCheck.hasEarlierData(defaults: defaults, uploadsFolder: ChunkUploader.defaultRoot)
+        // On the phone's storage; in tests in memory only, unless they give a folder.
+        writings = Writings(files: unsavedTexts
+            ?? (secureStore is KeychainStore ? UnsavedTextFiles(UnsavedTextFiles.defaultFolder) : nil),
+                            recordingSettings: recordingSettings)
         let env = AppEnvironment.resolveCurrent(launch: launch)
         environment = env
         let api = APIClient(environment: env)
@@ -218,8 +225,9 @@ final class AppState {
             for cookie in api.cookieStorage.cookies ?? [] { api.cookieStorage.deleteCookie(cookie) }
         }
         #endif
-        // Recorded audio of a deleted account whose 30 days have ended (#777).
+        // Recorded audio and unsaved text of a deleted account whose 30 days have ended (#777).
         audio.uploader.removeEnded()
+        writings.removeEnded()
         // The first launch after an install forgets the sign-in an earlier install
         // left in the Keychain; an update keeps it (`InstallCheck`). Not while the
         // phone's storage is locked: UserDefaults may not be readable then, and the
@@ -301,6 +309,7 @@ final class AppState {
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
         audio.didSignIn(account: newUser.id)
+        writings.signedIn(account: newUser.id, api: api)
         if newUser.approved, !newUser.notLetIn { profileWatcher.userLoaded(newUser) }
         keepShareSignIn()
     }
@@ -740,8 +749,8 @@ final class AppState {
     /// (401s) do not start a second sign-out, and leaving the page never
     /// waits for the web data removal.
     func accountDeletionScheduled(deleteOn: Date?) async {
-        // Recorded audio not yet on the server stays while the account can
-        // be restored, and goes when it no longer can (#777). Without the
+        // Recorded audio and text not yet on the server stay while the account
+        // can be restored, and go when it no longer can (#777). Without the
         // server's date: the grace period from now, as the page says.
         let deleted = user.map { user in
             DeletedAccount(account: user.id,
@@ -775,21 +784,26 @@ final class AppState {
     }
 
     /// Logout: `GET /auth/logout`, then forget everything local, with this
-    /// account's recorded audio that has not reached the server (#763: a
-    /// button asks first, `requestSignOut`).
+    /// account's recorded audio and text that have not reached the server (#763,
+    /// A.246: a button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
         let signIn = signIns
-        // A running recording's last piece goes while the session works (#768).
+        // A running recording's last piece goes while the session works (#768), and text not saved yet.
+        async let texts: Void = writings.saveAll()
         await audio.leaveRecordingBeforeSignOut()
+        await texts
         // The share sheet's token ends first, while the session still works.
         if signIn == signIns { await shareSignIn.end(api: api) }
         if signIn == signIns { await auth.signOut(while: { self.signIns == signIn }) }
         guard signIn == signIns else {
             // This sign-in ended by itself during a wait (a 401). The person
-            // agreed that its account's unsent audio goes; whoever signed in
-            // meanwhile keeps their session and their audio.
-            if phase == .signedOut { audio.uploader.reset(account: account) }
+            // agreed that its account's unsent audio and text go; whoever signed
+            // in meanwhile keeps their session and theirs.
+            if phase == .signedOut {
+                audio.uploader.reset(account: account)
+                writings.reset(account: account)
+            }
             return
         }
         resetSessionState(unsentAudio: .delete(account: account))
@@ -820,10 +834,10 @@ final class AppState {
     /// of the account, this phone's too, and the share sheet's tokens with them.
     /// The app forgets its session as a Logout does and shows the sign-in
     /// screen. The phase changes before anything waits, so answers still in
-    /// flight (401s) do not start a second sign-out. Recorded audio not yet on
-    /// the server stays on the phone and is sent when the same account signs in
-    /// again, as after any sign-in the server ended (`signOutLocally`): the
-    /// question was about other devices, not about that audio.
+    /// flight (401s) do not start a second sign-out. Recorded audio and text not
+    /// yet on the server stay on the phone and are sent when the same account
+    /// signs in again, as after any sign-in the server ended (`signOutLocally`):
+    /// the question was about other devices, not about those.
     func signedOutEverywhere() async {
         resetSessionState(unsentAudio: .keep)
         shareSignIn.forget()
@@ -832,10 +846,10 @@ final class AppState {
 
     /// Forget everything local without calling the server: the server refused
     /// the sign-in (a 401), or the person left the restore question. Recorded
-    /// audio not yet on the server stays on the phone and is sent when the same
-    /// account signs in again (#763). When the 401 said the account is
-    /// deleted (`deleted`), it stays only while the account can be restored
-    /// (#777).
+    /// audio and text not yet on the server stay on the phone and are sent when
+    /// the same account signs in again (#763, A.246). When the 401 said the
+    /// account is deleted (`deleted`), they stay only while the account can be
+    /// restored (#777).
     func signOutLocally(deleted: DeletedAccount? = nil) async {
         shareSignIn.forget()
         await auth.clearLocalSession()
@@ -849,19 +863,29 @@ final class AppState {
         audio.isRecording || audio.uploader.holdsUnsentAudio(account: user?.id)
     }
 
-    /// What the More screen's Logout asks; nil: its plain question.
-    var logoutQuestion: SignOutQuestion? {
-        if audio.isRecording { return .whileRecording }
-        return signOutDeletesUnsentAudio ? .logOut : nil
+    /// What of this account (of any, when the user could not be loaded) a sign-out would delete, as
+    /// Loore doesn't have it yet.
+    var unsentHere: UnsentHere? {
+        let audio = signOutDeletesUnsentAudio, text = writings.holdsUnsaved(account: user?.id)
+        return audio ? text ? .both : .audio : text ? .text : nil
     }
 
+    /// What the More screen's Logout asks; nil: its plain question.
+    var logoutQuestion: SignOutQuestion? {
+        unsentHere.map { audio.isRecording ? .whileRecording($0) : .logOut($0) }
+    }
+
+    /// What the question on a screen is about (`signOutQuestion`).
+    private(set) var signOutAsksAbout = UnsentHere.audio
+
     /// A sign-out button (#763): signs out at once, or, when this phone holds
-    /// audio of the account that has not reached Loore, sets `question` so
-    /// the screen asks first (`signOutQuestion`).
+    /// audio or text of the account that has not reached Loore, sets `question`
+    /// so the screen asks first (`signOutQuestion`).
     /// - Returns: the sign-out when it started at once.
     @discardableResult
     func requestSignOut(question: Binding<Bool>) -> Task<Void, Never>? {
-        guard !signOutDeletesUnsentAudio else {
+        if let unsentHere {
+            signOutAsksAbout = unsentHere
             question.wrappedValue = true
             return nil
         }
@@ -871,6 +895,7 @@ final class AppState {
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
         signIns += 1
         audio.signedOut(unsentAudio: unsentAudio)
+        writings.signedOut(unsentAudio)
         recordingSettings.forget()
         user = nil
         phase = newPhase
@@ -925,6 +950,7 @@ final class AppState {
         installEventHandler()
         self.user = user
         phase = user == nil ? .signedOut : .signedIn
+        writings.signedIn(account: user?.id, api: api)
     }
     #endif
 
@@ -936,13 +962,19 @@ final class AppState {
         }
     }
 
+    /// The phone learned that an account, not the one signed in here, is deleted (#777).
+    func accountIsDeleted(_ deleted: DeletedAccount) {
+        audio.uploader.accountDeleted(deleted)
+        writings.accountDeleted(deleted)
+    }
+
     func handle(_ event: APIEvent) {
         switch event {
         case .unauthorized(let deleted):
             guard phase == .signedIn else {
                 // Signed out already, or while one is under way: what the
                 // answer says about a deleted account still applies (#777).
-                if let deleted { audio.uploader.accountDeleted(deleted) }
+                if let deleted { accountIsDeleted(deleted) }
                 return
             }
             Task { await signOutLocally(deleted: deleted) }

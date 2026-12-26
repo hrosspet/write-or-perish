@@ -323,6 +323,8 @@ Until quotes arrive (or if the fetch fails) the plain path renders, so **`{quote
 
 ### 4.3 Drafts (`hooks/useDraft.js`, `routes/drafts.py`)
 
+Since A.246 (2026-12-25) `docs/DRAFTS.md` says what a form sends, when a draft is offered and what stays; what follows is the state before it, where that page says nothing else.
+
 - Stored **server-side** in the `Draft` table (encrypted), one per `(user, node_id)` for edits or `(user, parent_id)` for new entries (`parent_id` null = top-level). Proposal drafts (labels `todo_pending` etc.) are excluded from these lookups.
 - Load on mount: `GET /drafts/?node_id=<id>` (edit) or `GET /drafts/?parent_id=<id>` / `GET /drafts/` (new) → `{id, content, node_id, parent_id, created_at, updated_at, session_id?, has_stored_chunks?, parent_deleted?, warning?}`; 404 = none. If found with content, the textarea is **replaced** by the draft (also in edit mode) and "Discard draft" appears.
 - Save: on every keystroke with non-empty trimmed text, `saveDraft(text)` → debounced **1000 ms** → `POST /drafts/ {content, node_id, parent_id}` → `{..., updated_at}`. A **3000 ms** interval also flushes pending content. Only one save in flight. Errors are retried on the next tick. Clearing the textarea to empty **does not** save an empty draft (the old draft remains on the server).

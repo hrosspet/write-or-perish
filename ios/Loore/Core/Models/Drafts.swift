@@ -85,6 +85,9 @@ struct Draft: Decodable, Identifiable, Sendable {
     var note: String?
     /// Chosen for this text: of an older edit they belong to the offered text.
     var chosen: ChosenSettings
+    /// The server's name for the draft as it is now: this text with these settings
+    /// (docs/DRAFTS.md). nil: a server from before.
+    var version: String?
     /// Both settings of the recording whose text this is, as they are now (A.247). nil: a typed text,
     /// or an older server.
     var recorded: ChosenSettings?
@@ -93,13 +96,12 @@ struct Draft: Decodable, Identifiable, Sendable {
     var olderThanEntry: Bool
     /// When the entry last changed (set with `olderThanEntry` or `olderDraft`).
     var entryUpdatedAt: Date?
-    /// An older edit kept beside this newer draft (#766): the person typed in
-    /// the entry's text while it was offered, and has not used or discarded it.
-    /// Of a new entry or a reply: what was typed before the recording that this
-    /// is (#1027).
+    /// Another draft of the place, which lies under this one: an edit from before
+    /// (#766), what was typed before the recording that this is (#1027), a text of
+    /// another form (#1014).
     var olderDraft: OlderEdit?
 
-    /// An edit draft saved before its entry last changed (#761, #766).
+    /// A draft that is offered beside the form's text.
     struct OlderEdit: Decodable, Equatable, Sendable {
         var id: Int
         var content: String
@@ -109,20 +111,29 @@ struct Draft: Decodable, Identifiable, Sendable {
         /// The finished recording whose text this is, and what the server says about it.
         var sessionId: String?
         var note: String?
+        var version: String?
+        /// An edit written before the entry last changed.
+        var olderThanEntry: Bool
 
         enum CodingKeys: String, CodingKey {
-            case id, content, note, recorded
+            case id, content, version, note, recorded
             case updatedAt = "updated_at"
             case sessionId = "session_id"
             case privacyLevel = "privacy_level"
             case aiUsage = "ai_usage"
+            case olderThanEntry = "older_than_entry"
         }
 
-        init(id: Int, content: String, updatedAt: Date?, chosen: ChosenSettings = ChosenSettings()) {
-            self.id = id
-            self.content = content
-            self.updatedAt = updatedAt
-            self.chosen = chosen
+        init(_ draft: Draft) {
+            id = draft.id
+            content = draft.content
+            updatedAt = draft.updatedAt
+            chosen = draft.chosen
+            recorded = draft.recorded
+            sessionId = draft.sessionId
+            note = draft.note
+            version = draft.version
+            olderThanEntry = draft.olderThanEntry
         }
 
         init(from decoder: Decoder) throws {
@@ -134,11 +145,14 @@ struct Draft: Decodable, Identifiable, Sendable {
             recorded = c.tolerant(.recorded)
             sessionId = c.tolerant(.sessionId)
             note = c.tolerant(.note)
+            version = c.tolerant(.version)
+            // A server from before offers no other edits.
+            olderThanEntry = c.tolerant(.olderThanEntry, default: version == nil)
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, content, warning, note, interrupted, recorded
+        case id, content, warning, note, interrupted, version, recorded
         case nodeId = "node_id"
         case parentId = "parent_id"
         case createdAt = "created_at"
@@ -170,6 +184,7 @@ struct Draft: Decodable, Identifiable, Sendable {
             : c.tolerant(.interrupted) ?? InterruptedDraft(heldElsewhere: c.tolerant(.liveElsewhere))
         note = c.tolerant(.note)
         chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+        version = c.tolerant(.version)
         recorded = c.tolerant(.recorded)
         olderThanEntry = c.tolerant(.olderThanEntry, default: false)
         entryUpdatedAt = c.tolerant(.entryUpdatedAt)
@@ -185,6 +200,7 @@ struct Draft: Decodable, Identifiable, Sendable {
         sessionId = typed.sessionId
         note = typed.note
         chosen = typed.chosen
+        version = typed.version
         recorded = typed.recorded
         olderThanEntry = false
     }

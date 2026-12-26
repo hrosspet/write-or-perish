@@ -7,10 +7,13 @@ import UniformTypeIdentifiers
 /// dialog chain before a save. The host owns what happens after a send.
 struct NodeFormView: View {
     let config: NodeFormConfig
+    /// What was sent is saved, and the form stays for what was written since (#1014).
+    var onSavedMeanwhile: (NodeFormResult) -> Void = { _ in }
     let onSuccess: (NodeFormResult) -> Void
     @Environment(AppState.self) private var app
-    @Environment(\.scenePhase) private var scenePhase
     @State private var model: NodeFormModel?
+    /// Tells the model when the form went away for good, as it does its dictation (#753).
+    @State private var lifetime: DictationLifetime?
 
     var body: some View {
         Group {
@@ -23,19 +26,16 @@ struct NodeFormView: View {
         .onAppear {
             if model == nil {
                 let m = NodeFormModel(config: config, app: app)
-                m.onSuccess = onSuccess
                 model = m
+                lifetime = DictationLifetime { m.closed() }
                 // Not tied to a view task: a re-render must not cancel the draft load.
                 Task { await m.start() }
             }
             model?.onSuccess = onSuccess
-            model?.formAppeared()
+            model?.onSavedMeanwhile = onSavedMeanwhile
         }
         .onDisappear {
             model?.formDisappeared()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { model?.drafts.flushInBackground() }
         }
         // The parent was edited above the form (made public or private, its AI
         // usage changed): the reply follows, keeping its text.
@@ -100,6 +100,7 @@ private struct NodeFormBody: View {
                     .accessibilityIdentifier("nodeForm.recordingNote")
             }
             editor
+            notices
             olderDraftBox
             if model.showsSelectors {
                 PrivacySelectorView(privacy: Binding(get: { model.privacy }, set: { model.choosePrivacy($0) }),
@@ -234,8 +235,9 @@ private struct NodeFormBody: View {
             .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
             // An edit form waits until it has read the entry (#799 review), and the box for the text
-            // of a recording that is being recovered.
-            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready || model.isRecoveringAudio)
+            // of a recording that is being recovered. What was sent waits for the entry's page.
+            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready || model.isRecoveringAudio
+                || model.isGone)
             .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
                                                                     lineHeight: lineHeight, boxMinHeight: boxMinHeight),
                    // This frame fills the box: a text shorter than it starts at the top.
@@ -268,14 +270,25 @@ private struct NodeFormBody: View {
             .accessibilityIdentifier("nodeForm.text.\(idSuffix)")
     }
 
-    /// An edit draft older than the entry's last change (#761), under the
-    /// editor that shows the entry as it is now: the todo editor's "Your text,
-    /// not saved" box, with "Use my edit" while the form's text is untouched.
+    /// The place's draft could not be asked for (web `DraftNotCheckedNotice`).
+    @ViewBuilder private var notices: some View {
+        if model.draftNotChecked, !model.isGone {
+            Text("Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile.")
+                .font(LooreFont.sans(13.6, .light))
+                .foregroundStyle(LooreColor.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+                .accessibilityIdentifier("nodeForm.draftNotChecked")
+        }
+    }
+
+    /// Another draft of the place, under the editor (web `OlderDraftBox`): to copy from or to
+    /// discard. An edit older than the entry's last change (#761) can also be used, while the
+    /// form's text is untouched.
     @ViewBuilder private var olderDraftBox: some View {
-        if let older = model.olderDraft {
+        if let older = model.olderDraft, let note = model.olderDraftNote {
             VStack(alignment: .leading, spacing: 8) {
-                Text(NodeFormModel.olderDraftNotice(older, entryChangedAt: model.entryChangedAt,
-                                                    formShowsNewerText: model.hasDraft))
+                Text(note)
                     .font(LooreFont.sans(12.8, .light))
                     .foregroundStyle(LooreColor.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -283,7 +296,7 @@ private struct NodeFormBody: View {
                     .padding(12)
                     .overlay(RoundedRectangle(cornerRadius: LooreRadius.small)
                         .strokeBorder(LooreColor.border, style: StrokeStyle(lineWidth: 1, dash: [4])))
-                    .accessibilityLabel("Your unsaved edit")
+                    .accessibilityLabel(config.isEdit ? "Your unsaved edit" : "Older draft")
                     .accessibilityIdentifier("nodeForm.olderDraft")
                 HStack(spacing: 8) {
                     if model.canUseOlderDraft {
@@ -359,12 +372,11 @@ private struct NodeFormBody: View {
                     .accessibilityIdentifier("nodeForm.copyMine")
                 }
             }
-            if !model.content.jsTrimmed.isEmpty {
-                if model.drafts.isSaving {
+            if !model.content.jsTrimmed.isEmpty, !model.isGone {
+                if model.writing.isSaving {
                     Text("Saving...").foregroundStyle(LooreColor.accent)
-                } else if let saved = model.drafts.lastSaved, model.hasDraft || model.olderDraft == nil {
-                    // Not for an older edit on offer (#761): the box says when it was saved.
-                    Text("Draft saved \(DraftAutosaver.timeAgo(saved))").foregroundStyle(LooreColor.textMuted)
+                } else if let saved = model.writing.lastSaved {
+                    Text("Draft saved \(Writing.timeAgo(saved))").foregroundStyle(LooreColor.textMuted)
                 }
             }
         }
@@ -429,6 +441,34 @@ private struct StatusBox: ViewModifier {
     }
 }
 
+/// What was sent is saved, and the form stays for what was written since (web `SavedMeanwhileNotice`).
+/// Just above Send: the person is typing when it comes, and the keyboard's row covers what stands under the text.
+struct NodeFormSavedNotice: View {
+    let model: NodeFormModel
+    let saved: Writing.SavedMeanwhile
+
+    var body: some View {
+        Group {
+            if model.config.isEdit {
+                Text("What you sent is saved. Send saves this change too.")
+            } else {
+                (Text("What you sent is saved as ")
+                 + Text("[an entry](loore-app://entry)").foregroundColor(LooreColor.accent)
+                 + Text(". Send saves this text as a new one."))
+                    .environment(\.openURL, OpenURLAction { _ in
+                        // A form in a sheet closes first; its text is a draft.
+                        if let entry = saved.entry { model.openQuoted(entry) }
+                        return .handled
+                    })
+            }
+        }
+        .font(LooreFont.sans(13.6, .light))
+        .foregroundStyle(LooreColor.textPrimary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("nodeForm.savedMeanwhile")
+    }
+}
+
 /// "This entry will be public." just above Send (Peter, 2026-12-11).
 struct NodeFormPrivacyNotice: View {
     let text: String
@@ -459,7 +499,7 @@ struct NodeFormActionRow: View {
                 Text(model.sendLabel)
             }
             .buttonStyle(.loorePrimary)
-            .disabled(model.loading || !model.isOnline || model.isRecordingBusy)
+            .disabled(model.loading || model.isGone || !model.isOnline || model.isRecordingBusy)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityIdentifier("nodeForm.send.\(idSuffix)")
             if !model.config.isEdit {
@@ -469,7 +509,7 @@ struct NodeFormActionRow: View {
                         ButtonIcon(systemName: "paperclip")
                     }
                     .buttonStyle(.looreIcon)
-                    .disabled(model.isRecordingBusy || !model.aiOn || !model.isOnline)
+                    .disabled(model.isRecordingBusy || model.isGone || !model.aiOn || !model.isOnline)
                     .accessibilityLabel("Upload audio or video")
                     .accessibilityHint(model.audioDisabledReason ?? "")
                     .accessibilityIdentifier("nodeForm.upload")

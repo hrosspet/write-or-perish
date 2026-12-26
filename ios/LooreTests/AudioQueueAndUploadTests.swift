@@ -1481,7 +1481,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertFalse(uploader.holdsUnsentAudio(account: nil), "confirmed: deleted")
         // Where the account is not known, the question says every account's audio goes.
-        XCTAssertTrue(SignOutQuestion.everyAccount.message.contains("deletes all of it from this phone, for every account"))
+        XCTAssertTrue(SignOutQuestion.everyAccount(.audio).message.contains("deletes all of it from this phone, for every account"))
     }
 
     /// The Terms screen's own button (#986), pressed in the real screen.
@@ -1509,7 +1509,7 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
             asked = window.rootViewController?.presentedViewController as? UIAlertController
         }
-        XCTAssertEqual(asked?.message, SignOutQuestion.signOut.message)
+        XCTAssertEqual(asked?.message, SignOutQuestion.signOut(.audio).message)
         XCTAssertEqual(app.phase, .signedIn, "nothing happens before the answer")
         XCTAssertTrue(uploader.holdsUnsentAudio(account: 5))
     }

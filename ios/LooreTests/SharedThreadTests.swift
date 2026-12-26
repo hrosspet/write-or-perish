@@ -332,7 +332,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in .json(201, #"{"id":30,"user_node_id":30,"privacy_level":"public"}"#) }
         let model = writeNewEntry(agentic: true)
         model.choosePrivacy(.public)
-        model.streamingSessionId = "s1"
+        model.writing.sessionId = "s1"
         await model.submit()
         let sent = body(of: "POST /api/drafts/streaming/s1/save-as-node")
         XCTAssertEqual(sent?["agentic"] as? Bool, true)
@@ -345,7 +345,7 @@ final class SharedEntryFormTests: StubbedAppTestCase {
         let model = writeNewEntry(agentic: true)
         model.choosePrivacy(.private)
         model.chooseAIUsage(.off)
-        model.streamingSessionId = "s1"
+        model.writing.sessionId = "s1"
         await model.submit()
         let sent = body(of: "POST /api/drafts/streaming/s1/save-as-node")
         XCTAssertEqual(sent?["privacy_level"] as? String, "private")

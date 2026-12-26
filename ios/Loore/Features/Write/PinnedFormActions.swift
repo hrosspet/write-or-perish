@@ -332,9 +332,10 @@ struct PinnedFormActionsBar: View {
     }
 }
 
-/// The hidden-privacy line (just above Send, as in the form) and the action
-/// row, in the form or pinned; it reports its height to the scroll view's
-/// host, which decides whether pinning leaves room for the text.
+/// What became of the text sent before (A.246), the hidden-privacy line (just
+/// above Send, as in the form) and the action row, in the form or pinned; it
+/// reports its height to the scroll view's host, which decides whether pinning
+/// leaves room for the text.
 struct NodeFormActionBlock: View {
     let model: NodeFormModel
     let slot: DictationSlot
@@ -345,6 +346,9 @@ struct NodeFormActionBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let saved = model.savedMeanwhile {
+                NodeFormSavedNotice(model: model, saved: saved)
+            }
             if let notice = model.hiddenPrivacyNotice {
                 NodeFormPrivacyNotice(text: notice)
             }

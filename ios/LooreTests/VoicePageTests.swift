@@ -620,13 +620,13 @@ final class VoicePageTests: StubbedAppTestCase {
     func testLogoutDuringARecordingWaitsForTheOneBeingSent() async throws {
         closing = 1
         await stopSlowly(6)
-        await wait("nothing records: its audio would be deleted") { app.logoutQuestion == .logOut }
+        await wait("nothing records: its audio would be deleted") { app.logoutQuestion == .logOut(.audio) }
         await show(99, in: .log)
         await voiceMode(on: 99)
         _ = await record()
         // Long enough to be kept (`VoiceRecorder.shortestKeptRecording`).
         await wait("2.2 s recorded") { voice.elapsed >= 2.2 }
-        XCTAssertEqual(app.logoutQuestion, .whileRecording)
+        XCTAssertEqual(app.logoutQuestion, .whileRecording(.audio))
 
         await app.signOut()
 

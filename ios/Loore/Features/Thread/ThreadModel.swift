@@ -747,10 +747,7 @@ final class ThreadModel {
     func inlineReplySent(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
         guard app != nil, let newId = result.tipId ?? result.id else { return }
         do {
-            let llmId = try await ReplyOnce.ask(result.sendKey, under: newId) {
-                try await self.tryAutoGenerate(for: newId, chainAIUsages: self.chainAIUsages, autoGenerate: autoGenerate,
-                                               entryPrivacy: result.privacy)
-            }
+            let llmId = try await askForReply(to: newId, result, autoGenerate: autoGenerate)
             if let llmId {
                 openThread(newId, awaitLLM: llmId)
             } else {
@@ -765,6 +762,25 @@ final class ThreadModel {
         }
     }
 
+    /// The same when more was written after Send (#1014): the reply is asked for, the page stays with
+    /// the form.
+    func inlineReplySavedMeanwhile(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
+        guard app != nil, let newId = result.tipId ?? result.id else { return }
+        do {
+            _ = try await askForReply(to: newId, result, autoGenerate: autoGenerate)
+        } catch {
+            if (error as? APIError)?.isThreadTooLong == true { return }
+            handleLLMRequestError(error)
+        }
+    }
+
+    private func askForReply(to entry: Int, _ result: NodeFormResult, autoGenerate: Binding<Bool>) async throws -> Int? {
+        try await ReplyOnce.ask(result.sendKey, under: entry) {
+            try await self.tryAutoGenerate(for: entry, chainAIUsages: self.chainAIUsages, autoGenerate: autoGenerate,
+                                           entryPrivacy: result.privacy)
+        }
+    }
+
     /// A reply typed under a read reply is a Text-mode message (#323).
     func submitReadReply(_ submission: NodeFormSubmission, autoGenerate: Bool) async throws -> NodeFormResult {
         guard let app else { throw CancellationError() }
@@ -775,7 +791,8 @@ final class ThreadModel {
             var body: [String: JSONValue] = [
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
                 "ai_usage": .string(submission.aiUsage.rawString), "parent_id": .int(nodeId),
-                "send_key": .optional(submission.sendKey),
+                "send_key": .optional(submission.sendKey), "form_key": .optional(submission.formKey),
+                "revision": .optional(submission.revision),
             ]
             if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
@@ -1201,11 +1218,35 @@ final class ThreadModel {
     // MARK: Edit (map D §4.7)
 
     func editSaved(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
-        guard let app, let node else { return }
+        guard let node else { return }
         let wasFocal = editTarget?.id == node.id
         changes += 1
         showEditForm = false
         editTarget = nil
+        await showEdit(result, wasFocal: wasFocal)
+        guard wasFocal, let updated = self.node, !(updated.nodeType == .llm || updated.llmModel != nil) else { return }
+        do {
+            if let llmId = try await tryAutoGenerate(for: updated.id, chainAIUsages: chainAIUsages,
+                                                     autoGenerate: autoGenerate, entryPrivacy: updated.privacyLevel) {
+                openThread(llmId, awaitLLM: llmId)
+            }
+        } catch {
+            // The edit is saved. An edit that made the thread too long for a reply
+            // (#648) switches this page's form to the limit now (#747), as the web
+            // does; the PUT's answer does not carry the thread's length.
+            handleLLMRequestError(error)
+        }
+    }
+
+    /// The same when more was written after Send (#1014): the page shows the edit under the form,
+    /// which stays open, and asks for no reply.
+    func editSavedMeanwhile(_ result: NodeFormResult) async {
+        await showEdit(result, wasFocal: editTarget?.id == node?.id)
+    }
+
+    /// The page shows an edit that was saved.
+    private func showEdit(_ result: NodeFormResult, wasFocal: Bool) async {
+        guard let app, let node else { return }
         if result.descendantsUpdated > 0 {
             let n = result.descendantsUpdated
             app.toasts.show("Applied to \(n) repl\(n == 1 ? "y" : "ies") too")
@@ -1233,18 +1274,6 @@ final class ThreadModel {
             self.node?.systemPrompt = edited.systemPrompt
         }
         refreshQuotesIfNeeded()
-        guard let updated = self.node, !(updated.nodeType == .llm || updated.llmModel != nil) else { return }
-        do {
-            if let llmId = try await tryAutoGenerate(for: updated.id, chainAIUsages: chainAIUsages,
-                                                     autoGenerate: autoGenerate, entryPrivacy: updated.privacyLevel) {
-                openThread(llmId, awaitLLM: llmId)
-            }
-        } catch {
-            // The edit is saved. An edit that made the thread too long for a reply
-            // (#648) switches this page's form to the limit now (#747), as the web
-            // does; the PUT's answer does not carry the thread's length.
-            handleLLMRequestError(error)
-        }
     }
 
     // MARK: Delete (map D §4.8)
