@@ -75,7 +75,7 @@ test.each(['yes', 'no'])('the answer %s shows, and cannot be unanswered', (answe
 
 test('the text says what each answer does and what stays', () => {
   renderPage({ prefill_consent: 'yes', prefilled_handle: 'ana_tw' });
-  const help = screen.getByText(/With Yes, Loore fills your account with your public tweets as @ana_tw from the Community Archive, as private entries that only you can read, and drafts your profile from them\./);
+  const help = screen.getByText(/With Yes, Loore fills your account with your public tweets as @ana_tw from the Community Archive, as private entries that no other user can read, and drafts your profile from them\./);
   expect(help).toHaveTextContent(/With No, it brings in no more of them/);
   expect(help).toHaveTextContent(
     /What it already made stays: those tweets, which you can delete, and your profile and intentions, which Loore keeps using in replies and Glean until you edit them\./);

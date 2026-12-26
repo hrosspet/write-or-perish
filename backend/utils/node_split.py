@@ -102,17 +102,15 @@ def split_node_into_chain(node, segments=None):
     return parts
 
 
-def split_chain_tip(node):
-    """The last part of the split chain that *node* begins or belongs
-    to, or *node* itself when no part follows it.
+def split_chain_parts(node):
+    """The parts that follow *node* in the split chain it begins or
+    belongs to, in order; empty for an entry that wasn't split.
 
-    A long entry is saved as a serial chain, and its reply belongs under
-    the last part: the reply's context walks up from its parent, so only
-    there does it read the whole entry. A part is a live child by the
-    same author, of the same type, created exactly PART_STEP after its
-    parent. Reads ``children`` (prefetched on the thread view, one query
-    per part elsewhere); no content is read.
+    A part is a live child by the same author, of the same type, created
+    exactly PART_STEP after its parent. Reads ``children`` (prefetched on
+    the thread view, one query per part elsewhere); no content is read.
     """
+    parts = []
     current = node
     while current.created_at is not None:
         nxt = next(
@@ -124,5 +122,18 @@ def split_chain_tip(node):
             None)
         if nxt is None:
             break
+        parts.append(nxt)
         current = nxt
-    return current
+    return parts
+
+
+def split_chain_tip(node):
+    """The last part of the split chain that *node* begins or belongs
+    to, or *node* itself when no part follows it (split_chain_parts).
+
+    A long entry is saved as a serial chain, and its reply belongs under
+    the last part: the reply's context walks up from its parent, so only
+    there does it read the whole entry.
+    """
+    parts = split_chain_parts(node)
+    return parts[-1] if parts else node

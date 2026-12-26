@@ -291,7 +291,7 @@ class AppStateTest {
     }
 
     @Test
-    fun theUpdatesAreFetchedOncePerLaunchAndNotBeforeTheTerms() = runBlocking {
+    fun theUpdatesAreFetchedOncePerLaunchAndOnlyTheChangelogBeforeTheTerms() = runBlocking {
         app.skipUpdates = false
         signInCookie()
         var fetched = 0
@@ -308,14 +308,119 @@ class AppStateTest {
         )
         app.start()
         delay(200)
-        assertEquals("not while the terms are out of date", 0, fetched)
+        // A.226: before the terms one ask, for the changelog only; no section unread, nothing shown.
+        assertEquals("the changelog's ask before the terms", 1, fetched)
+        assertNull(app.pendingUpdates.value)
         terms = true
         app.acceptTerms()
         assertTrue(eventually { app.pendingUpdates.value != null })
         app.loadUser()
         delay(200)
-        assertEquals(1, fetched)
+        assertEquals(2, fetched)
+        assertFalse(app.updatesBeforeTerms.value)
         assertEquals("Fixed", app.pendingUpdates.value?.notifications?.single()?.title)
+    }
+
+    private val betaSection =
+        """{"id":"beta-starts","title":"Loore enters its Beta","date":"2026-12-21","body":"Why new terms follow."}"""
+
+    /** The server as it is: before the terms only the changelog, after them everything still unread. */
+    private fun serveUpdates(accepted: () -> Boolean, onUpdates: () -> Unit = {}, blocked: Boolean = false, approved: Boolean = true) {
+        serve(
+            mapOf(
+                "/api/dashboard/" to {
+                    backend.json(200, user(approved = approved, terms = accepted(), extra = ""","account_blocked":$blocked"""))
+                },
+                "/api/updates" to {
+                    onUpdates()
+                    if (accepted()) {
+                        backend.json(
+                            200,
+                            """{"changelog":[$betaSection],"notifications":[{"id":1,"type":"fix_ready","title":"Fixed"}],""" +
+                                """"polls":[{"id":3,"question":"A question for you"}]}""",
+                        )
+                    } else {
+                        backend.json(200, """{"changelog":[$betaSection],"notifications":[],"polls":[]}""")
+                    }
+                },
+            ),
+        )
+    }
+
+    @Test
+    fun theChangelogComesFirstOverTheTermsThenTheTerms() = runBlocking {
+        app.skipUpdates = false
+        signInCookie()
+        var accepted = false
+        var fetched = 0
+        serveUpdates({ accepted }, onUpdates = { fetched += 1 })
+        app.start()
+        assertTrue(app.needsTerms)
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        assertTrue(app.updatesBeforeTerms.value)
+        assertEquals(listOf("beta-starts"), app.pendingUpdates.value?.changelog?.map { it.id })
+        assertTrue(app.pendingUpdates.value?.notifications.orEmpty().isEmpty())
+        assertTrue(app.pendingUpdates.value?.polls.orEmpty().isEmpty())
+
+        // Closed, however: the Terms screen, still there.
+        app.updatesClosed()
+        assertNull(app.pendingUpdates.value)
+        assertFalse(app.updatesBeforeTerms.value)
+        assertTrue(app.needsTerms)
+        app.loadUser()
+        delay(200)
+        assertEquals("asked once before the terms", 1, fetched)
+        assertNull(app.pendingUpdates.value)
+
+        // After the terms: the rest, without the section shown before them.
+        accepted = true
+        app.acceptTerms()
+        assertFalse(app.needsTerms)
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        assertEquals(2, fetched)
+        assertFalse(app.updatesBeforeTerms.value)
+        assertTrue(app.pendingUpdates.value?.changelog.orEmpty().isEmpty())
+        assertEquals("Fixed", app.pendingUpdates.value?.notifications?.single()?.title)
+        assertEquals("A question for you", app.pendingUpdates.value?.polls?.single()?.question)
+    }
+
+    @Test
+    fun aSignOutForgetsTheAskBeforeTheTermsAndTheNextSignInAsksAgain() = runBlocking {
+        app.skipUpdates = false
+        signInCookie()
+        var fetched = 0
+        serveUpdates({ false }, onUpdates = { fetched += 1 })
+        app.start()
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        assertTrue(app.updatesBeforeTerms.value)
+
+        // Signed out with the sheet still open: nothing of it stays.
+        app.signOutLocally()
+        assertNull(app.pendingUpdates.value)
+        assertFalse(app.updatesBeforeTerms.value)
+
+        // The next sign-in (perhaps another account) is asked again, and sees the section again.
+        signInCookie()
+        app.signInCompleted()
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        assertEquals(2, fetched)
+        assertTrue(app.updatesBeforeTerms.value)
+        assertEquals(listOf("beta-starts"), app.pendingUpdates.value?.changelog?.map { it.id })
+    }
+
+    @Test
+    fun aBlockedOrWaitingAccountIsNotAskedBeforeTheTerms() = runBlocking {
+        app.skipUpdates = false
+        signInCookie()
+        var fetched = 0
+        serveUpdates({ false }, onUpdates = { fetched += 1 }, blocked = true)
+        app.start()
+        delay(200)
+        serveUpdates({ false }, onUpdates = { fetched += 1 }, approved = false)
+        app.loadUser()
+        delay(200)
+        assertEquals(0, fetched)
+        assertNull(app.pendingUpdates.value)
     }
 
     @Test

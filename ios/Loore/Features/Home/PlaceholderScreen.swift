@@ -69,7 +69,7 @@ extension AppRoute {
         case .confirmEmail: return "Confirm email"
         case .confirmAccountDeletion: return "Delete my account"
         case .waitlist: return "Loore"
-        case .webPage: return "Loore"
+        case .webPage, .browserPage: return "Loore"
         case .external(let url): return url.host ?? "Link"
         }
     }
@@ -89,7 +89,7 @@ extension AppRoute {
     var webPath: String? {
         switch self {
         case .home: return "/"
-        case .voice(let parent, let resume, let glean):
+        case .voice(let parent, let resume, let glean, _):
             var items: [String] = []
             if let resume { items.append("resume=\(resume)") }
             if let parent { items.append("parent=\(parent)") }
@@ -117,7 +117,7 @@ extension AppRoute {
             return "/confirm-account-deletion" + (token.map { "?token=\($0)" } ?? "")
         case .waitlist: return "/beta-thank-you"
         case .webPage(let path): return path
-        case .external: return nil
+        case .browserPage, .external: return nil
         }
     }
 }

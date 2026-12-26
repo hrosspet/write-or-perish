@@ -4,6 +4,7 @@ from backend.utils.error_privacy import describe_exception
 from sqlalchemy.exc import IntegrityError
 from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.extensions import db
+from backend.utils import send_once
 from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
@@ -18,6 +19,9 @@ from backend.utils.audio_storage import (
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
+from backend.utils.draft_settings import (
+    chosen_settings, settings_for_form, store_settings,
+)
 from backend.utils.recording_limits import (
     FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
     NOT_ANNOUNCED_TEXT,
@@ -29,7 +33,6 @@ from backend.utils.recording_device import (
     taken_over_response, valid_device_key,
 )
 from backend.utils.llm_nodes import (
-    AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
     ai_usage_refused_response, pick_model_for_generation, voice_turn_model,
     voice_turn_refusal,
 )
@@ -307,6 +310,8 @@ def get_draft():
       - parent_id: If creating a new node under a parent (optional)
 
     Returns the draft if found, or 404 if no draft exists.
+    ``privacy_level`` and ``ai_usage``: what the form takes over, null where
+    nothing was chosen by hand (utils/draft_settings).
     Drafts are private - only the owner can access them.
     """
     node_id = request.args.get("node_id", type=int)
@@ -314,6 +319,7 @@ def get_draft():
 
     # Validate node_id if provided - user must own the node OR be LLM
     # requester (parent node owner); any other node answers 404.
+    node = parent = None
     if node_id:
         node, err = _editable_node(node_id)
         if err is not None:
@@ -368,7 +374,8 @@ def get_draft():
         "node_id": draft.node_id,
         "parent_id": None if parent_deleted else draft.parent_id,
         "created_at": draft.created_at.isoformat() + "Z",
-        "updated_at": draft.updated_at.isoformat() + "Z"
+        "updated_at": draft.updated_at.isoformat() + "Z",
+        **settings_for_form(draft, current_user, node=node, parent=parent),
     }
     if parent_deleted:
         response_data["parent_deleted"] = True
@@ -395,6 +402,7 @@ def get_draft():
                 "id": kept.id,
                 "content": kept.get_content(),
                 "updated_at": kept.updated_at.isoformat() + "Z",
+                **settings_for_form(kept, current_user, node=node),
             }
             response_data["entry_updated_at"] = node.updated_at.isoformat() + "Z"
 
@@ -526,14 +534,21 @@ def save_draft():
       - content: The draft content (required)
       - node_id: If editing an existing node (optional)
       - parent_id: If creating a new node under a parent (optional)
+      - privacy_level, ai_usage: What the person chose by hand in the form
+        (optional). Left out, the draft keeps what it has unless that is more
+        open than the form's own start; null clears it (utils/draft_settings).
 
     If a draft already exists for this context, it will be updated.
     Drafts are private - only the owner can access them.
     """
     data = request.get_json() or {}
     content = data.get("content", "")
+    settings, invalid = chosen_settings(data)
+    if invalid:
+        return jsonify({"error": invalid}), 400
     node_id = data.get("node_id")
     parent_id = data.get("parent_id")
+    node = parent = None
     # An edit form's base: the entry's text it was opened on (see
     # Draft.base_content). Only for edits; anything but text is ignored.
     base = data.get("base_content") if node_id else None
@@ -598,6 +613,7 @@ def save_draft():
         draft.set_content(content)
         draft.set_base_content(base)
         db.session.add(draft)
+    store_settings(draft, settings, current_user, node=node, parent=parent)
 
     db.session.commit()
 
@@ -1802,6 +1818,41 @@ def get_streaming_status(session_id):
     return jsonify(status_data)
 
 
+@drafts_bp.route("/streaming/<session_id>/settings", methods=["POST"])
+@login_required
+def save_recording_settings(session_id):
+    """
+    Keep what the person chooses in the form while they dictate, or before
+    the text is in (A.245). The form has no text to save then, so the
+    recording's own draft takes the choice, and has it when the text is taken
+    up later, in this form or another one. The recording goes on: with AI
+    usage None too, what is said is turned into text (draft_may_transcribe).
+
+    Request body: {"privacy_level": "private", "ai_usage": "none"}. One left
+    out, or null, stays as it is.
+
+    Returns both as the draft has them now; 404 once the recording is an
+    entry or was discarded.
+    """
+    data = request.get_json(silent=True)
+    settings, invalid = (chosen_settings(data) if isinstance(data, dict)
+                         else (None, "Invalid settings"))
+    if invalid:
+        return jsonify({"error": invalid}), 400
+    draft = Draft.query.filter_by(
+        session_id=session_id,
+        user_id=current_user.id,
+    ).first()
+    if not draft:
+        return jsonify({"error": "Streaming session not found"}), 404
+    store_settings(
+        draft, {field: value for field, value in settings.items()
+                if value is not None}, current_user)
+    db.session.commit()
+    return jsonify({"privacy_level": draft.privacy_level,
+                    "ai_usage": draft.ai_usage}), 200
+
+
 @drafts_bp.route("/streaming/<session_id>/release", methods=["POST"])
 @login_required
 def release_streaming(session_id):
@@ -1834,6 +1885,76 @@ def release_streaming(session_id):
     return jsonify({"released": bool(released)}), 200
 
 
+# A form's Send for a recording whose session is over, and no entry of this
+# press of Send is there: the text or a setting was changed after a lost
+# answer, or the entry was deleted. The form lets go of the recording at
+# RECORDING_CLOSED, and its next Send saves the text as a typed entry.
+RECORDING_CLOSED = "recording_closed"
+RECORDING_SAVED_ERROR = (
+    "This recording is already saved as an entry, as it was when you first "
+    "pressed Send. Press Send again to save this version as a new entry.")
+RECORDING_GONE_ERROR = (
+    "The recording of this text is no longer here. Press Send again to save "
+    "the text as a new entry.")
+
+
+def _recording_closed_response(session_id):
+    saved = db.session.query(NodeTranscriptChunk.id).join(
+        Node, Node.id == NodeTranscriptChunk.node_id).filter(
+        NodeTranscriptChunk.session_id == session_id,
+        Node.user_id == current_user.id,
+        Node.deleted_at.is_(None)).first()
+    return jsonify({
+        "error": RECORDING_SAVED_ERROR if saved else RECORDING_GONE_ERROR,
+        "code": RECORDING_CLOSED}), 409
+
+
+def _finish_session_entry(session_id, node, data, send_key, root_id,
+                          model_id=None):
+    """After save-as-node (below) has committed the entry *node*: its
+    audio, the draft's end and the automatic reply, then the route's
+    answer. *root_id* is the prompt entry put above it, or None. A step
+    that an earlier request of the same press of Send did is not done
+    again (utils/send_once)."""
+    from backend.utils.node_split import split_chain_tip
+
+    # Move the session's audio files and transcript chunk rows to the node
+    send_once.hold(send_key)
+    draft = Draft.query.filter_by(
+        session_id=session_id,
+        user_id=current_user.id
+    ).first()
+    if draft is not None:
+        move_session_audio_to_node(
+            draft, node, current_app.logger, root=AUDIO_STORAGE_ROOT)
+
+        # Delete the draft
+        db.session.delete(draft)
+        db.session.commit()
+
+        current_app.logger.info(
+            f"Saved streaming session {session_id} as node {node.id}"
+        )
+        send_once.hold(send_key)
+
+    tip_node = split_chain_tip(node)
+    response = {
+        "id": node.id,
+        "user_node_id": node.id,
+        "tip_id": tip_node.id,
+        "content": node.get_content(),
+        "parent_id": node.parent_id,
+        "privacy_level": node.privacy_level,
+        "ai_usage": node.ai_usage,
+        "created_at": node.created_at.isoformat() + "Z"
+    }
+    if root_id is not None:
+        response["conversation_id"] = root_id
+    if data.get("auto_generate"):
+        response.update(send_once.reply_to_saved_entry(tip_node, model_id))
+    return jsonify(response), 201
+
+
 @drafts_bp.route("/streaming/<session_id>/save-as-node", methods=["POST"])
 @body_limit(LONG_TEXT_MAX_BODY_BYTES)
 @login_required
@@ -1858,8 +1979,13 @@ def save_streaming_as_node(session_id):
                                  // entry (spend cap honored, like /textmode/start)
         "model": "optional model id for auto_generate",
         "privacy_level": "private",  // optional: the form's settings when
-        "ai_usage": "chat"           // it is saved; without them the
+        "ai_usage": "chat",          // it is saved; without them the
                                      // recording's own (older clients)
+        "send_key": "a random key",  // optional: Send pressed again after a
+        "parent_id": 123             // lost answer gets the entry that is
+                                     // there (docs/SEND-ONCE.md); the
+                                     // parent is read for this alone, the
+                                     // entry's is the recording's
     }
 
     Returns: The created node data. With the flags above it also carries
@@ -1872,12 +1998,25 @@ def save_streaming_as_node(session_id):
     silently ignored), while the same words typed went through
     /textmode/start and got both.
     """
+    data = request.get_json() or {}
+    # Send pressed again after a lost answer: the entry is there already,
+    # and the session may be gone.
+    send_key, saved = send_once.begin(**send_once.recorded(data, session_id))
+    if saved is not None:
+        return _finish_session_entry(
+            session_id, saved, data, send_key,
+            send_once.agentic_root_id(saved, data.get("parent_id"))
+            if data.get("agentic") else None,
+            data.get("model"))
+
     draft = Draft.query.filter_by(
         session_id=session_id,
         user_id=current_user.id
     ).first()
 
     if not draft:
+        if send_key is not None:
+            return _recording_closed_response(session_id)
         return jsonify({"error": "Streaming session not found"}), 404
 
     if draft.streaming_status not in ["completed", "finalizing"]:
@@ -1887,7 +2026,6 @@ def save_streaming_as_node(session_id):
     if err is not None:
         return err
 
-    data = request.get_json() or {}
     content = data.get("content", draft.get_content())
     agentic = bool(data.get("agentic", False))
     auto_generate = bool(data.get("auto_generate", False))
@@ -2008,7 +2146,8 @@ def save_streaming_as_node(session_id):
         privacy_level=privacy_level,
         ai_usage=ai_usage,
         transcription_status="completed",
-        streaming_transcription=True  # Mark as having chunked audio
+        streaming_transcription=True,  # Mark as having chunked audio
+        send_key=send_key,
     )
     from backend.utils.tokens import approximate_token_count
     node.set_content(content)
@@ -2032,83 +2171,9 @@ def save_streaming_as_node(session_id):
     # tip so its context walk sees the whole transcript (as the Voice
     # path's _start_server_side_llm_chain does).
     from backend.utils.node_split import split_node_into_chain
-    _split_parts = split_node_into_chain(node)
-    tip_node = _split_parts[-1] if _split_parts else node
+    split_node_into_chain(node)
     db.session.commit()
 
-    # Move the session's audio files and transcript chunk rows to the node
-    move_session_audio_to_node(
-        draft, node, current_app.logger, root=AUDIO_STORAGE_ROOT)
-
-    # Delete the draft
-    db.session.delete(draft)
-    db.session.commit()
-
-    current_app.logger.info(
-        f"Saved streaming session {session_id} as node {node.id}"
-    )
-
-    response = {
-        "id": node.id,
-        "user_node_id": node.id,
-        "tip_id": tip_node.id,
-        "content": node.get_content(),
-        "parent_id": node.parent_id,
-        "privacy_level": node.privacy_level,
-        "ai_usage": node.ai_usage,
-        "created_at": node.created_at.isoformat() + "Z"
-    }
-    if system_node is not None:
-        response["conversation_id"] = system_node.id
-    if auto_off is not None:
-        response["llm_error"] = auto_off.message
-        response["llm_error_code"] = auto_off.code
-
-    if auto_generate:
-        # The entry (and its audio) is already saved above: the user's
-        # writing is never blocked by the cap or by a placeholder error,
-        # only the reply is skipped — same stance as /textmode/start.
-        from backend.utils.spend import spend_capped_fields, user_is_capped
-        from backend.utils.subscriptions import subscription_required_fields
-        skipped = subscription_required_fields(current_user,
-                                               thread_id=tip_node.id)
-        if user_is_capped(current_user):
-            response.update(spend_capped_fields(current_user))
-        elif skipped:
-            # Payments on, no AI replies for this account (#438).
-            response.update(skipped)
-        else:
-            from backend.utils.llm_nodes import create_llm_placeholder
-            from backend.utils.placeholders import UserExportValidationError
-            from backend.utils.node_deletion import ParentDeletedError
-            from backend.utils.thread_size import ThreadTooLong
-            try:
-                llm_node, task_id = create_llm_placeholder(
-                    tip_node.id, model_id, current_user.id,
-                    ai_usage=ai_usage,
-                    source_mode="textmode",
-                )
-                db.session.commit()
-                response["llm_node_id"] = llm_node.id
-                response["task_id"] = task_id
-            except (UserExportValidationError, ParentDeletedError,
-                    AIUsageRefused, ReadOnlyModelRefused,
-                    ThreadTooLong, TooManyReplies) as e:
-                # A thread above that keeps AI out (AIUsageRefused), a
-                # read-only model asked to reply (ReadOnlyModelRefused),
-                # a thread too long for another reply (ThreadTooLong,
-                # #648), or the account's replies in progress at their
-                # bound (TooManyReplies) skips the reply the same way: the
-                # entry is saved.
-                db.session.rollback()
-                # The message is written for the user (llm_error); the
-                # log keeps the type
-                current_app.logger.warning(
-                    "save-as-node: LLM reply skipped for node %s: %s",
-                    node.id, describe_exception(e))
-                response["llm_error"] = str(e)
-                if isinstance(e, (AIUsageRefused, ReadOnlyModelRefused,
-                                  ThreadTooLong, TooManyReplies)):
-                    response["llm_error_code"] = e.code
-
-    return jsonify(response), 201
+    return _finish_session_entry(
+        session_id, node, data, send_key,
+        system_node.id if system_node is not None else None, model_id)

@@ -37,7 +37,7 @@ from backend.tests.test_free_period_gate import (  # noqa: F401
 QUESTION_START = "What brought you here, at this point in your life?"
 
 
-TERMS = "2.0"   # routes/terms.CURRENT_TERMS_VERSION
+TERMS = "3.0"   # routes/terms.CURRENT_TERMS_VERSION
 
 
 @pytest.fixture
@@ -245,7 +245,7 @@ def test_answering_makes_an_ordinary_thread_with_no_model_call(app_on):
     body = r.get_json()
     qid, rid = body["question_node_id"], body["reflection_node_id"]
     assert body["open"] == {"text": f"/node/{qid}",
-                            "voice": f"/voice?parent={qid}"}
+                            "voice": f"/voice?resume={qid}&parent={qid}"}
     assert body["free_period"]["question"]["pending"] is False
     root = _db.session.get(Node, rid)
     question = _db.session.get(Node, qid)
@@ -269,7 +269,8 @@ def test_answering_makes_an_ordinary_thread_with_no_model_call(app_on):
     assert again.get_json()["reflection_node_id"] == rid
     assert SignupReflection.query.count() == 1
     fp = _me(app_on, user)["free_period"]
-    assert fp["question"] == {"text": sr.QUESTION, "audio": None,
+    assert fp["question"] == {"text": sr.QUESTION, "lead": sr.QUESTION_LEAD,
+                              "audio": sr.question_audio_url(),
                               "node_id": qid, "pending": False}
     # A thread deleted since does not bring the question back.
     root = _db.session.get(Node, rid)
@@ -995,19 +996,28 @@ def test_a_block_after_an_activate_by_hand_stays_at_the_sign_in(
 
 # ── The question's audio: one file, never a speech request ──────────────
 
-def test_the_question_has_no_audio_until_the_file_is_there(
-        app_on, tmp_path, monkeypatch):
-    from backend.utils import audio_storage
+def test_the_repository_holds_the_audio_of_todays_question(app_on):
+    """A new wording needs a new file: this fails until it is there."""
     from backend.utils import signup_reflection as sr
-    # Where the server keeps stored audio (an absolute path, resolved once
-    # at start), not the working directory of the request.
-    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT", tmp_path)
+    assert sr.QUESTION.startswith(sr.QUESTION_LEAD + " ")
+    data = sr.question_audio_path().read_bytes()
+    assert data[:3] == b"ID3" or data[0] == 0xFF
+    assert len(data) > 50_000
+    # A server that runs elsewhere finds it all the same.
     assert sr.question_audio_path().is_absolute()
-    assert str(sr.question_audio_path()).startswith(str(tmp_path))
+    got = _client(app_on, _started(app_on)).get("/api/free-period/question.mp3")
+    assert got.status_code == 200 and got.data == data
+
+
+def test_without_the_file_the_question_is_text_only(
+        app_on, tmp_path, monkeypatch):
+    from backend.utils import signup_reflection as sr
+    monkeypatch.setattr(sr, "AUDIO_DIR", tmp_path / "first-reflection")
     user = _started(app_on)
     c = _client(app_on, user)
-    qid = c.post("/api/free-period/reflection", json={"mode": "text"}).get_json()[
-        "question_node_id"]
+    opened = c.post("/api/free-period/reflection", json={"mode": "text"}).get_json()
+    qid = opened["question_node_id"]
+    assert opened["open"]["voice"] == f"/voice?parent={qid}"
     assert c.get("/api/free-period/question.mp3").status_code == 404
     r = c.post(f"/api/nodes/{qid}/tts")
     assert r.status_code == 409

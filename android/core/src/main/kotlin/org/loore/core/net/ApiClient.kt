@@ -1,8 +1,8 @@
 package org.loore.core.net
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
@@ -16,6 +16,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import org.loore.core.auth.CookieVault
 import org.loore.core.json.LooreJson
 import org.loore.core.state.AppEnvironment
@@ -87,8 +88,13 @@ class ApiClient(
 
     private val clientsByTimeout = ConcurrentHashMap<Long, OkHttpClient>()
 
+    /** Hears of each [ApiEvent], and which [signIn] had asked. */
     @Volatile
-    var eventHandler: ((ApiEvent) -> Unit)? = null
+    var eventHandler: ((ApiEvent, Int) -> Unit)? = null
+
+    /** Which sign-in of the app asks now: the answer is for that one, also when it comes after another began. */
+    @Volatile
+    var signIn: () -> Int = { 0 }
 
     val origin: String get() = originOverride ?: environment.backendOrigin
 
@@ -150,16 +156,17 @@ class ApiClient(
 
     private suspend fun execute(request: ApiRequest, streamed: okhttp3.RequestBody?): ApiResponse {
         val client = clientFor(request)
+        val asked = signIn()
         var okRequest = buildRequest(request, streamed)
         var hops = 0
         while (true) {
-            val response = try {
-                client.newCall(okRequest).await()
+            val (response, text) = try {
+                client.newCall(okRequest).answer { r -> r to r.body.string() }
             } catch (e: IOException) {
                 throw ApiError.fromTransport(e)
             }
             val status = response.code
-            val (headers, text) = response.use { r -> r.headers to withContext(Dispatchers.IO) { r.body.string() } }
+            val headers = response.headers
             if (status in 300..399 && shouldFollowRedirect(request.path) && hops < MAX_REDIRECTS) {
                 val location = headers["Location"]
                 val next = location?.let { okRequest.url.resolve(it) }
@@ -171,7 +178,7 @@ class ApiClient(
             }
             if (status in 200..399) return ApiResponse(status, headers, text, okRequest.url)
             val error = ApiError.from(status, headers["Content-Type"], text)
-            emitFor(error)
+            emitFor(error, asked)
             throw error
         }
     }
@@ -181,35 +188,33 @@ class ApiClient(
      * it in memory (the data export). A failure leaves no partial file.
      */
     suspend fun download(request: ApiRequest, target: java.io.File) {
-        val okRequest = buildRequest(request)
-        val response = try {
-            clientFor(request).newCall(okRequest).await()
+        val asked = signIn()
+        val (response, refusal) = try {
+            clientFor(request).newCall(buildRequest(request)).answer { r ->
+                r to if (r.code in 200..299) { r.body.saveTo(target); null } else r.body.string()
+            }
         } catch (e: IOException) {
             throw ApiError.fromTransport(e)
         }
-        response.use { r ->
-            if (r.code !in 200..299) {
-                val text = withContext(Dispatchers.IO) { r.body.string() }
-                val error = ApiError.from(r.code, r.headers["Content-Type"], text)
-                emitFor(error)
-                throw error
-            }
-            withContext(Dispatchers.IO) {
-                try {
-                    r.body.byteStream().use { input -> target.outputStream().use { input.copyTo(it) } }
-                } catch (e: IOException) {
-                    target.delete()
-                    throw ApiError.fromTransport(e)
-                }
-            }
+        if (refusal != null) {
+            val error = ApiError.from(response.code, response.headers["Content-Type"], refusal)
+            emitFor(error, asked)
+            throw error
         }
+    }
+
+    private fun ResponseBody.saveTo(target: java.io.File) = try {
+        byteStream().use { input -> target.outputStream().use { input.copyTo(it) } }
+    } catch (e: IOException) {
+        target.delete()
+        throw e
     }
 
     /**
      * POSTs [file] to the absolute [url] as the request body (a recorded
      * chunk's prepared multipart body), streamed from disk, with the app's
      * headers and cookies; no silent retry. Returns the status and body of
-     * any answer; throws [IOException] only when no answer came.
+     * any answer; throws [IOException] only when no whole answer came.
      */
     suspend fun uploadFile(url: String, contentType: String, file: java.io.File, timeoutSeconds: Long = 120): Pair<Int, ByteArray> =
         upload(url, file.asRequestBody(contentType.toMediaType()), timeoutSeconds)
@@ -230,7 +235,7 @@ class ApiClient(
             .header("User-Agent", userAgent)
             .build()
         val client = clientFor(ApiRequest("POST", "/upload", timeoutSeconds = timeoutSeconds))
-        return client.newCall(request).await().use { r -> r.code to withContext(Dispatchers.IO) { r.body.bytes() } }
+        return client.newCall(request).answer { r -> r.code to r.body.bytes() }
     }
 
     private fun redirected(previous: Request, url: HttpUrl, status: Int): Request {
@@ -242,7 +247,7 @@ class ApiClient(
         return b.build()
     }
 
-    private fun emitFor(error: ApiError) {
+    private fun emitFor(error: ApiError, asked: Int) {
         val event = when {
             error is ApiError.Unauthorized -> ApiEvent.Unauthorized(error.deleted)
             error is ApiError.SpendCapReached -> ApiEvent.SpendCapped(error.text)
@@ -252,7 +257,7 @@ class ApiClient(
             error.isFreePeriodNotStarted -> ApiEvent.FreePeriodNotStarted
             else -> null
         }
-        if (event != null) eventHandler?.invoke(event)
+        if (event != null) eventHandler?.invoke(event, asked)
     }
 
     /** Sends [request] and reads the answer as a JSON object with [read]. */
@@ -319,8 +324,24 @@ class ApiClient(
     }
 }
 
-/** Runs the call on OkHttp's dispatcher; cancelling the coroutine cancels the call. */
-suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+/**
+ * Runs the call and reads its answer with [read] on an IO thread; the answer
+ * is closed afterwards. The connection can be lost up to the last byte of the
+ * body, so everything that reads one goes through here, inside the caller's
+ * `catch (e: IOException)` (#1004: outside it, the exception ended the app).
+ * Cancelling the coroutine cancels the call, also in the middle of the body:
+ * the caller gets its cancellation at once, never the closed connection's error.
+ */
+suspend fun <T> Call.answer(read: (Response) -> T): T {
+    val response = await()
+    return suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        Dispatchers.IO.asExecutor().execute { cont.resumeWith(runCatching { response.use(read) }) }
+    }
+}
+
+/** The answer's headers, from OkHttp's dispatcher; cancelling the coroutine cancels the call. */
+private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
             cont.resume(response) { _, value, _ -> value.close() }

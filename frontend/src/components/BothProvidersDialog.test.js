@@ -35,7 +35,7 @@ test('the two answers look the same and name the user\'s provider', () => {
   expect(screen.getByText(/your writing can be read by OpenAI's and Anthropic's models\./)).toBeInTheDocument();
 });
 
-const OPENAI_PATHS = 'Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model.';
+const OPENAI_PATHS = "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI.";
 
 test('an Anthropic account is told what still uses OpenAI, after the replies note', () => {
   renderWith(<BothProvidersDialog onClose={jest.fn()} />);

@@ -295,7 +295,7 @@ def test_a_retired_setting_boots_on_its_replacement_with_a_warning(
     ("DEFAULT_LLM_MODEL", "gpt-5.5", "is deprecated"),
     # A typo.
     ("DEFAULT_LLM_MODEL", "gpt-6-2-astra", "did you mean 'gpt-6.2-astra'"),
-    ("CHAT_MODEL_OPENAI", "gpt-6.3-astra", "is not an active openai"),
+    ("CHAT_MODEL_OPENAI", "gpt-7-nope", "is not an active openai"),
 ])
 def test_a_setting_without_a_fitting_replacement_still_refuses_to_boot(
         key, value, why):

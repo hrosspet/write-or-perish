@@ -486,6 +486,27 @@ class TestLegacyVoicePost:
         assert Node.query.count() == before
         task_mod.generate_llm_response.delay.assert_not_called()
 
+    @pytest.mark.parametrize("continued", [True, False])
+    def test_a_recording_set_to_none_in_a_writing_form_is_refused(
+            self, app, task_mod, continued):
+        """A turn is posted here when its finalize made no reply (A.245)."""
+        alice = _user()
+        leaf = _reply(_prompt_root(alice), alice) if continued else None
+        turn = {"content": "said aloud", "session_id": "sess-own",
+                "ai_usage": "chat", "parent_id": leaf.id if leaf else None}
+        draft = Draft(user_id=alice.id, session_id="sess-own",
+                      parent_id=turn["parent_id"], ai_usage="none",
+                      started_ai_usage="chat", streaming_status="completed")
+        draft.set_content("said aloud")
+        _db.session.add(draft)
+        _db.session.commit()
+        before = Node.query.count()
+        _refused(_client(app, alice).post("/api/voice/", json=turn),
+                 scope="account")
+        assert Node.query.count() == before
+        assert Draft.query.one().get_content() == "said aloud"
+        task_mod.generate_llm_response.delay.assert_not_called()
+
     def test_chat_turn_replies(self, app, task_mod):
         alice = _user()
         _db.session.commit()
@@ -750,6 +771,39 @@ class TestVoiceFinalize:
         assert entry.get_content() == "more words"
         assert _llm_count() == 0
         st._fake_llm.generate_llm_response.si.assert_not_called()
+
+    @pytest.mark.parametrize("thread,label,started,chosen,entry", [
+        # A dictation: what its form showed, or what was chosen in it since.
+        ("chat", None, "chat", "none", "none"),
+        ("train", None, "chat", None, "chat"),
+        ("chat", None, "chat", "train", "chat"),
+        # A Voice turn follows its thread, until one is chosen for its text,
+        # also the one it was started with.
+        ("train", "Voice", "chat", None, "train"),
+        ("train", "Voice", "train", "none", "none"),
+        ("train", "Voice", "chat", "chat", "chat"),
+    ])
+    def test_a_recording_finished_here_keeps_its_own_ai_usage(
+            self, st, thread, label, started, chosen, entry):
+        """Begun in a writing form or taken up in one (A.245), then
+        continued on the Voice screen: the stricter of the two counts."""
+        from backend.utils.draft_settings import store_settings
+        user = _user()
+        leaf = _node(user, _node(user, ai_usage=thread), ai_usage=thread)
+        draft = _voice_draft(user, "sess-own", started, text="said aloud",
+                             parent=leaf)
+        draft.label = label
+        store_settings(draft, {"ai_usage": chosen} if chosen else {}, user)
+        _db.session.commit()
+
+        self._finalize(st, user, "sess-own", parent=leaf)
+
+        saved = Node.query.filter_by(parent_id=leaf.id).one()
+        assert (saved.get_content(), saved.ai_usage) == ("said aloud", entry)
+        assert _llm_count() == (0 if entry == "none" else 1)
+        # Without a reply the Voice screen says why.
+        assert Draft.query.one().streaming_warning == (
+            st.VOICE_REPLY_SKIPPED_AI_USAGE if entry == "none" else None)
 
     def test_a_waiting_change_saves_the_turn_without_a_reply(self, st):
         """A change the AI proposed in the thread waits for the user's

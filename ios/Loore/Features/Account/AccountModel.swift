@@ -124,8 +124,9 @@ final class AccountModel {
             emailSaving = false
         }
         do {
-            let state: EmailState = try await app.api.post(APIPath.email, json: ["email": .string(value)])
-            app.applyEmailState(state)
+            let _: EmailState = try await app.forThisSignIn({
+                try await app.api.post(APIPath.email, json: ["email": .string(value)])
+            }, take: app.applyEmailState)
             emailInput = ""
             if resend {
                 emailMessage = Message(kind: .success, text: "New link sent. The earlier one no longer works.")
@@ -148,8 +149,8 @@ final class AccountModel {
             emailSaving = false
         }
         do {
-            let state: EmailState = try await app.api.delete(APIPath.emailPending)
-            app.applyEmailState(state)
+            let _: EmailState = try await app.forThisSignIn({ try await app.api.delete(APIPath.emailPending) },
+                                                            take: app.applyEmailState)
         } catch {
             emailMessage = Message(kind: .error, text: "Could not cancel the pending change.")
         }
@@ -166,8 +167,8 @@ final class AccountModel {
             emailSaving = false
         }
         do {
-            let state: EmailState = try await app.api.delete(APIPath.email)
-            app.applyEmailState(state)
+            let _: EmailState = try await app.forThisSignIn({ try await app.api.delete(APIPath.email) },
+                                                            take: app.applyEmailState)
             emailMessage = Message(kind: .success, text: "Email removed. You sign in with X.")
         } catch let error as APIError {
             emailMessage = Message(kind: .error, text: error.userMessage(fallback: "Could not remove the email."))
@@ -215,9 +216,8 @@ final class AccountModel {
         guard !xSaving else { return }
         xSaving = true
         xMessage = nil
-        if let status: DataDeletionStatus = try? await app.api.get(APIPath.accountData) {
-            app.applyDataDeletion(status)
-        }
+        let _: DataDeletionStatus? = try? await app.forThisSignIn({ try await app.api.get(APIPath.accountData) },
+                                                                  take: app.applyDataDeletion)
         xSaving = false
         if user?.dataDeletion?.xConnected == true {
             disconnectXAsked = true
@@ -238,8 +238,8 @@ final class AccountModel {
             let request = endBookmarkSync
                 ? APIRequest.json(.delete, APIPath.disconnectX, .object(["end_bookmark_sync": .bool(true)]))
                 : APIRequest(.delete, APIPath.disconnectX)
-            let answer: DisconnectXAnswer = try await app.api.send(request)
-            app.markXDisconnected(bookmarkSync: answer.bookmarkSync)
+            let answer: DisconnectXAnswer = try await app.forThisSignIn({ try await app.api.send(request) },
+                                                                        take: { app.markXDisconnected(bookmarkSync: $0.bookmarkSync) })
             disconnectXAsked = false
             xMessage = Message(kind: .success, text: Self.disconnectXMessage(answer))
         } catch let error as APIError {
@@ -353,7 +353,7 @@ final class AccountModel {
 
     /// What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers.
     static let openAIPathsNote =
-        "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+        "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI."
 
     /// The note under the helper: only when the account's own provider is Anthropic.
     static func backgroundTasksNote(_ user: CurrentUser?) -> String? {
@@ -542,9 +542,8 @@ final class AccountModel {
         + "against what you said and shows you the few worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
 
-    /// The web's helper text in the Glean panel, above "What Glean reads": with
-    /// News open to everyone (NEWS_GLEAN_FOR_ALL) an account without X data
-    /// gleans News only, so the text names the sources, not the tweets.
+    /// The web's helper text in the Glean panel, above "What Glean reads": an
+    /// account may glean News only, so the text names the sources, not the tweets.
     static let gleanSourcesHelper = "When you ask, Loore reads the sources below against what you said "
         + "and shows you the few items worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
@@ -669,7 +668,7 @@ final class AccountModel {
     /// whole leaves the pre-filled tweets out (backend `withheld_prefill_clauses`).
     static func tweetSeedHelp(_ user: CurrentUser) -> String {
         let text = "With Yes, Loore fills your account with your public tweets as @\(tweetSeedHandle(user)) "
-            + "from the Community Archive, as private entries that only you can read, and "
+            + "from the Community Archive, as private entries that no other user can read, and "
             + "drafts your profile from them. With No, it brings in no more of them and leaves the ones it "
             + "brought in out whenever it reads through your writing. What it already "
             + "made stays: those tweets, which you can delete, and your profile and "

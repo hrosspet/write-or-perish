@@ -116,8 +116,8 @@ def start_free_period():
 @free_period_bp.route("/reflection", methods=["POST"])
 @login_required
 def open_signup_reflection():
-    """An uninvited person answers the question on its page ("Answer by
-    voice" / "Answer in text"), inside their free period: their thread, an
+    """An uninvited person chooses Voice or Text on Home before they have
+    written anything, inside their free period: their thread, an
     ordinary one of the mode's (utils/signup_reflection.open_reflection),
     made now if there is none, opened at its tip. Made with no model call
     and no speech. Before the start: 402 ``free_period_not_started`` (the
@@ -180,9 +180,8 @@ def dismiss_question():
 def question_audio():
     """The question an uninvited person is asked first, as one audio file
     made once for everyone (utils/signup_reflection.question_audio_path);
-    404 while it is not there (the question is then
-    text only). Nobody's content: the same file for every account; never
-    made here."""
+    404 without it (the question is then text only). Nobody's content:
+    the same file for every account."""
     from flask import send_file
     from backend.utils.signup_reflection import question_audio_path
     path = question_audio_path()

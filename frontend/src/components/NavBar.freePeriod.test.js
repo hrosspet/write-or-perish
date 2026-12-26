@@ -35,11 +35,11 @@ const NOT_STARTED = {
 const renderBar = () => render(
   <MemoryRouter initialEntries={['/node/12']}><NavBar /></MemoryRouter>);
 
-test('before the start: the first reflection, Account and the basics only', () => {
+test('before the start: the usual links and the first reflection; the menu holds what is open', () => {
   mockUser = user(NOT_STARTED);
   renderBar();
   for (const name of ['Home', 'Artifacts', 'Log', 'Commons']) {
-    expect(screen.queryByRole('link', { name })).toBeNull();
+    expect(screen.getByRole('link', { name })).toBeInTheDocument();
   }
   expect(screen.getByRole('link', { name: 'First reflection' })).toHaveAttribute('href', '/node/12');
   // Signed in, the ⋮ button is the bar's only button.
@@ -61,7 +61,9 @@ test('an uninvited person before the start: no letter, no first reflection', () 
   });
   renderBar();
   expect(screen.queryByRole('link', { name: 'First reflection' })).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Log' })).toBeNull();
+  for (const name of ['Home', 'Artifacts', 'Log']) {
+    expect(screen.getByRole('link', { name })).toBeInTheDocument();
+  }
   fireEvent.click(screen.getByRole('button'));
   expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
 });

@@ -6,11 +6,13 @@ from backend.models import (
     UserRecentContext, UserArtifact, Thread,
 )
 from backend.extensions import db
+from backend.utils import send_once
 from backend.utils.timefmt import iso_utc
 from backend.utils.profile_versions import not_set_internal
 from backend.utils.slugs import permalink_for
 from backend.utils.cohort import by_loore_fields
 from datetime import datetime
+import hashlib
 import os
 import re
 # Additional imports for Voice‑Mode functionality
@@ -141,6 +143,22 @@ def _allowed_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+def _flag(values, key):
+    """A yes/no field of a multipart form or a JSON body."""
+    v = values.get(key)
+    return v is True or str(v).strip().lower() in ("1", "true", "yes")
+
+
+def _file_digest(file_storage):
+    """The SHA-256 of an uploaded file's bytes."""
+    digest = hashlib.sha256()
+    file_storage.stream.seek(0)
+    for part in iter(lambda: file_storage.stream.read(1024 * 1024), b""):
+        digest.update(part)
+    file_storage.stream.seek(0)
+    return digest.hexdigest()
+
+
 def _upload_reply_options(values, parent_id, ai_usage, privacy_level=None):
     """Parse an audio upload's Text-mode decisions (#342): `agentic` (the
     new thread gets a system node with the textmode prompt, as a typed or
@@ -156,11 +174,8 @@ def _upload_reply_options(values, parent_id, ai_usage, privacy_level=None):
     thread, so they are refused under a parent; and like /textmode/start
     they need an AI-readable ai_usage.
     """
-    def _flag(key):
-        v = values.get(key)
-        return v is True or str(v).strip().lower() in ("1", "true", "yes")
-
-    agentic, auto_generate = _flag("agentic"), _flag("auto_generate")
+    agentic = _flag(values, "agentic")
+    auto_generate = _flag(values, "auto_generate")
     if not (agentic or auto_generate):
         return False, None, None, None
     if parent_id:
@@ -602,18 +617,7 @@ def create_node():
         # ------------------------------------------------------------------
         # Voice‑Mode upload path
         # ------------------------------------------------------------------
-        # A capped user cannot start an upload (#341); the text path
-        # below stays open. The frontend checks before the file picker
-        # opens, but its flag can be stale within a session.
-        from backend.utils.spend import spend_cap_response, user_is_capped
-        if user_is_capped(current_user):
-            return spend_cap_response(current_user)
-        # Payments on (#438): no transcription without the paid set.
-        from backend.utils.subscriptions import refuse_billed_call
-        refused = refuse_billed_call(current_user, "transcribe")
-        if refused is not None:
-            return refused
-
+        # The file is checked first, at every press of Send.
         if "audio_file" not in request.files:
             return jsonify({"error": "Field 'audio_file' is required"}), 400
 
@@ -628,6 +632,30 @@ def create_node():
         content_length = request.content_length or 0
         if content_length > MAX_AUDIO_BYTES:
             return jsonify({"error": "File too large"}), 413
+
+        # Send pressed again after a lost answer (utils/send_once): the
+        # entry is there already.
+        send_key, saved = send_once.begin(
+            request.form, place=request.form.get("parent_id"),
+            agentic=_flag(request.form, "agentic"),
+            content=["file", file.filename.rsplit(".", 1)[1].lower(),
+                     _file_digest(file)]
+            if request.form.get("send_key") else None)
+        if saved is not None:
+            return _upload_saved_before(saved, file, send_key)
+
+        # A capped user cannot start an upload (#341); the text path
+        # below stays open. The frontend checks before the file picker
+        # opens, but its flag can be stale within a session.
+        from backend.utils.spend import spend_cap_response, user_is_capped
+        if user_is_capped(current_user):
+            return spend_cap_response(current_user)
+        # Payments on (#438): no transcription without the paid set.
+        from backend.utils.subscriptions import refuse_billed_call
+        refused = refuse_billed_call(current_user, "transcribe")
+        if refused is not None:
+            return refused
+
         # Other uploads of the account still wait for their transcript
         # (utils/recording_limits).
         from backend.utils.recording_limits import too_many_uploads_response
@@ -706,6 +734,7 @@ def create_node():
             privacy_level=privacy_level,
             ai_usage=ai_usage,
             token_count=_atc2(placeholder_text),
+            send_key=send_key,
         )
         node.set_content(placeholder_text)
         # Counted again under the account's lock right before the insert
@@ -717,56 +746,7 @@ def create_node():
         db.session.add(node)
         db.session.commit()  # Need node.id for the file path.
 
-        # Save the audio file now that we know node.id; measured before it
-        # is encrypted: its seconds count toward the account's usage at a
-        # start until its cost is recorded
-        # (utils/recording_limits.pending_audio_seconds).
-        from backend.utils.recording_limits import finalized_upload_seconds
-        waiting = []
-        url = _save_audio_file(
-            file, current_user.id, node.id, "original",
-            before_encrypt=lambda path: waiting.append(
-                finalized_upload_seconds(path)))
-        node.audio_original_url = url
-        node.audio_mime_type = file.mimetype
-        node.audio_pending_seconds = waiting[0] if waiting else None
-        db.session.add(node)
-        db.session.commit()
-
-        # -- Enqueue async transcription task
-        api_key = get_openai_chat_key(current_app.config)
-        if api_key:
-            from backend.tasks.transcription import transcribe_audio
-
-            # Derive local file path from the stored URL
-            rel_path = node.audio_original_url.replace("/media/", "")
-            local_path = str(AUDIO_STORAGE_ROOT / rel_path)
-
-            # Enqueue task. The reply model is passed only when a reply was
-            # asked for, so a plain upload is safe during a deploy. An upload
-            # that asks for a reply in the ~3 s between the gunicorn reload
-            # and the Celery restart can still reach an old worker, which
-            # fails the transcription on the unknown kwarg (accepted, #347).
-            task = transcribe_audio.delay(
-                node.id, local_path, file.filename,
-                **({"auto_reply_model": auto_reply_model}
-                   if auto_reply_model else {}))
-
-            # Store task ID
-            node.transcription_task_id = task.id
-            db.session.commit()
-
-            current_app.logger.info(f"Enqueued transcription task {task.id} for node {node.id}")
-
-        response = {
-            "id": node.id,
-            "audio_original_url": node.audio_original_url,
-            "content": node.content,
-            "node_type": node.node_type,
-            "created_at": iso_utc(node.created_at),
-            "transcription_status": node.transcription_status,
-            "transcription_task_id": node.transcription_task_id
-        }
+        response = _transcribe_upload(node, file, auto_reply_model, send_key)
         if system_node is not None:
             response["conversation_id"] = system_node.id
         if auto_off is not None:
@@ -788,6 +768,13 @@ def create_node():
     node_type = "user"
     # Links between nodes go through POST /<id>/link, which checks the
     # linked node; this route sets none.
+
+    # Send pressed again after a lost answer (utils/send_once): the entry
+    # is there already.
+    send_key, saved = send_once.begin(**send_once.typed(data))
+    if saved is not None:
+        from backend.utils.node_split import split_chain_parts
+        return _created_entry(saved, split_chain_parts(saved))
 
     # Get privacy settings from request data (with defaults)
     privacy_level = data.get("privacy_level", PrivacyLevel.PRIVATE)
@@ -849,7 +836,8 @@ def create_node():
         node_type=node_type,
         token_count=token_count,
         privacy_level=privacy_level,
-        ai_usage=ai_usage
+        ai_usage=ai_usage,
+        send_key=send_key,
     )
     node.set_content(first_content)
     # Public ROOTS get a human-readable permalink slug at birth (#228) —
@@ -875,7 +863,89 @@ def create_node():
     except Exception:
         db.session.rollback()
         return jsonify({"error": "DB error creating node"}), 500
+    return _created_entry(node, parts)
 
+
+def _upload_saved_before(node, file, send_key):
+    """The answer for an uploaded file whose entry an earlier request of
+    the same press of Send saved (utils/send_once): what that request
+    still had to do is done now, with the entry's settings as they are."""
+    _, auto_reply_model, refused, auto_off = _upload_reply_options(
+        request.form, request.form.get("parent_id"), node.ai_usage,
+        node.privacy_level)
+    root_id = send_once.agentic_root_id(node, request.form.get("parent_id"))
+    response = _transcribe_upload(
+        node, file, None if refused else auto_reply_model, send_key)
+    if root_id is not None:
+        response["conversation_id"] = root_id
+    if auto_off is not None:
+        response.update(llm_error=auto_off.message,
+                        llm_error_code=auto_off.code)
+    return jsonify(response), 201
+
+
+def _transcribe_upload(node, file, auto_reply_model, send_key):
+    """Store an uploaded *file* with its saved entry *node* and hand it to
+    the transcription. Returns the route's answer. A step that an earlier
+    request of the same press of Send did is not done again."""
+    # Save the audio file now that we know node.id; measured before it
+    # is encrypted: its seconds count toward the account's usage at a
+    # start until its cost is recorded
+    # (utils/recording_limits.pending_audio_seconds).
+    from backend.utils.recording_limits import finalized_upload_seconds
+    send_once.hold(send_key)
+    if node.audio_original_url is None:
+        waiting = []
+        url = _save_audio_file(
+            file, current_user.id, node.id, "original",
+            before_encrypt=lambda path: waiting.append(
+                finalized_upload_seconds(path)))
+        node.audio_original_url = url
+        node.audio_mime_type = file.mimetype
+        node.audio_pending_seconds = waiting[0] if waiting else None
+        db.session.add(node)
+        db.session.commit()
+        send_once.hold(send_key)
+
+    # -- Enqueue async transcription task
+    api_key = get_openai_chat_key(current_app.config)
+    if api_key and node.transcription_task_id is None:
+        from backend.tasks.transcription import transcribe_audio
+
+        # Derive local file path from the stored URL
+        rel_path = node.audio_original_url.replace("/media/", "")
+        local_path = str(AUDIO_STORAGE_ROOT / rel_path)
+
+        # Enqueue task. The reply model is passed only when a reply was
+        # asked for, so a plain upload is safe during a deploy. An upload
+        # that asks for a reply in the ~3 s between the gunicorn reload
+        # and the Celery restart can still reach an old worker, which
+        # fails the transcription on the unknown kwarg (accepted, #347).
+        task = transcribe_audio.delay(
+            node.id, local_path, file.filename,
+            **({"auto_reply_model": auto_reply_model}
+               if auto_reply_model else {}))
+
+        # Store task ID
+        node.transcription_task_id = task.id
+        db.session.commit()
+
+        current_app.logger.info(f"Enqueued transcription task {task.id} for node {node.id}")
+
+    return {
+        "id": node.id,
+        "audio_original_url": node.audio_original_url,
+        "content": node.content,
+        "node_type": node.node_type,
+        "created_at": iso_utc(node.created_at),
+        "transcription_status": node.transcription_status,
+        "transcription_task_id": node.transcription_task_id
+    }
+
+
+def _created_entry(node, parts):
+    """The answer for a text entry saved as *node* and, above the
+    per-entry cap, the further *parts* under it."""
     return jsonify({
         "id": node.id,
         "content": node.get_content(),
@@ -941,8 +1011,10 @@ def update_node(node_id):
         node = Node.query.filter_by(id=node.id).populate_existing() \
             .with_for_update().one()
         stored = node.get_content()
+        # Save pressed again after a lost answer (#1008): the text is the
+        # one being saved, so nothing newer is lost by going on.
         if stored != base_content and (
-                new_content != base_content
+                new_content not in (base_content, stored)
                 or _widens_access(node, data)):
             # A text made on an older version, or a setting that lets more
             # people or AI read a text the form never showed (#799
@@ -1170,9 +1242,17 @@ def update_node(node_id):
     # (or refetches the focal node when it edited an ancestor/child), so
     # re-serializing the whole thread here was pure waste: one full
     # subtree walk and a KMS unwrap per descendant on every save.
+    own_fields = _focal_own_fields(node, current_user.id)
+    if "ai_usage" in data:
+        # What a reply under it starts with from now on, as GET answers it:
+        # a reply form that is open on the page follows. Also when nothing
+        # changed here: the page may still hold the AI usage from before a
+        # change made elsewhere.
+        from backend.utils.draft_settings import reply_start_ai_usage
+        own_fields["reply_ai_usage"] = reply_start_ai_usage(node, current_user)
     body = {
         "message": "Node updated",
-        "node": _focal_own_fields(node, current_user.id),
+        "node": own_fields,
         "descendants_updated": len(cascaded),
     }
     if kept_from_train:
@@ -1899,17 +1979,33 @@ def get_models():
     Response, the Account default). A read-only model (read, not chat)
     stays in the list so the Read picker can offer it; a client that
     ignores ``chat`` still cannot chat with it (a reply that is not a
-    read is refused with 400 ``code: model_read_only``)."""
+    read is refused with 400 ``code: model_read_only``).
+
+    ``read`` is this user's: the models they may run a Glean on
+    (glean.glean_choices; Peter, 2026-12-21): every read model for an
+    admin, Luna and Haiku for everyone else, an account that keeps to one
+    provider too. ``glean_name`` is the name the Glean picker shows
+    for such a model: the display name for an admin, the name without its
+    version for everyone else ("Luna", "Haiku"). The routes refuse any
+    other model for a Glean (routes/read.py), so the list is for display
+    only, and an older app that reads ``read`` alone already shows the
+    person's own choices."""
+    from backend.utils.glean import glean_choices, glean_labels
     supported = current_app.config["SUPPORTED_MODELS"]
-    models = [
-        {"id": model_id, "name": cfg["display_name"],
-         "provider": cfg["provider"],
-         "featured": bool(cfg.get("featured")),
-         "read": bool(cfg.get("read")),
-         "chat": bool(cfg.get("chat", True))}
-        for model_id, cfg in supported.items()
-        if "provider" in cfg and not cfg.get("deprecated")
-    ]
+    choices = glean_choices(current_user)
+    labels = glean_labels(current_user, choices)
+    models = []
+    for model_id, cfg in supported.items():
+        if "provider" not in cfg or cfg.get("deprecated"):
+            continue
+        entry = {"id": model_id, "name": cfg["display_name"],
+                 "provider": cfg["provider"],
+                 "featured": bool(cfg.get("featured")),
+                 "read": model_id in labels,
+                 "chat": bool(cfg.get("chat", True))}
+        if model_id in labels:
+            entry["glean_name"] = labels[model_id]
+        models.append(entry)
     return jsonify({"models": models}), 200
 
 

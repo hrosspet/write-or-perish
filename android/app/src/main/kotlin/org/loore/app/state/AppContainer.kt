@@ -3,6 +3,7 @@ package org.loore.app.state
 import android.content.Context
 import android.os.Build
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
@@ -31,9 +32,10 @@ import java.io.File
 /**
  * The application-scoped objects (§2): preferences, the client with its
  * in-memory cookie jar, the encrypted session store, and [AppState]. Made once
- * per process, from the first launch's options.
+ * per process, from the first launch's options. [process]: when the app comes
+ * to the front and leaves it (a test gives its own).
  */
-class AppContainer(context: Context, val options: LaunchOptions) {
+class AppContainer(context: Context, val options: LaunchOptions, private val process: Lifecycle = ProcessLifecycleOwner.get().lifecycle) {
     private val appContext = context.applicationContext
 
     /** The main-thread scope everything app-wide runs in. */
@@ -107,6 +109,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         if (started) return
         started = true
         app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
+        // Before the first screen: opened without a connection, it says so.
+        NetworkStatus(appContext, app.online).start()
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
         // A web flow the process ended left the web view's store as it was (with the sign-in it carried).
@@ -126,13 +130,22 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         scope.launch { app.start() }
         // Nothing closes after a content deletion or restore while a recording runs (no audio yet: none runs).
         app.recordingInProgress = { audioCenter?.recordingInProgress?.value == true }
-        // Payments (#438): a subscription started or ended on the web shows
-        // when the app comes back, not only at the next launch.
-        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+        // A Logout while a recording runs asks, and sends its last piece first (#768).
+        app.recordingRunning = { audioCenter?.isRecording == true }
+        app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
+        // The first request after a return can fail because the connection isn't back yet.
+        scope.launch {
+            app.online.drop(1).collect { if (it && org.loore.app.audio.Alerts.appInFront) launch { app.refreshOnReturn() } }
+        }
+        // What changed on another device shows when the app comes back, not only at the next launch: a
+        // subscription started or ended on the web (#438), the account's defaults (A.254).
+        process.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                scope.launch { app.refreshPayments() }
+                scope.launch { app.refreshOnReturn() }
                 // A deletion of the content may have reached its date or finished (#268).
                 scope.launch { app.refreshDataDeletionIfPending() }
+                // A deleted account's date may have passed since: its recorded audio goes (#777). At the app's start too.
+                uploads.uploader.removeEnded()
                 // The profile watcher polls only while the app is in front (review 3, finding 5).
                 app.profileWatcher.resume()
                 org.loore.app.audio.Alerts.appInFront = true

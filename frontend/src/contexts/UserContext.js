@@ -1,10 +1,15 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import api from "../api";
 import { freePeriodMessageOf, markSpendBlocked } from "../utils/spendCap";
 import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
+import { isDue } from "../utils/accountDefaults";
+import { onPageReturn } from "../utils/pageReturn";
+
+const DEFAULTS = ["default_privacy_level", "default_ai_usage"];
+const defaultsOf = (user) => Object.fromEntries(DEFAULTS.map((name) => [name, user[name]]));
 
 // Create a new context
 const UserContext = createContext(null);
@@ -14,14 +19,48 @@ export const UserProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const userRef = useRef(null);
+  userRef.current = user;
+  // The readings of the account: how many were asked for, whether the newest
+  // one is under way, when the last one that counted was asked for, and how
+  // often the user was changed on this page.
+  const readingsRef = useRef({ asked: 0, underWay: false, readAt: null, changes: 0 });
 
-  // Fetch current user info when the provider mounts. profile=0: only `user`
-  // is read here, so the server leaves out the profile and decrypts nothing
-  // on an app load (#481); the Profile page asks for the profile itself.
+  // Every change made here goes through this one, so that an answer that was
+  // asked for before it is known to be older.
+  const changeUser = useCallback((next) => {
+    readingsRef.current.changes += 1;
+    setUser(next);
+  }, []);
+
+  // Asks for the user. profile=0: only `user` is read here, so the server
+  // leaves out the profile and decrypts nothing (#481); the Profile page asks
+  // for the profile itself. The answer `counts` for the account's defaults if
+  // no newer one was asked for and nothing was changed here meanwhile.
+  const askForUser = useCallback(() => {
+    const readings = readingsRef.current;
+    readings.asked += 1;
+    readings.underWay = true;
+    const { asked, changes } = readings;
+    const at = Date.now();
+    const isNewest = () => asked === readings.asked;
+    const ended = () => { if (isNewest()) readings.underWay = false; };
+    return api.get("/dashboard", { params: { profile: 0 } }).then((response) => {
+      ended();
+      const fresh = response.data.user;
+      const counts = isNewest() && changes === readings.changes;
+      if (fresh && counts) readings.readAt = at;
+      return { fresh, counts, isNewest: isNewest() };
+    }, (err) => {
+      ended();
+      throw err;
+    });
+  }, []);
+
+  // Fetch current user info when the provider mounts.
   useEffect(() => {
-    api.get("/dashboard", { params: { profile: 0 } })
-      .then((response) => {
-        const fetchedUser = response.data.user;
+    askForUser()
+      .then(({ fresh: fetchedUser }) => {
         // Before any form reads them: choices this browser remembers stay
         // with the account that made them (utils/deviceChoices).
         if (fetchedUser) choicesSignedIn(fetchedUser.id);
@@ -50,7 +89,7 @@ export const UserProvider = ({ children }) => {
           if (browserTz && fetchedUser && browserTz !== fetchedUser.timezone) {
             api.patch("/dashboard/timezone", { timezone: browserTz })
               .then(() => {
-                setUser((prev) =>
+                changeUser((prev) =>
                   prev ? { ...prev, timezone: browserTz } : prev
                 );
               })
@@ -69,31 +108,72 @@ export const UserProvider = ({ children }) => {
         setError(err);
         setLoading(false);
       });
-  }, []);
+  }, [askForUser, changeUser]);
 
   // The user just wrote an entry (Voice or Text): from now on the screens
   // ask "What's on your mind?" instead of the welcome question (#391).
   // Set here rather than refetched from /dashboard.
   const markHasOwnEntries = useCallback(() => {
-    setUser((prev) => (prev && prev.has_own_entries === false
+    changeUser((prev) => (prev && prev.has_own_entries === false
       ? { ...prev, has_own_entries: true }
       : prev));
-  }, []);
+  }, [changeUser]);
 
   // Read the user again: after the terms are accepted, the server may
   // offer what it could not before (an uninvited account's free period is
   // offered only once the current terms are accepted, so the first
   // who-am-I had none and the subscribe page would stay).
   const reloadUser = useCallback(() => (
-    api.get("/dashboard", { params: { profile: 0 } })
-      .then((res) => {
-        if (res?.data?.user) {
-          rememberSubscription(res.data.user);
-          setUser(res.data.user);
-        }
+    askForUser()
+      .then(({ fresh, counts }) => {
+        if (!fresh) return;
+        rememberSubscription(fresh);
+        setUser((prev) => (counts || prev?.id !== fresh.id
+          ? fresh : { ...fresh, ...defaultsOf(prev) }));
       })
       .catch(() => {})
-  ), []);
+  ), [askForUser]);
+
+  // Default privacy and Default AI usage as the account has them now: they may
+  // have changed on another device (A.254). Nothing waits for the answer. Only
+  // the two are taken from it, so no page changes under the person for another
+  // reason. A failure changes nothing.
+  const readDefaults = useCallback(() => {
+    const id = userRef.current?.id;
+    if (id == null) return;
+    askForUser()
+      .then(({ fresh, counts, isNewest }) => {
+        if (!isNewest || fresh?.id !== id) return;
+        if (!counts) {
+          // Changed here meanwhile: the answer can be older than that.
+          readDefaults();
+          return;
+        }
+        setUser((prev) => (prev?.id === id && DEFAULTS.some((name) => prev[name] !== fresh[name])
+          ? { ...prev, ...defaultsOf(fresh) } : prev));
+      })
+      .catch(() => {});
+  }, [askForUser]);
+
+  // A new entry's form or Voice opens: not while an answer is on its way, nor
+  // within 30 seconds of the last reading that succeeded.
+  const refreshAccountDefaults = useCallback(() => {
+    const { underWay, readAt } = readingsRef.current;
+    if (!underWay && isDue(readAt, Date.now())) readDefaults();
+  }, [readDefaults]);
+
+  // The page is in front again, or the connection is back: always, also while
+  // an earlier request hangs.
+  useEffect(() => {
+    const onReturn = () => readDefaults();
+    const stop = onPageReturn(onReturn);
+    // Another window lay beside or over this one: the page was visible.
+    window.addEventListener("focus", onReturn);
+    return () => {
+      stop();
+      window.removeEventListener("focus", onReturn);
+    };
+  }, [readDefaults]);
 
   // Payments on (#438): the server says the account is not let in (its
   // first payment failed, say): read the user again, so the app shows
@@ -105,27 +185,17 @@ export const UserProvider = ({ children }) => {
   // read again once that has ended.
   useEffect(() => {
     let waiting = false;
-    const readAgain = () => {
-      api.get("/dashboard", { params: { profile: 0 } })
-        .then((res) => {
-          if (res?.data?.user) {
-            rememberSubscription(res.data.user);
-            setUser(res.data.user);
-          }
-        })
-        .catch(() => {});
-    };
     const onNoSubscription = () => {
       if (isRecordingActive()) {
         waiting = true;
         return;
       }
-      readAgain();
+      reloadUser();
     };
     const unsubscribe = subscribeRecording((active) => {
       if (!active && waiting) {
         waiting = false;
-        readAgain();
+        reloadUser();
       }
     });
     window.addEventListener("loore:no-subscription", onNoSubscription);
@@ -133,10 +203,10 @@ export const UserProvider = ({ children }) => {
       unsubscribe();
       window.removeEventListener("loore:no-subscription", onNoSubscription);
     };
-  }, []);
+  }, [reloadUser]);
 
   return (
-    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries, reloadUser }}>
+    <UserContext.Provider value={{ user, loading, error, setUser: changeUser, markHasOwnEntries, reloadUser, refreshAccountDefaults }}>
       {children}
     </UserContext.Provider>
   );

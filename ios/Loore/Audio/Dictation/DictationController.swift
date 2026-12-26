@@ -33,12 +33,17 @@ final class DictationController {
     struct Callbacks {
         /// Before recording starts (the form keeps its current text).
         var started: () -> Void = {}
+        /// The server has the recording's session: its id.
+        var session: (String) -> Void = { _ in }
         /// The whole transcript so far.
         var transcript: (String) -> Void = { _ in }
         /// Transcription finished: the session id (for `save-as-node`) and the transcript.
         var finished: (String, String) -> Void = { _, _ in }
         /// Failed or refused; `spendCapped` = the cap refused the start (a toast was shown).
         var failed: (String?, Bool) -> Void = { _, _ in }
+        /// All of a recording left behind (`leave`) is on the server, which offers it from now
+        /// on: a setting chosen for it that is still here goes first (A.245).
+        var left: () async -> Void = {}
     }
 
     @ObservationIgnored var callbacks = Callbacks()
@@ -138,6 +143,7 @@ final class DictationController {
                 return
             }
             self.sessionId = sid
+            self.callbacks.session(sid)
             do {
                 try app.audio.session.activateForRecording(microphone: !app.audio.usesDebugAudioFile)
                 let recorder = self.makeRecorder()
@@ -168,6 +174,7 @@ final class DictationController {
         let recorder = VoiceRecorder(uploader: uploader, debugFile: debugFile)
         recorder.onFatal = { [weak self] message in self?.fatalUpload(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
+        recorder.onRefused = { [weak self] in self?.stop() }
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in
             self?.holdForInterruption("Recording paused — the microphone stopped after an audio device change. Everything up to here is saved. Press Resume to continue.")
@@ -281,7 +288,9 @@ final class DictationController {
         state = .finalizing
         tickTask?.cancel()
         endInterruption()
+        VoiceRecorder.finishing.insert(sid)
         flowTask = Task { [weak self] in
+            defer { VoiceRecorder.finishing.remove(sid) }
             guard let self else { return }
             let outcome = await recorder.stop()
             app.audio.session.deactivate()
@@ -304,7 +313,10 @@ final class DictationController {
             if !outcome.failed.isEmpty {
                 // Finalizing now would leave those chunks out of the transcript (B1).
                 app.audio.sounds.playError()
-                self.fail(VoiceTurnController.missingChunksMessage)
+                // Refused by the server (#755): in its words, also as a
+                // notification for a dictation in the background.
+                if let refusal = outcome.refusal { LocalNotifier.post(.recordingStopped, body: refusal) }
+                self.fail(outcome.refusal ?? VoiceTurnController.missingChunksMessage)
                 return
             }
             do {
@@ -328,6 +340,8 @@ final class DictationController {
                 return
             }
             recorder.forget(sessionId: sid)
+            // On the server now: a form opened again shows the text as it comes.
+            VoiceRecorder.finishing.remove(sid)
             await self.pollUntilDone(sid, gen)
         }
     }
@@ -442,8 +456,12 @@ final class DictationController {
             }
             generation += 1
             let api = app.api
+            let callbacks = callbacks
             let left = recorder.leave(
-                release: { sid in _ = try? await api.data(for: .streamingRelease(sid)) },
+                release: { sid in
+                    await callbacks.left()
+                    _ = try? await api.data(for: .streamingRelease(sid))
+                },
                 discard: { sid in _ = try? await api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid))) })
             [sseTask, flowTask, tickTask].forEach { $0?.cancel() }
             app.audio.session.deactivate()
@@ -463,8 +481,9 @@ final class DictationController {
         }
     }
 
-    /// Sign-out (`AudioCenter.signedOut`): everything stops at once, and the
-    /// segment not yet cut is dropped. Stored chunks stay on the server.
+    /// Everything stops at once, and the segment not yet cut is dropped. Stored
+    /// chunks stay on the server. (A sign-out leaves a running recording,
+    /// `leave()`, and cancels only what is not recording.)
     func cancel() {
         generation += 1
         recorder?.cancel()

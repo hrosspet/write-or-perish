@@ -31,6 +31,11 @@ data class SubscriptionState(
     val freeMonthActive: Boolean = false,
     val freeMonthStart: Instant? = null,
     val freeMonthUntil: Instant? = null,
+    /** The free month ended before the payment provider is live (A.225): kept open until subscriptions open. */
+    val freeMonthKeptOpen: Boolean = false,
+    /** An alpha account on the Beta's waiting list (A.225): the row is the server's [waitingListMessage]. */
+    val waitingList: Boolean = false,
+    val waitingListMessage: String? = null,
 ) {
     val levelName: String?
         get() = when (level) {
@@ -55,6 +60,10 @@ data class SubscriptionState(
         paymentsOpen: Boolean = true,
     ): String {
         val live = status in setOf("trialing", "active", "past_due")
+        // On the Beta's waiting list (A.225): the server's sentence.
+        if (waitingList && !live && !waitingListMessage.isNullOrEmpty()) return waitingListMessage
+        // An alpha tester's month ended before subscriptions open: kept open.
+        if (alphaTester && freeMonthKeptOpen && !live) return FREE_MONTH_KEPT_OPEN_TEXT
         if (!paymentsOpen && !live) {
             if (freePeriod != null && freePeriod.state == "running" && planSetByHand) {
                 return FreePeriodText.accountRunningNotOpen(freePeriod.endsAt, zone)
@@ -103,6 +112,10 @@ data class SubscriptionState(
     }
 
     companion object {
+        /** The web's `FREE_MONTH_KEPT_OPEN_TEXT` (utils/subscription.js). */
+        const val FREE_MONTH_KEPT_OPEN_TEXT = "Your free month as an alpha tester has ended. Subscriptions are not " +
+            "open yet, so Loore stays open for you until they are."
+
         /** "November 5, 2026" in UTC: month first, the web's `formatDay` in an en-US browser. */
         fun day(instant: Instant): String = LooreDateFormat.longDay(instant, ZoneOffset.UTC)
 
@@ -124,6 +137,9 @@ data class SubscriptionState(
             freeMonthActive = o.bool("free_month_active", false),
             freeMonthStart = o.instant("free_month_start"),
             freeMonthUntil = o.instant("free_month_until"),
+            freeMonthKeptOpen = o.bool("free_month_kept_open", false),
+            waitingList = o.bool("waiting_list", false),
+            waitingListMessage = o.string("waiting_list_message"),
         )
     }
 }

@@ -55,3 +55,17 @@ test('with AI usage None it is a plain entry with those settings', async () => {
   expect(url).toBe('/drafts/streaming/sess-1/save-as-node');
   expect(body).toEqual({ content: 'Said aloud.', privacy_level: 'private', ai_usage: 'none' });
 });
+
+test.each([
+  ['a typed entry', undefined, 'chat', '/textmode/start'],
+  ['a recorded entry', 'sess-1', 'chat', '/drafts/streaming/sess-1/save-as-node'],
+  ['a typed entry without AI', undefined, 'none', '/nodes/'],
+  ['a recorded entry without AI', 'sess-1', 'none', '/drafts/streaming/sess-1/save-as-node'],
+])('%s goes with the key of its Send (#1008)', async (_name, session, aiUsage, route) => {
+  await mockNodeFormProps.onSubmitOverride({
+    content: 'A thought.', privacy_level: 'private', ai_usage: aiUsage,
+    streaming_session_id: session, send_key: 'k1',
+  });
+  expect(mockPost).toHaveBeenCalledTimes(1);
+  expect(mockPost).toHaveBeenCalledWith(route, expect.objectContaining({ send_key: 'k1' }));
+});

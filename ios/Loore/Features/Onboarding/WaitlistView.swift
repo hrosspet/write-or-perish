@@ -273,8 +273,9 @@ struct WaitlistView: View {
         resent = false
         Task {
             do {
-                let state: EmailState = try await app.api.post(APIPath.email, json: ["email": .string(address)])
-                app.applyEmailState(state)
+                let _: EmailState = try await app.forThisSignIn({
+                    try await app.api.post(APIPath.email, json: ["email": .string(address)])
+                }, take: app.applyEmailState)
                 editing = false
                 resent = isResend
             } catch let apiError as APIError {
@@ -291,9 +292,9 @@ struct WaitlistView: View {
 /// A.202): asked only when Loore knows what it has for the person's X account
 /// (the server's `prefill_offer`), never when it found nothing. Two equal-weight
 /// buttons, nothing preselected. On the waitlist and welcome screens it is one
-/// element the person can leave; in the no-invitation flow (`FirstQuestionView`,
-/// `inFlow`) it is the step before the first question, with no label, and
-/// `onDone` follows the wait.
+/// element the person can leave; in the no-invitation flow (`StepBeforeHomeView`,
+/// `inFlow`) it is the step before Home, with no label, and `onDone` follows
+/// the wait.
 struct PrefillConsentCard: View {
     var eyebrow = "While you wait"
     var inFlow = false

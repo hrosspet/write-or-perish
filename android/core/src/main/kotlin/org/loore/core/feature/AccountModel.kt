@@ -179,7 +179,7 @@ class AccountModel(private val app: AppState) {
         if (_state.value.xSaving) return
         _state.update { it.copy(xSaving = true, xMessage = null) }
         try {
-            app.applyDataDeletion(app.api.get(ApiPath.ACCOUNT_DATA) { it })
+            app.forThisSignIn({ app.api.get(ApiPath.ACCOUNT_DATA) { it } }, app::applyDataDeletion)
         } catch (_: ApiError) {
         }
         _state.update { it.copy(xSaving = false) }
@@ -206,8 +206,9 @@ class AccountModel(private val app: AppState) {
             ApiRequest("DELETE", ApiPath.DISCONNECT_X)
         }
         val message = try {
-            val answer = app.api.send(request, DisconnectXAnswer::from)
-            app.markXDisconnected(bookmarkSyncKept = answer.bookmarkSync == DisconnectXAnswer.BookmarkSync.KEPT)
+            val answer = app.forThisSignIn({ app.api.send(request, DisconnectXAnswer::from) }) {
+                app.markXDisconnected(bookmarkSyncKept = it.bookmarkSync == DisconnectXAnswer.BookmarkSync.KEPT)
+            }
             Message(Kind.SUCCESS, disconnectXMessage(answer))
         } catch (e: ApiError) {
             Message(Kind.ERROR, e.userMessage("Could not disconnect X."))
@@ -242,7 +243,7 @@ class AccountModel(private val app: AppState) {
         if (_state.value.emailSaving) return false
         _state.update { it.copy(emailSaving = true, emailMessage = null) }
         return try {
-            app.applyEmailState(call())
+            app.forThisSignIn(call, app::applyEmailState)
             _state.update { it.copy(emailSaving = false, emailMessage = success?.let { s -> Message(Kind.SUCCESS, s) }) }
             true
         } catch (e: ApiError) {
@@ -375,7 +376,7 @@ class AccountModel(private val app: AppState) {
 
     /**
      * The Glean row's helper: with the sources listed it names them, not the
-     * tweets (an account without X data may glean News only; the web's words).
+     * tweets (an account may glean News only; the web's words).
      */
     val gleanHelper: String
         get() = if (gleanSourceChoices != null) GLEAN_SOURCES_HELPER else Switch.GLEAN.helper.orEmpty()
@@ -561,7 +562,7 @@ class AccountModel(private val app: AppState) {
 
         /** What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers. */
         const val OPENAI_PATHS_NOTE =
-            "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+            "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI."
 
         /** The note under the helper: only when the account's own provider is Anthropic. */
         fun backgroundTasksNote(user: CurrentUser?): String? =
@@ -663,7 +664,7 @@ class AccountModel(private val app: AppState) {
         /** What each answer does and what stays (web `tweetSeedHelp`, A.202). */
         fun tweetSeedHelp(user: CurrentUser): String {
             val text = "With Yes, Loore fills your account with your public tweets as @${tweetSeedHandle(user)} " +
-                "from the Community Archive, as private entries that only you can read, and " +
+                "from the Community Archive, as private entries that no other user can read, and " +
                 "drafts your profile from them. With No, it brings in no more of them and leaves the ones it " +
                 "brought in out whenever it reads through your writing. What it already " +
                 "made stays: those tweets, which you can delete, and your profile and " +

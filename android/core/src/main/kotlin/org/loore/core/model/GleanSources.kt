@@ -64,6 +64,22 @@ object GleanSources {
         WORLD_RISKS to "The Sentinel monitor's selection: the news its forecasters flag as bearing on large-scale risks.",
     )
 
+    /**
+     * The heading of a fresh Text or Voice screen opened from Home's Glean card
+     * (the owner's words, 2026-12-22; web `GLEAN_QUESTION`).
+     */
+    const val QUESTION = "What are you up to today?"
+
+    /** The quiet line under that question, by the chosen source (web `gleanLine`). */
+    fun line(source: String?): String {
+        val what = when (source) {
+            NEWS -> "today's news"
+            WORLD_RISKS -> "the latest world risks"
+            else -> "today's tweets"
+        }
+        return "Loore looks through $what for what could help. After Loore replies, press Glean."
+    }
+
     /** The prompt a glean of each source attaches (web `SOURCE_OF_PROMPT_KEY`). */
     val sourceOfPromptKey = mapOf(
         "read" to PEOPLE, "read_thread" to PEOPLE, "read_news" to NEWS, "read_world_risks" to WORLD_RISKS,

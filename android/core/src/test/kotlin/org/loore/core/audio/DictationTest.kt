@@ -75,8 +75,8 @@ class FakeDictationPlatform(private val recorder: () -> VoiceRecording) : Dictat
         events += "sound.59"
     }
 
-    override fun postNotice(notice: LocalNotice) {
-        events += "post ${notice.name}"
+    override fun postNotice(notice: LocalNotice, body: String?) {
+        events += "post ${notice.name}" + (body?.let { ": $it" } ?: "")
     }
 
     override fun withdrawNotice(notice: LocalNotice) {
@@ -568,6 +568,22 @@ class DictationControllerTest : StubbedAppTest() {
         assertTrue(platform.events.contains("sound.error"))
         assertTrue(eventually { heard.finished.isNotEmpty() })
         assertTrue(calls.contains("POST /api/drafts/streaming/d1/finalize"))
+    }
+
+    // #755: the server refused the dictation's audio.
+    @Test
+    fun aRefusedDictationStopsAtOnceInTheServersWords() = test {
+        val words = "You have several recordings that are not finished. Save, finish or discard one of them, then start a new one."
+        stubServer()
+        val d = dictation()
+        recording(d)
+        recorder.outcome = UploadOutcome(produced = 1, stored = 0, failed = listOf(0), refusal = words)
+        recorder.onRefused?.invoke()
+        assertEquals(DictationController.State.FINALIZING, d.state)
+        assertTrue(eventually { d.state == DictationController.State.ERROR })
+        assertEquals(listOf<Pair<String?, Boolean>>(words to false), heard.failures)
+        assertTrue(platform.events.toString(), platform.events.contains("post RECORDING_STOPPED: $words"))
+        assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
     }
 
     @Test
