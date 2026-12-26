@@ -362,6 +362,15 @@ FOUND = {
         edit("cello", "reword", 7), writing(14, 20_000, 1), REST,
         edit("cello", "trim", 4), edit("cello", "trim", 1),
         edit("river", "reword", also="clinic"), writing(6, 20_000, 2), REST],
+    # They write a sentence in three wordings in three forms and go back past
+    # two of them. Between two merges the second is there for one step.
+    2459: [
+        writing(26, 100_000, 24), REST, edit("river", "rewrite"),
+        ("go_back", {"to": 3}), edit("river", "rewrite"),
+        edit("river", "rewrite"), writing(18, 60_000, 1),
+        edit("river", "rewrite", 8), REST, ("go_back", {"to": 5}),
+        edit("clinic", "again", 6), edit("clinic", "rewrite", 3, "cello"),
+        ("hour", {}), ("collect", {}), REST],
 }
 
 # What stays, until a merge records which sentence gave way to which: these
@@ -388,7 +397,8 @@ COMES_BACK = {
 
 @pytest.mark.parametrize("seed", FOUND)
 def test_what_the_steered_stories_found(world, seed):
-    pw.tell(world, seed, "chain", FOUND[seed])
+    pw.tell(world, seed, "chain, batch" if seed == 2459 else "chain",
+            FOUND[seed])
     assert not world.known
 
 

@@ -1158,19 +1158,25 @@ class World:
         page that a rebuild had made on it. On that page another edit of
         the same sentence had taken its place already, one made on a text
         that did not show it. A run merges the one, then the page they
-        saved: until then the sentence is there. Not once the run is over,
-        unless it broke off: then until the next one."""
+        saved: until then the sentence is there. So is one whose place a
+        later wording had taken that the waiting edit changed. Not once the
+        run is over, unless it broke off: then until the next one."""
         if not (self.points is not None or self.pending() or self.broke_off):
             return False
         for version in waiting:
             saves = self._saves(rows, version.id)
             if (mark not in all_marks(version.get_content())
                     and any(mark in all_marks(rows[i].get_content())
+                            or self.subjects.get(mark) in self._subjects_of(i)
                             for i in saves)
                     and not any(mark in self.said.changes[i][0]
                                 for i in saves if i in self.said.changes)):
                 return True
         return False
+
+    def _subjects_of(self, save):
+        """The subjects of the sentences they changed in ``save``."""
+        return self.said.changes.get(save, ((), ()))[1]
 
     def _known_limit(self, rows, mark):
         """Two cases in which a sentence may be back for good. No merge
