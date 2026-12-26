@@ -900,10 +900,11 @@ def _last_word(user, version_ids, texts):
     contain: (those they wrote and did not remove after that, those they
     removed and did not write again). Where a point may stand inside a
     sentence, its two halves go together: one they wrote brings back the
-    other, unless they removed that one alone."""
+    other, unless they removed that one alone or had seen the two together
+    when they removed it."""
     from backend.utils.profile_edit_diff import (
         changed_sentences, other_halves, removed_alone)
-    stands, gone, alone, wrote = set(), set(), set(), []
+    stands, gone, alone, wrote, removed_in = set(), set(), set(), [], {}
     for before, save in profile_edits.saves_that_count(user, version_ids):
         before, after = (_diff_text(user.id, i, texts)
                          for i in (before, save))
@@ -912,15 +913,14 @@ def _last_word(user, version_ids, texts):
         gone = gone.difference(written).union(removed)
         alone = alone.difference(written).union(
             removed_alone(before, after, written, removed))
-        wrote.append((after, written))
-    seen = set()
-    for after, written in reversed(wrote):
-        # The newest save with a sentence says what its other half is.
-        own = stands.intersection(written) - seen
-        halves = other_halves(after, own, alone)
-        stands, gone = stands | (gone & halves), gone - halves
-        seen |= own | halves
-    return stands, gone
+        wrote.append((save, after, written))
+        for key in removed:
+            removed_in.setdefault(key, []).append(save)
+    halves = {(half, save) for save, after, written in wrote for half in
+              gone & other_halves(after, stands.intersection(written), alone)}
+    back = {half for half, save in halves if not profile_edits.any_contains(
+        user, removed_in[half], save)}
+    return stands | back, gone - back
 
 
 def _changes_alone(user, saves, later):

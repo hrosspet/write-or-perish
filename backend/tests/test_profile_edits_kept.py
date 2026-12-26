@@ -332,6 +332,18 @@ FOUND = {
         ("rebuild", {}), ("write", {"units": 90_000}), ("run", {}),
         ("go_back", {"to": 5}), edit("river", "rewrite", 4),
         edit("clinic", "trim", 8), REST],
+    # A model puts a few words before a sentence with "Mjr. Oyster" inside,
+    # and they replace it. Its second half was back for good.
+    1638: FINISHED[:1] + [
+        ("run", {}), ("rebuild", {}), edit("clinic"),
+        edit("river", "rewrite"), writing(6, 260_000, 2),
+        edit("river", "rewrite", 2), ("hour", {}),
+        edit("river", "rewrite", also="river"), REST,
+        edit("cello", "reword"), ("write", {"units": 90_000}), ("hour", {}),
+        ("run", {}), edit("cello", "trim"), edit("clinic", "trim", 1),
+        writing(1, 3_000, 6), edit("clinic", "rewrite", 7),
+        ("go_back", {"to": 2}), ("rebuild", {}),
+        edit("river", "rewrite", also="cello"), REST],
     # They delete a sentence with "Mjr. Parrot" inside, then change its end
     # in a form from before that. Its first half was missing.
     1650: FINISHED + [
