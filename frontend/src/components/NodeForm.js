@@ -363,10 +363,10 @@ const NodeForm = forwardRef(
     // choice made on this page that is still on its way there. `recorded`, and
     // not what the form starts with where the draft's own say null: this page's
     // copy of the account, or of the entry above, can be older than the server's.
-    const settingsOfRecording = useCallback((found) => ({
-      ...startRef.current, ...ownSettings(found), ...found.recorded,
-      ...choiceOnTheWay(found.session_id),
-    }), []);
+    const settingsOfRecording = useCallback((found) => {
+      const has = { ...startRef.current, ...ownSettings(found), ...found.recorded };
+      return { ...has, ...choiceOnTheWay(found.session_id, has) };
+    }, []);
 
     // A draft's own choice (null: none was made), as the server answers it:
     // already the stricter one where the entry, the thread or the account
@@ -374,7 +374,8 @@ const NodeForm = forwardRef(
     // in this form meanwhile was for an empty box: it counts where it is
     // stricter or where the draft has no choice, and is saved with the draft.
     const takeSettings = useCallback((loaded) => {
-      const draftsOwn = { ...ownSettings(loaded), ...choiceOnTheWay(loaded.session_id) };
+      const own = ownSettings(loaded);
+      const draftsOwn = { ...own, ...choiceOnTheWay(loaded.session_id, own) };
       chosenRef.current = ownSettings(strictestOf(chosenRef.current, draftsOwn));
       recordedRef.current = null;
       if (loaded.session_id) takeRecorded({ has: settingsOfRecording(loaded) });
@@ -633,11 +634,14 @@ const NodeForm = forwardRef(
         return;
       }
       // Its settings come with it, as they are now: somebody may have changed
-      // them since it was offered here. Not before: nobody can change the box
-      // until then, and what was typed there has its own.
+      // them since it was offered here, also after a choice made here (the
+      // stricter one counts then). Not before: nobody can change the box until
+      // then, and what was typed there has its own.
+      const { chosen, ...taken } = recordingRef.current;
+      const has = recorded ? settingsOfRecording({ ...left, recorded }) : taken.has;
+      const both = recorded ? strictestOf(chosen, has) : chosen;
       takeRecorded({
-        ...recordingRef.current,
-        ...(recorded && { has: settingsOfRecording({ ...left, recorded }) }),
+        has, chosen: Object.fromEntries(Object.keys(chosen).map((name) => [name, both[name]])),
       });
       endRecording();
       // From now on in the recording's own draft, also what was typed beside

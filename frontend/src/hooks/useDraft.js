@@ -219,14 +219,15 @@ export function useDraft(options = {}) {
 
   // What was chosen goes to the recording's own draft. *beside*: it was chosen
   // for another text, as it may be once the recording's doesn't come any more:
-  // then only what is stricter than what the recording has.
+  // then only what is stricter than what the recording has. It can have got
+  // something stricter elsewhere since, so the server compares once more.
   const saveForIt = useCallback((chosen, { beside } = {}) => {
     const recording = recordingRef.current;
-    const more = beside || recording.failed
-      ? stricterThan(recording.has, chosen) : chosen;
+    const onlyStricter = !!(beside || recording.failed);
+    const more = onlyStricter ? stricterThan(recording.has, chosen) : chosen;
     if (!Object.keys(more).length) return;
     recording.has = { ...recording.has, ...more };
-    if (recording.sessionId) saveForRecording(recording.sessionId, more);
+    if (recording.sessionId) saveForRecording(recording.sessionId, more, { onlyStricter });
   }, []);
 
   // Saves `chosen`, a setting the person just chose, at once with the draft's
@@ -240,7 +241,10 @@ export function useDraft(options = {}) {
     const held = sessionRef?.current;
     if (recording) {
       recording.chosen = { ...recording.chosen, ...chosen };
-      saveForIt(recording.chosen);
+      // Only this one: what was chosen before is there or on its way, and may
+      // have been followed by something stricter on another device. Without a
+      // session nameRecording sends them all.
+      saveForIt(chosen);
     // Once the text is in, only an earlier choice that is still on its way
     // there is followed by this one: it must not be the last to arrive.
     } else if (choiceOnTheWay(held)) saveForRecording(held, chosen);

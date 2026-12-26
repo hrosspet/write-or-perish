@@ -15,6 +15,7 @@ as numbers: ``chunk_100000`` comes after ``chunk_20000``.
 import pathlib
 import re
 import shutil
+import time
 from typing import NamedTuple
 
 from backend.utils.recording_pieces import stretch_of
@@ -22,6 +23,8 @@ from backend.utils.recording_pieces import stretch_of
 _AUDIO_RE = re.compile(
     r"(chunk|batch)_(\d+)(?:-(\d+))?([^.]*)\.(?:webm|mp4)(?:\.enc)?")
 _HEADER_RE = re.compile(r"init(?:\.(\d+))?(\.webm|\.mp4)(?:\.enc)?")
+# A request writes its ``upload-*`` file within seconds; a day is far longer.
+HALF_FINISHED_KEPT_FOR = 24 * 3600
 
 
 class AudioFile(NamedTuple):
@@ -84,6 +87,26 @@ def remove_folder(folder, logger):
             logger.info("Folder %s not empty yet: %s", folder.name,
                         exc.strerror)
     logger.warning("Folder %s could not be deleted", folder.name)
+
+
+def remove_half_finished(root=None):
+    """The daily clean-up (tasks/recording_cleanup): delete the ``upload-*``
+    files in the recordings' folders (``drafts/<uid>/<session>/``) that are
+    older than a day. The request that writes such a file puts the piece in
+    its place or takes the file away; one whose server was stopped does
+    neither, and the device sends that piece again. Nothing else is touched,
+    no piece and no folder. Returns the storage's FolderDeletion."""
+    from backend.utils import audio_storage
+    root = pathlib.Path(audio_storage.AUDIO_STORAGE_ROOT
+                        if root is None else root)
+    old = []
+    for path in root.glob("drafts/*/*/upload-*"):
+        try:
+            if time.time() - path.lstat().st_mtime > HALF_FINISHED_KEPT_FOR:
+                old.append(path)
+        except FileNotFoundError:
+            pass    # its request has just ended
+    return audio_storage.delete_files(old, root)
 
 
 def headers(folder, ext):
