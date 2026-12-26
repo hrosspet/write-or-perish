@@ -14,6 +14,8 @@ struct NodeTarget: Identifiable, Equatable {
     var hasPromptArtifact: Bool
     /// Fetched through the X API: the editor offers no Train (#689).
     var trainRefused = false
+    /// The AI usage a reply starts with there, where the page knows it.
+    var replyAIUsage: AIUsage?
 }
 
 /// State and behaviour of one thread screen (web `NodeDetail`, map D §1, §4.7–4.8, §5).
@@ -31,7 +33,18 @@ final class ThreadModel {
     var accountAIOff: Bool { AccountAI.off(app?.user?.defaultAIUsage) }
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
-    private(set) var node: NodeDetail?
+    private(set) var node: NodeDetail? {
+        didSet {
+            changes += 1
+            if oldValue == nil, let node { isLong = node.ancestors.count > ThreadRows.mostAbove }
+        }
+    }
+    /// Raised by everything this page changes or saves in its thread: an edit, a tick, a pin, a
+    /// deleted reply, a decision, a finished reply. See `latestEntry`.
+    @ObservationIgnored private var changes = 0
+    /// Many entries above the open one when the page was opened: how the page is laid out
+    /// (`ThreadRows`). It stays so while the page is open.
+    @ObservationIgnored private(set) var isLong = false
     private(set) var loading = true
     /// Replaces the page, as on the web.
     private(set) var pageError: String?
@@ -74,6 +87,24 @@ final class ThreadModel {
     /// The Glean button's own model (read models only, #355): the picker beside
     /// it, for everyone who gleans (#435, Peter 2026-10-09); nil until it loads.
     var readModel: String?
+    /// The read model the person picked in that picker on this page, else nil.
+    private(set) var pickedReadModel: String?
+
+    /// The Glean picker's row was chosen (not the default it fills in by itself).
+    func readModelPicked(_ id: String) {
+        readModel = id
+        pickedReadModel = id
+    }
+
+    /// The model a Glean asked for on this page names: the one picked here, while
+    /// the picker still shows it. Otherwise none, and the server takes the default at
+    /// that moment (`resolve_read_model`), which follows the both-providers answer,
+    /// also one given after the page opened (second review of PR 960; LLM Response
+    /// does the same, #791).
+    var gleanRequestModel: String? {
+        guard let pickedReadModel, pickedReadModel == readModel else { return nil }
+        return pickedReadModel
+    }
     /// The Glean source chosen in the list beside Glean on this page
     /// (NEWS_GLEAN_V1); it is remembered on the server too. Nil: Glean's own
     /// default here (the reply's source, else the user's choice).
@@ -109,7 +140,9 @@ final class ThreadModel {
             // What the call wrote shows where it lives.
             ToolApprovalsModel.signalApproved(item, signals: app?.signals)
         }
-        approvals.onPendingChanged = { [weak app] _ in
+        checklistEdits.onSaved = { [weak self] in self?.changes += 1 }
+        approvals.onPendingChanged = { [weak self, weak app] _ in
+            self?.changes += 1
             // A Voice conversation in this thread may be waiting for this decision
             // (its Record, the lock screen's too, comes back when nothing waits).
             app?.audio.toolApprovalsDecidedElsewhere()
@@ -136,7 +169,7 @@ final class ThreadModel {
 
     var isLLMNode: Bool { node.map { $0.nodeType == .llm || $0.llmModel != nil } ?? false }
 
-    // MARK: "Only you see this reply" (2026-11-12)
+    // MARK: "No other user sees this reply" (2026-11-12)
 
     /// A private AI reply of the viewer's under a node others can read.
     func showsPrivateReplyNote(nodeType: NodeType, llmModel: String?, userId: Int?, parentUserId: Int?,
@@ -290,15 +323,8 @@ final class ThreadModel {
         guard let app else { return }
         loading = node == nil
         do {
-            // Opened from another node: fetched before the page opened (NodePrefetch),
-            // or still on its way after a slow answer (the same request, not a second).
-            let fetched: NodeDetail
-            switch node == nil ? NodePrefetch.shared.take(nodeId) : nil {
-            case .arrived(let detail)?: fetched = detail
-            case .inFlight(let request)?: fetched = try await request.value
-            case nil: fetched = try await app.api.nodeDetail(nodeId)
-            }
-            node = fetched
+            guard let fetched = try await latestEntry(app) else { return }
+            show(fetched)
             pageError = nil
             loading = false
             approvals.update(fetched.pendingApprovals, autoOpen: !firstLoadDone)
@@ -325,6 +351,38 @@ final class ThreadModel {
         await load()
         quotesVersion += 1
         refreshQuotesIfNeeded(force: true)
+    }
+
+    /// The entry as the server has it. An answer that was asked for before something was changed
+    /// or saved on this page can hold the entry as it was before that. It isn't shown: the page
+    /// waits for its saves and asks once more. Nil: that failed, and the page stays as it is.
+    private func latestEntry(_ app: AppState) async throws -> NodeDetail? {
+        var dropped = false
+        while true {
+            let asked = changes
+            let fetched: NodeDetail
+            do {
+                // Opened from another node: fetched before the page opened (NodePrefetch),
+                // or still on its way after a slow answer (the same request, not a second).
+                switch node == nil ? NodePrefetch.shared.take(nodeId) : nil {
+                case .arrived(let detail)?: fetched = detail
+                case .inFlight(let request)?: fetched = try await request.value
+                case nil: fetched = try await app.api.nodeDetail(nodeId)
+                }
+            } catch _ where dropped {
+                return nil
+            }
+            guard node != nil, changes != asked || checklistEdits.isSaving else { return fetched }
+            dropped = true
+            await checklistEdits.settled()
+        }
+    }
+
+    /// Puts the server's answer on the page, which is no change made here.
+    private func show(_ fetched: NodeDetail) {
+        let own = changes
+        node = fetched
+        changes = own
     }
 
     private func refreshQuotesIfNeeded(force: Bool = false) {
@@ -537,11 +595,10 @@ final class ThreadModel {
     /// the answer only when it is completed (web NodeDetail, #435 rework).
     private func reloadFinishedGleaning() {
         guard let app else { return }
-        let id = nodeId
         Task { [weak self] in
-            guard let fresh = try? await app.api.nodeDetail(id) else { return }
-            guard let self, self.nodeId == id, fresh.llmTaskStatus == .completed else { return }
-            self.node = fresh
+            guard let self, let fresh = try? await self.latestEntry(app),
+                  fresh.llmTaskStatus == .completed else { return }
+            self.show(fresh)
             self.refreshQuotesIfNeeded()
         }
     }
@@ -690,8 +747,11 @@ final class ThreadModel {
     func inlineReplySent(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
         guard app != nil, let newId = result.tipId ?? result.id else { return }
         do {
-            if let llmId = try await tryAutoGenerate(for: newId, chainAIUsages: chainAIUsages, autoGenerate: autoGenerate,
-                                                     entryPrivacy: result.privacy) {
+            let llmId = try await ReplyOnce.ask(result.sendKey, under: newId) {
+                try await self.tryAutoGenerate(for: newId, chainAIUsages: self.chainAIUsages, autoGenerate: autoGenerate,
+                                               entryPrivacy: result.privacy)
+            }
+            if let llmId {
                 openThread(newId, awaitLLM: llmId)
             } else {
                 openThread(newId, awaitLLM: nil)
@@ -714,7 +774,8 @@ final class ThreadModel {
             // plain note, as a typed one is below.
             var body: [String: JSONValue] = [
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
-                "ai_usage": .string(submission.aiUsage.rawString),
+                "ai_usage": .string(submission.aiUsage.rawString), "parent_id": .int(nodeId),
+                "send_key": .optional(submission.sendKey),
             ]
             if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
@@ -736,12 +797,14 @@ final class ThreadModel {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
+                "send_key": .optional(submission.sendKey),
             ]))
             return NodeFormResult(id: created.id)
         }
         var body: [String: JSONValue] = [
             "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
             "ai_usage": .string(submission.aiUsage.rawString), "auto_generate": .bool(auto),
+            "send_key": .optional(submission.sendKey),
         ]
         if let requestModel { body["model"] = .string(requestModel) }
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object(body))
@@ -881,10 +944,10 @@ final class ThreadModel {
         return nodeId
     }
 
-    /// The action row's Glean: on the model picked beside it, from `gleanTarget`,
-    /// of the source it names.
+    /// The action row's Glean: on the model picked beside it (none unpicked: the
+    /// server's default), from `gleanTarget`, of the source it names.
     func gleanHere() {
-        glean(under: gleanTarget, model: readModel, source: groupSource)
+        glean(under: gleanTarget, model: gleanRequestModel, source: groupSource)
     }
 
     /// "Glean for this reflection" in an entry's ⋯ menu: the user's own source,
@@ -954,6 +1017,8 @@ final class ThreadModel {
 
     func startVoice() {
         guard let app, !voiceLoading else { return }
+        // Before the request, which would have a reply written for this entry.
+        if app.returnToRecording() { return }
         voiceLoading = true
         pageError = nil
         Task {
@@ -1036,8 +1101,9 @@ final class ThreadModel {
         "There's a newer version of this entry, so your change wasn't saved. Go back and open it again before continuing."
 
     /// Ticks and the row "+" in the focal entry: shown at once, saved one after
-    /// the other, each only over the text the screen shows (#795).
-    @ObservationIgnored private let checklistEdits = ContentEditQueue()
+    /// the other, each only over the text the screen shows (#795). The proposal card under the
+    /// entry saves the same text and uses it too.
+    @ObservationIgnored let checklistEdits = ContentEditQueue()
 
     func applyContentEdit(_ edit: @escaping (String) -> String, failure: @escaping (String) -> String) {
         guard let app else { return }
@@ -1094,7 +1160,7 @@ final class ThreadModel {
         NodeTarget(id: node.id, content: node.content, privacy: node.privacyLevel, aiUsage: node.aiUsage,
                    childCount: node.childCount, hasChildren: node.childCount > 0 || !node.children.isEmpty,
                    hasTTS: node.hasTTS, hasPromptArtifact: node.systemPrompt.contextArtifacts?.prompt != nil,
-                   trainRefused: node.trainRefused)
+                   trainRefused: node.trainRefused, replyAIUsage: node.replyAIUsage)
     }
 
     func target(_ n: AncestorNode) -> NodeTarget {
@@ -1137,6 +1203,7 @@ final class ThreadModel {
     func editSaved(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
         guard let app, let node else { return }
         let wasFocal = editTarget?.id == node.id
+        changes += 1
         showEditForm = false
         editTarget = nil
         if result.descendantsUpdated > 0 {
@@ -1155,6 +1222,9 @@ final class ThreadModel {
         } else if let edited = result.editedNode {
             self.node?.content = edited.content
             self.node?.privacyLevel = edited.privacyLevel
+            // What a reply starts with changes with it. Where the answer doesn't name that, the
+            // reply form takes the new AI usage and asks.
+            if edited.replyAIUsage != nil || edited.aiUsage != node.aiUsage { self.node?.replyAIUsage = edited.replyAIUsage }
             self.node?.aiUsage = edited.aiUsage
             self.node?.updatedAt = edited.updatedAt
             self.node?.pinnedAt = edited.pinnedAt
@@ -1221,6 +1291,7 @@ final class ThreadModel {
                     URLQueryItem(name: "delete_descendants", value: withDescendants ? "true" : "false"),
                     URLQueryItem(name: "delete_orphaned_prompt", value: includePrompt ? "true" : "false"),
                 ])
+                changes += 1
                 let n = answer.scheduled ?? 1
                 app.toasts.show("Deleted \(n) node\(n == 1 ? "" : "s")")
                 app.signals.post(.logChanged)

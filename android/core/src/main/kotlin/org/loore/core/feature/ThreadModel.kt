@@ -164,6 +164,12 @@ class ThreadModel(
         app.prefs.setBool(PrefKey.AUTO_GENERATE, on)
     }
 
+    /**
+     * Raised by everything this page changes or saves in its thread: an edit, a tick, a pin, a
+     * deleted reply, a decision, a finished reply. See [latestEntry].
+     */
+    private var changes = 0
+
     /** Write tool calls waiting for the person's approval in this thread (2026-11-12). */
     val approvals = ToolApprovalsModel(app.api, nodeId, scope).also { model ->
         model.onApproved = { item ->
@@ -171,9 +177,12 @@ class ThreadModel(
             if (item.isArtifactWrite) app.signals.postArtifactsChanged()
             if (item.tool == "apply_todo_changes") app.signals.postTodoChanged()
         }
-        // A Voice conversation in this thread may be waiting for this decision
-        // (its Record, the lock screen's too, comes back when nothing waits).
-        model.onPendingChanged = { app.signals.postApprovalsDecided() }
+        model.onPendingChanged = {
+            changes++
+            // A Voice conversation in this thread may be waiting for this decision
+            // (its Record, the lock screen's too, comes back when nothing waits).
+            app.signals.postApprovalsDecided()
+        }
         // The reply's Actions taken (and what it changed) are new.
         model.onGroupDone = { scope.launch { reload() } }
     }
@@ -195,6 +204,7 @@ class ThreadModel(
 
     private fun patchNode(change: (NodeDetail) -> NodeDetail) {
         val current = _state.value.node ?: return
+        changes++
         setNode(change(current))
     }
 
@@ -254,7 +264,7 @@ class ThreadModel(
             return (node.ancestors.firstOrNull()?.privacyLevel ?: node.privacyLevel) == PrivacyLevel.PUBLIC
         }
 
-    /** "Only you see this reply": a private AI reply of the viewer's under a node others can read. */
+    /** "No other user sees this reply": a private AI reply of the viewer's under a node others can read. */
     fun showsPrivateReplyNote(n: TreeNode, parentPrivacy: PrivacyLevel?): Boolean = SharedThread.showsPrivateReplyNote(
         isAIReply = n.nodeType == NodeType.LLM || n.llmModel != null,
         owned = ownedByMe(n.userId, n.parentUserId, n.nodeType),
@@ -361,19 +371,7 @@ class ThreadModel(
     suspend fun load() {
         _state.update { it.copy(loading = it.node == null) }
         try {
-            val handoff = if (_state.value.node == null) prefetch?.take(nodeId) else null
-            val fetched = when (handoff) {
-                is NodePrefetch.Handoff.Arrived -> handoff.node
-                is NodePrefetch.Handoff.InFlight -> try {
-                    handoff.request.await()
-                } catch (e: ApiError) {
-                    throw e
-                } catch (e: Exception) {
-                    if (e is CancellationException && !handoff.request.isCancelled) throw e
-                    fetch(app.api, nodeId)
-                }
-                null -> fetch(app.api, nodeId)
-            }
+            val fetched = latestEntry()
             setNode(fetched)
             _state.update { it.copy(pageError = null, loading = false) }
             approvals.update(ToolApproval.list(fetched.pendingApprovals), autoOpen = !firstLoadDone)
@@ -385,6 +383,31 @@ class ThreadModel(
             // A page already shown stays (a failed reload); a first load says why.
             val shown = _state.value.node != null
             _state.update { it.copy(loading = false, pageError = if (shown) it.pageError else pageError(e)) }
+        }
+    }
+
+    /**
+     * The entry as the server has it. An answer that was asked for before something was changed or
+     * saved on this page can hold the entry as it was before that. It isn't shown: the page waits
+     * for its saves and asks once more.
+     */
+    private suspend fun latestEntry(): NodeDetail {
+        while (true) {
+            val asked = changes
+            val fetched = when (val handoff = if (node == null) prefetch?.take(nodeId) else null) {
+                is NodePrefetch.Handoff.Arrived -> handoff.node
+                is NodePrefetch.Handoff.InFlight -> try {
+                    handoff.request.await()
+                } catch (e: ApiError) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is CancellationException && !handoff.request.isCancelled) throw e
+                    fetch(app.api, nodeId)
+                }
+                null -> fetch(app.api, nodeId)
+            }
+            if (node == null || (changes == asked && !checklistEdits.isSaving)) return fetched
+            checklistEdits.settled()
         }
     }
 
@@ -720,8 +743,11 @@ class ThreadModel(
      * otherwise turns auto-generate off with the web's toast. A public or
      * circles entry gets no automatic reply, nor does one the server refuses
      * as shared (null). Any other refusal is thrown, the thread's length included.
+     * [sendKey]: the press that saved a new entry; its reply is asked for once (`AskOnce`).
      */
-    suspend fun tryAutoGenerate(parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null): Int? {
+    suspend fun tryAutoGenerate(
+        parentId: Int, chainAIUsages: List<AIUsage?>, entryPrivacy: PrivacyLevel? = null, sendKey: String? = null,
+    ): Int? {
         if (!autoGenerateActive(_autoGenerate.value)) return null
         if (entryPrivacy.isSharedWithOthers) return null
         if (atThreadLimit) return null
@@ -737,7 +763,7 @@ class ThreadModel(
             return null
         }
         return try {
-            requestLLM(parentId, automatic = true)
+            app.askOnce.ask(sendKey, parentId) { requestLLM(parentId, automatic = true) }
         } catch (e: ApiError) {
             if (e.isAutoGenerateOff) null else throw e
         }
@@ -750,7 +776,7 @@ class ThreadModel(
     suspend fun inlineReplySent(result: NodeFormResult) {
         val newId = result.tipId ?: result.id ?: return
         try {
-            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy)
+            val llmId = tryAutoGenerate(newId, chainAIUsages, result.privacy, result.sendKey)
             openThread(newId, llmId)
         } catch (e: CancellationException) {
             throw e
@@ -774,8 +800,36 @@ class ThreadModel(
     /** The Glean button's own model (read models only); null until its picker fills it in. */
     val readModel = MutableStateFlow<String?>(null)
 
-    /** A source chosen in the list beside Glean on this page. */
-    private var pickedSource: String? = null
+    /** The read model the person picked in that picker on this page, else null. */
+    private var pickedReadModel: String? = null
+
+    /** The Glean picker filled in its default by itself (not a pick). */
+    fun readModelSuggested(id: String) {
+        readModel.value = id
+    }
+
+    /** The Glean picker's row was chosen. */
+    fun readModelPicked(id: String) {
+        readModel.value = id
+        pickedReadModel = id
+    }
+
+    /**
+     * The model a Glean asked for on this page names: the one picked here, while the
+     * picker still shows it. Otherwise none, and the server takes the default at that
+     * moment, which follows the both-providers answer, also one given after the page
+     * opened (second review of PR 960; LLM Response does the same, #791).
+     */
+    val gleanRequestModel: String?
+        get() = pickedReadModel?.takeIf { it == readModel.value }
+
+    /**
+     * A source chosen in the list beside Glean on this page. The screen watches
+     * it: choosing the source the person already has changes nothing else.
+     */
+    val pickedGleanSource: StateFlow<String?> get() = _pickedGleanSource.asStateFlow()
+    private val _pickedGleanSource = MutableStateFlow<String?>(null)
+    private val pickedSource: String? get() = _pickedGleanSource.value
 
     val gleanEnabled: Boolean get() = app.capabilities.gleanEnabled
     val gleanThread: Boolean get() = node?.gleanThread ?: false
@@ -812,7 +866,7 @@ class ThreadModel(
     /** A source chosen beside Glean: Glean here gleans it, and it is remembered for the user. */
     fun chooseGleanSource(key: String) {
         if (key !in gleanKeys || key == groupSource) return
-        pickedSource = key
+        _pickedGleanSource.value = key
         app.setGleanSource(key)
     }
 
@@ -845,8 +899,8 @@ class ThreadModel(
             return nodeId
         }
 
-    /** The action row's Glean: on the model picked beside it, of the source it names. */
-    fun gleanHere() = glean(gleanTarget, readModel.value, groupSource)
+    /** The action row's Glean: on the model picked beside it (none unpicked: the server's default), of the source it names. */
+    fun gleanHere() = glean(gleanTarget, gleanRequestModel, groupSource)
 
     /** "Glean for this reflection": the user's own source, on the server's default model. */
     fun gleanFromMenu(targetId: Int) = glean(targetId, null, userSource)
@@ -863,7 +917,14 @@ class ThreadModel(
         _readLoading.value = true
         scope.launch {
             try {
-                val body = buildJsonObject { if (!model.isNullOrEmpty()) put("model", model) }
+                // A picked model goes with `model_picked`: for an account that keeps
+                // to one provider, a model of the other provider runs only then.
+                val body = buildJsonObject {
+                    if (!model.isNullOrEmpty()) {
+                        put("model", model)
+                        put("model_picked", true)
+                    }
+                }
                 val openId = app.api.post(org.loore.core.model.GleanSources.path(source, targetId), body) {
                     it.int("llm_node_id") ?: it.int("prompt_node_id")
                 }
@@ -978,6 +1039,7 @@ class ThreadModel(
                         put("content", content)
                         put("base_content", base)
                     }, NodeUpdateResponse::from)
+                    changes++
                 },
                 notify = { app.toasts.show(it, 8.0) },
                 newerMessage = NEWER_ENTRY_MESSAGE,
@@ -1066,6 +1128,7 @@ class ThreadModel(
     suspend fun editSaved(result: NodeFormResult) {
         val node = node ?: return
         val wasFocal = _state.value.editTarget?.id == node.id
+        changes++
         _state.update { it.copy(showEditForm = false, editTarget = null) }
         if (result.descendantsUpdated > 0) {
             val n = result.descendantsUpdated
@@ -1077,17 +1140,20 @@ class ThreadModel(
             return
         }
         val edited = result.editedNode
-        if (result.descendantsUpdated > 0) {
-            load()
-        } else if (edited != null) {
+        val usageChanged = edited != null && edited.aiUsage != node.aiUsage
+        if (edited != null) {
             patchNode {
                 it.copy(
                     content = edited.content, privacyLevel = edited.privacyLevel, aiUsage = edited.aiUsage,
                     updatedAt = edited.updatedAt, pinnedAt = edited.pinnedAt, hasTTS = edited.hasTTS,
                     permalink = edited.permalink, systemPrompt = edited.systemPrompt,
+                    // What a reply here starts with now: the form below follows it.
+                    replyAIUsage = edited.replyAIUsage ?: if (usageChanged) edited.aiUsage else it.replyAIUsage,
                 )
             }
         }
+        // An older server's answer does not name that value (under a gleaning it is the thread's): the page asks.
+        if (result.descendantsUpdated > 0 || (usageChanged && edited?.replyAIUsage == null)) load()
         refreshQuotesIfNeeded()
         val updated = this.node ?: return
         if (updated.isLLM || updated.llmModel != null) return
@@ -1149,6 +1215,7 @@ class ThreadModel(
                 _state.update { it.copy(pageError = "Error deleting node.") }
                 return@launch
             }
+            changes++
             val n = answer.scheduled ?: 1
             app.toasts.show("Deleted $n node${if (n == 1) "" else "s"}")
             app.signals.postLogChanged()

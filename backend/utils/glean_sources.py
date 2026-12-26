@@ -21,10 +21,11 @@ Who has which (owner, 2026-12-03; opened to everyone 2026-12-16):
     tick box per source: an admin sees all three (one Loore cannot offer
     yet greyed, with the sign-in command), anyone else only the sources
     offered to them. Unticked, a source is absent from the Glean menus.
-    The defaults: People ticked for an account with X or Community
-    Archive data, News and World risks ticked. With a *_FOR_ALL switch
-    on, Glean itself is on by default for every account in the gate
-    (glean.glean_default_on), so an account without X data gleans News.
+    The default: every source offered is ticked, People also without X
+    or Community Archive data (Peter, 2026-12-22: the tweets are read
+    against what the person says, which needs no X data of theirs). With
+    a *_FOR_ALL switch on, Glean itself is on by default for every
+    account in the gate (glean.glean_default_on).
   - The Glean button gleans the user's chosen source (User.glean_source,
     remembered on the server); the first enabled one while they have not
     chosen, or when the chosen one is no longer enabled.
@@ -83,20 +84,8 @@ def available(user, config=None):
 
 
 def default_ticked(user):
-    """The ticks while the user has not chosen: People with X or
-    Community Archive data (Glean's own default before News), News and
-    World risks on. People also for an account other than an admin's
-    that turned Glean on itself: before News was open to it, Glean was
-    the tweets, so that is what it chose (an explicit choice wins, as
-    for Glean's own switch)."""
-    from backend.utils.glean import has_x_or_archive_data
-
-    def people():
-        if (not _is_admin(user)
-                and getattr(user, "glean_enabled", None) is True):
-            return True
-        return has_x_or_archive_data(user)
-    return [s for s in ORDER if s != PEOPLE or people()]
+    """The ticks while the user has not chosen: every source."""
+    return list(ORDER)
 
 
 def ticked(user):

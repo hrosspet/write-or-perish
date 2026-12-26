@@ -2,6 +2,7 @@
 // Text screen ask the welcome page's question instead of "What's on your
 // mind?". (Voice is covered in VoicePage.test.js.)
 let mockUserCtx;
+jest.mock('../contexts/AudioContext', () => ({ useAudio: () => ({}) }));
 jest.mock('../contexts/UserContext', () => ({
   useUser: () => mockUserCtx,
 }));

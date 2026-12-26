@@ -660,7 +660,8 @@ def test_a_public_thread_with_a_private_prompt_root_is_listed_once_from_its_mess
     feed_item = _client(app, "ben").get(
         "/api/commons/feed").get_json()["items"][0]
     assert feed_item["permalink"] == f"/@anna/{slug}"
-    assert feed_item["reply_count"] == 1
+    # Ben's own reply is not a response to Ben (A.241).
+    assert feed_item["reply_count"] == 0
     assert "ANNA-PUBLIC-BODY" in feed_item["content"]
 
     anon = _client(app)
@@ -825,7 +826,7 @@ def test_a_thread_started_with_the_default_public_is_listed_by_its_message(
     item = _client(app, "ben").get("/api/commons/feed").get_json()["items"][0]
     assert item["permalink"] == f"/@anna/{slug}"
     assert item["username"] == "anna"
-    assert item["reply_count"] == 1
+    assert item["reply_count"] == 0
     assert "ANNA-PUBLIC-BODY" in item["content"]
 
     anon = _client(app)

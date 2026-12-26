@@ -32,8 +32,4 @@ enum class HomePurpose(val title: String, val description: String, val modeKey: 
 
     /** What a screen reader says the card opens. */
     fun openLabel(mode: Mode) = "$title ${mode.phrase}"
-
-    companion object {
-        const val HEADING = "What's on your mind?"
-    }
 }

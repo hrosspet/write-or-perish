@@ -97,23 +97,28 @@ test('an image source that is not a web URL shows its alt text only', () => {
   expect(screen.getByText('just words')).toBeInTheDocument();
 });
 
-test('links render as before: outside links open in a new tab, app paths in place', () => {
-  const onInternal = jest.fn();
+test('newTabHref: every link opens in a new tab at the address it returns, a bare link to a node too', () => {
   render(
-    <MarkdownBody onInternalLinkClick={onInternal}>
-      {'Read [the page](https://example.com/page) or [your account](/account).'}
+    <MarkdownBody newTabHref={(href) => (href.startsWith('/') ? `${href}?marked` : href)}>
+      {'Read [the page](https://example.com/page), [your account](/account) or [/node/5](/node/5).'}
     </MarkdownBody>,
   );
-  const outside = screen.getByRole('link', { name: 'the page' });
-  expect(outside).toHaveAttribute('href', 'https://example.com/page');
-  expect(outside).toHaveAttribute('target', '_blank');
-  expect(outside).toHaveAttribute('rel', 'noopener noreferrer');
+  const opens = (name, href) => {
+    const link = screen.getByRole('link', { name });
+    expect(link).toHaveAttribute('href', href);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  };
+  opens('the page', 'https://example.com/page');
+  opens('your account', '/account?marked');
+  opens('/node/5', '/node/5?marked');
+});
 
-  const inside = screen.getByRole('link', { name: 'your account' });
-  expect(inside).toHaveAttribute('href', '/account');
-  expect(inside).not.toHaveAttribute('target');
-  fireEvent.click(inside);
-  expect(onInternal).toHaveBeenCalledWith('/account');
+test('without newTabHref a link keeps its address and opens in a new tab', () => {
+  render(<MarkdownBody>{'See [your account](/account).'}</MarkdownBody>);
+  const link = screen.getByRole('link', { name: 'your account' });
+  expect(link).toHaveAttribute('href', '/account');
+  expect(link).toHaveAttribute('target', '_blank');
 });
 
 test("an outside link in a guest's reply tells search engines not to follow it", () => {

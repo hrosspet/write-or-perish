@@ -57,6 +57,7 @@ class SignOutRequest internal constructor(
             "signOut" to SignOutQuestion.SIGN_OUT,
             "everyAccount" to SignOutQuestion.EVERY_ACCOUNT,
             "logOut" to SignOutQuestion.LOG_OUT,
+            "whileRecording" to SignOutQuestion.WHILE_RECORDING,
             "plainLogOut" to SignOutQuestion.PLAIN_LOG_OUT,
         )
 

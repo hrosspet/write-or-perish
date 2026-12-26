@@ -149,6 +149,16 @@ def get_updates():
         for s in unread_sections_for(current_user, read_states)
     ]
 
+    # Before the terms are accepted (A.226) the apps show unread changelog
+    # sections first, so an announcement that explains new terms comes
+    # before them. Notifications and polls wait for the terms: a poll's
+    # "Draft with AI" would be a model call.
+    from backend.routes.dashboard import _terms_up_to_date
+    if not _terms_up_to_date(current_user):
+        return jsonify({
+            "changelog": changelog, "notifications": [], "polls": [],
+        }), 200
+
     unread = UserNotification.query.filter_by(
         user_id=current_user.id, status="unread"
     ).order_by(UserNotification.created_at.desc()).limit(20).all()

@@ -3,6 +3,7 @@ package org.loore.core.voice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.loore.core.audio.RecordingDevice
+import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.ToneSynth
 import org.loore.core.audio.VoiceRecorder
 import org.loore.core.feature.ToolApproval
@@ -148,6 +150,11 @@ class VoiceTurnController(
         /** The thread has a recorded message (a continued thread has its messages). */
         val hasRecordedMessage: Boolean = false,
         /**
+         * The reply that ended without any audio: the Voice screen writes the
+         * first question then ([VoiceScreenModel.prompt]).
+         */
+        val silentReplyId: Int? = null,
+        /**
          * The node a glean starts under: the last finished reply, else the node
          * the session opened on, or the turn's failed reply. Null while a turn's
          * reply is still coming, so the glean reads that reply too (web `gleanAnchor`).
@@ -253,6 +260,10 @@ class VoiceTurnController(
     var elapsed: Double
         get() = _snapshot.value.elapsed
         private set(value) = mutate { it.copy(elapsed = value) }
+    var silentReplyId: Int?
+        get() = _snapshot.value.silentReplyId
+        private set(value) = mutate { it.copy(silentReplyId = value) }
+
     var lastReplyNodeId: Int?
         get() = _snapshot.value.lastReplyNodeId
         private set(value) = mutate { it.copy(lastReplyNodeId = value) }
@@ -375,6 +386,9 @@ class VoiceTurnController(
      * text mode (the thread page shows either and keeps watching). Never played.
      */
     var onGleaningReady: ((Int) -> Unit)? = null
+
+    /** The server saved a recording as an entry (web `onEntrySaved`): the person has written something. */
+    var onEntrySaved: (() -> Unit)? = null
 
     /** A list arrived from the server for a node of the thread (the owner keeps the dialog's model in step). */
     var onApprovalsListed: ((Int, List<ToolApproval>) -> Unit)? = null
@@ -499,6 +513,9 @@ class VoiceTurnController(
     /** The list was asked for with the dialog to open: it opens when nothing plays. */
     private var approvalDialogWanted = false
 
+    /** The screen's reply has yet to start ([startNewConversation]'s `replyFollows`). */
+    private var replyFollowing = false
+
     /** Bumped when the conversation changes: a list asked for an earlier one is dropped. */
     private var approvalsEpoch = 0
 
@@ -511,6 +528,7 @@ class VoiceTurnController(
         recorder.onSourceEnded = { stop() }
         recorder.onFatal = { uploadFailedFatally(it) }
         recorder.onLimit = { reachedLimit(it) }
+        recorder.onRefused = { stop() }
         recorder.onSourceFailed = { microphoneFailed() }
     }
 
@@ -529,7 +547,7 @@ class VoiceTurnController(
      * done) is set aside, as when the web's Voice page unmounts; the server
      * still finishes a reply it is writing. Not while recording.
      */
-    fun startNewConversation(parentId: Int?, glean: Boolean = false) {
+    fun startNewConversation(parentId: Int?, glean: Boolean = false, replyFollows: Boolean = false) {
         if (phase == Phase.RECORDING) return
         if (state != State.IDLE) {
             timing.endTurn()
@@ -539,6 +557,8 @@ class VoiceTurnController(
         }
         threadParentId = parentId
         lastReplyNodeId = null
+        silentReplyId = null
+        replyFollowing = replyFollows
         // A turn that ended in an error leaves its reply named: it belongs to
         // the last conversation, not to this one's Text Mode.
         textModeReplyId = null
@@ -618,6 +638,7 @@ class VoiceTurnController(
         textModeReplyId = null
         generation += 1
         val gen = generation
+        replyFollowing = false
         state = State.STARTING
         hasError = false
         isPaused = false
@@ -949,7 +970,16 @@ class VoiceTurnController(
             if (outcome.failed.isNotEmpty()) {
                 // Finalizing now would leave those chunks out of the transcript
                 // (B1). They stay queued on the phone; the draft stays on the server.
-                endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
+                val refusal = outcome.refusal
+                if (refusal != null) {
+                    // The server refused them (#755): in its words, which stay until
+                    // dismissed, with a notification, as at the recording's limit (#736).
+                    notices.lastingToast(refusal)
+                    notices.notify(LocalNotice.RECORDING_STOPPED, refusal)
+                    endTurnWithError(null, sound = true)
+                } else {
+                    endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
+                }
                 return@launch
             }
             val finalized = attempt {
@@ -1154,6 +1184,7 @@ class VoiceTurnController(
     fun resumeReply(nodeId: Int, parentId: Int?) {
         if (state != State.IDLE && state != State.DONE) return
         generation += 1
+        replyFollowing = false
         initialResume = true
         threadParentId = parentId
         // A resumed reply belongs to a thread with messages; Glean waits for it.
@@ -1586,6 +1617,7 @@ class VoiceTurnController(
                 playErrorSoundThenDeactivate()
             }
         } else {
+            silentReplyId = nodeId
             endTurnWithError(message, sound = true)
         }
     }
@@ -1771,6 +1803,7 @@ class VoiceTurnController(
         hasRecordedMessage = true
         gleanAnchor = null
         audio.refreshNowPlaying()
+        onEntrySaved?.invoke()
     }
 
     private fun resetGlean(session: Boolean) {
@@ -2031,7 +2064,7 @@ class VoiceTurnController(
      * the dialog closed (the screen's Review opens it).
      */
     private fun openApprovalDialogIfDue() {
-        if (!approvalDialogWanted || !approvalWaiting || !(state == State.IDLE || state == State.DONE)) return
+        if (!approvalDialogWanted || !approvalWaiting || replyFollowing || !(state == State.IDLE || state == State.DONE)) return
         approvalDialogWanted = false
         approvalDialogDue = true
     }
@@ -2066,7 +2099,7 @@ class VoiceTurnController(
     }
 
     /** Leaving the Voice screen (the web's unmount cleanup). */
-    fun tearDown() {
+    fun tearDown(): Deferred<RecordingLeft>? {
         timing.endTurn()
         // Left mid-recording (#753): the recorder queues the unfinished segment
         // with the others, so the recovery banner has everything said, and is
@@ -2078,9 +2111,12 @@ class VoiceTurnController(
         // phone continued meanwhile. In `STARTING` the recorder runs only for a
         // continued session waiting for its claim, which sends nothing (#388);
         // `sessionId` may still name the last turn's session, and a new session
-        // created meanwhile is discarded by the start flow.
-        if (state == State.RECORDING || state == State.STARTING) {
+        // created meanwhile is discarded by the start flow. Returned: the left
+        // recording, which a Logout waits for (#768).
+        val left = if (state == State.RECORDING || state == State.STARTING) {
             recorder.leave(release = { backend.release(it) }, discard = { backend.discard(it) })
+        } else {
+            null
         }
         resetTurn(keepQueue = false)
         state = State.IDLE
@@ -2096,6 +2132,7 @@ class VoiceTurnController(
         audio.deactivate()
         audio.voiceConversationEnded()
         audio.refreshNowPlaying()
+        return left
     }
 
     private fun resetTurn(keepQueue: Boolean) {
@@ -2451,6 +2488,9 @@ class VoiceRouteParameters(
     var applied = false
         private set
 
+    /** The `resume` reply still to be played ([playReplyOnce]). */
+    private var pendingReplyId: Int? = null
+
     /**
      * A new Voice screen is a new conversation, as a new page is on the web: the
      * controller outlives screens, so a finished or still-playing turn is set
@@ -2463,7 +2503,17 @@ class VoiceRouteParameters(
         if (applied) return
         applied = true
         if (voice.phase == VoiceTurnController.Phase.RECORDING) return
-        voice.startNewConversation(parentId, glean && gleanEnabled)
-        if (resumeLLMId != null) voice.resumeReply(resumeLLMId, parentId)
+        voice.startNewConversation(parentId, glean && gleanEnabled, replyFollows = resumeLLMId != null)
+        pendingReplyId = resumeLLMId
+    }
+
+    /**
+     * The route's reply, after [applyOnce] and once no unfinished recording is
+     * offered. Dropped when a recording runs by then (the banner's Continue).
+     */
+    fun playReplyOnce(voice: VoiceTurnController) {
+        val nodeId = pendingReplyId ?: return
+        pendingReplyId = null
+        voice.resumeReply(nodeId, parentId)
     }
 }

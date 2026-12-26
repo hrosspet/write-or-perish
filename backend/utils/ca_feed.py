@@ -435,7 +435,7 @@ def _glean_budget(model_id, config, price_tier):
     return int(min(limits) * (1 - GLEAN_BUDGET_MARGIN))
 
 
-def glean_too_long_for_model(model_id, config, rest_tokens):
+def glean_too_long_for_model(model_id, config, rest_tokens, user=None):
     """The refusal text for a Glean that has no room for one tweet because
     its model's price step sets its budget (#733), or None. *rest_tokens*:
     the prompt without the list, as _fit_read_list measured it. The text
@@ -443,16 +443,24 @@ def glean_too_long_for_model(model_id, config, rest_tokens):
     the model's window) would still leave the rest room: then a Glean on
     another model, or a reply, works in this thread. When the rest fills
     that budget too, the thread itself is too long and the thread-length
-    sentences hold (None)."""
+    sentences hold (None).
+
+    With *user* (the Glean's owner) the model is named as their picker
+    names it (glean.glean_model_label: "Haiku" for a person who is not an
+    admin; Peter, 2026-12-21)."""
     stepped = _glean_budget(model_id, config, price_tier=True)
     unstepped = _glean_budget(model_id, config, price_tier=False)
     if not stepped or not unstepped or stepped >= unstepped:
         return None
     if rest_tokens is None or rest_tokens >= unstepped:
         return None
-    cfg = (config.get("SUPPORTED_MODELS") or {}).get(model_id) or {}
-    return GLEAN_TOO_LONG_FOR_MODEL_MESSAGE.format(
-        model=cfg.get("display_name") or model_id)
+    if user is not None:
+        from backend.utils.glean import glean_model_label
+        name = glean_model_label(model_id, user)
+    else:
+        cfg = (config.get("SUPPORTED_MODELS") or {}).get(model_id) or {}
+        name = cfg.get("display_name") or model_id
+    return GLEAN_TOO_LONG_FOR_MODEL_MESSAGE.format(model=name)
 
 
 def record_feed_render(node, stats, refs, days=1, scope="all"):

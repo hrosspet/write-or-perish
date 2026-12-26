@@ -30,7 +30,7 @@ export const TWEET_SEED_LABEL = "Fill your account from your tweets";
 export function tweetSeedHelp(user) {
   const text =
     `With Yes, Loore fills your account with your public tweets as @${tweetSeedHandle(user)} ` +
-    "from the Community Archive, as private entries that only you can read, and " +
+    "from the Community Archive, as private entries that no other user can read, and " +
     "drafts your profile from them. With No, it brings in no more of them and leaves the ones it " +
     "brought in out whenever it reads through your writing. What it already " +
     "made stays: those tweets, which you can delete, and your profile and " +
@@ -59,7 +59,14 @@ export function prefillChecking(user) {
   return !!(offer && offer.state === "checking");
 }
 
-const START = "Loore can start from them. Your tweets come into your account as private entries that only you can read";
+// After a Yes: the material is still coming in, and the server's wait
+// limit has not passed.
+export function waitsForStartingPoint(sp) {
+  return !!(sp && (sp.status === "checking" || sp.status === "preparing")
+    && !sp.waited_out);
+}
+
+const START = "Loore can start from them. Your tweets come into your account as private entries that no other user can read";
 const ASK = "Should Loore fill your account with them?";
 
 export function prefillQuestionBody(offer) {
@@ -129,7 +136,7 @@ export const EMPTY_NOTICE_NOT_NOW = "Not now";
 // the server's `prepared_account_notice` says what Loore drafted, which
 // picks the sentence. An invited person is not told: their letter did.
 const PREPARED_START = "Loore started your account from your public tweets";
-const PREPARED_REST = 'so that you begin with your own words. Only you can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
+const PREPARED_REST = 'so that you begin with your own words. No other user can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
 
 export function preparedNoticeText(notice) {
   if (notice && notice.profile && notice.intentions) {
@@ -143,3 +150,24 @@ export function preparedNoticeText(notice) {
 
 export const PREPARED_NOTICE_LINK = "Account";
 export const PREPARED_NOTICE_DISMISS = "Got it";
+
+// What that wait left to say on Home, until the person has written
+// something; with no starting point, why a Yes brought nothing in (the
+// server's `prefill_refused`).
+export function afterWaitLine(user) {
+  const sp = user && user.starting_point;
+  if (!sp) {
+    return user && user.prefill_consent === "yes"
+      ? prefillRefusedText(user.prefill_refused) : null;
+  }
+  if ((sp.status === "checking" || sp.status === "preparing") && sp.waited_out) {
+    return STILL_PREPARING;
+  }
+  if (sp.status === "ready" && sp.kind === "tweets" && sp.profile_later) {
+    return PROFILE_LATER;
+  }
+  if (sp.status === "failed") {
+    return "Your starting point isn't ready yet. Something went wrong while bringing it in. We've been alerted and will set it up for you.";
+  }
+  return null;
+}

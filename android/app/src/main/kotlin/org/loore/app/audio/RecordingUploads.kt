@@ -60,6 +60,7 @@ class RecordingUploads(context: Context, private val api: ApiClient, private val
     override fun signedOutBySystem(deleted: DeletedAccount?) {
         uploader.hold()
         UploadWorker.cancelAll(appContext)
+        log.deleteAll()
         deleted?.let(uploader::accountDeleted)
     }
 

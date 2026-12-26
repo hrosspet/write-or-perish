@@ -1,6 +1,7 @@
 package org.loore.core.state
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
 import org.loore.core.json.bool
 import org.loore.core.json.int
+import org.loore.core.json.list
 import org.loore.core.json.obj
 import org.loore.core.json.string
 import org.loore.core.nav.AppRoute
@@ -31,6 +33,7 @@ import org.loore.core.net.ApiError
 import org.loore.core.net.ApiEvent
 import org.loore.core.net.ApiPath
 import org.loore.core.text.SpendCap
+import org.loore.core.text.TermsText
 import java.time.Instant
 import java.time.ZoneId
 
@@ -50,7 +53,7 @@ sealed interface Phase {
 
 /** The top-level screen for a phase and user (`RootView.content`). */
 enum class RootScreen {
-    LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, FIRST_QUESTION, TABS,
+    LAUNCH, SIGN_IN, UNREACHABLE, RESTORE_OFFER, ACCOUNT_DELETED, FREE_PERIOD_START, NO_SUBSCRIPTION, STEP_BEFORE_HOME, TABS,
     ACCOUNT_NOT_ACTIVE, WAITLIST,
 }
 
@@ -65,9 +68,8 @@ object Gates {
      * the subscription state "none" too, but its letter and first reflection
      * stay open); (2) approved, not let in and no recording under way → No
      * subscription; (3) approved, a person without an invitation whose period
-     * runs and whose question is still to be shown (the server's
-     * `question.pending`: not answered, not skipped, AI allowed) → the first
-     * question (PR 883, and before it the question about the tweets, PR 918);
+     * runs and about whose public tweets there is something to ask or to wait
+     * for → that step (PR 918), then Home, which asks their first question;
      * (4) approved → the tabs; (5) blocked → Account not active; (6)
      * otherwise → Waitlist.
      */
@@ -80,7 +82,7 @@ object Gates {
         Phase.SignedIn -> when {
             user != null && user.approved && user.freePeriodNotStarted -> RootScreen.FREE_PERIOD_START
             user != null && user.approved && user.notLetIn && !recordingInProgress -> RootScreen.NO_SUBSCRIPTION
-            user != null && user.approved && user.freePeriod?.questionPending == true -> RootScreen.FIRST_QUESTION
+            user != null && user.approved && user.stepBeforeHome -> RootScreen.STEP_BEFORE_HOME
             user != null && user.approved -> RootScreen.TABS
             user != null && user.accountBlocked -> RootScreen.ACCOUNT_NOT_ACTIVE
             else -> RootScreen.WAITLIST
@@ -138,7 +140,7 @@ class AppState(
         }
     }
 
-    /** Whether the phone has a network; the app updates it from the system's network callback. */
+    /** Whether the phone has a network; the app keeps it from the system's network callback (`NetworkStatus`). */
     val online = MutableStateFlow(true)
 
     private val _phase = MutableStateFlow<Phase>(Phase.Launching)
@@ -169,9 +171,23 @@ class AppState(
     /** Tabs, their stacks and the web page to show. */
     val router = Router()
 
+    /** The automatic replies the app has asked for itself, one per press of Send (#1008). */
+    val askOnce = AskOnce()
+
     /** Unread dev updates for the Updates sheet (fetched once per launch). */
     val pendingUpdates = MutableStateFlow<UpdatesPayload?>(null)
     private var updatesFetched = false
+
+    /**
+     * The sheet holds changelog sections asked for before the terms (A.226):
+     * it shows over the Terms screen, which is there when it closes.
+     */
+    val updatesBeforeTerms = MutableStateFlow(false)
+    private var changelogBeforeTermsFetched = false
+
+    /** Sections shown before the terms this launch: the ask after them leaves them out. */
+    @Volatile
+    private var changelogShownBeforeTerms: Set<String> = emptySet()
 
     /** Debug builds: do not fetch the updates at launch (screenshots). */
     @Volatile
@@ -296,7 +312,7 @@ class AppState(
     }
 
     /**
-     * First letters (#849): the dialog's "Start the N days",
+     * First letters (#849): "Start the N days", in the dialog or on the screen,
      * `POST /api/free-period/start` with a JSON body, then the user read
      * again, so the root screen opens the app. A 409 (no period to start:
      * closed, ended, or access of the account's own) reads the user again
@@ -308,33 +324,56 @@ class AppState(
         } catch (e: ApiError) {
             if (e.status != 409) throw e
         }
+        // Before the user is read again: Home shows with it.
+        if (_user.value?.freePeriod?.uninvited == true) landsOnHomeAfterStart()
         loadUser()
     }
 
     /**
-     * A person without an invitation answers the question Loore prepares for
-     * them, once their period runs (PR 883, the web's `/first-reflection`, the
-     * iPhone's `answerFirstQuestion`): `POST /api/free-period/reflection` with
-     * `{mode}` makes the thread, with the question as Loore's first message
-     * and no model call, and the app opens it on its own screens: Voice at the
-     * record button under the question, or the thread with its reply form.
-     * Throws a refusal (No AI, the period not running) for the screen to say.
+     * Home is the one a person without an invitation lands on right after the
+     * start (the web's `AFTER_START`): the empty-account notice does not open
+     * over it.
      */
-    suspend fun answerFirstQuestion(byVoice: Boolean) {
-        val answer = api.post(
-            ApiPath.FREE_PERIOD_REFLECTION,
-            buildJsonObject { put("mode", if (byVoice) "voice" else "text") },
-            org.loore.core.model.FirstQuestionAnswer::from,
-        )
-        applyFreePeriod(answer.freePeriod)
-        val node = answer.questionNodeId ?: return
-        open(if (byVoice) AppRoute.Voice(parentId = node) else AppRoute.Thread(node))
+    private var homeAfterStart = false
+
+    fun landsOnHomeAfterStart() {
+        homeAfterStart = true
     }
 
-    /** The question's "Not now": `POST /api/free-period/question/dismiss`; it is not shown again, and the app opens. */
-    suspend fun skipFirstQuestion() {
-        val answer = api.post(ApiPath.FREE_PERIOD_QUESTION_DISMISS, buildJsonObject { }, org.loore.core.model.FirstQuestionAnswer::from)
-        applyFreePeriod(answer.freePeriod)
+    /** Whether this Home is that one, asked once; the next visit is an ordinary one. */
+    fun takeHomeAfterStart(): Boolean = homeAfterStart.also { homeAfterStart = false }
+
+    /**
+     * Home's Voice and Text for a person without an invitation who has written
+     * nothing (web `hooks/useFirstQuestion.js`, the iPhone's
+     * `openFirstQuestion`): `POST /api/free-period/reflection` with `{mode}`
+     * makes the thread whose first message is the question Loore prepares for
+     * them, with no model call, or finds the one made before, and the app
+     * opens it where the server says: Voice plays the question as any reply
+     * and then waits at the record button (without its audio, at the record
+     * button at once), Text is the thread with its reply form. Throws a
+     * refusal (No AI, the period not running) for Home to say.
+     */
+    suspend fun openFirstQuestion(byVoice: Boolean) {
+        val thread = api.post(
+            ApiPath.FREE_PERIOD_REFLECTION,
+            buildJsonObject { put("mode", if (byVoice) "voice" else "text") },
+            org.loore.core.model.FirstQuestionThread::from,
+        )
+        applyFreePeriod(thread.freePeriod)
+        val path = if (byVoice) thread.voicePath else thread.textPath
+        val route = path?.let { AppRoute.parse(it, environment) } ?: thread.questionNodeId?.let { AppRoute.Thread(it) }
+        if (route != null) open(route)
+    }
+
+    /**
+     * The person just wrote an entry (Voice or Text): Home no longer asks a
+     * person without an invitation their first question (web
+     * `markHasOwnEntries`). Set here rather than read from the server again.
+     */
+    fun markHasOwnEntries() {
+        val user = _user.value ?: return
+        if (user.hasOwnEntries == false) _user.value = user.copy(hasOwnEntries = true)
     }
 
     /** The free period an answer carries replaces the user's; without one the user is read again. */
@@ -373,19 +412,61 @@ class AppState(
         }
     }
 
-    /** Once per launch, when approved, let in and the terms are current: `GET /api/updates`. */
+    /**
+     * Once per launch, when approved, let in and the terms are current: `GET /api/updates`.
+     * Before the terms, the changelog only ([fetchChangelogBeforeTerms]).
+     */
     fun fetchUpdatesIfNeeded() {
         val user = _user.value ?: return
-        if (!user.approved || user.notLetIn || !user.termsUpToDate || updatesFetched || skipUpdates) return
+        if (!user.approved || user.notLetIn || updatesFetched || skipUpdates) return
+        if (!user.termsUpToDate) {
+            fetchChangelogBeforeTerms(user)
+            return
+        }
         updatesFetched = true
         scope.launch {
-            val payload = try {
+            val fetched = try {
                 api.get(ApiPath.UPDATES, read = UpdatesPayload::from)
             } catch (_: ApiError) {
                 return@launch
             }
-            if (!payload.isEmpty) pendingUpdates.value = payload
+            val shown = changelogShownBeforeTerms
+            val payload = fetched.copy(changelog = fetched.changelog.filterNot { it.id in shown })
+            if (!payload.isEmpty) {
+                updatesBeforeTerms.value = false
+                pendingUpdates.value = payload
+            }
         }
+    }
+
+    /**
+     * Before the terms (A.226; Peter, 2026-12-21; the web's `useSessionUpdates`):
+     * once per launch, the unread changelog sections, shown in the Updates sheet
+     * over the Terms screen, so an announcement that explains new terms comes
+     * first. Only the changelog: notifications and polls wait for the terms (a
+     * poll's "Draft with AI" is a model call). Not for a blocked account.
+     */
+    private fun fetchChangelogBeforeTerms(user: CurrentUser) {
+        if (user.accountBlocked || changelogBeforeTermsFetched) return
+        changelogBeforeTermsFetched = true
+        scope.launch {
+            val fetched = try {
+                api.get(ApiPath.UPDATES, read = UpdatesPayload::from)
+            } catch (_: ApiError) {
+                return@launch
+            }
+            // Accepted meanwhile: the ask after the terms has everything.
+            if (!needsTerms || updatesFetched || fetched.changelog.isEmpty()) return@launch
+            changelogShownBeforeTerms = fetched.changelog.map { it.id }.toSet()
+            updatesBeforeTerms.value = true
+            pendingUpdates.value = UpdatesPayload(changelog = fetched.changelog)
+        }
+    }
+
+    /** The Updates sheet closed, however: before the terms, the Terms screen is what is left. */
+    fun updatesClosed() {
+        pendingUpdates.value = null
+        updatesBeforeTerms.value = false
     }
 
     private fun openLandingIfReady() {
@@ -459,14 +540,17 @@ class AppState(
     // Terms
 
     /**
-     * `POST /api/terms/accept`; then the terms are current. The user is then
+     * `POST /api/terms/accept {"version": <the version shown>}` (#440); then
+     * the terms are current. When the server's Terms are newer than the ones
+     * this build bundles, it records nothing and answers 409
+     * `terms_version_mismatch` ([org.loore.core.text.TermsAcceptance.isOutdated]). The user is then
      * read again (PR 883, the iPhone's): the server offers what it could not
      * before the terms (an account without an invitation is offered its free
      * period only once they are accepted, so the first who-am-I had none and
      * the not-let-in screen would stay until the next launch).
      */
     suspend fun acceptTerms() {
-        api.post(ApiPath.TERMS_ACCEPT) { it }
+        api.post(ApiPath.TERMS_ACCEPT, buildJsonObject { put("version", TermsText.VERSION) }) { it }
         _user.value = _user.value?.copy(termsUpToDate = true)
         fetchUpdatesIfNeeded()
         openLandingIfReady()
@@ -505,6 +589,7 @@ class AppState(
      * page; `/account-restore` is not a sign-in: the restore question shows.
      */
     suspend fun signInCompleted(landing: String? = null) {
+        signIns += 1
         if (AccountDeletion.isRestoreLanding(landing)) {
             pendingLandingPath = null
             _phase.value = Phase.RestoreOffer
@@ -513,24 +598,30 @@ class AppState(
         pendingLandingPath = landing
         _phase.value = Phase.Launching
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = emptySet()
         loadUser()
     }
 
     /**
      * Whether a sign-out the person asks for would delete recorded audio of
      * this account that has not reached Loore (#763; any account's when the
-     * user could not be loaded, as on the iPhone).
+     * user could not be loaded, as on the iPhone). A running recording's last
+     * piece has not (#768).
      */
-    val signOutDeletesUnsentAudio: Boolean get() = recordingHooks?.holdsUnsentAudio(_user.value?.id) == true
+    val signOutDeletesUnsentAudio: Boolean
+        get() = recordingRunning() || recordingHooks?.holdsUnsentAudio(_user.value?.id) == true
 
     /**
      * The question a sign-out button asks first (#763, the iPhone's
      * `requestSignOut`): null when nothing unsent is on this phone; the
-     * every-account words when the user could not be loaded; else [words].
+     * every-account words when the user could not be loaded; Logout's words
+     * for a running recording (#768); else [words].
      */
     fun signOutQuestion(words: SignOutQuestion = SignOutQuestion.SIGN_OUT): SignOutQuestion? = when {
         !signOutDeletesUnsentAudio -> null
         _user.value == null -> SignOutQuestion.EVERY_ACCOUNT
+        words == SignOutQuestion.LOG_OUT && recordingRunning() -> SignOutQuestion.WHILE_RECORDING
         else -> words
     }
 
@@ -538,14 +629,39 @@ class AppState(
      * The person's own sign-out (Logout, a gate's Sign out): `GET
      * /auth/logout`, then everything local goes, with this account's recorded
      * audio that has not reached the server; any account's when the user
-     * could not be loaded. Every button asks first ([signOutQuestion]).
+     * could not be loaded. Every button asks first ([signOutQuestion]). A
+     * running recording's last piece goes first, while the session works
+     * (#768). In the app's scope: leaving the screen that asked while that
+     * piece is on its way does not stop the sign-out.
      */
     suspend fun signOut() {
-        recordingHooks?.signedOutByPerson(_user.value?.id)
-        auth.signOut()
-        clearPlatformSession()
-        resetSessionState()
+        // Read before anything waits: a 401 meanwhile empties the user, and
+        // null would mean every account's audio.
+        val account = _user.value?.id
+        val signIn = signIns
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            leaveRecording()
+            if (signIn != signIns) {
+                // This sign-in ended by itself during the wait (a 401). The
+                // person agreed that its account's unsent audio goes; whoever
+                // signed in meanwhile keeps their session and their audio.
+                if (_phase.value == Phase.SignedOut) recordingHooks?.signedOutByPerson(account)
+                return@launch
+            }
+            recordingHooks?.signedOutByPerson(account)
+            auth.signOut { signIn == signIns }
+            if (signIn != signIns) return@launch
+            clearPlatformSession()
+            resetSessionState()
+        }.join()
     }
+
+    /**
+     * Raised when a sign-in ends on this phone and when one begins, so a
+     * sign-out that waited sees whether it is still about the same one.
+     */
+    @Volatile
+    private var signIns = 0
 
     /**
      * Sign out everywhere (A.153) was answered: the server ended every sign-in
@@ -601,6 +717,7 @@ class AppState(
 
     private fun resetSessionState(newPhase: Phase = Phase.SignedOut) {
         _session.value += 1
+        signIns += 1
         _user.value = null
         _phase.value = newPhase
         _spendCapped.value = false
@@ -612,13 +729,20 @@ class AppState(
         SpendCap.liftsOn = null
         SpendCap.freePeriodMessage = null
         pendingLandingPath = null
+        homeAfterStart = false
         // A shared link waiting behind a gate or not yet taken by References is the old account's.
         pendingSharedLink = null
         sharedLink.value = null
         stacksBeforeProcessEnded = null
         pendingUpdates.value = null
+        updatesBeforeTerms.value = false
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = emptySet()
         timezoneJob?.cancel()
+        gleanWaitingJob?.cancel()
+        gleanWaitingJob = null
+        _gleanWaiting.value = null
         profileWatcher.stop()
         router.reset()
         toasts.clear()
@@ -695,6 +819,34 @@ class AppState(
         }
     }
 
+    /**
+     * What is waiting in each of Glean's sources ("635 articles, last day"), by
+     * key, from `GET /api/read/sources` (the iPhone's `gleanWaiting`): the last
+     * answer, so a list opens with its lines at once. Null until the first
+     * answer; a list never waits for it.
+     */
+    val gleanWaiting: StateFlow<Map<String, String>?> get() = _gleanWaiting.asStateFlow()
+    private val _gleanWaiting = MutableStateFlow<Map<String, String>?>(null)
+    private var gleanWaitingJob: Job? = null
+
+    /**
+     * Asks for the lines again: when a Glean control with a choice appears, and
+     * when its list opens. One request at a time; a failed one keeps the last answer.
+     */
+    fun refreshGleanWaiting() {
+        if (gleanWaitingJob?.isActive == true) return
+        gleanWaitingJob = scope.launch {
+            try {
+                val rows = api.get(ApiPath.READ_SOURCES) { answer ->
+                    answer.list("sources") { it.string("key", "") to it.string("waiting", "") }
+                }
+                _gleanWaiting.value = rows.filter { (key, line) -> key.isNotEmpty() && line.isNotEmpty() }.toMap()
+            } catch (_: ApiError) {
+                // The lines are extra: the list shows the names without them.
+            }
+        }
+    }
+
     /** An email route's answer: the account's email, the pending address and whether its link expired. */
     fun applyEmailState(state: JsonObject) {
         val user = _user.value ?: return
@@ -766,6 +918,16 @@ class AppState(
 
     /** A recording in progress (the app's audio); nothing closes while one runs. */
     var recordingInProgress: () -> Boolean = { false }
+
+    /**
+     * A Voice recording or a dictation is running, paused included (the app's
+     * audio): what was said since its last cut piece (up to 15 s) is on no
+     * disk and no server yet (#768).
+     */
+    var recordingRunning: () -> Boolean = { false }
+
+    /** Stops a running recording and sends its last pieces, for a few seconds at most (#768). */
+    var leaveRecording: suspend () -> Unit = {}
 
     /**
      * The account's content was hidden or came back ("Delete all my content",

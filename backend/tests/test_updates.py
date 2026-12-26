@@ -33,6 +33,7 @@ from backend.utils.system_accounts import (  # noqa: E402
     get_poll_system_user, POLL_SYSTEM_USERNAME,
 )
 
+from backend.routes.terms import CURRENT_TERMS_VERSION  # noqa: E402
 from backend.tests.module_stubs import import_fresh, stub_module  # noqa: E402
 
 
@@ -174,6 +175,12 @@ def _make_app(dev_updates=True):
     return app
 
 
+# The current terms, accepted: before them the updates carry only the
+# changelog (A.226).
+_TERMS_ACCEPTED = {"accepted_terms_version": CURRENT_TERMS_VERSION,
+                   "accepted_terms_at": datetime(2026, 1, 1)}
+
+
 @pytest.fixture
 def app(changelog_file, monkeypatch):
     monkeypatch.setattr(changelog_mod, "CHANGELOG_PATH", changelog_file)
@@ -182,9 +189,9 @@ def app(changelog_file, monkeypatch):
         _db.create_all()
         user = User(username="tester", approved=True,
                     created_at=datetime(2026, 1, 1),
-                    default_ai_usage="chat")
+                    default_ai_usage="chat", **_TERMS_ACCEPTED)
         admin = User(username="boss", approved=True, is_admin=True,
-                     created_at=datetime(2026, 1, 1))
+                     created_at=datetime(2026, 1, 1), **_TERMS_ACCEPTED)
         _db.session.add_all([user, admin])
         _db.session.commit()
         yield app
@@ -239,6 +246,45 @@ class TestUpdatesAPI:
         res = client.post("/api/updates/changelog/nope/read")
         assert res.status_code == 404
         assert ChangelogReadState.query.count() == 0
+
+    def test_before_the_terms_only_the_changelog(self, app):
+        # A.226: the changelog comes before the terms dialog; notifications
+        # and polls wait until the terms are accepted.
+        user = User(username="returning", approved=True,
+                    created_at=datetime(2026, 1, 1),
+                    accepted_terms_version="1.0",
+                    accepted_terms_at=datetime(2026, 1, 1))
+        _db.session.add(user)
+        _db.session.commit()
+        _db.session.add(UserNotification(
+            user_id=user.id, type="profile_ready", title="Profile updated"))
+        _db.session.add(Poll(question="What's missing in Loore?"))
+        _db.session.commit()
+        _write_entry(user)
+        c = _login(app, "returning")
+
+        data = c.get("/api/updates").get_json()
+        assert [s["id"] for s in data["changelog"]] == [
+            "second-feature", "first-feature", "undated-announcement"]
+        assert data["notifications"] == []
+        assert data["polls"] == []
+        # Marking a section works before the terms too.
+        assert c.post(
+            "/api/updates/changelog/second-feature/read").status_code == 200
+        assert c.post(
+            "/api/updates/changelog/first-feature/skip").status_code == 200
+
+        # Terms accepted: everything, without the section marked read.
+        user.accepted_terms_version = CURRENT_TERMS_VERSION
+        user.accepted_terms_at = datetime(2026, 12, 21)
+        _db.session.commit()
+        data = c.get("/api/updates").get_json()
+        assert [s["id"] for s in data["changelog"]] == [
+            "first-feature", "undated-announcement"]
+        assert [n["title"] for n in data["notifications"]] == [
+            "Profile updated"]
+        assert [p["question"] for p in data["polls"]] == [
+            "What's missing in Loore?"]
 
     def test_killswitch_serves_nothing(self, changelog_file, monkeypatch):
         monkeypatch.setattr(changelog_mod, "CHANGELOG_PATH", changelog_file)
@@ -974,7 +1020,7 @@ class TestOneUserPolls:
 
     def _other(self, app):
         other = User(username="other", approved=True,
-                     created_at=datetime(2026, 1, 1))
+                     created_at=datetime(2026, 1, 1), **_TERMS_ACCEPTED)
         _db.session.add(other)
         _db.session.commit()
         _write_entry(other)

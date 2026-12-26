@@ -50,7 +50,10 @@ class ContentEditQueue(private val scope: CoroutineScope) {
         }
     }
 
-    /** Resolves once every queued save has finished (tests). */
+    /** An edit is shown and its save has not finished yet. */
+    val isSaving: Boolean get() = chain?.isActive == true
+
+    /** Resolves once every queued save has finished. */
     suspend fun settled() {
         chain?.join()
     }

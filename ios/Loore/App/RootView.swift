@@ -71,11 +71,11 @@ struct RootView: View {
                                                         recordingInProgress: app.audio.recordingInProgress) {
                 // Payments on, no subscription yet (#438).
                 NoSubscriptionView()
-            } else if app.isApproved, Self.showsFirstQuestion(user: app.user) {
-                // An uninvited person whose free period runs: the question
-                // Loore prepares for them first, until they answer or skip it
-                // (Peter, 2026-12-11; the web's /first-reflection).
-                FirstQuestionView()
+            } else if app.isApproved, app.user?.stepBeforeHome == true {
+                // An uninvited person whose free period just started: whether
+                // to fill the account from their public tweets, and the wait
+                // after a Yes, before Home (A.202; the web's /first-reflection).
+                StepBeforeHomeView()
             } else if app.isApproved {
                 MainTabView()
             } else if app.user?.accountBlocked == true {
@@ -105,19 +105,19 @@ struct RootView: View {
         user?.approved == true && user?.freePeriodNotStarted == true
     }
 
-    /// An uninvited person whose free period runs and whose question is still
-    /// to be shown (the server's `question.pending`: not answered, not skipped,
-    /// AI allowed on the account) gets the question's screen before the app.
-    static func showsFirstQuestion(user: CurrentUser?) -> Bool {
-        user?.approved == true && user?.freePeriod?.questionPending == true
-    }
-
-    /// The Updates sheet shows only when nothing blocks it (never over Terms).
+    /// The Updates sheet shows only when nothing blocks it. Over the Terms
+    /// screen only with the changelog asked for before the terms (A.226): the
+    /// announcement first, and the Terms screen, still underneath, when it closes.
     private var updatesBinding: Binding<Bool> {
         Binding(
-            get: { app.pendingUpdates != nil && app.phase == .signedIn && !app.needsTerms && app.isApproved },
-            set: { if !$0 { app.pendingUpdates = nil } }
+            get: { Self.showsUpdates(app) },
+            set: { if !$0 { app.updatesClosed() } }
         )
+    }
+
+    static func showsUpdates(_ app: AppState) -> Bool {
+        app.pendingUpdates != nil && app.phase == .signedIn && app.isApproved
+            && (!app.needsTerms || app.updatesBeforeTerms)
     }
 }
 

@@ -27,6 +27,7 @@ EXPECTED = {
     "currency": "usd",
     "levels": [{"level": "standard", "amount_cents": 3000},
                {"level": "supporter", "amount_cents": 6000}],
+    "reduced_amount_cents": 1500,
     "free_days": 14,
     "contact_email": "info@loore.org",
     # The fixture has COHORT_V1 on: letters exist on this server.
@@ -78,6 +79,7 @@ def test_the_numbers_follow_the_settings(app):
     app.config.update({
         "SUBSCRIPTION_PRICE_CENTS_STANDARD": 2500,
         "SUBSCRIPTION_PRICE_CENTS_SUPPORTER": 8000,
+        "SUBSCRIPTION_PRICE_CENTS_DISCOUNTED": 1200,
         "SUBSCRIPTION_CURRENCY": "EUR",
         "SUBSCRIPTION_TRIAL_DAYS": 10,
         "SUBSCRIPTION_CONTACT_EMAIL": "prices@example.org",
@@ -87,6 +89,7 @@ def test_the_numbers_follow_the_settings(app):
         "currency": "eur",
         "levels": [{"level": "standard", "amount_cents": 2500},
                    {"level": "supporter", "amount_cents": 8000}],
+        "reduced_amount_cents": 1200,
         "free_days": 10,
         "contact_email": "prices@example.org",
         "letters": True,
@@ -128,11 +131,12 @@ def test_the_kinds_of_free_days_follow_the_switches(app):
     assert open_sign_up(app.config) is False
 
 
-def test_the_discounted_price_is_not_in_it(app):
-    # Opened by a code and shown nowhere (Peter, 2026-11-12).
-    r = _signed_out(app).get("/api/pricing")
-    assert "discounted" not in r.get_data(as_text=True)
-    assert "1500" not in r.get_data(as_text=True)
+def test_the_reduced_price_is_a_key_of_its_own(app):
+    # Shown on the pricing page (Peter, 2026-12-21), still opened only by a
+    # code: not one of the offered levels.
+    body = _signed_out(app).get("/api/pricing").get_json()
+    assert body["reduced_amount_cents"] == 1500
+    assert "discounted" not in [lv["level"] for lv in body["levels"]]
 
 
 def test_with_payments_off_it_is_an_address_the_app_does_not_have(app):

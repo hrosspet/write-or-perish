@@ -14,7 +14,7 @@ data class WebPresentation(val url: String, val kind: Kind, val title: String? =
         BROWSER,
         /** A web view carrying the app's sign-in (Admin, Connect X). */
         AUTHENTICATED,
-        /** The system's handler (`mailto:`). */
+        /** The system's handler: the mail app for `mailto:`, the phone's browser for a [AppRoute.BrowserPage]. */
         SYSTEM,
     }
 }
@@ -112,6 +112,10 @@ class Router {
         when (route) {
             is AppRoute.WebPage -> {
                 presentedWeb.value = WebPresentation(environment.frontendUrl(route.path), WebPresentation.Kind.BROWSER)
+                return
+            }
+            is AppRoute.BrowserPage -> {
+                presentedWeb.value = WebPresentation(route.url, WebPresentation.Kind.SYSTEM)
                 return
             }
             is AppRoute.External -> {

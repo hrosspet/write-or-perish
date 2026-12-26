@@ -47,11 +47,14 @@ enum ModelPickerOptions: Equatable {
     /// The default the backend suggests replaces the selection when it is a
     /// thread predecessor, or when the picker cannot offer the selection (a
     /// deprecated model, a chat model in the Read picker, a read-only model in a
-    /// chat picker). Returns the new selection, or nil to keep the current one.
+    /// chat picker). In the Glean picker it also replaces a selection the person did
+    /// not pick there (`picked`): that default is what a Glean without a pick runs
+    /// on. Returns the new selection, or nil to keep the current one.
     static func appliedSuggestion(models: [ModelInfo], suggestion: SuggestedModel, selected: String?,
-                                  purpose: ModelPurpose) -> String? {
+                                  purpose: ModelPurpose, picked: String? = nil) -> String? {
         let selectable = offered(models, purpose: purpose).contains { $0.id == selected }
-        guard suggestion.source == "predecessor" || !selectable else { return nil }
+        let unpickedGlean = purpose == .read && selected != picked
+        guard suggestion.source == "predecessor" || !selectable || unpickedGlean else { return nil }
         guard let suggested = suggestion.suggestedModel, suggested != selected else { return nil }
         return suggested
     }
@@ -59,7 +62,8 @@ enum ModelPickerOptions: Equatable {
 
 enum ModelPurpose { case chat, read }
 
-/// `GET /api/nodes/models`, fetched once per session and backend.
+/// `GET /api/nodes/models`, fetched once per session, backend and account: the
+/// Glean choices (`read`, `glean_name`) are the account's own (Peter, 2026-12-21).
 @MainActor
 @Observable
 final class ModelCatalog {
@@ -67,8 +71,8 @@ final class ModelCatalog {
     private(set) var models: [ModelInfo]?
     @ObservationIgnored private var loadedFor: String?
 
-    func load(_ api: APIClient) async {
-        let key = api.environment.rawValue
+    func load(_ api: APIClient, userId: Int? = nil) async {
+        let key = "\(api.environment.rawValue)#\(userId.map(String.init) ?? "")"
         if models != nil && loadedFor == key { return }
         if let answer: ModelsResponse = try? await api.get(APIPath.nodeModels) {
             models = answer.models
@@ -93,6 +97,8 @@ struct ModelPicker: View {
     @State private var suggestionLoaded = false
     @State private var open = false
     @State private var expanded = false
+    /// The row the person chose in this picker, else nil.
+    @State private var pickedId: String?
 
     var body: some View {
         let models = catalog.models
@@ -102,7 +108,7 @@ struct ModelPicker: View {
             open = true
         } label: {
             HStack(spacing: 10) {
-                Text(suggestionLoaded && models != nil ? (selected?.name ?? "") : "…")
+                Text(suggestionLoaded && models != nil ? (selected?.displayName(for: purpose) ?? "") : "…")
                     .lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(LooreColor.textMuted)
@@ -118,13 +124,15 @@ struct ModelPicker: View {
         .buttonStyle(.plain)
         .disabled(inactive)
         .opacity(inactive && suggestionLoaded ? 0.45 : 1)
-        .accessibilityLabel("\(purpose == .read ? "Model for Glean" : "Model"): \(selected?.name ?? "")")
+        .accessibilityLabel("\(purpose == .read ? "Model for Glean" : "Model"): \(selected?.displayName(for: purpose) ?? "")")
         .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
             list
                 .presentationCompactAdaptation(.popover)
                 .onDisappear { expanded = false }
         }
-        .task(id: nodeId) { await loadSuggestion() }
+        // The Glean default follows the both-providers answer: asked for again
+        // when it, or the account's own provider, changes.
+        .task(id: "\(nodeId.map(String.init) ?? "")|\(answerKey)") { await loadSuggestion() }
     }
 
     private var list: some View {
@@ -169,6 +177,7 @@ struct ModelPicker: View {
 
     private func row(_ model: ModelInfo) -> some View {
         Button {
+            pickedId = model.id
             if model.id != selectedModel {
                 selectedModel = model.id
                 onPick?(model.id)
@@ -176,7 +185,7 @@ struct ModelPicker: View {
             open = false
         } label: {
             HStack(spacing: 16) {
-                Text(model.name)
+                Text(model.displayName(for: purpose))
                 Spacer()
                 if model.id == selectedModel {
                     Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
@@ -193,15 +202,22 @@ struct ModelPicker: View {
         .accessibilityAddTraits(model.id == selectedModel ? .isSelected : [])
     }
 
+    private var answerKey: String {
+        guard purpose == .read else { return "" }
+        let answer = app.user?.profileBothProviders.map { $0 ? "both" : "one" } ?? "none"
+        return "\(answer)|\(app.user?.profileProvider ?? "")"
+    }
+
     private func loadSuggestion() async {
-        await catalog.load(app.api)
+        await catalog.load(app.api, userId: app.user?.id)
         let path = nodeId.map(APIPath.suggestedModel) ?? APIPath.defaultModel
         let query = purpose == .read ? [URLQueryItem(name: "purpose", value: "read")] : []
         let suggestion: SuggestedModel? = try? await app.api.get(path, query: query)
         suggestionLoaded = true
         if let suggestion, let models = catalog.models,
            let applied = ModelPickerOptions.appliedSuggestion(models: models, suggestion: suggestion,
-                                                              selected: selectedModel, purpose: purpose) {
+                                                              selected: selectedModel, purpose: purpose,
+                                                              picked: pickedId) {
             selectedModel = applied
         }
     }

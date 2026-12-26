@@ -286,6 +286,104 @@ class NodeFormModelTest : StubbedAppTest() {
         assertEquals(PrivacyLevel.PUBLIC, theirs.effectivePrivacy)
     }
 
+    // The reply's AI usage follows the entry's on its page
+
+    private fun parentFor(replies: String) =
+        """{"id":7,"content":"p","node_type":"user","user":{"id":5,"username":"seowriter"},"privacy_level":"private","ai_usage":"chat","reply_ai_usage":"$replies"}"""
+
+    private suspend fun NodeFormModel.sentAIUsage(): String? {
+        content = "under it"
+        submit()
+        return body("POST /api/nodes/")?.str("ai_usage")
+    }
+
+    @Test
+    fun aReplyFollowsTheEntryWhoseAIUsageIsChangedAboveTheForm() = test {
+        stubParent(parentFor("chat"))
+        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT, hidePowerFeatures = true))
+        model.start()
+        model.content = "begun"
+        model.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals("begun", model.content)
+        assertEquals(AIUsage.OFF, model.aiUsage)
+        model.replyAIUsageChanged(AIUsage.TRAIN)
+        assertEquals(AIUsage.TRAIN, model.aiUsage)
+        model.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    /** The account's default is Chat: it must not stand in for an entry at None. */
+    @Test
+    fun aReplyStartsWithWhatThePageHasAlsoWhenItsOwnRequestFails() = test {
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/7" -> json(500, """{"error":"boom"}""")
+                "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
+                else -> json(201, """{"id":8}""")
+            }
+        }
+        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.OFF))
+        model.start()
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    /** The entry was changed elsewhere: the page still has the older value, and gives it again when it is drawn again. */
+    @Test
+    fun whatTheFormReadsItselfStandsOverThePagesOlderValue() = test {
+        stubParent(parentFor("none"))
+        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        model.start()
+        assertEquals(AIUsage.OFF, model.aiUsage)
+        model.replyAIUsageChanged(AIUsage.CHAT)
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    @Test
+    fun anAnswerFromBeforeTheEditDoesNotUndoIt() = test {
+        val gate = CountDownLatch(1)
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/7" -> {
+                    gate.await(5, TimeUnit.SECONDS)
+                    json(200, parentFor("chat"))
+                }
+                "GET /api/drafts/" -> json(404, """{"error":"No draft"}""")
+                else -> json(201, """{"id":8}""")
+            }
+        }
+        val model = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        val starting = launch { model.start() }
+        assertTrue(eventually { calls.contains("GET /api/nodes/7") })
+        model.replyAIUsageChanged(AIUsage.OFF)
+        gate.countDown()
+        starting.join()
+        assertEquals("none", model.sentAIUsage())
+    }
+
+    @Test
+    fun aChoiceForTheReplyWinsUntilItsDraftIsDiscarded() = test {
+        stubParent(parentFor("chat"))
+        val chosen = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        chosen.start()
+        chosen.chooseAIUsage(AIUsage.TRAIN)
+        chosen.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals(AIUsage.TRAIN, chosen.aiUsage)
+
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/nodes/7" -> json(200, parentFor("chat"))
+                "GET /api/drafts/" -> json(200, """{"id":3,"content":"begun","privacy_level":null,"ai_usage":"train"}""")
+                else -> json(200, "{}")
+            }
+        }
+        val kept = form(NodeFormConfig(parentId = 7, replyAIUsage = AIUsage.CHAT))
+        kept.start()
+        kept.replyAIUsageChanged(AIUsage.OFF)
+        assertEquals(AIUsage.TRAIN, kept.aiUsage)
+        kept.discardDraft()
+        assertEquals("the entry's, as it is now", AIUsage.OFF, kept.aiUsage)
+    }
+
     /** The form's request for the parent failed: the host's knowledge decides. */
     @Test
     fun whenTheParentCannotBeLoadedTheHostsOwnershipDecides() = test {
@@ -545,6 +643,28 @@ class NodeFormModelTest : StubbedAppTest() {
     }
 
     @Test
+    fun discardingAsksOnlyForALongText() = test {
+        val model = editForm(typedNextToOlder)
+        model.start()
+        val long = "x".repeat(NodeFormModel.ASK_BEFORE_DISCARD_CHARS + 1)
+        model.contentChanged(model.content, long)
+        model.discardPressed()
+        assertEquals(NodeFormModel.Dialog.Discard, model.dialog)
+        model.cancelDialog() // "Keep it"
+        assertEquals(long, model.content)
+        assertTrue(deleteQueries().isEmpty())
+        model.discardPressed()
+        model.answerDiscard()
+        assertNull(model.dialog)
+        assertEquals("- [x] milk", model.content)
+
+        model.contentChanged(model.content, "x".repeat(NodeFormModel.ASK_BEFORE_DISCARD_CHARS))
+        model.discardPressed()
+        assertNull(model.dialog)
+        assertEquals("- [x] milk", model.content)
+    }
+
+    @Test
     fun discardingTheTypedDraftKeepsTheOlderEdit() = test {
         val model = editForm(typedNextToOlder)
         model.start()
@@ -721,7 +841,7 @@ class DraftAutosaverTest : StubbedAppTest() {
 /** Text mode's submit (`TextModeView.submit`, typed; SharedThreadTests' Text mode cases). */
 class TextModeTest : StubbedAppTest() {
     private fun submission(privacy: PrivacyLevel = PrivacyLevel.PRIVATE, ai: AIUsage = AIUsage.CHAT) =
-        NodeFormSubmission("hi", null, privacy, ai)
+        NodeFormSubmission("hi", null, privacy, ai, "k")
 
     /** The stub refuses what `/api/textmode/start` refuses: it takes private, anonymous and public, not circles. */
     @Test

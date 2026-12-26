@@ -28,6 +28,7 @@ jest.mock('../contexts/UserContext', () => ({
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import legalTerms from '../legal/terms.json';
 import InvitationPage, {
   INVITATION_TEXT, coverLine, deleteBody, deleteNotAtOnce,
 } from './InvitationPage';
@@ -353,7 +354,7 @@ test('back from Sign in with X: the invitation is accepted and the private part 
   // No heading over the reflection's cards; its line is under them.
   expect(screen.queryByRole('heading', { name: 'Reflect in private' })).toBeNull();
   const reflectLine = screen.getByText(
-    'Loore has a question prepared for you. Only you can read this conversation.');
+    'Loore has a question prepared for you. No other user can read this conversation.');
   expect(document.querySelector('.loore-choice-row')
     .compareDocumentPosition(reflectLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // One row of three cards (Peter, 2026-12-04): Not for me beside the
@@ -398,7 +399,7 @@ test('terms not accepted yet: no dialog on the letter; back from X the rest open
   await renderPage();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(mockPost).toHaveBeenCalledWith('/cohort/claim', { code: CODE });
-  expect(mockPost).not.toHaveBeenCalledWith('/terms/accept');
+  expect(mockPost.mock.calls.map(([url]) => url)).not.toContain('/terms/accept');
   expect(screen.getByText(PRIVATE)).toBeInTheDocument();
 });
 
@@ -468,8 +469,8 @@ test('terms due: a card agrees to the terms first, then starts the reflection', 
   });
   const urls = mockPost.mock.calls.map(([url]) => url);
   expect(urls).toEqual(['/terms/accept', '/cohort/reflection/start']);
-  // As the acceptance dialog sends it: no body.
-  expect(mockPost.mock.calls[0]).toEqual(['/terms/accept']);
+  // As the acceptance dialog sends it: the version of the Terms (#440).
+  expect(mockPost.mock.calls[0]).toEqual(['/terms/accept', { version: legalTerms.version }]);
   // The app's user says the terms are accepted before the page opens.
   const update = mockSetUser.mock.calls.map(([arg]) => arg).find((a) => typeof a === 'function');
   expect(update({ id: 5, terms_up_to_date: false })).toEqual({ id: 5, terms_up_to_date: true });
@@ -593,7 +594,7 @@ test('the reflection begun: Continue opens it where it is, without a new request
     open: { text: '/node/44', voice: '/voice?parent=44' },
   };
   await renderPage();
-  expect(screen.getByText('Your private reflection. Only you can read it.')).toBeInTheDocument();
+  expect(screen.getByText('Your private reflection. No other user can read it.')).toBeInTheDocument();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue by voice' }));
   });
@@ -625,8 +626,8 @@ test('free days ended: Read your reflection opens the thread; no Continue, no Vo
   ]);
   expect(screen.queryByRole('button', { name: /Continue/ })).toBeNull();
   expect(screen.getByText(
-    'Your private reflection, open for reading. Only you can read it.')).toBeInTheDocument();
-  expect(screen.queryByText('Your private reflection. Only you can read it.')).toBeNull();
+    'Your private reflection, open for reading. No other user can read it.')).toBeInTheDocument();
+  expect(screen.queryByText('Your private reflection. No other user can read it.')).toBeNull();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read your reflection' }));
   });

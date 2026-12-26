@@ -20,9 +20,9 @@ jest.mock('../api', () => ({
 // eslint-disable-next-line import/first
 import PreparedAccountNotice from './PreparedAccountNotice';
 
-const WITH_PROFILE = 'Loore started your account from your public tweets and drafted a profile from them, so that you begin with your own words. Only you can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
-const WITH_INTENTIONS = 'Loore started your account from your public tweets and drafted a profile and a list of intentions from them, so that you begin with your own words. Only you can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
-const TWEETS_ONLY = 'Loore started your account from your public tweets, so that you begin with your own words. Only you can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
+const WITH_PROFILE = 'Loore started your account from your public tweets and drafted a profile from them, so that you begin with your own words. No other user can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
+const WITH_INTENTIONS = 'Loore started your account from your public tweets and drafted a profile and a list of intentions from them, so that you begin with your own words. No other user can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
+const TWEETS_ONLY = 'Loore started your account from your public tweets, so that you begin with your own words. No other user can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
 
 const show = (user) => {
   mockUserCtx = { user, setUser: jest.fn() };

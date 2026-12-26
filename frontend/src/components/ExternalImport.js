@@ -44,17 +44,8 @@ const helpStyle = {
   color: 'var(--text-muted)', margin: '0 0 14px 0', lineHeight: 1.6,
 };
 
-// The clipper's install steps, in a closed "For developers" disclosure
-// (Peter, 2026-12-13): they load the extension from a folder of the
-// repository, which most people never do.
-const developerSummaryStyle = {
-  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.8rem',
-  color: 'var(--text-muted)', cursor: 'pointer', margin: '0 0 8px 0',
-};
-
-// The step that connects an installed clipper to Loore: after the Chrome
-// Web Store link when the clipper is in the store, else after the
-// developer install steps.
+// The step that connects an installed clipper to Loore, after the Chrome
+// Web Store link.
 const CLIPPER_CONNECT_STEP = 'Then click the extension’s button and press '
   + 'Connect to Loore: Loore opens, you press Connect, and the extension '
   + 'gets its own token. Or create a token below and paste it in the '
@@ -85,17 +76,6 @@ const codeStyle = {
   fontFamily: 'var(--mono, ui-monospace, monospace)', fontSize: '0.8rem',
   color: 'var(--text-secondary)', background: 'var(--bg-input)',
   padding: '1px 5px', borderRadius: '4px',
-};
-
-// Floating "Copied" label above the chrome://extensions address. Native
-// title tooltips can't be shown on demand, so this is a small custom one.
-const copiedTipStyle = {
-  position: 'absolute', left: '50%', bottom: 'calc(100% + 6px)',
-  transform: 'translateX(-50%)',
-  background: 'var(--bg-deep)', border: '1px solid var(--border)',
-  borderRadius: '4px', padding: '3px 8px', whiteSpace: 'nowrap',
-  fontFamily: 'var(--sans)', fontSize: '0.75rem', fontWeight: 400,
-  color: 'var(--text-primary)', pointerEvents: 'none', zIndex: 2,
 };
 
 // A card a link names is scrolled to the top of the dialog's scrolling
@@ -144,7 +124,6 @@ export default function ExternalImport({ sources, scrollTo = null }) {
     }
     saveCA();
   };
-  const [addressCopied, setAddressCopied] = useState(false);
   const fileRef = useRef(null);
 
   // The token just created is shown above the dialog (NewTokenDialog, by
@@ -181,18 +160,6 @@ export default function ExternalImport({ sources, scrollTo = null }) {
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
     if (statusIn) scrolled.current = true;
   }, [scrollTo, statusIn]);
-
-  // Chrome refuses to open chrome:// pages from a web page (link or
-  // window.open), so the address is copy-to-paste instead of a link.
-  const copyExtensionsAddress = async () => {
-    try {
-      await navigator.clipboard.writeText('chrome://extensions');
-      setAddressCopied(true);
-      setTimeout(() => setAddressCopied(false), 1500);
-    } catch (e) {
-      setAddressCopied(false);
-    }
-  };
 
   return (
     <div>
@@ -322,8 +289,9 @@ export default function ExternalImport({ sources, scrollTo = null }) {
         </p>
         {/* The clipper's Chrome Web Store page (the server's
             CLIPPER_WEB_STORE_URL, Peter, 2026-12-14): set, a link to it
-            and the step that connects the clipper to Loore; empty, the
-            only install is the developer one below. */}
+            and the step that connects the clipper to Loore. The install
+            from the repository's folder went once the clipper was in the
+            store (Peter, 2026-12-22). */}
         {storeUrl ? (
           <>
             <p style={helpStyle} data-testid="clipper-web-store">
@@ -339,28 +307,6 @@ export default function ExternalImport({ sources, scrollTo = null }) {
             The clipper is not in the Chrome Web Store yet.
           </p>
         )}
-        <details data-testid="clipper-developer-install">
-          <summary style={developerSummaryStyle}>For developers</summary>
-          <p style={helpStyle}>
-          Install: open{' '}
-          <span style={{ position: 'relative', display: 'inline-block' }}>
-            <code
-              onClick={copyExtensionsAddress}
-              title="Click to copy"
-              style={{ ...codeStyle, cursor: 'pointer' }}
-            >
-              chrome://extensions
-            </code>
-            {addressCopied && (
-              <span role="status" style={copiedTipStyle}>Copied</span>
-            )}
-          </span>
-          , turn on Developer mode, choose “Load unpacked” and pick the{' '}
-          <code style={codeStyle}>extension/</code> folder of the Loore
-          repository.
-          </p>
-          {!storeUrl && <p style={helpStyle}>{CLIPPER_CONNECT_STEP}</p>}
-        </details>
         {tokens.length > 0 && (
           <div style={{ marginBottom: '12px' }}>
             {tokens.map((t) => (

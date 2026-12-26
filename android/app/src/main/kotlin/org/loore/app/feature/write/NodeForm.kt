@@ -41,6 +41,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -79,6 +80,7 @@ import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.DialogButtons
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
@@ -97,7 +99,8 @@ import org.loore.core.text.JsText
 
 /**
  * The writing form (port of `NodeFormView.swift`): the editor, an older edit
- * on offer, the privacy and AI usage selectors (craft mode), Write New
+ * on offer, the privacy and AI usage selectors
+ * ([NodeFormModel.showsSelectors]), Write New
  * Entry's toggles, the status lines, Send and Discard draft, the dictation
  * microphone (new entries and replies), and the dialogs of the send order.
  * Its model lives in [SessionModels] under [key], so a rotation keeps the
@@ -135,6 +138,11 @@ fun NodeForm(
     val parentPrivacy = config.parentPrivacy
     DisposableEffect(parentPrivacy) {
         if (parentPrivacy != null) model.parentPrivacyChanged(parentPrivacy)
+        onDispose {}
+    }
+    val replyAIUsage = config.replyAIUsage
+    DisposableEffect(replyAIUsage) {
+        if (replyAIUsage != null) model.replyAIUsageChanged(replyAIUsage)
         onDispose {}
     }
     NodeFormBody(model, app, modifier)
@@ -214,7 +222,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 }
             }
         }
-        if (!config.hidePowerFeatures) {
+        if (model.showsSelectors) {
             PrivacySelector(
                 privacy = s.privacy,
                 aiUsage = s.aiUsage,
@@ -300,8 +308,9 @@ private fun FormActions(
     val s by model.state.collectAsState()
     val online by app.online.collectAsState()
     Column(Modifier.fillMaxWidth().onSizeChanged { sendInView.blockHeight = it.height }) {
-        // Craft mode off: a new entry that will be public says so (Peter, 2026-12-11).
-        model.hiddenPrivacyNotice?.let { notice ->
+        // Without the selectors a new entry that will be public says so (Peter, 2026-12-11), also when that
+        // changes while the form is on screen (its draft arrives, or is discarded).
+        remember(s) { model.hiddenPrivacyNotice }?.let { notice ->
             Text(
                 notice, style = LooreType.sans(13.6f), color = c.textSecondary,
                 modifier = Modifier.padding(top = 8.dp).testTag("nodeForm.privacyNotice"),
@@ -320,14 +329,26 @@ private fun FormActions(
                 model.sendLabel,
                 model::launchSubmit,
                 kind = ButtonKind.FILLED,
-                enabled = model.canSubmit && s.ready,
+                // `online` is part of `canSubmit`, but only a value read here redraws the row (an edit has no microphone that reads it).
+                enabled = online && model.canSubmit && s.ready,
                 modifier = Modifier.testTag("nodeForm.send.$tag"),
             )
-            if (s.hasDraft) {
-                LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading,
-                    modifier = Modifier.testTag("nodeForm.discard.$tag"))
-            }
             if (dictation != null) DictationButtons(model, dictation, online, permissions, scope)
+            // Last in the row, so that its appearing moves no other button:
+            // a press aimed at Record must not land on it (A.241).
+            if (s.hasDraft) {
+                Box(
+                    Modifier
+                        .size(width = 44.dp, height = 40.dp)
+                        .border(1.dp, c.border, RoundedCornerShape(LooreRadius.control))
+                        .clickable(enabled = !s.loading, role = Role.Button, onClick = model::discardPressed)
+                        .semantics { contentDescription = "Discard draft" }
+                        .testTag("nodeForm.discard.$tag"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LooreGlyphs.trash, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 }
@@ -589,7 +610,7 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     )
 }
 
-/** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`, craft mode). */
+/** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`). */
 @Composable
 fun PrivacySelector(
     privacy: PrivacyLevel,
@@ -645,7 +666,7 @@ fun PrivacySelector(
 /** The selectors' options and words, as the iPhone and the web show them. */
 object PrivacyOptions {
     val privacy: List<Pair<PrivacyLevel, String>> = listOf(
-        PrivacyLevel.PRIVATE to "🔒 Private · Only I can see this",
+        PrivacyLevel.PRIVATE to "🔒 Private · No other user can see this",
         PrivacyLevel.CIRCLES to "👥 Circles · Shared with specific groups (coming soon)",
         PrivacyLevel.PUBLIC to "🌐 Public · Anyone can see this",
     )
@@ -672,8 +693,8 @@ object PrivacyOptions {
     }
 
     fun privacyDescription(p: PrivacyLevel) = when (p) {
-        PrivacyLevel.PRIVATE -> "This note is private and only visible to you."
-        PrivacyLevel.CIRCLES -> "This note will be shared with your selected circles (feature coming soon)."
+        PrivacyLevel.PRIVATE -> "This note is private. No other user can see it."
+        PrivacyLevel.CIRCLES -> "Circles is coming soon. Until then no other user can see this note."
         PrivacyLevel.PUBLIC -> "This note will be visible to all users."
         else -> ""
     }
@@ -817,6 +838,11 @@ private fun FormDialogs(model: NodeFormModel, s: NodeFormModel.State) {
                 )
             }
             DialogButtons { LooreButton("OK", model::cancelDialog, kind = ButtonKind.PRIMARY) }
+        }
+        NodeFormModel.Dialog.Discard -> LooreDialog("Discard this text?", model::cancelDialog) {
+            DialogBodyText("It can't be brought back.")
+            ChoiceButton("Discard", accent = true, onClick = model::answerDiscard)
+            ChoiceButton("Keep it", onClick = model::cancelDialog)
         }
         null -> {}
     }

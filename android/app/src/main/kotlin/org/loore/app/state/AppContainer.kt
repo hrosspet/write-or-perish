@@ -107,6 +107,8 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         if (started) return
         started = true
         app.stacksBeforeProcessEnded = RouterSnapshot.decode(savedStacks)
+        // Before the first screen: opened without a connection, it says so.
+        NetworkStatus(appContext, app.online).start()
         // Android does not say when another app has read a shared file: they go at the next launch.
         scope.launch(Dispatchers.IO) { ShareFiles.clear(File(appContext.cacheDir, ShareFiles.DIR)) }
         // A web flow the process ended left the web view's store as it was (with the sign-in it carried).
@@ -126,6 +128,9 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         scope.launch { app.start() }
         // Nothing closes after a content deletion or restore while a recording runs (no audio yet: none runs).
         app.recordingInProgress = { audioCenter?.recordingInProgress?.value == true }
+        // A Logout while a recording runs asks, and sends its last piece first (#768).
+        app.recordingRunning = { audioCenter?.isRecording == true }
+        app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

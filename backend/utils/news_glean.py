@@ -96,8 +96,8 @@ NEWS_CHAT_TURN_NOTE = (
 # Refusals before any model call (the reply's error and REFUSED_MARKER
 # code, as the tweet Glean's GLEAN_DAY_DONE).
 NEWS_NONE_CODE = "news_glean_empty"
-NEWS_NONE_MESSAGE = ("There are no news articles from the last day yet. "
-                     "The collector fetches the feeds every 30 minutes.")
+NEWS_NONE_MESSAGE = ("No news has come in yet. Please try again in half an "
+                     "hour.")
 NEWS_DONE_CODE = "news_glean_done"
 NEWS_DONE_MESSAGE = ("You've gleaned through all of today's news. New "
                      "articles come in every 30 minutes.")

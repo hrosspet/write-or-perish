@@ -75,6 +75,15 @@ export function paymentsOpen(user) {
 // Account page's subscription section and the public pricing page.
 export const SUBSCRIPTIONS_NOT_OPEN_TEXT = 'Subscriptions are not open yet.';
 
+// An alpha account on the Beta's waiting list (A.225; the server's
+// utils/alpha_waiting_list): `subscription.waiting_list`, with the text to
+// show in `subscription.waiting_list_message`. It comes in by an
+// invitation, so nothing offers it a level or a checkout.
+export function onWaitingList(user) {
+  return !!(user && user.payments_enabled && user.subscription
+    && user.subscription.waiting_list);
+}
+
 export function isSubscriptionRequired() {
   return _required;
 }
@@ -227,10 +236,18 @@ export function subscriptionStatusLine(sub) {
 // Days before the end of the free month when the web says it ends soon.
 export const FREE_MONTH_NOTICE_DAYS = 7;
 
+// The month ended before the payment provider is live
+// (`free_month_kept_open`, A.225): the account stays open until
+// subscriptions open, as an invited person's free days do.
+export const FREE_MONTH_KEPT_OPEN_TEXT = 'Your free month as an alpha tester '
+  + 'has ended. Subscriptions are not open yet, so Loore stays open for you '
+  + 'until they are.';
+
 // The free month's line in Settings, for a tester without a live
 // subscription. `price` is the discounted level's, formatted.
 export function freeMonthLine(sub, price) {
   if (!sub || !sub.alpha_tester) return null;
+  if (sub.free_month_kept_open) return FREE_MONTH_KEPT_OPEN_TEXT;
   const until = formatDay(sub.free_month_until);
   if (sub.free_month_upcoming) {
     const after = price ? ` After it, Loore is ${price} a month for you, plus tax where it applies.` : '';
@@ -247,6 +264,7 @@ export function freeMonthLine(sub, price) {
 // without a live subscription in the month's last FREE_MONTH_NOTICE_DAYS.
 export function freeMonthEndsSoon(sub, now = Date.now()) {
   if (!sub || !sub.alpha_tester || !sub.free_month_active) return false;
+  if (sub.free_month_kept_open) return false;
   if (['trialing', 'active', 'past_due'].includes(sub.status)) return false;
   const end = sub.free_month_until ? new Date(sub.free_month_until).getTime() : NaN;
   if (Number.isNaN(end)) return false;

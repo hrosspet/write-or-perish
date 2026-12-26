@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.loore.app.designsystem.ButtonKind
@@ -39,12 +41,13 @@ import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.feature.TextMode
 import org.loore.core.feature.WriteNewEntry
+import org.loore.core.model.GleanSources
 import org.loore.core.state.AppState
 
 /**
  * Text mode (port of `TextModeView.swift`, §3.14): "What's on your mind?"
- * above the writing form, typed or dictated; the entry opens with its reply
- * pending.
+ * (from the Glean card, Glean's own question and its line) above the writing
+ * form, typed or dictated; the entry opens with its reply pending.
  */
 @Composable
 fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
@@ -68,10 +71,18 @@ fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
                     .padding(start = LooreSpacing.gutter, end = LooreSpacing.gutter, top = 60.dp, bottom = 40.dp)
                     .testTag("textMode"),
             ) {
+            val fromGleanCard = glean && app.capabilities.gleanEnabled
             Text(
-                TextMode.TITLE, style = LooreType.serif(25.6f), color = c.textPrimary, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp).semantics { heading() },
+                if (fromGleanCard) GleanSources.QUESTION else TextMode.TITLE,
+                style = LooreType.serif(25.6f), color = c.textPrimary, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = if (fromGleanCard) 12.dp else 32.dp).semantics { heading() },
             )
+            if (fromGleanCard) {
+                GleanLine(
+                    GleanSources.line(app.capabilities.gleanSource),
+                    Modifier.align(Alignment.CenterHorizontally).padding(bottom = 32.dp),
+                )
+            }
                 NodeForm(key, TextMode.config(craft, glean, app), app, models, onSuccess = { result ->
                     models.dropForm(key)
                     token += 1
@@ -80,6 +91,15 @@ fun TextModeScreen(app: AppState, models: SessionModels, glean: Boolean) {
             }
         }
     }
+}
+
+/** The small, quiet line under Glean's question, on Text and Voice: what a glean looks through and when to press Glean. */
+@Composable
+fun GleanLine(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text, style = LooreType.sans(13.6f, FontWeight.Light), color = Loore.colors.textMuted, textAlign = TextAlign.Center,
+        modifier = modifier.widthIn(max = 340.dp).testTag("glean.line"),
+    )
 }
 
 /**

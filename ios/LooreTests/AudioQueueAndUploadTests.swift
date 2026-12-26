@@ -1424,6 +1424,22 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertFalse(app.signOutDeletesUnsentAudio)
     }
 
+    /// The technical log of recordings (no audio, no words) goes at every sign-out.
+    func testTheRecordingLogGoesWhenTheServerEndsTheSignInAndWhenTheAccountIsDeleted() async throws {
+        let log = RecordingLog.shared
+        log.begin("recording")
+        XCTAssertFalse(log.files().isEmpty, "a recording has its log")
+        await app.signOutLocally()
+        log.note("recorder stopped")
+        XCTAssertEqual(log.files(), [])
+
+        try signInAgain()
+        log.begin("recording")
+        await app.accountDeletionScheduled(deleteOn: nil)
+        log.note("recorder stopped")
+        XCTAssertEqual(log.files(), [])
+    }
+
     func testA401ToWhoAmIAndLeavingTheRestoreQuestionKeepTheAudioToo() async throws {
         app.audio.didSignIn(account: 5)
         await recordWhileTheSignInIsRefused("s53")
@@ -1459,6 +1475,55 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         XCTAssertFalse(uploader.holdsUnsentAudio(account: nil), "confirmed: deleted")
         // Where the account is not known, the question says every account's audio goes.
         XCTAssertTrue(SignOutQuestion.everyAccount.message.contains("deletes all of it from this phone, for every account"))
+    }
+
+    /// The Terms screen's own button (#986), pressed in the real screen.
+    func testTheTermsScreensSignOutAsksFirstToo() async throws {
+        app.audio.didSignIn(account: 5)
+        await recordWhileTheSignInIsRefused("s54")
+        StubURLProtocol.install { _ in .json(200, "{}") }
+        accessibility(true)
+        defer { accessibility(false) }
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        window.rootViewController = UIHostingController(rootView: TermsView().environment(app))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var button: NSObject?
+        for _ in 0..<200 where button == nil {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            button = element("terms.signOut", in: window)
+        }
+        let signOut = try XCTUnwrap(button, "the button is on the screen")
+        XCTAssertTrue(signOut.accessibilityActivate())
+        var asked: UIAlertController?
+        for _ in 0..<100 where asked == nil && app.phase == .signedIn {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            asked = window.rootViewController?.presentedViewController as? UIAlertController
+        }
+        XCTAssertEqual(asked?.message, SignOutQuestion.signOut.message)
+        XCTAssertEqual(app.phase, .signedIn, "nothing happens before the answer")
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: 5))
+    }
+
+    /// What a UI test switches on in the app it reads: SwiftUI makes its accessibility elements only then.
+    private func accessibility(_ on: Bool) {
+        guard let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let function = dlsym(library, "_AXSSetAutomationEnabled") else { return }
+        unsafeBitCast(function, to: (@convention(c) (Int32) -> Void).self)(on ? 1 : 0)
+    }
+
+    private func element(_ identifier: String, in it: NSObject, depth: Int = 0) -> NSObject? {
+        if it.responds(to: #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)),
+           it.value(forKey: "accessibilityIdentifier") as? String == identifier { return it }
+        guard depth < 60 else { return nil }
+        let elements = (it.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+        let views = ((it as? UIView)?.subviews ?? []) as [NSObject]
+        for next in elements + views {
+            if let found = element(identifier, in: next, depth: depth + 1) { return found }
+        }
+        return nil
     }
 
     // MARK: #777: a deleted account's audio stays while it can be restored
