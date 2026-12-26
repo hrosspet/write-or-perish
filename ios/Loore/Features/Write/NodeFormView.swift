@@ -425,7 +425,7 @@ private struct NodeFormBody: View {
         }
     }
 
-    /// A tap in the box beside the text gives the text view the focus, with the caret at the start.
+    /// A tap in the box outside the text view gives it the focus and leaves the caret where it was.
     /// Below the last line it belongs at the end (issue 1059). The text view has the focus a moment
     /// later. Heuristic: looked for during half a second.
     /// - Parameter y: from the text view's top.
