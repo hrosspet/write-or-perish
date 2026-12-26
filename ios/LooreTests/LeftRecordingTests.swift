@@ -335,28 +335,97 @@ final class LeftRecordingTests: StubbedAppTestCase {
         }
     }
 
-    /// What it has when its text comes counts, not what it had when it was offered. A choice made here
-    /// since "Recover" goes before both.
+    /// What it has when its text comes counts, not what it had when it was offered. Of a choice made here
+    /// since "Recover" that is there, and what it has then, the stricter one: it can have got another since.
+    /// One that is still on its way goes before both.
     func testTheAnswerThatBringsTheTextSaysWhatTheRecordingHas() async {
-        let states: [(offered: String, now: String, chosen: AIUsage?, shown: String)] = [
-            ("chat", "none", nil, "private none"), ("none", "train", nil, "private chat"),
-            ("chat", "none", .chat, "private chat"),
+        let states: [(offered: String, now: String, chosen: AIUsage?, isThere: Bool, shown: String)] = [
+            ("chat", "none", nil, true, "private none"), ("none", "train", nil, true, "private chat"),
+            ("chat", "none", .chat, true, "private none"), ("chat", "none", .chat, false, "private chat"),
+            ("chat", "chat", .off, true, "private none"), ("none", "train", .train, true, "private train"),
         ]
+        app.recordingSettings.again = 0.05
         for state in states {
             leftBehind("")
             server.add(["session_id": "s1", "has_stored_chunks": true,
                         "recorded": ["privacy_level": "private", "ai_usage": state.offered]], to: "")
-            server.answer(choice, 200, "{}")
+            server.answer(choice, state.isThere ? 200 : 503, "{}")
             status("finalizing", "Spo")
             let model = await open()
             model.takeRecording()
             await wait("the text so far") { model.content == "Spo" }
             if let chosen = state.chosen { model.chooseAIUsage(chosen) }
+            if state.isThere { await app.recordingSettings.arrived() }
             status("completed", "Spoken.", more: #","recorded":{"privacy_level":"private","ai_usage":"\#(state.now)"}"#)
             await model.offerTask?.value
             XCTAssertEqual(model.content, "Spoken.")
             XCTAssertEqual(shown(model), state.shown, "\(state)")
+            server.answer(choice, 200, "{}")
+            await app.recordingSettings.arrived()
         }
+    }
+
+    /// Chat is chosen here and arrives, then None for the recording on another device, then only the
+    /// privacy level here: the first choice isn't sent again with that, also when its answer was still out.
+    func testEachChoiceGoesToTheRecordingOnce() async {
+        for isAnswered in [true, false] {
+            leftBehind("")
+            server.add(["session_id": "s1", "has_stored_chunks": true,
+                        "recorded": ["privacy_level": "public", "ai_usage": "train"]], to: "")
+            server.answer(choice, 200, "{}")
+            server.delay(choice, isAnswered ? 0 : 0.3)
+            status("finalizing", "Spo")
+            let model = await open()
+            model.takeRecording()
+            await wait("the text so far") { model.content == "Spo" }
+            let before = calls.filter { $0 == choice }.count
+            model.chooseAIUsage(.chat)
+            await wait("sent") { calls.filter { $0 == choice }.count == before + 1 }
+            if isAnswered { await app.recordingSettings.arrived() }
+            model.choosePrivacy(.private)
+            await app.recordingSettings.arrived()
+            XCTAssertEqual(calls.filter { $0 == choice }.count, before + 2)
+            XCTAssertEqual(body(of: choice) as? [String: String], ["privacy_level": "private"])
+            status("completed", "Spoken.", more: #","recorded":{"privacy_level":"private","ai_usage":"none"}"#)
+            await model.offerTask?.value
+            XCTAssertEqual(shown(model), "private none")
+            await model.drafts.flush()
+            XCTAssertEqual(server[""]?.aiUsage, "none")
+        }
+        server.delay(choice, 0)
+    }
+
+    /// Chat and Private were chosen here for something else, and None for the recording on another device
+    /// since it was offered. The server compares them too: it is told which ones are only this form's.
+    func testWhatWasChosenBeforeRecoverCountsOnlyWhereItIsStricterThanWhatTheRecordingHasByThen() async {
+        app.recordingSettings.again = 0.05
+        leftBehind("")
+        server.add(["session_id": "s1", "has_stored_chunks": true,
+                    "recorded": ["privacy_level": "public", "ai_usage": "train"]], to: "")
+        server.answer(choice, 503)
+        status("finalizing", "Spo")
+        let model = await open()
+        model.chooseAIUsage(.chat)
+        model.choosePrivacy(.private)
+        model.takeRecording()
+        await wait("the text so far") { model.content == "Spo" }
+        await wait("they are on their way") { calls.contains(choice) }
+        XCTAssertEqual(body(of: choice)?["privacy_level"] as? String, "private")
+        XCTAssertEqual(body(of: choice)?["ai_usage"] as? String, "chat")
+        XCTAssertEqual(body(of: choice)?["only_stricter"] as? [String], ["ai_usage", "privacy_level"])
+
+        status("completed", "Spoken.", more: #","recorded":{"privacy_level":"public","ai_usage":"none"}"#)
+        await model.offerTask?.value
+        XCTAssertEqual(model.content, "Spoken.")
+        XCTAssertEqual(shown(model), "private none")
+
+        // A choice made since is for its words, whatever it is.
+        model.chooseAIUsage(.chat)
+        XCTAssertEqual(shown(model), "private chat")
+        await wait("it follows") { body(of: choice)?["only_stricter"] as? [String] == ["privacy_level"] }
+        XCTAssertEqual(body(of: choice)?["ai_usage"] as? String, "chat")
+        server.answer(choice, 200, "{}")
+        await app.recordingSettings.arrived()
     }
 
     /// A choice still on its way to the recording when another form reads its text as a draft.

@@ -2100,8 +2100,11 @@ The iPhone's half of #769, #752 and #987; the server's is `backend/utils/recordi
   from the first words on; after Recover with all of its text. For each of the two settings the stricter one of it and the
   form's holds, the selectors show it (in the simplified form too, where it is stricter than what the form starts with),
   and each save names both. It stays so when the entry above is made public later. A choice made since the recording
-  began, or since Recover was pressed, counts for the whole and goes to the recording at once. One from before counts
-  only where it is stricter; the recording gets it once Loore begins to make the text.
+  began, or since Recover was pressed, counts for the whole and goes to the recording at once, a single time and alone. If the
+  recording has something stricter when its text comes, chosen on another device after that, this holds. One from before counts
+  only where it is stricter; the recording gets it once Loore begins to make the text. That request names it in
+  `only_stricter`, and the server compares it with what the recording has by then: something stricter may have been chosen
+  for it on another device since it was offered. Until the answer, `RecordingSettings.newest` compares the same way.
 - The server names both of a recording's settings as they are now (`recorded`), with the offer and with each `/status`: the
   answer that brings the text counts. An older server leaves out what is no stricter than what the form starts with then.
   That is noted with the offer (`NodeFormModel.offeredHere`), as the start can become more open while the recording waits.

@@ -170,7 +170,7 @@ final class DraftAutosaver {
         chosen = new.after(chosen)
         if let before = recording?.chosen {
             recording?.chosen = new.after(before)
-            chooseForRecording(new.after(before))
+            chooseForRecording(new)
         } else if let held, recordingSettings.isOnTheWay(held) {
             recordingSettings.save(new, for: held, api: api)
         }
@@ -178,13 +178,17 @@ final class DraftAutosaver {
     }
 
     /// - Parameter beside: chosen for another text, as anything may be once the recording's doesn't
-    ///   come: only what is stricter than what the recording has is for it too.
+    ///   come: only what is stricter than what the recording has is for it too, by then also as the
+    ///   server knows it.
     private func chooseForRecording(_ its: ChosenSettings, beside: Bool = false) {
         guard let recording else { return }
-        let its = beside || recording.hasFailed ? its.stricter(than: recording.has) : its
+        let beside = beside || recording.hasFailed
+        let its = beside ? its.stricter(than: recording.has) : its
         guard its != ChosenSettings() else { return }
         self.recording?.has = its.after(recording.has)
-        if let sessionId = recording.sessionId { recordingSettings.save(its, for: sessionId, api: api) }
+        if let sessionId = recording.sessionId {
+            recordingSettings.save(its, for: sessionId, beside: beside, api: api)
+        }
     }
 
     /// The draft's text with what is chosen for it now.
@@ -254,9 +258,10 @@ final class DraftAutosaver {
 
     /// What the server says the recording has now: maybe chosen elsewhere since it was offered here.
     /// What it leaves out (an older one) is no stricter than what a new text starts with there now, which
-    /// can have become as strict as the recording: that stays as it was offered.
+    /// can have become as strict as the recording: that stays as it was offered. What was chosen here
+    /// since "Recover" is in it once it has arrived. Where the two differ then, the stricter one holds.
     func recordingHas(_ its: ChosenSettings) {
-        if let before = recording { recording?.has = before.chosen.after(its).after(before.has) }
+        if let before = recording { recording?.has = before.chosen.strictest(with: its).after(before.has) }
     }
 
     /// Its text is on the way. What was chosen here before "Recover" is for it at once where it is
@@ -265,7 +270,7 @@ final class DraftAutosaver {
 
     /// Words of the recording are in the form's text, or its sound goes with that.
     func recordingArrives() {
-        if let recording { join(recording.has, chosenSince: recording.chosen) }
+        if let recording { join(recording.has, chosenSince: recording.has.whereGiven(in: recording.chosen)) }
     }
 
     /// The person emptied the box, and no recording's text is to come.
