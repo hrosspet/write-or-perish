@@ -465,7 +465,7 @@ final class DictationLeaveTests: XCTestCase {
         let (dictation, _) = start()
         await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
         XCTAssertTrue(app.signOutDeletesUnsentAudio)
-        XCTAssertEqual(app.logoutQuestion, .whileRecording)
+        XCTAssertEqual(app.logoutQuestion, .whileRecording(.audio))
 
         await app.signOut()
 

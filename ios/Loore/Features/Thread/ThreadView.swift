@@ -345,7 +345,12 @@ private struct ThreadContent: View {
                     .padding(.top, 4)
                     .padding(.bottom, 8)
             }
-            NodeFormView(config: inlineConfig(node)) { result in
+            NodeFormView(config: inlineConfig(node), onSavedMeanwhile: { result in
+                // Under a read reply the server makes the reply itself.
+                if !model.isReadReply {
+                    Task { await model.inlineReplySavedMeanwhile(result, autoGenerate: $autoGenerate) }
+                }
+            }) { result in
                 formToken += 1
                 if model.isReadReply {
                     model.readReplySent(result)

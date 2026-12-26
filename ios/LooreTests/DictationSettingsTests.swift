@@ -48,7 +48,7 @@ final class DictationSettingsTests: XCTestCase {
             }
         }
         model = NodeFormModel(config: WriteNewEntrySheet.config(craftMode: true), app: app, defaults: defaults,
-                              saveDelay: 60, saveInterval: 60)
+                              saveDelay: 60)
         await model.start()
         model.chooseAIUsage(.chat)
         dictation = StreamingMicButton.controller(app: app, model: model, uploader: uploader)
@@ -56,6 +56,7 @@ final class DictationSettingsTests: XCTestCase {
 
     override func tearDown() async throws {
         dictation.cancel()
+        StubbedAppTestCase.end(app)
         (dictation, model, app) = (nil, nil, nil)
         StubURLProtocol.reset()
         try? FileManager.default.removeItem(at: root)

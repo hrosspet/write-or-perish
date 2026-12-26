@@ -88,7 +88,7 @@ final class WriteNewEntryReplyRefusalTests: StubbedAppTestCase {
                 ? .json(201, saved) : .json(200, "{}")
         }
         let (model, result) = writeNewEntry()
-        model.streamingSessionId = "s1"
+        model.writing.sessionId = "s1"
         await model.submit()
         XCTAssertEqual(body(of: "POST /api/drafts/streaming/s1/save-as-node")?["auto_generate"] as? Bool, true)
         return result()
