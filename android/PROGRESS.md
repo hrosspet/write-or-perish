@@ -2147,10 +2147,11 @@ Android's half of #1014, #1024 and #1029; the rules are in `docs/DRAFTS.md`.
   deletion names what was sent (`Sent`) or shown, never more.
 - **The answer to Send is for what was sent.** The box stays open while it is
   awaited. A form at the place that holds something else by then, this one or
-  one opened since, stays open with it and says so ("What you sent is saved as
-  an entry. Send saves this text as a new one."); the page does what doesn't
-  leave it (`onSavedMeanwhile`). The others let go of the same text
-  (`NodeFormModel.succeed`, `OpenForm`). The deletion names the new entry
+  one opened since, stays open with it and says so just above Send, also over
+  the keyboard ("What you sent is saved as an entry. Send saves this text as a
+  new one."); the page does what doesn't leave it (`onSavedMeanwhile`). The
+  others let go of the same text (`NodeFormModel.succeed`, `OpenForm`). The
+  deletion names the new entry
   (`entry_id`): the server then takes an earlier state of its text along. After
   an edit's Save the edit on offer goes only if it was written on an older
   version of the entry, and a form that stays open goes on from the entry's text

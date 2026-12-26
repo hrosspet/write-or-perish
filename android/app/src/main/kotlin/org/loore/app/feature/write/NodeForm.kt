@@ -209,7 +209,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (pinned) host?.pin(sendInView, actions)
         onDispose { host?.unpin(sendInView) }
     }
-    KeepSendInView(sendInView, host, pinned)
+    KeepSendInView(sendInView, host, pinned, saidAbove = s.savedMeanwhile != null)
     Column(
         modifier.fillMaxWidth().bringIntoViewRequester(sendInView.requester)
             .onGloballyPositioned {
@@ -225,7 +225,6 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
             )
         }
         Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
-        s.savedMeanwhile?.let { FormLine(savedMeanwhile(it, model), "nodeForm.savedMeanwhile") }
         if (drafts.notChecked) FormLine(AnnotatedString(NodeFormModel.DRAFT_NOT_CHECKED), "nodeForm.notChecked")
         s.olderDraft?.let { older ->
             Column(
@@ -319,7 +318,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
     FormDialogs(model, s)
 }
 
-/** A line below the text about its draft or about what was sent. */
+/** A line about the text's draft (below it) or about what was sent (above Send). */
 @Composable
 private fun FormLine(text: AnnotatedString, tag: String) {
     Text(
@@ -364,8 +363,9 @@ private fun RecordingOfferBox(offer: RecordingOffer, model: NodeFormModel, enabl
 }
 
 /**
- * The notice above Send, a recording's notices and the row with Send, in the
- * form or pinned above the keyboard ([PinnedFormActions]); its height goes to
+ * What became of the text sent before (A.246), the notice above Send, a
+ * recording's notices and the row with Send, in the form or pinned above the
+ * keyboard ([PinnedFormActions]); its height goes to
  * [SendInView.blockHeight] wherever it is drawn.
  */
 @Composable
@@ -381,6 +381,8 @@ private fun FormActions(
     val s by model.state.collectAsState()
     val online by app.online.collectAsState()
     Column(Modifier.fillMaxWidth().onSizeChanged { sendInView.blockHeight = it.height }) {
+        // The person is typing when it comes: under the text the keyboard's row would cover it.
+        s.savedMeanwhile?.let { FormLine(savedMeanwhile(it, model), "nodeForm.savedMeanwhile") }
         // Without the selectors a new entry that will be public says so (Peter, 2026-12-11), also when that
         // changes while the form is on screen (its draft arrives, or is discarded).
         remember(s) { model.hiddenPrivacyNotice }?.let { notice ->
@@ -435,10 +437,10 @@ private fun FormActions(
  * ([pinned]) unless the whole form fits above it or TalkBack runs.
  *
  * When the keyboard opens or changes, the text gains focus or its height
- * changes, the row is pinned or unpinned, or the caret moves to the end (never
- * when only a status line comes or goes), the form asks its container to show
- * ([keepInView]): the whole form when it fits (the row is then in view with
- * it); with the row pinned, the caret's line (with the caret at the end, the
+ * changes, the row is pinned or unpinned, what was sent is said above Send, or
+ * the caret moves to the end (never when only a status line comes or goes),
+ * the form asks its container to show ([keepInView]): the whole form when it
+ * fits (the row is then in view with it); with the row pinned, the caret's line (with the caret at the end, the
  * text's last [KEPT_LINES] lines); otherwise, with the caret at the end, the
  * last lines down to the row with Send. Moving the caret within the text,
  * typing within a line and the person's own scrolling ask nothing, so a
@@ -590,12 +592,13 @@ internal class SendInView {
 
 /** Asks for [SendInView]'s target once the keyboard has settled (a small scope: the keyboard's size changes every frame). */
 @Composable
-private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean) {
+private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean, saidAbove: Boolean) {
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
     // Not the form's height: a status line that comes or goes must not undo the person's own scrolling
-    // (the iPhone's rule: the keyboard, focus, the text's height).
-    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned) {
+    // (the iPhone's rule: the keyboard, focus, the text's height). [saidAbove]: the sentence about the text
+    // sent makes the pinned row higher, over the line that is being typed.
+    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned, saidAbove) {
         if (!sendInView.focused || imeBottom == 0) return@LaunchedEffect
         delay(SendInView.SETTLE_MILLIS)
         val target = with(density) {

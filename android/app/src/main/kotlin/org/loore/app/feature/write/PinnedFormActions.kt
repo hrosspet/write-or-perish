@@ -36,11 +36,11 @@ import org.loore.app.designsystem.Loore
 /**
  * Send stays reachable while typing in a long entry (the iPhone's
  * `PinnedFormActions.swift`, PR 899): while the form's text has focus and the
- * keyboard is open, the form's action row (the notice above Send, a
- * recording's notices, Send, Discard draft, the microphone) is drawn under
- * the scrolling part of the screen, just above the keyboard; the selectors
- * and toggles stay in the form. When the keyboard closes or the text loses
- * focus, the row goes back into the form.
+ * keyboard is open, the form's action row (what became of the text sent
+ * before, the notice above Send, a recording's notices, Send, Discard draft,
+ * the microphone) is drawn under the scrolling part of the screen, just above
+ * the keyboard; the selectors and toggles stay in the form. When the keyboard
+ * closes or the text loses focus, the row goes back into the form.
  *
  * It is not pinned while TalkBack runs (the row would move in the reading
  * order while it is read), when the whole form with its row fits above the
