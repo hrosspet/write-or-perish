@@ -65,6 +65,7 @@ private struct NodeFormBody: View {
     /// The box's frame (read when the text gains focus and when deciding to scroll).
     @State private var editorGeometry = EditorGeometry()
     @State private var caretLook: Task<Void, Never>?
+    @State private var caretTap: Task<Void, Never>?
     /// Where the box stands (its top, in screen points) while the text has
     /// focus: its height is measured from there
     /// (`NodeFormActionPlacement.focusedBoxMaxHeight`). Noted when the text
@@ -249,7 +250,7 @@ private struct NodeFormBody: View {
             .overlay(RoundedRectangle(cornerRadius: LooreRadius.small)
                 .strokeBorder(focused ? LooreColor.accentDim : LooreColor.border))
             .contentShape(Rectangle())
-            .onTapGesture { focused = true }
+            .onTapGesture { tapped(at: $0.y - NodeFormActionPlacement.editorVerticalPadding / 2) }
             // The scroll target: the box and the margin above and below it, so
             // a scroll that brings the box into view leaves its border clear of
             // the top bar and the pinned row (`editorScroll`).
@@ -424,6 +425,21 @@ private struct NodeFormBody: View {
         }
     }
 
+    /// A tap in the box beside the text gives the text view the focus, with the caret at the start.
+    /// Below the last line it belongs at the end (issue 1059). The text view has the focus a moment
+    /// later. Heuristic: looked for during half a second.
+    /// - Parameter y: from the text view's top.
+    private func tapped(at y: CGFloat) {
+        focused = true
+        caretTap?.cancel()
+        caretTap = Task {
+            for _ in 0..<30 {
+                if Task.isCancelled || UITextView.looreTapped(model.content, at: y) { return }
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+        }
+    }
+
     private func upload() {
         if model.uploadPressed() { pickingFile = true }
     }
@@ -545,15 +561,32 @@ extension UITextView {
 
     @objc fileprivate func looreIsFocused() { Self.looreFocused = self }
 
+    @MainActor private static func looreField() -> UITextView? {
+        looreFocused = nil
+        UIApplication.shared.sendAction(#selector(looreIsFocused), to: nil, from: nil, for: nil)
+        return looreFocused
+    }
+
+    /// - Returns: false while the field with this text doesn't have the focus yet.
+    @MainActor fileprivate static func looreTapped(_ text: String, at y: CGFloat) -> Bool {
+        guard let field = looreField(), field.text == text else { return false }
+        field.looreCaretToEnd(tappedAt: y)
+        return true
+    }
+
+    /// Below the last line only: a tap on the text is the text view's own.
+    func looreCaretToEnd(tappedAt y: CGFloat) {
+        guard bounds.minY + y > caretRect(for: endOfDocument).maxY else { return }
+        selectedTextRange = textRange(from: endOfDocument, to: endOfDocument)
+    }
+
     /// The words of a dictation come into a text that the person may be writing in (A.247). The field
     /// they write in gets them at once and not with SwiftUI's next update, as a key pressed in between
     /// would put the older text back, and its caret stays at its letter.
     @MainActor
     fileprivate static func looreChange(_ text: () -> String?, _ change: () -> (Int) -> Int) {
-        looreFocused = nil
-        UIApplication.shared.sendAction(#selector(looreIsFocused), to: nil, from: nil, for: nil)
         // Not another field, nor one with a word that is still being put together (Japanese, for one).
-        let field = looreFocused.flatMap { $0.text == text() && $0.markedTextRange == nil ? $0 : nil }
+        let field = looreField().flatMap { $0.text == text() && $0.markedTextRange == nil ? $0 : nil }
         let caret = field?.selectedRange
         let place = change()
         guard let field, let caret, let text = text(), field.text != text else { return }
