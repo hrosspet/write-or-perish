@@ -14,6 +14,7 @@ import org.loore.core.Seen
 import org.loore.core.StubbedAppTest
 import org.loore.core.fixture
 import org.loore.core.markdown.MarkdownEdits
+import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.TaskStatus
 import org.loore.core.model.ThreadLength
@@ -422,6 +423,50 @@ class ThreadPageTest : StubbedAppTest() {
             "1 reply stays at Chat. Posts fetched from X can't be used for training, under X's rules for developers.",
             app.toasts.toasts.value.last().message,
         )
+    }
+
+    /** Edits the page's entry to [aiUsage]; [replies]: what the server's answer names for replies under it. */
+    private suspend fun ThreadModel.savedWith(aiUsage: AIUsage, replies: AIUsage?, descendants: Int = 0) {
+        setAutoGenerate(false)
+        beginEdit(target(node!!))
+        editSaved(NodeFormResult(id = 10, editedNode = node!!.copy(aiUsage = aiUsage, replyAIUsage = replies), descendantsUpdated = descendants))
+    }
+
+    private val pageLoads: Int get() = calls.count { it == "GET /api/nodes/10" }
+
+    @Test
+    fun repliesStartWithTheAIUsageTheSavedEditNames() = test {
+        val model = loadedModel(focal(extra = ",\"reply_ai_usage\":\"chat\""))
+        model.savedWith(AIUsage.OFF, replies = AIUsage.OFF)
+        assertEquals(AIUsage.OFF, model.node?.replyAIUsage)
+        // Under a gleaning it is the thread's, whatever the gleaning itself is set to.
+        model.savedWith(AIUsage.CHAT, replies = AIUsage.TRAIN)
+        assertEquals(AIUsage.TRAIN, model.node?.replyAIUsage)
+        // Only the text was edited: it stays.
+        model.savedWith(AIUsage.CHAT, replies = null)
+        assertEquals(AIUsage.TRAIN, model.node?.replyAIUsage)
+        assertEquals("nothing left to ask", 1, pageLoads)
+    }
+
+    /** A server before A.245 names it only on the page itself: the entry's own counts until that has answered. */
+    @Test
+    fun thePageAsksWhatRepliesStartWithWhenTheSavedEditDoesNotSay() = test {
+        val model = loadedModel(focal(extra = ",\"reply_ai_usage\":\"chat\""))
+        backend.stub { r ->
+            if (r.call == "GET /api/nodes/10") json(200, focal(extra = ",\"reply_ai_usage\":\"train\"")) else json(200, "{}")
+        }
+        model.savedWith(AIUsage.OFF, replies = null)
+        assertEquals(AIUsage.TRAIN, model.node?.replyAIUsage)
+
+        for (descendants in listOf(0, 2)) {
+            val offline = loadedModel(focal(extra = ",\"reply_ai_usage\":\"chat\""))
+            backend.stub { json(500, "{}") }
+            val before = pageLoads
+            offline.savedWith(AIUsage.OFF, replies = null, descendants = descendants)
+            assertEquals(before + 1, pageLoads)
+            assertEquals(AIUsage.OFF, offline.node?.aiUsage)
+            assertEquals(AIUsage.OFF, offline.node?.replyAIUsage)
+        }
     }
 
     @Test

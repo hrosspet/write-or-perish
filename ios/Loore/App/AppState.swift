@@ -86,6 +86,8 @@ final class AppState {
     let launch: LaunchOptions
     /// Audio session, the shared queue player, the voice conversation (M3).
     let audio = AudioCenter()
+    /// Settings chosen for a recording's text, on their way to its draft (A.245).
+    let recordingSettings = RecordingSettings()
     /// Node-link titles for markdown bodies (session cache, M2).
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
@@ -109,8 +111,15 @@ final class AppState {
     var subscriptionBannerMessage: String?
     /// Unread dev updates to show in the Updates sheet (fetched once per launch).
     var pendingUpdates: UpdatesPayload?
+    /// The sheet holds changelog sections asked for before the terms (A.226):
+    /// it shows over the Terms screen, which is there when it closes.
+    private(set) var updatesBeforeTerms = false
 
     private var updatesFetched = false
+    private var changelogBeforeTermsFetched = false
+    /// Sections shown before the terms this launch: the ask after them leaves
+    /// them out ("Later" brings one back at a later launch).
+    private var changelogShownBeforeTerms: Set<String> = []
     #if DEBUG
     private var launchRouteHandled = false
     #endif
@@ -465,16 +474,51 @@ final class AppState {
     }
 
     /// Once per launch, when approved and the terms are current: `GET /api/updates`.
+    /// Before the terms, the changelog only (`fetchChangelogBeforeTerms`).
     func fetchUpdatesIfNeeded() {
-        guard let user, user.approved, !user.notLetIn, user.termsUpToDate, !updatesFetched else { return }
+        guard let user, user.approved, !user.notLetIn, !updatesFetched else { return }
         #if DEBUG
         if launch.skipUpdates { return }
         #endif
+        guard user.termsUpToDate else {
+            fetchChangelogBeforeTerms(user)
+            return
+        }
         updatesFetched = true
         Task {
-            guard let payload: UpdatesPayload = try? await api.get(APIPath.updates) else { return }
-            if !payload.isEmpty { self.pendingUpdates = payload }
+            guard var payload: UpdatesPayload = try? await api.get(APIPath.updates) else { return }
+            let shown = changelogShownBeforeTerms
+            payload.changelog.removeAll { shown.contains($0.id) }
+            if !payload.isEmpty {
+                self.updatesBeforeTerms = false
+                self.pendingUpdates = payload
+            }
         }
+    }
+
+    /// Before the terms (A.226; Peter, 2026-12-21; the web's `useSessionUpdates`):
+    /// once per launch, the unread changelog sections, shown in the Updates sheet
+    /// over the Terms screen, so an announcement that explains new terms comes
+    /// first. Only the changelog: notifications and polls wait for the terms (a
+    /// poll's "Draft with AI" is a model call). Not for a blocked account.
+    private func fetchChangelogBeforeTerms(_ user: CurrentUser) {
+        guard !user.accountBlocked, !changelogBeforeTermsFetched else { return }
+        changelogBeforeTermsFetched = true
+        Task {
+            guard let payload: UpdatesPayload = try? await api.get(APIPath.updates) else { return }
+            // Accepted meanwhile: the ask after the terms has everything.
+            guard self.needsTerms, !self.updatesFetched, !payload.changelog.isEmpty else { return }
+            self.changelogShownBeforeTerms = Set(payload.changelog.map(\.id))
+            self.updatesBeforeTerms = true
+            self.pendingUpdates = UpdatesPayload(changelog: payload.changelog)
+        }
+    }
+
+    /// The Updates sheet closed, however: before the terms, the Terms screen is
+    /// what is left.
+    func updatesClosed() {
+        pendingUpdates = nil
+        updatesBeforeTerms = false
     }
 
     private func openLaunchRouteIfReady() {
@@ -493,45 +537,65 @@ final class AppState {
 
     // MARK: Terms and account
 
-    /// `POST /api/terms/accept`. On success the user's terms are current; an
-    /// unapproved user then sees the waitlist screen. The user is then read
-    /// again: the server offers what it could not before the terms (an
-    /// uninvited account's free period, Peter 2026-12-11, is offered only once
-    /// they are accepted, so the first who-am-I had none and the no-subscription
-    /// screen would stay until the next launch).
+    /// `POST /api/terms/accept {"version": <the version shown>}` (#440). On
+    /// success the user's terms are current; an unapproved user then sees the
+    /// waitlist screen. When the server's Terms are newer than the ones this
+    /// build bundles, it records nothing and answers 409
+    /// `terms_version_mismatch` (see `TermsAcceptance.isOutdated`). The user is
+    /// then read again: the server offers what it could not before the terms
+    /// (an uninvited account's free period, Peter 2026-12-11, is offered only
+    /// once they are accepted, so the first who-am-I had none and the
+    /// no-subscription screen would stay until the next launch).
     func acceptTerms() async throws {
-        let _: TermsAcceptResponse = try await api.post(APIPath.termsAccept)
+        let _: TermsAcceptResponse = try await api.post(
+            APIPath.termsAccept, json: ["version": .string(TermsText.version)])
         user?.termsUpToDate = true
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
         await loadUser()
     }
 
-    /// An uninvited person answers the question Loore prepares for them, once
-    /// their period runs (the web's `/first-reflection`): `POST
-    /// /api/free-period/reflection` with `{mode}` makes the thread, with the
-    /// question as Loore's first message and no model call, and the app opens
-    /// it on its own screens: Voice at the record button under the question,
-    /// or the thread with its reply form. Throws a refusal (No AI, the period
-    /// not running) for the screen to say.
-    func answerFirstQuestion(byVoice: Bool) async throws {
+    /// Home's Voice and Text for an uninvited person who has written nothing
+    /// (web `hooks/useFirstQuestion.js`): `POST /api/free-period/reflection`
+    /// with `{mode}` makes the thread whose first message is the question
+    /// Loore prepares for them, with no model call, or finds the one made
+    /// before, and the app opens it where the server says: Voice plays the
+    /// question as any reply and then waits at the record button (without its
+    /// audio, at the record button at once), Text is the thread with its reply
+    /// form. Throws a refusal (No AI, the period not running) for Home to say.
+    func openFirstQuestion(byVoice: Bool) async throws {
         let mode = byVoice ? "voice" : "text"
-        let answer: FirstQuestionAnswer = try await api.post(
+        let thread: FirstQuestionThread = try await api.post(
             APIPath.freePeriodReflection, json: .object(["mode": .string(mode)]))
-        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
-        guard let node = answer.questionNodeId else { return }
-        open(byVoice ? .voice(parentId: node, resumeLLMId: nil) : .thread(id: node, awaitLLM: nil))
+        if let freePeriod = thread.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+        if let path = byVoice ? thread.voicePath : thread.textPath,
+           let route = AppRoute.parse(path, environment: environment) {
+            open(route)
+        } else if let node = thread.questionNodeId {
+            open(.thread(id: node, awaitLLM: nil))
+        }
     }
 
-    /// The question's "Not now": `POST /api/free-period/question/dismiss`; it
-    /// is not shown again, and the app opens.
-    func skipFirstQuestion() async throws {
-        let answer: FirstQuestionAnswer = try await api.post(
-            APIPath.freePeriodQuestionDismiss, json: .object([:]))
-        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+    /// The person just wrote an entry (Voice or Text): Home no longer asks an
+    /// uninvited person their first question (web `markHasOwnEntries`). Set
+    /// here rather than read from the server again.
+    func markHasOwnEntries() {
+        if user?.hasOwnEntries == false { user?.hasOwnEntries = true }
     }
 
-    /// First letters (#849): the dialog's "Start the N days",
+    /// Home is the one an uninvited person lands on right after the start (the
+    /// web's `AFTER_START`): the empty-account notice does not open over it.
+    private var homeAfterStart = false
+
+    func landsOnHomeAfterStart() { homeAfterStart = true }
+
+    /// Whether this Home is that one, asked once; the next visit is an ordinary one.
+    func takeHomeAfterStart() -> Bool {
+        defer { homeAfterStart = false }
+        return homeAfterStart
+    }
+
+    /// First letters (#849): "Start the N days", in the dialog or on the screen,
     /// `POST /api/free-period/start` with a JSON body, then the user read again,
     /// so `RootView` opens the app. A 409 (no period to start: closed, ended,
     /// or access of the account's own) reads the user again too, which shows
@@ -542,6 +606,8 @@ final class AppState {
         } catch let error as APIError where error.status == 409 {
             log.info("free period start refused: \(error.code ?? "", privacy: .public)")
         }
+        // Before the user is read again: Home shows with it.
+        if user?.freePeriod?.uninvited == true { landsOnHomeAfterStart() }
         await loadUser()
     }
 
@@ -606,7 +672,23 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
+        if case .voice = route, returnToRecording() { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
+    }
+
+    /// Voice opens where the person pressed. The one exception: while a recording runs or is
+    /// paused, Voice from anywhere leads to that recording's page, over its own thread, and
+    /// the page says so. False when there is no such recording.
+    func returnToRecording() -> Bool {
+        guard audio.hasVoiceController, audio.voice.recordingRuns, let page = audio.voice.page else { return false }
+        if router.path(for: router.selectedTab).last?.voiceOpening != page {
+            audio.voice.ledBack = true
+            router.showVoice(page)
+            if let line = VoiceView.returnLine(audio.voice) {
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
+        }
+        return true
     }
 
     /// `/@username/slug` (web `PermalinkRoute`): a signed-in member gets the thread
@@ -636,6 +718,7 @@ final class AppState {
     /// A landing on `/account-restore` is not a sign-in: the account is in its
     /// deletion grace period, and the restore question shows instead.
     func signInCompleted(landing: String? = nil) async {
+        signIns += 1
         if AccountDeletion.isRestoreLanding(landing) {
             pendingLandingPath = nil
             phase = .restoreOffer
@@ -644,6 +727,8 @@ final class AppState {
         pendingLandingPath = landing
         phase = .launching
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = []
         await loadUser()
     }
 
@@ -694,10 +779,41 @@ final class AppState {
     /// button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
+        let signIn = signIns
+        // A running recording's last piece goes while the session works (#768).
+        await audio.leaveRecordingBeforeSignOut()
         // The share sheet's token ends first, while the session still works.
-        await shareSignIn.end(api: api)
-        await auth.signOut()
+        if signIn == signIns { await shareSignIn.end(api: api) }
+        if signIn == signIns { await auth.signOut(while: { self.signIns == signIn }) }
+        guard signIn == signIns else {
+            // This sign-in ended by itself during a wait (a 401). The person
+            // agreed that its account's unsent audio goes; whoever signed in
+            // meanwhile keeps their session and their audio.
+            if phase == .signedOut { audio.uploader.reset(account: account) }
+            return
+        }
         resetSessionState(unsentAudio: .delete(account: account))
+    }
+
+    /// Raised when a sign-in ends on this phone and when one begins, so a
+    /// sign-out that waited sees whether it is still about the same one.
+    @ObservationIgnored private var signIns = 0
+
+    /// A file of the signed-in person on its way to `tmp/` (the export, an
+    /// entry's audio). Nil when that sign-in ended meanwhile: the sign-out
+    /// swept the temporary files before this one was there (`PrivateFiles`),
+    /// so it is deleted here, and the sign-in screen reports no failure.
+    func fileOfThisSignIn(_ download: () async throws -> URL) async throws -> URL? {
+        let signIn = signIns
+        do {
+            let file = try await download()
+            if signIn == signIns { return file }
+            PrivateFiles.remove(file)
+            return nil
+        } catch {
+            guard signIn == signIns else { return nil }
+            throw error
+        }
     }
 
     /// Sign out everywhere (A.153) was answered: the server ended every sign-in
@@ -728,7 +844,16 @@ final class AppState {
 
     /// Whether Logout would delete recorded audio of this account that has not
     /// reached Loore (#763; any account's when the user could not be loaded).
-    var signOutDeletesUnsentAudio: Bool { audio.uploader.holdsUnsentAudio(account: user?.id) }
+    /// A running recording's last piece has not (#768).
+    var signOutDeletesUnsentAudio: Bool {
+        audio.isRecording || audio.uploader.holdsUnsentAudio(account: user?.id)
+    }
+
+    /// What the More screen's Logout asks; nil: its plain question.
+    var logoutQuestion: SignOutQuestion? {
+        if audio.isRecording { return .whileRecording }
+        return signOutDeletesUnsentAudio ? .logOut : nil
+    }
 
     /// A sign-out button (#763): signs out at once, or, when this phone holds
     /// audio of the account that has not reached Loore, sets `question` so
@@ -744,7 +869,9 @@ final class AppState {
     }
 
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
+        signIns += 1
         audio.signedOut(unsentAudio: unsentAudio)
+        recordingSettings.forget()
         user = nil
         phase = newPhase
         spendCapped = false
@@ -756,11 +883,15 @@ final class AppState {
         SpendCap.liftsOn = nil
         SpendCap.freePeriodMessage = nil
         pendingUpdates = nil
+        updatesBeforeTerms = false
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = []
         gleanWaitingTask?.cancel()
         gleanWaitingTask = nil
         gleanWaiting = nil
         pendingLandingPath = nil
+        homeAfterStart = false
         router.reset()
         toasts.clear()
         nodeTitles.reset()

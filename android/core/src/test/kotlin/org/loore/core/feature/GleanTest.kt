@@ -41,10 +41,29 @@ class GleanTest : StubbedAppTest() {
         val model = loaded(entry())
         assertTrue(model.readActions())
         assertEquals("Glean", model.readLabel)
-        model.readModel.value = "gpt-6-luna"
+        model.readModelPicked("gpt-6-luna")
         model.gleanHere()
         assertTrue(eventually { path.lastOrNull() == AppRoute.Thread(30) })
-        assertEquals("gpt-6-luna", body("POST /api/read/from-node/10")?.get("model")?.jsonPrimitive?.content)
+        val sent = body("POST /api/read/from-node/10")
+        assertEquals("gpt-6-luna", sent?.get("model")?.jsonPrimitive?.content)
+        assertEquals("true", sent?.get("model_picked")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun aDefaultThePickerFilledInIsNotSent() = test {
+        // Second review of PR 960: the server takes the default at the time of the
+        // Glean, which follows the both-providers answer, also one given later.
+        val model = loaded(entry())
+        model.readModelSuggested("gpt-5.6-luna")
+        assertNull(model.gleanRequestModel)
+        model.readModelPicked("claude-haiku-5.5")
+        assertEquals("claude-haiku-5.5", model.gleanRequestModel)
+        model.readModelSuggested("gpt-5.6-luna")
+        assertNull("the picker no longer shows the pick", model.gleanRequestModel)
+        model.gleanHere()
+        assertTrue(eventually { calls.contains("POST /api/read/from-node/10") })
+        assertNull(body("POST /api/read/from-node/10")?.get("model"))
+        assertNull(body("POST /api/read/from-node/10")?.get("model_picked"))
     }
 
     @Test

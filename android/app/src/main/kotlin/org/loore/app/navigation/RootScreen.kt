@@ -61,6 +61,7 @@ fun RootScreen(container: AppContainer) {
     val subscription by app.subscriptionBannerMessage.collectAsState()
     val web by app.router.presentedWeb.collectAsState()
     val pendingUpdates by app.pendingUpdates.collectAsState()
+    val beforeTerms by app.updatesBeforeTerms.collectAsState()
     val context = LocalContext.current
 
     LaunchedEffect(web) {
@@ -85,19 +86,20 @@ fun RootScreen(container: AppContainer) {
             Screen.ACCOUNT_DELETED -> AccountDeletedScreen(app, (phase as? Phase.AccountDeleted)?.deleteOn)
             Screen.FREE_PERIOD_START -> org.loore.app.feature.gates.FreePeriodStartScreen(app)
             Screen.NO_SUBSCRIPTION -> NoSubscriptionScreen(app)
-            // Without an invitation, the period running: the question Loore asks first (PR 883, PR 918).
-            Screen.FIRST_QUESTION -> org.loore.app.feature.gates.FirstQuestionScreen(app, container.audio)
+            // Without an invitation, the period running: the question about their public tweets, or its wait (PR 918).
+            Screen.STEP_BEFORE_HOME -> org.loore.app.feature.gates.StepBeforeHomeScreen(app)
             Screen.ACCOUNT_NOT_ACTIVE -> AccountNotActiveScreen(app)
             Screen.WAITLIST -> WaitlistScreen(app)
             Screen.TABS -> MainTabs(container, models)
         }
         val terms = Gates.needsTerms(phase, user)
         if (terms) TermsScreen(app, onLink = { app.openLink(it) })
-        // The Updates sheet: once per launch, never over the Terms.
+        // The Updates sheet: once per launch. Over the Terms only with the changelog asked for
+        // before them (A.226): the announcement first, then the Terms screen, still underneath.
         val updates = pendingUpdates
-        if (updates != null && !terms && screen == Screen.TABS) {
+        if (updates != null && (!terms || beforeTerms) && screen == Screen.TABS) {
             val model = models.keep("updates/${System.identityHashCode(updates)}") { UpdatesModel(updates, app.api, models.scope) }
-            UpdatesSheet(app, model, onClose = { app.pendingUpdates.value = null })
+            UpdatesSheet(app, model, onClose = app::updatesClosed)
         }
         BottomNotices(
             toasts = toasts,

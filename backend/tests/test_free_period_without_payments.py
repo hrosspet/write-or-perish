@@ -172,9 +172,10 @@ def test_the_places_that_ask_whether_the_rules_apply(
 def test_the_places_that_ask_whether_a_payment_can_be_taken(
         real_app, state, no_outbound):  # noqa: F811
     """Checkout, the billing portal, the subscription read, the admin's
-    subscription and discount-code lists, the webhooks, referrals, the
-    hourly re-read of periods and the alpha testers' month follow
-    payments alone."""
+    subscription and discount-code lists, the webhooks, referrals and the
+    hourly re-read of periods follow payments alone. The alpha testers'
+    month follows the Beta's rules since A.225 (Peter, 2026-12-21: "pls
+    make it run without payments on")."""
     from backend.billing_cli import alpha_free_month_command
     from backend.utils import period_reread, referrals
     from backend.utils.subscriptions import public_prices
@@ -196,7 +197,13 @@ def test_the_places_that_ask_whether_a_payment_can_be_taken(
             "status": "off"}
         out = real_app.test_cli_runner().invoke(
             alpha_free_month_command, ["--start", "2027-01-01"])
-        assert out.exit_code != 0 and "Payments are off" in out.output
+        if on:
+            assert out.exit_code == 0, out.output
+            assert "Payments are off: nothing offers a way to pay" in \
+                out.output
+        else:
+            assert out.exit_code != 0
+            assert "The Beta's rules are off" in out.output
     admin = _client(real_app, _admin())
     for path in ("/api/admin/subscriptions", "/api/admin/discount-codes",
                  "/api/admin/referrals"):
@@ -716,9 +723,11 @@ def test_a_came_in_by_its_invitation_gets_its_free_period(
     paths = alpha_paths()
     assert all(ada.id not in {u.id for u in paths[k]}
                for k in ("month", "prepared", "invited"))
-    if not pay:
-        out = _alpha_command(real_app)
-        assert out.exit_code != 0 and "Payments are off" in out.output
+    # The command runs with the Beta's rules on, payments or not (A.225),
+    # and names it nowhere: it left "alpha" at its own request.
+    out = _alpha_command(real_app)
+    assert out.exit_code == 0, out.output
+    assert "  ada" not in out.output
     assert no_outbound == []
 
 
@@ -756,9 +765,10 @@ def test_b_an_alpha_tester_in_use_gets_the_month_not_a_period(
     assert _fresh(bea).plan == "alpha"
     assert [u.username for u in alpha_paths()["month"]] == ["bea"]
     on, pay = ANSWERS[state]
-    if not pay:
+    if not on:
         out = _alpha_command(real_app, "--apply")
-        assert out.exit_code != 0 and "Payments are off" in out.output
+        assert out.exit_code != 0
+        assert "The Beta's rules are off" in out.output
         assert _fresh(bea).plan == "alpha"
         return
     out = _alpha_command(real_app, "--apply")
@@ -776,7 +786,11 @@ def test_b_an_alpha_tester_in_use_gets_the_month_not_a_period(
     assert free_period.free_run_used(bea)
     assert not free_period.applies(bea)
     r = _client(real_app, bea).post("/api/free-period/start", json={})
-    assert r.get_json().get("code") == "free_period_used"
+    # With payments on, the month is used; before they are on, it is
+    # kept open (A.225), its own access, so no period applies at all.
+    assert bea.alpha_free_month_kept_open is (not pay)
+    assert r.get_json().get("code") == (
+        "free_period_used" if pay else "free_period_none")
     assert _fresh(bea).free_period_started_at is None
     assert no_outbound == []
 

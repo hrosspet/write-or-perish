@@ -32,6 +32,17 @@ def _default_plan():
     return "alpha"
 
 
+def _alpha_month_kept_open_now():
+    """An alpha tester's ended free month is kept open now: the Beta's
+    rules apply and no payment can be taken (User.alpha_free_month_kept_
+    open). False outside an app context."""
+    from flask import has_app_context
+    if not has_app_context():
+        return False
+    from backend.utils.subscriptions import beta_rules_apply, payments_enabled
+    return beta_rules_apply() and not payments_enabled()
+
+
 def _new_session_token():
     """A new account's session token (utils/session_tokens)."""
     from backend.utils.session_tokens import new_token
@@ -297,6 +308,23 @@ class User(db.Model, UserMixin):
     # plan's access.
     alpha_free_start = db.Column(db.DateTime, nullable=True)
     alpha_free_until = db.Column(db.DateTime, nullable=True)
+    # The month was given (or moved, or copied to a late account) while no
+    # payment could be taken: the Beta's rules on without PAYMENTS_ENABLED
+    # (A.225). The day payments go on, such a month that ended, or that
+    # ends within free_period.SWITCH_GRACE_DAYS, runs until that many days
+    # after the switch, and the mark is cleared, as an invited person's
+    # free period started then (free_period.settle_when_payments_open).
+    # NULL: given with payments on, or settled.
+    alpha_free_unpaid = db.Column(db.Boolean, nullable=True)
+    # When `flask alpha-to-waiting-list --apply` moved this account from
+    # the hand-set "alpha" plan to "free" and put it on the Beta's waiting
+    # list (A.225; Peter, 2026-12-21: "make all other alpha accounts Beta,
+    # but on waiting list"). Kept for good, as alpha_free_granted_at is:
+    # the account was used before the Beta. While nothing else lets it in
+    # (no access of its own, no free period offered by an invitation) it
+    # waits: it reads, writes, exports and deletes its own writing, with no
+    # AI and no billed work (utils/alpha_waiting_list). NULL: never moved.
+    alpha_waitlisted_at = db.Column(db.DateTime, nullable=True)
 
     # Per-user monthly spend hard cap (issue: free-alpha guardrail). Stores the
     # "YYYY-MM" (UTC) in which the user crossed PER_USER_MONTHLY_LIMIT_USD. While
@@ -659,13 +687,32 @@ class User(db.Model, UserMixin):
     @property
     def alpha_free_month_active(self):
         """An alpha tester inside the free month (from its start to its
-        end): it gives the paid feature set like a subscription."""
+        end), or after its end while it is kept open
+        (alpha_free_month_kept_open): it gives the paid feature set like a
+        subscription."""
         if (self.alpha_free_granted_at is None
                 or self.alpha_free_start is None
                 or self.alpha_free_until is None):
             return False
-        return self.alpha_free_start <= datetime.utcnow() < \
-            self.alpha_free_until
+        now = datetime.utcnow()
+        if now < self.alpha_free_start:
+            return False
+        return now < self.alpha_free_until or _alpha_month_kept_open_now()
+
+    @property
+    def alpha_free_month_kept_open(self):
+        """The free month ended while the Beta's rules apply and no payment
+        can be taken (A.225): the account stays open, as while the month
+        ran, until payments go on, the rule of an invited person's free
+        period (utils/free_period.kept_open). Its ceiling keeps counting
+        from the month's start. The day payments go on, a month given then
+        runs SWITCH_GRACE_DAYS more (alpha_free_unpaid)."""
+        if (self.alpha_free_granted_at is None
+                or self.alpha_free_start is None
+                or self.alpha_free_until is None):
+            return False
+        return (datetime.utcnow() >= self.alpha_free_until
+                and _alpha_month_kept_open_now())
 
     @property
     def subscription_access_state(self):
@@ -731,7 +778,12 @@ class User(db.Model, UserMixin):
     def alpha_free_month_clause(cls):
         """In SQL: an alpha tester whose free month has not ended, the
         month itself or the alpha access before it (both give the paid
-        feature set)."""
+        feature set); while the Beta's rules apply and no payment can be
+        taken, also one whose month ended (alpha_free_month_kept_open)."""
+        if _alpha_month_kept_open_now():
+            return and_(cls.alpha_free_granted_at.isnot(None),
+                        cls.alpha_free_start.isnot(None),
+                        cls.alpha_free_until.isnot(None))
         return and_(cls.alpha_free_granted_at.isnot(None),
                     cls.alpha_free_until > datetime.utcnow())
 
@@ -1198,6 +1250,12 @@ class Node(db.Model):
     # entry, for anything written in Loore, and for items imported
     # before this column existed. Says nothing about the content.
     split_item = db.Column(db.String(32), nullable=True, index=True)
+    # Which press of Send made this entry (utils/send_once, docs/SEND-ONCE.md):
+    # a SHA-256 of the form's random key, the text and its settings, so that
+    # Send pressed again after a lost answer finds the entry instead of
+    # making a second one (#1008). The key itself is not stored. NULL for
+    # every entry that no form with a key sent.
+    send_key = db.Column(db.String(64), nullable=True)
     # On a model-written node: "x_api" when the call that wrote it carried
     # posts Loore fetched through the X API (or text a model wrote from
     # them), so the text may repeat them (#689). The node is Chat at most,
@@ -1215,6 +1273,11 @@ class Node(db.Model):
             "human_owner_id", "source_key",
             name="uq_node_human_owner_source_key",
         ),
+        # One entry per press of Send (send_key above). Only the rows that
+        # have a key are in it.
+        db.Index("uq_node_human_owner_send_key", "human_owner_id",
+                 "send_key", unique=True,
+                 postgresql_where=db.text("send_key IS NOT NULL")),
         # The public listings (Commons feed, sitemap, a person's public
         # page) read the public nodes, newest first, and keep the tops of
         # threads (utils/public_threads). Public nodes are a small part
@@ -1601,9 +1664,17 @@ class Draft(db.Model):
     streaming_mime_type = db.Column(db.String(64), nullable=True, default='audio/webm')
     # Workflow label: 'Reflect', 'Orient', etc. Set on init for recovery UI.
     label = db.Column(db.String(20), nullable=True)
-    # Privacy settings for when this draft becomes a node
+    # The settings for when this draft becomes a node. A recording's: the ones
+    # it was started with, or chosen since. A typed draft's (A.245): each only
+    # once the person chose it by hand in the form, else NULL; read them
+    # through utils/draft_settings.
     privacy_level = db.Column(db.String(20), nullable=True)
     ai_usage = db.Column(db.String(20), nullable=True)
+    # A recording for whose text an AI usage was chosen since it began (A.245),
+    # also the same one: the one it was started with, by which its audio is
+    # turned into text (utils/recording_ai_usage). NULL: none was chosen, and
+    # ``ai_usage`` is the one it was started with.
+    started_ai_usage = db.Column(db.String(20), nullable=True)
 
     # Server-side LLM generation: stores the LLM node ID when the finalize
     # task kicks off LLM + TTS server-side (lock-screen workflow).
@@ -1640,6 +1711,14 @@ class Draft(db.Model):
     # the older text over a newer one. NULL for new-entry drafts and for
     # drafts saved by clients that don't send it.
     base_content = db.Column(db.Text, nullable=True)
+
+    # The writing form that wrote this draft last (a random key of its own)
+    # and the revision of its text then (A.246). No key: a client that
+    # doesn't name its form wrote it, or was given it. No revision: no form
+    # has written there since A.246, only a recording's transcription has.
+    # See backend/utils/draft_forms.py.
+    form_key = db.Column(db.String(64), nullable=True)
+    form_revision = db.Column(db.Integer, nullable=True)
 
     # Relationships
     user = db.relationship("User", backref="drafts")

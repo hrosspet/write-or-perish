@@ -157,20 +157,38 @@ class Config:
         os.environ.get("GLEAN_USER_IDS", "").replace(" ", "").split(",")
         if x
     }
-    # The read model a glean runs on by default, one setting per provider
+    # The read model a glean runs on by default for an account that did
+    # not answer "keep to one provider" (an account that did gets
+    # GLEAN_MODEL_<PROVIDER>_ONLY below), one setting per provider
     # of the user's chat model (llm_nodes.glean_provider). During Glean's
     # testing both default to GPT-5.6 Luna, also for Anthropic users: it
     # is the best model for Glean so far (Peter, 2026-10-14; Haiku 5.5 is
     # among the models still to be tested). The per-provider settings
     # stay, so each provider can get its own default again without a code
-    # change. The user may pick another read model, another provider's
-    # too, in the Glean picker (Peter, 2026-10-09). Each must be an
-    # active "read" model, of any provider (checked at boot,
-    # validate_default_model).
+    # change. Each must be an active "read" model, of any provider
+    # (checked at boot, validate_default_model). Who may pick which model
+    # in the Glean picker: utils/glean.glean_choices (Peter, 2026-12-21:
+    # an admin every read model, everyone else Luna or Haiku).
     GLEAN_MODEL_ANTHROPIC = (os.environ.get("GLEAN_MODEL_ANTHROPIC")
                              or "gpt-5.6-luna")
     GLEAN_MODEL_OPENAI = (os.environ.get("GLEAN_MODEL_OPENAI")
                           or "gpt-5.6-luna")
+    # The default Glean model of an account that answered the
+    # both-providers question with "keep to one" (Peter, 2026-12-21: "We
+    # should make Haiku the Glean default model for users who want only
+    # Ant"), one per provider it keeps to: Haiku 5.5 for Anthropic,
+    # GPT-5.6 Luna for OpenAI. The two are also the choices of everyone
+    # who is not an admin, such an account too, labelled "Haiku" and
+    # "Luna" (utils/glean.glean_choices; Peter, 2026-12-21: "they should
+    # still be able to select Luna - that's their own choice"). An account
+    # that never answered, or answered "both", keeps GLEAN_MODEL_ANTHROPIC
+    # / GLEAN_MODEL_OPENAI above as its default. Each must be an active
+    # "read" model of its own provider (checked at boot,
+    # validate_default_model).
+    GLEAN_MODEL_ANTHROPIC_ONLY = (
+        os.environ.get("GLEAN_MODEL_ANTHROPIC_ONLY") or "claude-haiku-5.5")
+    GLEAN_MODEL_OPENAI_ONLY = (
+        os.environ.get("GLEAN_MODEL_OPENAI_ONLY") or "gpt-5.6-luna")
     # News glean (experimental): a shared collector stores articles from
     # public RSS / Atom feeds (backend/news_feeds.py) and a "Glean news"
     # reads the last day of them against the user's profile and
@@ -186,8 +204,8 @@ class Config:
     # has (AI usage None, the spend ceiling and the subscription rules,
     # the account's Glean switch and its source switches, the Glean model
     # rule). Glean is then on by default for an account without X or
-    # Community Archive data too (utils/glean.glean_default_on); People
-    # stays ticked by default only with that data. World risks has its
+    # Community Archive data too (utils/glean.glean_default_on), with
+    # every offered source ticked, People included. World risks has its
     # own switch, separate from News. Both default off, so a merge
     # changes nothing; the owner switches them on.
     NEWS_GLEAN_FOR_ALL = os.environ.get(
@@ -962,8 +980,8 @@ class Config:
     # Sources:
     #   Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
     #   OpenAI:    https://developers.openai.com/api/docs/pricing
-    PRICING_VERSION = "11"
-    PRICING_UPDATED_AT = "2026-11-24"
+    PRICING_VERSION = "12"
+    PRICING_UPDATED_AT = "2026-12-21"
 
     # Supported models configuration (single source of truth for all model metadata)
     #
@@ -1039,6 +1057,41 @@ class Config:
     # The picker's full list follows this dict's order: newest first
     # within each provider.
     SUPPORTED_MODELS = {
+        "gpt-6.3-astra": {
+            # ASSUMED o200k, as for gpt-6.2-astra: OpenAI names no
+            # tokenizer. Only selects the cap-check prior until the user's
+            # first chunk is measured.
+            "tokenizer_family": "o200k",
+            "provider": "openai",
+            # The model page lists low, medium, high, xhigh and max.
+            "lowest_effort": "low",
+            "api_model": "gpt-6.3-astra",
+            # OpenAI's diagnostics guide: "GPT-5.6 and later".
+            "cache_diagnostics": True,
+            # Model page (2026-12-21): 1.05M window, 922k max input, 128k
+            # max output. Loore sends no effort on a live call.
+            "max_input_tokens": 922000,
+            "display_name": "GPT-6.3 Astra",
+            # Added at Peter's request (2026-12-21: "add Astra 6.3 and
+            # Opus 5.6 to the list of available models"); featured beside
+            # GPT-6.2 Astra. An offer only: OpenAI's chat default
+            # (CHAT_MODEL_OPENAI) stays GPT-6.2 Astra, which stays active,
+            # and no saved choice moves.
+            "featured": True,
+            "context_window": 1050000,
+            # Verified 2026-12-21 on the OpenAI pricing + model pages, the
+            # same as gpt-6.2-astra: $8.00 / $40.00, cached input $0.40
+            # (0.05x), 30-minute cache writes $10.00 (the default 1.25x;
+            # Loore sets no 12-hour ttl); >272k input: $16.00 / $60.00,
+            # cached $0.80, writes $20.00 (2x input and cache, 1.5x output
+            # for the whole request); batch half.
+            "input_price_per_mtok": 8.00,
+            "output_price_per_mtok": 40.00,
+            "cached_input_multiplier": 0.05,
+            "long_context_threshold": 272000,
+            "long_context_input_multiplier": 2.0,
+            "long_context_output_multiplier": 1.5,
+        },
         "gpt-6.2-astra": {
             # ASSUMED o200k, as for gpt-6-sol: OpenAI names no tokenizer.
             # Only selects the cap-check prior until the user's first chunk
@@ -1380,6 +1433,29 @@ class Config:
             "input_price_per_mtok": 3.00,
             "output_price_per_mtok": 15.00,
             "deprecated": True,
+        },
+        "claude-opus-5.6": {
+            "tokenizer_family": "claude_new",
+            "provider": "anthropic",
+            # Effort: low, medium (the default), high, xhigh, max.
+            "lowest_effort": "low",
+            "api_model": "claude-opus-5-6",
+            "display_name": "Opus 5.6",
+            # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
+            # featured beside Opus 5.5. An offer only: Anthropic's chat
+            # default (CHAT_MODEL_ANTHROPIC) and LLM_NAME stay as they
+            # are, Opus 5.5 stays active, and no saved choice moves.
+            # Requests are the same as Opus 5.5's (no thinking setting,
+            # no forced tool choice, no sampling parameters, no thinking
+            # blocks sent back).
+            "featured": True,
+            "context_window": 1000000,
+            # Verified 2026-12-21 on the Anthropic model page, the same as
+            # Opus 5.5: $4/$20, 5m cache writes $5 (the standard 1.25x),
+            # cache hits $0.20 (0.05x), batch 50%, 128k max output.
+            "input_price_per_mtok": 4.00,
+            "output_price_per_mtok": 20.00,
+            "cache_read_multiplier": 0.05,
         },
         "claude-opus-5.5": {
             "tokenizer_family": "claude_new",

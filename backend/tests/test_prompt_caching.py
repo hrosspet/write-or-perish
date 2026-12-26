@@ -201,12 +201,57 @@ def test_cost_haiku_5_5_from_real_config():
         assert cost(0, 0, cache_read_tokens=200_000) == 10_000
         assert cost(0, 0, cache_write_tokens=200_000) == 125_000
 
+def test_cost_opus_5_6_from_real_config():
+    # The real config entry against the Anthropic model page, verified
+    # 2026-12-21: $4 in / $20 out, cache hits $0.20, 5m writes $5, batch
+    # half price (the same as Opus 5.5).
+    from backend.config import Config
+    app = Flask(__name__)
+    app.config["SUPPORTED_MODELS"] = {
+        "claude-opus-5.6": Config.SUPPORTED_MODELS["claude-opus-5.6"]}
+    with app.app_context():
+        cost = calculate_llm_cost_microdollars
+        assert cost("claude-opus-5.6", 1_000_000, 0) == 4_000_000
+        assert cost("claude-opus-5.6", 0, 1_000_000) == 20_000_000
+        assert cost("claude-opus-5.6", 0, 0,
+                    cache_read_tokens=1_000_000) == 200_000
+        assert cost("claude-opus-5.6", 0, 0,
+                    cache_write_tokens=1_000_000) == 5_000_000
+        assert cost("claude-opus-5.6", 1_000_000, 1_000_000,
+                    batch=True) == 12_000_000
+
+
+def test_the_models_added_on_the_betas_opening_day_are_offers_only():
+    # Peter, 2026-12-21: "add Astra 6.3 and Opus 5.6 to the list of
+    # available models". Both are active featured chat models; no default
+    # moves and no older model is retired by it.
+    from backend.config import Config
+    models = Config.SUPPORTED_MODELS
+    for new, provider, api in (
+            ("gpt-6.3-astra", "openai", "gpt-6.3-astra"),
+            ("claude-opus-5.6", "anthropic", "claude-opus-5-6")):
+        cfg = models[new]
+        assert cfg["provider"] == provider and cfg["api_model"] == api
+        assert cfg["featured"] and cfg.get("chat", True)
+        assert not cfg.get("deprecated") and not cfg.get("read")
+    assert (Config.CHAT_MODEL_ANTHROPIC, Config.CHAT_MODEL_OPENAI) == (
+        "claude-opus-5.5", "gpt-6.2-astra")
+    for old in ("claude-opus-5.5", "gpt-6.2-astra"):
+        assert not models[old].get("deprecated")
+    # The picker lists newest first within a provider.
+    order = list(models)
+    assert order.index("gpt-6.3-astra") < order.index("gpt-6.2-astra")
+    assert order.index("claude-opus-5.6") < order.index("claude-opus-5.5")
+
 
 @pytest.mark.parametrize("model_id, page", [
     # $/MTok (input, cached input, cache writes, output) from the OpenAI
     # pricing page, verified 2026-09-23 (gpt-6.1-sol 2026-10-02,
     # gpt-6.2-astra 2026-11-23, gpt-6.2-sol and the retired gpt-6-astra
     # 2026-11-24): short context, then >272k input.
+    # gpt-6.3-astra: verified 2026-12-21, the same as gpt-6.2-astra.
+    ("gpt-6.3-astra", {"short": (8.00, 0.40, 10.00, 40.00),
+                       "long": (16.00, 0.80, 20.00, 60.00)}),
     ("gpt-6.2-astra", {"short": (8.00, 0.40, 10.00, 40.00),
                        "long": (16.00, 0.80, 20.00, 60.00)}),
     ("gpt-6.2-sol", {"short": (2.00, 0.10, 2.50, 10.00),

@@ -26,8 +26,17 @@ import {
 import { noteSkippedReply } from "../utils/subscription";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
-import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
+import {
+  DraftNotCheckedNotice, NewerVersionNotice, OlderDraftBox, SavedMeanwhileNotice,
+} from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
+import askOnce from "../utils/askOnce";
+import { addForm, formsAt, moment, placeOf } from "../utils/openForms";
+import DeleteConfirmDialog from "./DeleteConfirmDialog";
+
+// HEURISTIC (A.241): "Discard draft" asks first for a text longer than this.
+export const ASK_BEFORE_DISCARD_CHARS = 200;
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -42,6 +51,7 @@ export const AUDIO_NEEDS_AI_ACCOUNT =
 // public (Peter, 2026-12-11: "yes pls"). A new entry starts Private or
 // Public only, so this is the one sentence; Private gets none.
 export const ENTRY_WILL_BE_PUBLIC = "This entry will be public.";
+const RECOVERING = "Transcribing recovered audio...";
 const privacyLineStyle = {
   fontFamily: "var(--sans)",
   fontWeight: 300,
@@ -51,9 +61,20 @@ const privacyLineStyle = {
   margin: "8px 0 0",
 };
 
+// The settings a loaded draft brings: only those chosen for it.
+const ownSettings = ({ privacy_level, ai_usage }) => ({
+  ...(privacy_level && { privacy_level }),
+  ...(ai_usage && { ai_usage }),
+});
+
+// `onSuccess(data, sendKey)`: the entry is saved, and the page closes the form
+// and goes on to it. `onSavedMeanwhile(data, sendKey)`, optional, is called
+// instead when a form at this place stays open because its text was changed
+// after Send (#1014): the page does what the saved entry needs (its automatic
+// reply) and stays where it is.
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, onSavedMeanwhile, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentReplyAiUsage, parentEdits = 0, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -66,6 +87,7 @@ const NodeForm = forwardRef(
     const [uploadProgress, setUploadProgress] = useState(0);
     const [isUploading, setIsUploading] = useState(false);
     const [hasDraft, setHasDraft] = useState(false);
+    const [confirmDiscard, setConfirmDiscard] = useState(false);
     // When editing an entry that has generated TTS, ask whether to keep or
     // regenerate the now-stale audio before saving (#66).
     const [showTtsDialog, setShowTtsDialog] = useState(false);
@@ -127,9 +149,10 @@ const NodeForm = forwardRef(
       || (NEW_ENTRY_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null)
       || "private"
     );
-    // AI usage: the entry's own (edit), else the account's default, the
-    // person's standing AI-interaction consent (a reply then takes the
-    // parent's from the form's request for it), else None.
+    // AI usage: the entry's own (edit), else what the page holds for replies
+    // under the parent (the server's reply_ai_usage; the form's request for
+    // the parent updates it), else the account's default, the person's
+    // standing AI-interaction consent, else None.
     // While the account's Default AI usage is None a new thread starts at
     // None (Peter, 2026-12-14: "account ai usage None means no AI requests
     // go out"). A reply keeps its thread's setting and an edit the entry's
@@ -139,6 +162,7 @@ const NodeForm = forwardRef(
     const [aiUsage, setAiUsage] = useState(
       (accountOff && !editMode && !parentId ? 'none' : null)
       || initialAiUsage
+      || (!editMode && parentId && parentReplyAiUsage)
       || user?.default_ai_usage
       || "none"
     );
@@ -146,19 +170,30 @@ const NodeForm = forwardRef(
     // account's. Every control that would start a request follows it.
     const aiOn = aiUsage !== 'none' && !accountOff;
 
-    // Has the user changed the privacy / AI usage selector themselves? From
-    // then on the parent's settings arriving later (the form's request for
-    // the parent, an edit of the parent above) leave that choice alone.
-    const privacyChosenRef = useRef(false);
-    const aiUsageChosenRef = useRef(false);
-    const choosePrivacy = (level) => {
-      privacyChosenRef.current = true;
-      setPrivacyLevel(level);
-    };
-    const chooseAiUsage = (usage) => {
-      aiUsageChosenRef.current = true;
-      setAiUsage(usage);
-    };
+    // What the form starts with, above: the entry's settings, the parent's
+    // once they are in, or the account's defaults.
+    const startRef = useRef({ privacy_level: privacyLevel, ai_usage: aiUsage });
+    // What the user chose in the privacy / AI usage selector themselves,
+    // each only once chosen: it wins over the start, also over the parent's
+    // settings arriving later (the form's request for the parent, an edit of
+    // the parent above). It belongs to the draft (A.245): saved with it, it
+    // comes back when the form is opened again, and goes with it on Send and
+    // "Discard draft".
+    const chosenRef = useRef({});
+    // Track streaming session ID when transcription completes (for "review before save" flow)
+    // With draft-based streaming, no node exists until user explicitly saves
+    const [streamingSessionId, setStreamingSessionId] = useState(null);
+    const sessionRef = useRef(null);
+    sessionRef.current = streamingSessionId;
+    const showSettings = useCallback(() => {
+      const settings = { ...startRef.current, ...chosenRef.current };
+      setPrivacyLevel(settings.privacy_level);
+      setAiUsage(settings.ai_usage);
+    }, []);
+    // The simplified form has no selectors, except for a draft that brought
+    // a setting: the person sees what will be used and can change it.
+    const [draftHasSettings, setDraftHasSettings] = useState(false);
+    const showSelectors = !hidePowerFeatures || draftHasSettings;
 
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
@@ -187,37 +222,137 @@ const NodeForm = forwardRef(
     // An edit's Save was refused: the entry changed since the form was
     // opened (#799). The form keeps the person's text and says what to do.
     const [newerVersion, setNewerVersion] = useState(false);
-    // An unsaved edit written on an older version of the entry (#761,
-    // #799): offered below the editor, never loaded into it.
+    // A draft that isn't the form's text (an unsaved edit written on an
+    // older version of the entry, #761, #799; an older draft of the place,
+    // #1014): offered below the editor, never loaded into it.
     const [olderDraft, setOlderDraft] = useState(null);
+    // The entry a Send made while this form's text was changed (#1014), as
+    // { id }: said above the settings until the next Send.
+    const [savedMeanwhile, setSavedMeanwhile] = useState(null);
+    // An edit form that stayed open so: the entry as that Send saved it,
+    // which is what the form's text is an edit of from then on.
+    const [savedEntry, setSavedEntry] = useState(null);
+    const entryText = savedEntry ? savedEntry.content : initialContent;
+    const entryPrivacy = savedEntry ? savedEntry.privacy_level : initialPrivacyLevel;
+    const entryAiUsage = savedEntry ? savedEntry.ai_usage : initialAiUsage;
 
     // Draft auto-save hook
     const {
       draft,
+      noDraft,
       isLoaded: isDraftLoaded,
+      loadError: draftNotChecked,
+      askAgain,
       saveDraft,
       saveDraftNow,
+      saveChosen,
+      beginRecording,
+      saveForIt,
+      nameRecording,
+      endRecording,
+      recordingFailed,
+      isRecording,
+      holdDraft,
+      present: presentDraft,
       deleteDraft,
+      discardOlder,
       lastSaved,
       isSaving: isDraftSaving
     } = useDraft({
       nodeId: editMode ? nodeId : null,
       parentId: editMode ? null : parentId,
+      userId: user?.id,
       // The entry's text the form was opened on: the draft records it, so
       // a draft written on an older version is offered, not loaded (#799).
-      baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
+      baseContent: editMode && typeof entryText === "string" ? entryText : null,
+      chosenRef,
+      sessionRef,
     });
+
+    // The forms at one place hear of each other's Send (utils/openForms):
+    // what this one can be asked, as it is at the last render (below).
+    const place = placeOf({ nodeId: editMode ? nodeId : null, parentId: editMode ? null : parentId });
+    const formRef = useRef(null);
+    useEffect(() => addForm(place, formRef), [place]);
+    // True from the press of Send until its answer.
+    const sendingRef = useRef(false);
+    // When the person last changed something here.
+    const changedRef = useRef(0);
+
+    // This form's own key (utils/sendKey): the one it pressed Send with, or
+    // the place's when the form takes the draft as its text (takeKey). Until
+    // the entry is saved or the text discarded.
+    const sendKeyRef = useRef(null);
+    const [keyAtOpening] = useState(() => (editMode ? null : placeKey(parentId)));
+    const takeKey = useCallback(() => {
+      sendKeyRef.current = sendKeyRef.current || keyAtOpening;
+    }, [keyAtOpening]);
+    const forgetKey = useCallback(() => {
+      sendKeyRef.current = null;
+      // Another form's Send that is on the way may need the place's key.
+      const others = formsAt(place).filter((form) => form !== formRef);
+      if (!editMode && !others.some((form) => form.current.needsKey())) {
+        forgetSendKey(parentId);
+      }
+    }, [editMode, parentId, place]);
+    // Opened where no draft is: a key left there belongs to a text that is
+    // gone. Not when Send was pressed before that answer came.
+    useEffect(() => {
+      if (noDraft && !sendKeyRef.current) forgetKey();
+    }, [noDraft, forgetKey]);
+
+    const choose = (setting) => {
+      chosenRef.current = { ...chosenRef.current, ...setting };
+      changedRef.current = moment();
+      showSettings();
+      saveChosen();
+    };
+
+    // A draft's own choice (null: none was made), as the server answers it:
+    // already the stricter one where the entry, the thread or the account
+    // became stricter since (utils/draft_settings). What the user has chosen
+    // in this form meanwhile wins. Returns whether the draft has something
+    // else, so that this is to be saved with it.
+    const takeSettings = useCallback((loaded) => {
+      const here = chosenRef.current;
+      const draftsOwn = ownSettings(loaded);
+      chosenRef.current = { ...draftsOwn, ...here };
+      showSettings();
+      setDraftHasSettings(Object.keys(draftsOwn).length > 0);
+      return Object.keys(here).some((name) => here[name] !== draftsOwn[name]);
+    }, [showSettings]);
+
+    // The form takes this draft as its text: its row, its key and the
+    // settings chosen for it come along.
+    const showDraft = useCallback((loaded) => {
+      takeKey();
+      setContent(loaded.content);
+      // Left by a form that was closed: its text can be a recording's.
+      if (loaded.unsaved) setStreamingSessionId(loaded.session_id || null);
+      setHasDraft(true);
+      holdDraft(loaded);
+      if (takeSettings(loaded)) saveChosen();
+    }, [takeKey, holdDraft, takeSettings, saveChosen]);
+
+    // Not while a recording runs or is turned into text: its text comes into
+    // the form with what was chosen for it.
+    const forgetChosen = useCallback(() => {
+      if (isRecording()) return;
+      chosenRef.current = {};
+      showSettings();
+      setDraftHasSettings(false);
+    }, [showSettings, isRecording]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
     const fileInputRef = React.useRef(null);
+    // The text that was in the box when a file was chosen instead.
+    const textBesideFileRef = useRef("");
 
-    // Track streaming session ID when transcription completes (for "review before save" flow)
-    // With draft-based streaming, no node exists until user explicitly saves
-    const [streamingSessionId, setStreamingSessionId] = useState(null);
     // Recovery: transcribing stored chunks from a recovered draft
     const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
-    // Track content that existed before streaming started (to append new transcript to it)
+    const stopRecoveryRef = useRef(null);
+    // The text that was in the box before a recording's, which comes after it.
     const preStreamingContentRef = React.useRef("");
     const textareaRef = React.useRef(null);
 
@@ -236,15 +371,20 @@ const NodeForm = forwardRef(
       { enabled: false }
     );
 
+    // What the page has said of the parent since the form asked for it
+    // itself: newer than the answer to that request.
+    const pageSaidRef = useRef({});
+
     // Fetch parent node privacy settings when creating a child node
     useEffect(() => {
       // Only fetch parent if we have a parentId and we're not in edit mode
       // and we haven't explicitly provided initial privacy settings
       if (parentId && !editMode) {
+        pageSaidRef.current = {};
         api.get(`/nodes/${parentId}`)
           .then((response) => {
             const parent = response.data;
-            setParentPrivacy(parent.privacy_level || "private");
+            setParentPrivacy(pageSaidRef.current.privacy_level || parent.privacy_level || "private");
             // An AI reply belongs to the user who asked for it.
             setParentOwnerId((parent.node_type === "llm"
               ? parent.parent_user_id : parent.user?.id) ?? null);
@@ -256,12 +396,12 @@ const NodeForm = forwardRef(
               // already changed keeps their choice (the user's edit wins):
               // a Private picked before this answer arrives must not turn
               // Public, nor a None turn Chat.
-              if (!privacyChosenRef.current) {
-                setPrivacyLevel(parent.privacy_level || "private");
-              }
-              if (!aiUsageChosenRef.current) {
-                setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
-              }
+              startRef.current = {
+                privacy_level: parent.privacy_level || "private",
+                ai_usage: parent.reply_ai_usage || parent.ai_usage || "none",
+                ...pageSaidRef.current,
+              };
+              showSettings();
             }
           })
           .catch((err) => {
@@ -269,21 +409,36 @@ const NodeForm = forwardRef(
             // If we can't fetch parent, keep the defaults
           });
       }
-    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage]);
+    }, [parentId, editMode, initialPrivacyLevel, initialAiUsage, showSettings]);
 
-    // The parent's privacy as the page holds it now: an edit of the parent
-    // while this form is open (made public, or private again) moves the
-    // reply's privacy with it, and the public-reply dialog follows, unless
-    // the user has chosen the reply's level themselves. The first value
-    // comes from the fetch above; the text typed stays.
-    const seenParentPrivacyProp = useRef(parentPrivacyLevel);
+    // The parent as the page holds it now: an edit of the parent while this
+    // form is open (made public or private, set to None or back to Chat)
+    // moves the reply's settings with it, and the public-reply dialog
+    // follows, unless the user has chosen the reply's own. The AI usage is
+    // that of replies under the parent: in a Glean thread the thread's, not
+    // the read's own mark (reply_ai_usage). After an edit saved on the page
+    // (parentEdits counts them) its values count also when they are the ones
+    // it had before: the form's own request may have found others. The first
+    // values come from that request, above; the text typed stays.
+    const pageRef = useRef({});
     useEffect(() => {
-      if (editMode || !parentId || !parentPrivacyLevel) return;
-      if (seenParentPrivacyProp.current === parentPrivacyLevel) return;
-      seenParentPrivacyProp.current = parentPrivacyLevel;
-      setParentPrivacy(parentPrivacyLevel);
-      if (!privacyChosenRef.current) setPrivacyLevel(parentPrivacyLevel);
-    }, [parentPrivacyLevel, parentId, editMode]);
+      const before = pageRef.current;
+      const now = {
+        privacy_level: parentPrivacyLevel, ai_usage: parentReplyAiUsage, edits: parentEdits,
+      };
+      pageRef.current = now;
+      if (editMode || !parentId || !('edits' in before)) return;
+      const said = {};
+      for (const name of ['privacy_level', 'ai_usage']) {
+        if (now[name] && (now[name] !== before[name] || now.edits !== before.edits)) {
+          said[name] = now[name];
+        }
+      }
+      pageSaidRef.current = { ...pageSaidRef.current, ...said };
+      if (said.privacy_level) setParentPrivacy(said.privacy_level);
+      startRef.current = { ...startRef.current, ...said };
+      showSettings();
+    }, [parentPrivacyLevel, parentReplyAiUsage, parentEdits, parentId, editMode, showSettings]);
 
     // Replies under someone else's public node are public (#228): pin the
     // STATE, not just the display — a 'private' from the account's
@@ -305,29 +460,34 @@ const NodeForm = forwardRef(
       publicParentLock ? "public" : privacyLevel);
     const autoGenerateOn = useAutoGenerate && !autoGenerateLocked;
 
-    // Auto-populate form with draft when loaded
+    // The place's draft is in: it becomes the form's text, or it is offered.
+    const [recoveryOffered, setRecoveryOffered] = useState(false);
+    const contentRef = React.useRef(content);
+    contentRef.current = content;
     useEffect(() => {
-      if (isDraftLoaded && draft && draft.content) {
-        // A left-behind recording is offered in the banner instead (#389);
-        // its text comes into the box only if the user chooses Recover.
-        if (draft.session_id && draft.has_stored_chunks) return;
-        if (editMode && draft.older_than_entry) {
-          // Written on an older version of the entry (#761, #799): loaded,
-          // its Save would put the older text over the newer one. The form
-          // keeps the entry's text and offers the draft below it.
-          if (draft.content !== (initialContent || "")) {
-            setOlderDraft({ id: draft.id, content: draft.content, updated_at: draft.updated_at });
-          }
-          return;
-        }
-        // Auto-populate the form with draft content
-        setContent(draft.content);
-        setHasDraft(true);
-        // Typed on the entry's text while such an edit was offered, which
-        // is still kept (#766).
-        if (editMode && draft.older_draft && draft.older_draft.content !== draft.content) {
-          setOlderDraft(draft.older_draft);
-        }
+      if (!isDraftLoaded || !draft) return;
+      const typed = contentRef.current;
+      // Something was begun here before the draft was in (#1014): a text, a
+      // recording, a file, or a Send that waits. Both stay.
+      const isBusy = (typed.trim() && typed !== (entryText || "") && typed !== draft.content)
+        || isRecording() || uploadedFile || sendingRef.current;
+      if (draft.session_id && draft.has_stored_chunks) {
+        // A left-behind recording is offered in the banner (#389); its text
+        // comes into the box only if the user chooses Recover.
+        setRecoveryOffered(true);
+        setOlderDraft(draft.older_draft || null);
+      } else if (editMode && draft.older_than_entry) {
+        // Written on an older version of the entry (#761, #799): loaded,
+        // its Save would put the older text over the newer one. The form
+        // keeps the entry's text and offers the draft below it.
+        if (draft.content !== (entryText || "")) setOlderDraft(draft);
+      } else if (draft.content && isBusy) {
+        setOlderDraft(draft);
+      } else {
+        // Without a text it is a recording whose text isn't there yet.
+        if (draft.content) showDraft(draft);
+        // Under it lies another one, not sent and not discarded.
+        setOlderDraft(draft.older_draft || null);
       }
     }, [isDraftLoaded, draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -342,29 +502,46 @@ const NodeForm = forwardRef(
     // If the session turns out to be live after all (its tab resumed it),
     // the server refuses (409) or reports `live`, and this view lets go of
     // it instead of completing it.
-    const [recoveryOffered, setRecoveryOffered] = useState(false);
-    const contentRef = React.useRef(content);
-    contentRef.current = content;
-    useEffect(() => {
-      if (!isDraftLoaded || !draft) return;
-      if (!draft.session_id || !draft.has_stored_chunks) return;
-      setRecoveryOffered(true);
-    }, [isDraftLoaded, draft]);
-
     const handleRecoverRecording = useCallback(() => {
       if (!draft) return;
       setRecoveryOffered(false);
       setIsRecoveringAudio(true);
-      setStreamingSessionId(draft.session_id);
       // Text typed while the banner was up stays: the transcript goes after it.
-      const typedBefore = contentRef.current;
-      const withTyped = (transcript) =>
-        typedBefore.trim() ? `${typedBefore.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
-
-      const letGo = () => {
-        setIsRecoveringAudio(false);
-        setStreamingSessionId(null);
+      preStreamingContentRef.current = contentRef.current;
+      const withTyped = (transcript) => {
+        const typed = preStreamingContentRef.current;
+        return typed.trim() ? `${typed.replace(/\s+$/, '')}\n\n${transcript}` : transcript;
       };
+
+      let isOver = false;
+      let pollInterval;
+      let giveUp;
+      const stop = () => {
+        isOver = true;
+        clearInterval(pollInterval);
+        clearTimeout(giveUp);
+      };
+      stopRecoveryRef.current = stop;
+      const over = () => {
+        stop();
+        setIsRecoveringAudio(false);
+      };
+      // The form doesn't get its text: the box is as it was, and what is
+      // written there is a text of its own.
+      const letGo = () => {
+        over();
+        setContent(preStreamingContentRef.current);
+        endRecording();
+      };
+      const fail = () => {
+        over();
+        setContent(preStreamingContentRef.current);
+        recordingFailed({ fatal: true });
+        setRecoveryOffered(true);
+      };
+
+      takeKey();
+      beginRecording(draft.session_id, { ...startRef.current, ...ownSettings(draft) });
 
       const triggerRecovery = async () => {
         try {
@@ -378,15 +555,18 @@ const NodeForm = forwardRef(
             }
             throw err;
           }
+          // What was chosen here before counts for the recording too.
+          saveForIt();
+          if (isOver) return;
 
           // Poll for completion
-          const pollInterval = setInterval(async () => {
+          pollInterval = setInterval(async () => {
             try {
               const res = await api.get(`/drafts/streaming/${draft.session_id}/status`);
+              if (isOver) return;
               const { streaming_status, content, live } = res.data;
 
               if (live) {
-                clearInterval(pollInterval);
                 letGo();
                 return;
               }
@@ -396,33 +576,42 @@ const NodeForm = forwardRef(
               }
 
               if (streaming_status === 'completed' || streaming_status === 'failed') {
-                clearInterval(pollInterval);
-                setIsRecoveringAudio(false);
                 if (content) {
+                  over();
+                  // It comes with the settings it was recorded with. Not
+                  // before: what is in the box until then has its own.
+                  takeSettings(draft);
+                  // The entry gets its sound too. Not that of one that
+                  // failed: the server refuses it, and it stays here.
+                  if (streaming_status === 'completed') setStreamingSessionId(draft.session_id);
+                  changedRef.current = moment();
+                  endRecording();
                   saveDraft(withTyped(content));
                   setHasDraft(true);
+                } else {
+                  fail();
                 }
               }
             } catch (err) {
+              if (isOver) return;
               console.error('[NodeForm] Recovery poll error:', err);
-              clearInterval(pollInterval);
-              setIsRecoveringAudio(false);
+              fail();
             }
           }, 3000);
 
           // Safety timeout: stop polling after 5 minutes
-          setTimeout(() => {
-            clearInterval(pollInterval);
-            setIsRecoveringAudio(false);
-          }, 5 * 60 * 1000);
+          giveUp = setTimeout(fail, 5 * 60 * 1000);
         } catch (err) {
           console.error('[NodeForm] Failed to trigger audio recovery:', err);
-          setIsRecoveringAudio(false);
+          fail();
         }
       };
 
       triggerRecovery();
     }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Closed meanwhile: the recording stays at its place, with its text.
+    useEffect(() => () => stopRecoveryRef.current?.(), []);
 
     // Discard goes through the voice banner's path: it deletes the session,
     // its chunk records and its audio folder. Only this one recording.
@@ -434,59 +623,130 @@ const NodeForm = forwardRef(
         console.error('[NodeForm] Failed to discard recording:', err);
       }
       setRecoveryOffered(false);
-      // The recording hid the plain typed draft of this place (GET returns
-      // the newest one): show it, so the next keystroke does not autosave
-      // over it. Text already typed in the box wins.
-      try {
-        const params = new URLSearchParams();
-        if (editMode && nodeId) params.append('node_id', nodeId);
-        if (!editMode && parentId) params.append('parent_id', parentId);
-        const res = await api.get(`/drafts/?${params.toString()}`);
-        if (res.data && res.data.content && !res.data.session_id) {
-          if (!contentRef.current.trim()) {
-            setContent(res.data.content);
-            setHasDraft(true);
-          }
-        }
-      } catch (_) { /* no typed draft */ }
-    }, [draft, editMode, nodeId, parentId]);
-
-    // Handle discard draft
-    const handleDiscardDraft = useCallback(() => {
-      // Only the text typed here; an older edit on offer stays (#766).
-      deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
-      setHasDraft(false);
-      // Reset content to initial value (empty for new nodes, original content for edit mode)
-      setContent(initialContent || "");
-    }, [deleteDraft, initialContent, olderDraft]);
-
-    // "Discard" on the older edit: only its row goes; the form's text stays.
-    const handleDiscardOlderDraft = useCallback(() => {
-      const older = olderDraft;
+      // The recording lay over the plain typed draft of this place (GET
+      // returns the newest one): it comes into the box now, unless something
+      // was typed there.
       setOlderDraft(null);
-      if (!older || !nodeId) return;
-      api.delete(`/drafts/?node_id=${nodeId}&draft_id=${older.id}`).catch((err) => {
-        if (err.response?.status !== 404) console.error("Error discarding the older edit:", err);
-      });
-    }, [olderDraft, nodeId]);
+      askAgain();
+    }, [draft, askAgain]);
 
-    // A new entry is sent: the form is cleared before the caller moves on.
-    // The page can stay on screen until the entry's node loads
-    // (NodeDetailWrapper, useNodePrefetch), and the sent text must not be
-    // sendable twice. An edit keeps its text.
-    const succeed = useCallback((data) => {
-      if (!editMode) {
-        setContent("");
-        setUploadedFile(null);
+    // Handle discard draft: the text typed here. An older one on offer stays
+    // (#766).
+    const handleDiscardDraft = useCallback(() => {
+      deleteDraft();
+      setHasDraft(false);
+      setStreamingSessionId(null);
+      setSavedMeanwhile(null);
+      forgetKey();
+      // Reset content to initial value (empty for new nodes, original content for edit mode)
+      setContent(entryText || "");
+      // A recording's text that is still to come goes after that.
+      preStreamingContentRef.current = entryText || "";
+      textBesideFileRef.current = "";
+      forgetChosen();
+    }, [deleteDraft, entryText, forgetKey, forgetChosen]);
+
+    // "Discard" on the older draft: only that one goes; the form's text stays.
+    const handleDiscardOlderDraft = useCallback(() => {
+      discardOlder(olderDraft);
+      setOlderDraft(null);
+    }, [olderDraft, discardOlder]);
+
+    // The sent text leaves the box: the page can stay on screen until the
+    // entry's node loads (NodeDetailWrapper, useNodePrefetch), and it must
+    // not be sendable twice. An edit keeps its text.
+    const clear = () => {
+      setHasDraft(false);
+      if (editMode) return;
+      setContent("");
+      setUploadedFile(null);
+      setStreamingSessionId(null);
+      forgetChosen();
+    };
+    // What a form at this place is asked when what was sent at `sent`
+    // (handleSubmit) is saved as an entry, in this form or in another one.
+    formRef.current = {
+      // Does its Send wait with a key? Once the entry is saved the key is
+      // forgotten, though the automatic reply may still be asked for.
+      needsKey: () => sendingRef.current && !!sendKeyRef.current,
+      // Does it hold something else: changed after `sent`, or a recording
+      // that becomes text?
+      holdsAnother: (sent) => {
+        if (isStreamingRecording || isRecoveringAudio) return true;
+        if (changedRef.current < sent.at) return false;
+        if (uploadedFile && uploadedFile !== sent.file) return true;
+        const text = content.trim();
+        return !!text && (text !== sent.content.trim()
+          || Object.entries(chosenRef.current)
+            .some(([name, value]) => value !== sent.settings[name]));
+      },
+      // It does: its text and settings stay, for an entry (or an edit) of
+      // their own, and it says what became of the first one. `stored`: an
+      // edited entry's text now; a space around it isn't stored.
+      stayOpen: (sent, entryId, stored = sent.content) => {
+        // Not the key of a Send of its own that is on the way.
+        if (!sendingRef.current) sendKeyRef.current = null;
+        if (streamingSessionId === sent.sessionId) setStreamingSessionId(null);
+        if (editMode) {
+          setSavedEntry({ content: stored, ...sent.settings });
+          startRef.current = sent.settings;
+          chosenRef.current = Object.fromEntries(Object.entries(chosenRef.current)
+            .filter(([name, value]) => value !== sent.settings[name]));
+          setNewerVersion(false);
+        }
+        setError("");
+        setSavedMeanwhile({ id: entryId });
+      },
+      // It doesn't: the same text goes here too.
+      letGo: (sent) => {
+        if (sent.file || content.trim() !== sent.content.trim()) return;
+        deleteDraft();
+        if (!sendingRef.current) sendKeyRef.current = null;
+        clear();
+      },
+    };
+    // The changed text is a draft at once: the first one's was deleted.
+    useEffect(() => {
+      if (savedMeanwhile && !sendingRef.current && !isStreamingRecording
+          && !isRecoveringAudio && contentRef.current.trim()) {
+        saveDraftNow(contentRef.current);
+        setHasDraft(true);
       }
-      onSuccess(data);
-    }, [editMode, onSuccess]);
+    }, [savedMeanwhile]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // What was sent at `sent` is saved as `entryId` (`data.id` can be the
+    // reply's). Unless a form at this place holds something else by now,
+    // this one or one opened since, the page goes on (onSuccess).
+    const succeed = (sent, data, { sendKey, entryId = data?.id } = {}) => {
+      sendingRef.current = false;
+      const forms = formsAt(place);
+      const staying = forms.filter((form) => form.current.holdsAnother(sent));
+      staying.forEach((form) => form.current.stayOpen(sent, entryId, data?.node?.content));
+      forms.filter((form) => form !== formRef && !staying.includes(form))
+        .forEach((form) => form.current.letGo(sent));
+      // What was changed here since without being another text (a space) goes
+      // too, also when this form was closed by then. Not beside a file.
+      if (!sent.file && !formRef.current.holdsAnother(sent)) deleteDraft();
+      if (!staying.includes(formRef)) clear();
+      if (staying.length) {
+        if (onSavedMeanwhile) onSavedMeanwhile(data, sendKey);
+        return;
+      }
+      // An older edit of the entry's text before goes with the Save; one of
+      // its present text is an edit of its own.
+      if (editMode && olderDraft?.older_than_entry) discardOlder(olderDraft);
+      // The key of the press, where the page asks for the reply (askOnce).
+      if (sendKey) onSuccess(data, sendKey);
+      else onSuccess(data);
+    };
     // For the transcription effect below, which must not re-run when only
     // the caller's `onSuccess` changes: a page that re-renders while the
     // entry's node loads (WritePage's spinner) would otherwise handle the
     // same completed upload twice (its toasts shown twice).
     const succeedRef = useRef(succeed);
     useEffect(() => { succeedRef.current = succeed; });
+    // What was sent with the file whose transcription is waited for.
+    const uploadSentRef = useRef(null);
 
     // Auto-start polling when uploadedNodeId is set
     useEffect(() => {
@@ -499,9 +759,8 @@ const NodeForm = forwardRef(
     useEffect(() => {
       if (transcriptionStatus === 'completed' && transcriptionData) {
         setLoading(false);
-        // Delete draft after successful transcription
-        deleteDraft();
-        setHasDraft(false);
+        // A text typed before the file was chosen was not sent: its draft
+        // stays.
         // A Text-mode upload's reply (#342): land on the entry with
         // ?awaitLlm like a typed or recorded one, or say why it was skipped.
         (transcriptionData.warnings || []).forEach((w) => addToast(w, 10000));
@@ -512,14 +771,15 @@ const NodeForm = forwardRef(
           ...(transcriptionData.llm_node_id
             && { awaitLlm: transcriptionData.llm_node_id }),
         };
-        succeedRef.current(normalizedData);
+        succeedRef.current(uploadSentRef.current, normalizedData);
         setUploadedNodeId(null);
       } else if (transcriptionStatus === 'failed') {
         setLoading(false);
+        sendingRef.current = false;
         setError(transcriptionError || 'Transcription failed');
         setUploadedNodeId(null);
       }
-    }, [transcriptionStatus, transcriptionData, transcriptionError, deleteDraft, addToast]);
+    }, [transcriptionStatus, transcriptionData, transcriptionError, addToast]);
 
     const handleFileSelect = (event) => {
       const file = event.target.files[0];
@@ -545,7 +805,10 @@ const NodeForm = forwardRef(
 
       setError("");
       setUploadedFile(file);
-      // Clear text content
+      changedRef.current = moment();
+      // Clear text content; "Remove" brings it back, also when another file
+      // was chosen before.
+      if (!uploadedFile) textBesideFileRef.current = content;
       setContent("");
     };
 
@@ -565,7 +828,7 @@ const NodeForm = forwardRef(
       // submit (→ open the dialog) and a boolean once the user has chosen.
       if (
         editMode && nodeId && hasGeneratedTts && regenerateTts === undefined
-        && content !== initialContent
+        && content !== entryText
       ) {
         setShowTtsDialog(true);
         return;
@@ -578,8 +841,8 @@ const NodeForm = forwardRef(
       if (
         editMode && nodeId && hasChildren && applyToReplies === undefined
         && (
-          (initialPrivacyLevel != null && privacyLevel !== initialPrivacyLevel)
-          || (initialAiUsage != null && aiUsage !== initialAiUsage)
+          (entryPrivacy != null && privacyLevel !== entryPrivacy)
+          || (entryAiUsage != null && aiUsage !== entryAiUsage)
         )
       ) {
         pendingResumeRef.current = { regenerateTts };
@@ -627,8 +890,20 @@ const NodeForm = forwardRef(
       setLoading(true);
       setError("");
       setNewerVersion(false);
+      setSavedMeanwhile(null);
+      // What is sent now: the answer is for this, whatever the form holds by
+      // then.
+      const sent = {
+        at: moment(), content, file: uploadedFile, sessionId: streamingSessionId,
+        settings: { privacy_level: privacyLevel, ai_usage: aiUsage },
+        ...presentDraft(),
+      };
+      sendingRef.current = true;
       try {
         let response;
+        // The same key again after a lost answer (utils/sendKey).
+        if (!editMode) sendKeyRef.current = sendKeyFor(parentId, sendKeyRef.current);
+        const sendKey = editMode ? undefined : sendKeyRef.current;
 
         // Custom submit (e.g. /textmode/start). Skips /nodes/ POST entirely
         // and still handles draft cleanup + onSuccess for the caller. A
@@ -644,10 +919,14 @@ const NodeForm = forwardRef(
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             streaming_session_id: streamingSessionId || undefined,
+            send_key: sendKey,
+            // Which form saves a recording, and at which change of its text.
+            form_key: sent.form_key,
+            revision: sent.revision,
           });
-          deleteDraft();
-          setHasDraft(false);
-          setStreamingSessionId(null);
+          forgetKey();
+          const entryId = data?.user_node_id || data?.id;
+          deleteDraft(sent, entryId);
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder (e.g. /textmode/start). Surface the banner.
           if (data && data.spend_capped) {
@@ -661,7 +940,7 @@ const NodeForm = forwardRef(
           if (data && data.llm_error && !replySkippedForLength(data)) {
             addToast(data.llm_error, 10000);
           }
-          succeed(data);
+          succeed(sent, data, { entryId });
           setLoading(false);
           return;
         }
@@ -682,9 +961,10 @@ const NodeForm = forwardRef(
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             auto_generate: autoGenerateOn,
+            send_key: sendKey,
           });
-          deleteDraft();
-          setHasDraft(false);
+          forgetKey();
+          deleteDraft(sent, res.data.user_node_id);
           // Spend cap: backend kept the system + user nodes but skipped the
           // LLM placeholder. Surface the banner; the no-llm_node_id branch
           // below lands the user on their new thread without a placeholder.
@@ -699,13 +979,13 @@ const NodeForm = forwardRef(
             // Through the USER node so the entry gets its own URL/history
             // step; ?awaitLlm hands the pending LLM response to NodeDetail,
             // which goes on to it.
-            succeed({
+            succeed(sent, {
               id: res.data.user_node_id,
               awaitLlm: res.data.llm_node_id,
               ...res.data,
             });
           } else {
-            succeed({
+            succeed(sent, {
               id: res.data.user_node_id,
               ...res.data,
             });
@@ -715,7 +995,7 @@ const NodeForm = forwardRef(
         }
 
         // Handle streaming transcription completion - draft exists, create node from it
-        if (streamingSessionId) {
+        if (streamingSessionId && !uploadedFile) {
           // Save the streaming draft as a node with any edits the user made.
           // Top-level entries carry the same decisions the typed paths make
           // below: Agentic Reply → textmode system node (like
@@ -732,10 +1012,13 @@ const NodeForm = forwardRef(
             ...(topLevelWithAi && useAgenticPrompt && { agentic: true }),
             ...(topLevelWithAi && autoGenerateOn && allowAgenticPrompt
               && { auto_generate: true }),
+            send_key: sendKey,
+            parent_id: parentId,
+            form_key: sent.form_key,
+            revision: sent.revision,
           });
-          deleteDraft();
-          setHasDraft(false);
-          setStreamingSessionId(null);
+          forgetKey();
+          deleteDraft(sent, response.data.id);
           if (response.data.spend_capped) {
             notifySpendBlocked(response.data.spend_cap_lifts_on,
               response.data.spend_cap_lifts_with_payment);
@@ -748,10 +1031,10 @@ const NodeForm = forwardRef(
             addToast(response.data.llm_error, 10000);
           }
           // Land on the entry; ?awaitLlm hands a pending reply to NodeDetail.
-          succeed({
+          succeed(sent, {
             ...response.data,
             ...(response.data.llm_node_id && { awaitLlm: response.data.llm_node_id }),
-          });
+          }, { sendKey });
           setLoading(false);
           return;
         }
@@ -763,12 +1046,12 @@ const NodeForm = forwardRef(
             // The text the form was opened on (#799): saved only while it is
             // still the entry's text, so an older text never goes over a
             // newer one. Untouched text saves only the settings.
-            ...(typeof initialContent === "string" && { base_content: initialContent }),
+            ...(typeof entryText === "string" && { base_content: entryText }),
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             // Detaching the pinned prompt only makes sense when the text was
             // actually edited; a privacy/AI-usage-only save keeps it.
-            ...(detachPrompt && content !== initialContent && { detach_prompt: true }),
+            ...(detachPrompt && content !== entryText && { detach_prompt: true }),
             ...(regenerateTts && { regenerate_tts: true }),
             // Cascade the privacy / AI-usage change to the user's replies
             // (chosen in ApplyToRepliesDialog).
@@ -777,6 +1060,7 @@ const NodeForm = forwardRef(
         } else if (uploadedFile) {
           // Upload audio file
           const fileToUpload = uploadedFile;
+          uploadSentRef.current = sent;
 
           // The same two decisions a typed or recorded entry makes (#342):
           // Agentic Reply → textmode system node, Auto-generate → an LLM
@@ -841,10 +1125,12 @@ const NodeForm = forwardRef(
             if (replyOptions.auto_generate) formData.append('auto_generate', 'true');
             // A thread started from the Glean card (#435).
             if (replyOptions.entry) formData.append('entry', replyOptions.entry);
+            formData.append('send_key', sendKey);
 
             response = await api.post("/nodes/", formData, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
+            forgetKey();
 
             // Set the node ID to trigger polling via useEffect
             const nodeId = response.data.id;
@@ -859,18 +1145,15 @@ const NodeForm = forwardRef(
             content,
             parent_id: parentId,
             privacy_level: privacyLevel,
-            ai_usage: aiUsage
+            ai_usage: aiUsage,
+            send_key: sendKey,
           });
+          forgetKey();
         }
-        // Delete draft after successful save. An edit deletes only the
-        // rows this form showed (its own, the older edit on offer): another
-        // device's unsaved edit of the entry stays (#799 review).
-        if (editMode) {
-          deleteDraft({ shownIds: olderDraft ? [olderDraft.id] : [] });
-        } else {
-          deleteDraft();
-        }
-        setHasDraft(false);
+        // Delete draft after successful save: this form's own. Another
+        // device's unsaved edit of the entry stays (#799 review), and the
+        // older edit on offer goes when the form closes (succeed).
+        deleteDraft(sent, editMode ? null : response.data.id);
 
         // Auto-generate path (without Agentic Reply): after creating
         // the plain /nodes/ entry, trigger an LLM response so the user
@@ -889,15 +1172,16 @@ const NodeForm = forwardRef(
           try {
             // A long entry is saved as a chain of parts: the reply goes
             // under the last one (tip_id), so it reads the whole entry.
-            const llmRes = await api.post(
-              `/nodes/${response.data.tip_id || response.data.id}/llm`,
+            const tipId = response.data.tip_id || response.data.id;
+            const llmRes = await askOnce(sendKey, tipId, () => api.post(
+              `/nodes/${tipId}/llm`,
               { source_mode: 'textmode', auto_generate: true },
-            );
-            succeed({
+            ));
+            succeed(sent, {
               ...response.data,
               id: llmRes.data.node_id,
               awaitLlm: llmRes.data.node_id,
-            });
+            }, { entryId: response.data.id });
             setLoading(false);
             return;
           } catch (llmErr) {
@@ -910,9 +1194,10 @@ const NodeForm = forwardRef(
           }
         }
 
-        succeed(response.data);
+        succeed(sent, response.data, { sendKey });
         setLoading(false);
       } catch (err) {
+        sendingRef.current = false;
         console.error("Error in NodeForm:", err);
         const quotesErr = quotesNotPublicError(err);
         if (quotesErr) {
@@ -928,8 +1213,9 @@ const NodeForm = forwardRef(
           // text: a refused settings-only Save keeps no copy of the old
           // text as "your unsaved edit" (#799 second review).
           setNewerVersion(true);
-          if (content !== initialContent) {
-            saveDraftNow(content);
+          const typed = contentRef.current.trim() ? contentRef.current : content;
+          if (typed !== entryText) {
+            saveDraftNow(typed);
             setHasDraft(true);
           }
         } else if (uploadedFile && isSpendCapError(err)) {
@@ -938,6 +1224,7 @@ const NodeForm = forwardRef(
           // toast says what happened to this press.
           addToast(spendCapToastMessage('upload'), 8000);
         } else {
+          if (isRecordingClosed(err)) setStreamingSessionId(null);
           setError(err.response?.data?.error || err.message || "Error submitting form.");
         }
         setLoading(false);
@@ -960,7 +1247,7 @@ const NodeForm = forwardRef(
     // matters, also in the full form (choosing Chat here would not help).
     const audioDisabledReason = accountOff
       ? AUDIO_NEEDS_AI_ACCOUNT
-      : aiUsage === 'none' && hidePowerFeatures && newEntry
+      : aiUsage === 'none' && !showSelectors && newEntry
         ? AUDIO_NEEDS_AI_ACCOUNT
         : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
@@ -968,7 +1255,11 @@ const NodeForm = forwardRef(
         ? "You're offline — reconnect to record or upload audio."
         : isStreamingRecording
         ? "Finish the current recording first."
+        : isRecoveringAudio
+        ? RECOVERING
         : "";
+    // A dictation runs, or a recording's text is still coming into the box.
+    const recordingBusy = isStreamingRecording || isRecoveringAudio;
 
     // Format time ago for last saved indicator
     const formatTimeAgo = (date) => {
@@ -986,7 +1277,7 @@ const NodeForm = forwardRef(
     // be loading / offline / mid-recording. Plain Enter still inserts a newline.
     const canSubmit =
       (content.trim().length > 0 || (!editMode && !!uploadedFile)) &&
-      !loading && isOnline && !isStreamingRecording;
+      !loading && isOnline && !recordingBusy;
     useSubmitShortcut(textareaRef, () => handleSubmit(), canSubmit);
 
     return (
@@ -999,11 +1290,14 @@ const NodeForm = forwardRef(
           readOnly={isRecoveringAudio}
           onChange={(e) => {
             const newContent = e.target.value;
+            changedRef.current = moment();
             setContent(newContent);
             // Auto-save draft when user types
             if (newContent.trim()) {
               saveDraft(newContent);
               setHasDraft(true);
+            } else {
+              forgetKey();  // emptied: what comes next is new
             }
             // Discard uploaded file if user types
             if (!editMode && uploadedFile) {
@@ -1055,24 +1349,30 @@ const NodeForm = forwardRef(
           disabled={!editMode && uploadedFile}
         />
 
+        {savedMeanwhile && (
+          <SavedMeanwhileNotice entryId={savedMeanwhile.id} edit={editMode} />
+        )}
+        {draftNotChecked && <DraftNotCheckedNotice />}
         {newerVersion && (
           <NewerVersionNotice message={NEWER_ENTRY_EDIT_MESSAGE} text={content} />
         )}
         {olderDraft && (
           <OlderDraftBox
             draft={olderDraft}
+            edit={editMode}
             formShowsNewerText={hasDraft}
+            formSettings={{ privacy_level: privacyLevel, ai_usage: aiUsage }}
             onDiscard={handleDiscardOlderDraft}
           />
         )}
 
         {/* Privacy Settings */}
-        {!hidePowerFeatures && (
+        {showSelectors && (
           <PrivacySelector
             privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
-            onPrivacyChange={choosePrivacy}
-            onAIUsageChange={chooseAiUsage}
+            onPrivacyChange={(level) => choose({ privacy_level: level })}
+            onAIUsageChange={(usage) => choose({ ai_usage: usage })}
             disabled={loading}
             lockPrivacy={publicParentLock}
             trainRefused={trainRefused}
@@ -1257,36 +1557,54 @@ const NodeForm = forwardRef(
             fontWeight: 300,
             marginBottom: '8px',
           }}>
-            Transcribing recovered audio...
+            {RECOVERING}
           </div>
         )}
 
         {!isOnline && <div style={{ color: "var(--text-muted)", fontFamily: "var(--sans)", fontSize: "0.85rem", opacity: 0.8 }}>You're offline</div>}
         {error && <div style={{ color: "var(--accent)", fontFamily: "var(--sans)", fontSize: "0.9rem" }}>{error}</div>}
 
-        {/* Auto-save status indicator */}
-        {content.trim() && (
-          <div style={{
-            marginTop: '4px',
-            fontSize: '0.85em',
-            fontFamily: 'var(--sans)',
-            fontWeight: 300,
-            color: 'var(--text-muted)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '4px'
-          }}>
-            {isDraftSaving ? (
-              <>
-                <span style={{ color: 'var(--accent)' }}>Saving...</span>
-              </>
+        {/* Auto-save status, and "Discard draft" (A.241). The line keeps its
+            height while empty, so neither its text nor the button moves
+            anything when it appears: a press aimed at Record must not land
+            on Discard. */}
+        <div style={{
+          marginTop: '4px',
+          minHeight: '24px',
+          fontSize: '0.85em',
+          fontFamily: 'var(--sans)',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+        }}>
+          <span>
+            {!content.trim() ? null : isDraftSaving ? (
+              <span style={{ color: 'var(--accent)' }}>Saving...</span>
             ) : lastSaved ? (
-              <>
-                <span style={{ color: 'var(--text-muted)' }}>Draft saved {formatTimeAgo(lastSaved)}</span>
-              </>
+              <span>Draft saved {formatTimeAgo(lastSaved)}</span>
             ) : null}
-          </div>
-        )}
+          </span>
+          {hasDraft && !hideSubmit && (
+            <button
+              type="button"
+              onClick={() => (content.trim().length > ASK_BEFORE_DISCARD_CHARS
+                ? setConfirmDiscard(true) : handleDiscardDraft())}
+              disabled={loading || isRecoveringAudio}
+              style={{
+                background: 'none', border: 'none', padding: '0 2px',
+                minHeight: '24px', cursor: 'pointer',
+                fontFamily: 'var(--sans)', fontSize: 'inherit', fontWeight: 300,
+                color: 'var(--text-muted)', textDecoration: 'underline',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Discard draft
+            </button>
+          )}
+        </div>
 
         {/* Display uploaded file info */}
         {uploadedFile && (
@@ -1308,6 +1626,8 @@ const NodeForm = forwardRef(
               type="button"
               onClick={() => {
                 setUploadedFile(null);
+                changedRef.current = moment();
+                setContent(textBesideFileRef.current);
                 if (fileInputRef.current) fileInputRef.current.value = '';
               }}
               style={{ marginLeft: '8px', padding: '4px 8px', cursor: 'pointer' }}
@@ -1320,7 +1640,7 @@ const NodeForm = forwardRef(
         {/* Without the privacy control (no craft mode), a new entry that
             will be public says so above Send (Peter, 2026-12-11). Read
             from the form's state, so it follows any change while open. */}
-        {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
+        {!showSelectors && !editMode && !parentId && privacyLevel === "public" && (
           <p data-testid="entry-privacy-line" style={privacyLineStyle}>
             {ENTRY_WILL_BE_PUBLIC}
           </p>
@@ -1330,12 +1650,12 @@ const NodeForm = forwardRef(
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
             <button
               type="submit"
-              disabled={loading || !isOnline || isStreamingRecording}
+              disabled={loading || !isOnline || recordingBusy}
               style={{
                 borderColor: 'var(--accent)',
                 color: 'var(--accent)',
-                opacity: !isOnline || isStreamingRecording ? 0.35 : 1,
-                cursor: loading || !isOnline || isStreamingRecording ? 'not-allowed' : 'pointer',
+                opacity: !isOnline || recordingBusy ? 0.35 : 1,
+                cursor: loading || !isOnline || recordingBusy ? 'not-allowed' : 'pointer',
               }}
             >
               {isUploading
@@ -1348,16 +1668,6 @@ const NodeForm = forwardRef(
                 ? "Sending..."
                 : "Send"}
             </button>
-            {hasDraft && (
-              <button
-                type="button"
-                onClick={handleDiscardDraft}
-                disabled={loading}
-                style={{ padding: '8px 16px', cursor: 'pointer' }}
-              >
-                Discard draft
-              </button>
-            )}
             {!editMode && (
               <>
                 <StreamingMicButton
@@ -1369,7 +1679,9 @@ const NodeForm = forwardRef(
                     // Capture content before streaming starts so we can append to it
                     preStreamingContentRef.current = content;
                     setIsStreamingRecording(true);
+                    beginRecording(null, { privacy_level: privacyLevel, ai_usage: aiUsage });
                   }}
+                  onSession={nameRecording}
                   onTranscriptUpdate={(transcript) => {
                     // Append new transcript to pre-existing content
                     const prefix = preStreamingContentRef.current;
@@ -1385,13 +1697,16 @@ const NodeForm = forwardRef(
                     const prefix = preStreamingContentRef.current;
                     const separator = prefix && data.content ? '\n\n' : '';
                     const combinedContent = prefix + separator + data.content;
+                    changedRef.current = moment();
                     setContent(combinedContent);
                     setStreamingSessionId(data.sessionId);
                     // Save combined content to the regular draft so it persists on reopen
+                    endRecording();
                     saveDraft(combinedContent);
                     setHasDraft(true);
                   }}
                   onError={(err) => {
+                    recordingFailed(err);
                     // A start refused by the monthly spend cap is not a
                     // failure; the recorder already showed a toast (#341).
                     // Nor is one refused without a subscription (#438):
@@ -1402,7 +1717,7 @@ const NodeForm = forwardRef(
                     setLoading(false);
                     setIsStreamingRecording(false);
                   }}
-                  disabled={loading || uploadedFile || !aiOn}
+                  disabled={loading || uploadedFile || !aiOn || isRecoveringAudio}
                 />
                 {!hideAudioUpload && (
                   <>
@@ -1417,8 +1732,8 @@ const NodeForm = forwardRef(
                         disabled elements don't fire hover, so a title on the
                         button itself never shows (#62). */}
                     <span
-                      title={(isStreamingRecording || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
-                      style={{ display: 'inline-flex', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
+                      title={(recordingBusy || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
+                      style={{ display: 'inline-flex', cursor: recordingBusy || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
                     >
                       <button
                         type="button"
@@ -1433,8 +1748,8 @@ const NodeForm = forwardRef(
                           }
                           fileInputRef.current?.click();
                         }}
-                        disabled={isStreamingRecording || !aiOn || !isOnline}
-                        style={{ padding: '8px 16px', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || !aiOn || !isOnline ? 'none' : 'auto' }}
+                        disabled={recordingBusy || !aiOn || !isOnline}
+                        style={{ padding: '8px 16px', cursor: recordingBusy || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: recordingBusy || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: recordingBusy || !aiOn || !isOnline ? 'none' : 'auto' }}
                       >
                         Upload
                       </button>
@@ -1446,6 +1761,15 @@ const NodeForm = forwardRef(
           </div>
         )}
       </form>
+      <DeleteConfirmDialog
+        open={confirmDiscard}
+        mode="draft"
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          handleDiscardDraft();
+        }}
+      />
       <RegenerateTtsDialog
         open={showTtsDialog}
         onClose={() => setShowTtsDialog(false)}
@@ -1457,8 +1781,8 @@ const NodeForm = forwardRef(
       />
       <ApplyToRepliesDialog
         open={showScopeDialog}
-        privacyChanged={initialPrivacyLevel != null && privacyLevel !== initialPrivacyLevel}
-        aiUsageChanged={initialAiUsage != null && aiUsage !== initialAiUsage}
+        privacyChanged={entryPrivacy != null && privacyLevel !== entryPrivacy}
+        aiUsageChanged={entryAiUsage != null && aiUsage !== entryAiUsage}
         onClose={() => setShowScopeDialog(false)}
         onChoice={(applyToReplies) => {
           setShowScopeDialog(false);
@@ -1497,6 +1821,7 @@ const NodeForm = forwardRef(
           setSplitAcknowledged(true);
           if (pendingPaste) {
             // Paste path: insert the text; the split happens at save.
+            changedRef.current = moment();
             setContent(pendingPaste);
             saveDraft(pendingPaste);
             setHasDraft(true);

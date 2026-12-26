@@ -482,7 +482,7 @@ def attach_streaming_audio_to_node(session_id, node, user_id):
     * Moves files: drafts/{user_id}/{session_id}/ -> nodes/{user_id}/{node.id}/
     * Updates the session's NodeTranscriptChunk rows to reference the node
     * Marks the node as ``streaming_transcription = True``
-    * Deletes the draft record
+    * Deletes the draft record, unless a form has changed its text since
 
     Only *user_id*'s own draft session moves, and only onto a node of
     theirs: nothing happens when the session id is malformed, the draft
@@ -511,6 +511,8 @@ def attach_streaming_audio_to_node(session_id, node, user_id):
     node.streaming_transcription = True
 
     # Clean up the draft
-    db.session.delete(draft)
+    from backend.utils import draft_forms
+    draft_forms.end_recording(session_id, user_id, draft_forms.NO_FORM,
+                              node.get_content())
 
     db.session.commit()

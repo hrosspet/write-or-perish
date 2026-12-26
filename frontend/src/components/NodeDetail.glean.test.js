@@ -31,13 +31,22 @@ jest.mock('../hooks/useSSE', () => ({
 jest.mock('./MarkdownBody', () => ({ children }) => <div>{children}</div>);
 jest.mock('./NodeForm', () => () => null);
 jest.mock('./NodeFormModal', () => () => null);
-// The picker stands in as a button that picks another provider's model.
+// The picker stands in as a button that picks another provider's model,
+// and one that fills in a default the way the picker does by itself (no
+// pick: the page sends no model, second review of PR 960).
 jest.mock('./ModelSelector', () => ({ purpose, onModelChange }) => (
-  <button
-    type="button"
-    data-testid={`${purpose || 'chat'}-model-picker`}
-    onClick={() => onModelChange('gpt-6-luna')}
-  />
+  <>
+    <button
+      type="button"
+      data-testid={`${purpose || 'chat'}-model-picker`}
+      onClick={() => onModelChange('gpt-6-luna', { picked: true })}
+    />
+    <button
+      type="button"
+      data-testid={`${purpose || 'chat'}-model-default`}
+      onClick={() => onModelChange('gpt-5.6-luna')}
+    />
+  </>
 ));
 jest.mock('./SpeakerIcon', () => () => null);
 jest.mock('./DownloadAudioIcon', () => () => null);
@@ -188,7 +197,28 @@ describe('a thread started from the Glean card', () => {
     await screen.findByText(/fork in the road/);
     fireEvent.click(screen.getByTestId('read-model-picker'));
     fireEvent.click(gleanButton());
-    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', { model: 'gpt-6-luna' });
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', { model: 'gpt-6-luna', model_picked: true });
+  });
+
+  test('a default the picker filled in by itself is not sent', async () => {
+    // The server takes the default at the time of the Glean, which follows
+    // the both-providers answer, also one given after the page opened.
+    routes['/nodes/30'] = reply({ glean_thread: true });
+    renderAt('/node/30');
+    await screen.findByText(/fork in the road/);
+    fireEvent.click(screen.getByTestId('read-model-default'));
+    fireEvent.click(gleanButton());
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', {});
+  });
+
+  test('a pick the picker no longer shows is not sent', async () => {
+    routes['/nodes/30'] = reply({ glean_thread: true });
+    renderAt('/node/30');
+    await screen.findByText(/fork in the road/);
+    fireEvent.click(screen.getByTestId('read-model-picker'));
+    fireEvent.click(screen.getByTestId('read-model-default'));
+    fireEvent.click(gleanButton());
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', {});
   });
 
   test('an admin gets the model picker beside it', async () => {
@@ -227,7 +257,7 @@ describe('the Glean entry (Peter, 2026-10-09)', () => {
     expect(screen.getByTestId('read-model-picker')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('read-model-picker'));
     fireEvent.click(gleanButton());
-    expect(mockPost).toHaveBeenCalledWith('/read/from-node/31', { model: 'gpt-6-luna' });
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/31', { model: 'gpt-6-luna', model_picked: true });
   });
 
   test("the thread's own Voice prompt has none: no reflection to glean from", async () => {
@@ -343,7 +373,7 @@ describe('a thread started from the Reflect card', () => {
     await screen.findByText(/fork in the road/);
     fireEvent.click(screen.getByTestId('read-model-picker'));
     fireEvent.click(screen.getByRole('button', { name: 'Glean' }));
-    expect(mockPost).toHaveBeenCalledWith('/read/from-node/20', { model: 'gpt-6-luna' });
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/20', { model: 'gpt-6-luna', model_picked: true });
   });
 
   // The focal node's real payload has user: {id} and no user_id.

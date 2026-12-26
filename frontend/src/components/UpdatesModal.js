@@ -4,6 +4,7 @@ import api from "../api";
 import MarkdownBody from "./MarkdownBody";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { formatDate } from "../utils/date";
+import { changelogLinkHref } from "../utils/fromChangelog";
 
 /**
  * The dev-update channel surface (#207): shows unread changelog sections,
@@ -116,26 +117,20 @@ const textareaStyle = {
   marginTop: "0.6rem",
 };
 
-function ChangelogItem({ section, onDone, onCloseModal }) {
-  const navigate = useNavigate();
+function ChangelogItem({ section, onDone }) {
   const mark = (action) => {
     api.post(`/updates/changelog/${section.id}/${action}`).catch(() => {});
     onDone();
   };
-  // Following a body link is not acknowledging (same semantics as
-  // NotificationItem's takeALook): record a skip so the section comes
-  // back next visit, close the whole modal, and navigate in-tab — a new
-  // tab would just show this same unread modal again over the target.
-  const followLink = (href) => {
-    api.post(`/updates/changelog/${section.id}/skip`).catch(() => {});
-    onCloseModal();
-    navigate(href);
-  };
+  // Every link in the body opens in a new tab, links to Loore's own pages
+  // too (2026-12-22). Following one is not acknowledging: nothing
+  // is recorded, and the section stays open here, unread. The new tab
+  // shows the page without this window over it (utils/fromChangelog).
   return (
     <div style={itemStyle}>
       {section.date && <div style={dateStyle}>{section.date}</div>}
       <h3 style={itemTitleStyle}>{section.title}</h3>
-      <MarkdownBody flowText onInternalLinkClick={followLink} style={{
+      <MarkdownBody flowText newTabHref={changelogLinkHref} style={{
         fontSize: "0.9rem",
         color: "var(--text-secondary)",
         marginTop: "0.9rem",
@@ -405,7 +400,11 @@ function PollItem({ poll, onDone }) {
   );
 }
 
-function UpdatesModal({ data, onClose }) {
+// overTerms (A.226): shown before the terms dialog, in its place, so it
+// stands over everything the dialog would cover (the navigation bar sits
+// above the usual 1000), and its backdrop stays until the dialog takes
+// over, also for the moment after the last item is done.
+function UpdatesModal({ data, onClose, overTerms = false }) {
   const isMobile = useIsMobile();
   // Real visible height: iOS Safari's `vh` pretends the collapsing
   // toolbars don't exist, so a vh-sized card overflows the screen and
@@ -436,7 +435,8 @@ function UpdatesModal({ data, onClose }) {
     if (remaining === 0) onClose();
   }, [remaining, onClose]);
 
-  if (remaining === 0) return null;
+  const overlay = overTerms ? { ...overlayStyle, zIndex: 10000 } : overlayStyle;
+  if (remaining === 0) return overTerms ? <div style={overlay} /> : null;
 
   const removeFrom = (setter) => (id, key) =>
     setter((items) => items.filter((item) => item[key] !== id));
@@ -458,7 +458,7 @@ function UpdatesModal({ data, onClose }) {
   return (
     <div
       style={{
-        ...overlayStyle,
+        ...overlay,
         padding: isMobile ? "36px 12px" : "12px",
         boxSizing: "border-box",
       }}
@@ -492,7 +492,6 @@ function UpdatesModal({ data, onClose }) {
             key={`c-${s.id}`}
             section={s}
             onDone={() => removeFrom(setChangelog)(s.id, "id")}
-            onCloseModal={onClose}
           />
         ))}
       </div>

@@ -136,6 +136,9 @@ final class ChunkUploader: NSObject {
         /// Chunks refused as past what one recording may hold: never sent, and
         /// not counted at finalize.
         var beyond = 0
+        /// The server's words when it refused a chunk that is still missing
+        /// (402, 429; `onRefused`): why Stop cannot finalize (#755).
+        var refusal: String?
 
         /// `total_chunks` for finalize: the session's chunk count, counting only
         /// the stored ones when some were given up (otherwise the server waits
@@ -166,6 +169,12 @@ final class ChunkUploader: NSObject {
     /// again later (a relaunch, the next chunk of a continued recording).
     var onRefused: ((String, String) -> Void)?
     private var refusalsSaid: Set<String> = []
+    /// Asked before `onRefused` (#755): a recorder that records the session, or
+    /// is stopping it, returns true. It stops, and its `settle` reports the
+    /// words (`Outcome.refusal`).
+    var onRefusedRecording: ((String) -> Bool)?
+    /// Each session's last refusal, until the server stores a chunk of it.
+    private var refusals: [String: String] = [:]
     /// Called once per session when the server refuses a chunk as past what one
     /// recording may hold, with its words (session id, message). The chunks
     /// before it are on the server; the caller stops and finalizes.
@@ -358,13 +367,28 @@ final class ChunkUploader: NSObject {
     func outcome(_ sessionId: String) -> Outcome {
         let chunks = manifests[sessionId]?.chunks.values.map { $0 } ?? []
         let fatal = chunks.contains { $0.status == .fatal }
+        let failed = chunks.filter { $0.status != .stored && $0.status != .beyond }.map(\.index).sorted()
         return Outcome(produced: chunks.count,
                        stored: chunks.filter { $0.status == .stored }.count,
-                       failed: chunks.filter { $0.status != .stored && $0.status != .beyond }
-                           .map(\.index).sorted(),
+                       failed: failed,
                        fatalMessage: fatal ? fatalMessages[sessionId] : nil,
                        prior: manifests[sessionId]?.priorCount ?? 0,
-                       beyond: chunks.filter { $0.status == .beyond }.count)
+                       beyond: chunks.filter { $0.status == .beyond }.count,
+                       refusal: failed.isEmpty ? nil : refusals[sessionId])
+    }
+
+    /// The person logs out, so there is no later (#768): retry pauses under
+    /// way end now, and every recording of this account that waits here, given
+    /// up or refused before, gets another attempt. A recording still being
+    /// written is left to its recorder.
+    /// - Returns: one task per waiting recording, done when it was tried.
+    func sendNow() -> [Task<Void, Never>] {
+        pauses.values.forEach { $0.cancel() }
+        let waiting = manifests.values.filter { manifest in
+            manifest.closed && mayUpload(manifest.sessionId)
+                && manifest.chunks.values.contains { $0.status == .pending || $0.status == .failed }
+        }
+        return waiting.map { manifest in Task { _ = await settle(sessionId: manifest.sessionId) } }
     }
 
     /// Forgets a session and deletes its files (after finalize, or on discard).
@@ -379,6 +403,7 @@ final class ChunkUploader: NSObject {
     private func dropFromMemory(_ sessionId: String) {
         manifests[sessionId] = nil
         fatalMessages[sessionId] = nil
+        refusals[sessionId] = nil
         degraded.remove(sessionId)
         limitsSaid.remove(sessionId)
         heldSessions.remove(sessionId)
@@ -506,6 +531,7 @@ final class ChunkUploader: NSObject {
         manifests = [:]
         fatalMessages = [:]
         refusalsSaid = []
+        refusals = [:]
         limitsSaid = []
         degraded = []
         heldSessions = []
@@ -598,6 +624,22 @@ final class ChunkUploader: NSObject {
     /// session, so Stop does not wait 30 s per chunk.
     private var degraded: Set<String> = []
 
+    /// Pauses between two attempts, under way now (`sendNow` ends them).
+    private var pauses: [String: Task<Void, Error>] = [:]
+
+    /// Waits `seconds` before the next attempt.
+    /// - Returns: whether `sendNow` ended the wait.
+    private func pause(_ sessionId: String, _ seconds: Double) async -> Bool {
+        let pause = Task { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+        pauses[sessionId] = pause
+        defer { if pauses[sessionId] == pause { pauses[sessionId] = nil } }
+        return await withTaskCancellationHandler {
+            (try? await pause.value) == nil
+        } onCancel: {
+            pause.cancel()
+        }
+    }
+
     private func startWorker(_ sessionId: String) {
         guard workers[sessionId] == nil, mayUpload(sessionId) else { return }
         workers[sessionId] = Task { [weak self] in
@@ -675,9 +717,8 @@ final class ChunkUploader: NSObject {
                     startBackgroundUpload(sessionId, index: index)
                     return
                 }
-                let wait = delay(attempt)
-                attempt += 1
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                let hurried = await pause(sessionId, delay(attempt))
+                attempt = hurried ? 0 : attempt + 1
             }
         }
     }
@@ -689,8 +730,9 @@ final class ChunkUploader: NSObject {
     }
 
     private func sayRefusal(_ sessionId: String, _ message: String) {
-        guard !refusalsSaid.contains(sessionId) else { return }
-        refusalsSaid.insert(sessionId)
+        refusals[sessionId] = message
+        let recorderSays = onRefusedRecording?(sessionId) == true
+        guard refusalsSaid.insert(sessionId).inserted, !recorderSays else { return }
         onRefused?(sessionId, message)
     }
 
@@ -780,7 +822,11 @@ final class ChunkUploader: NSObject {
                 drop(sessionId, index)
             case .notFound:
                 if sessionNotFound(sessionId, index) || isInit { return }
-            case .giveUp, .retry, .refused:
+            case .refused(let message):
+                refusals[sessionId] = message
+                mark(sessionId, index, .failed)
+                if isInit { return }
+            case .giveUp, .retry:
                 mark(sessionId, index, .failed)
                 if isInit { return }
             }
@@ -835,6 +881,9 @@ final class ChunkUploader: NSObject {
     /// For the other bounds' answers without words (web `RECORDING_LIMIT_MESSAGE`).
     static let limitMessage = "This recording is larger than Loore accepts. Everything before this part is saved."
 
+    /// After the server's words at a refusal, which name only its reason (#755).
+    static let keptMessage = "What you recorded is kept on this phone, and Loore tries again later."
+
     /// Maps an upload answer (map C §2.3).
     private static func classify(status: Int, body: Data, index: Int) -> AttemptResult {
         if status == 400 || status == 413 {
@@ -881,8 +930,8 @@ final class ChunkUploader: NSObject {
             // cannot help; the chunk stays on the phone.
             let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
             let words = (json?["message"] as? String) ?? (json?["error"] as? String)
-            return .refused(words.flatMap { $0.contains(" ") ? $0 : nil }
-                            ?? "Loore can't take this recording right now. It is kept on this phone.")
+            return .refused((words.flatMap { $0.contains(" ") ? $0 : nil }
+                             ?? "Loore can't take this recording right now.") + " " + keptMessage)
         default:
             return .retry
         }
@@ -901,6 +950,7 @@ final class ChunkUploader: NSObject {
 
     private func mark(_ sessionId: String, _ index: Int, _ status: ChunkStatus) {
         manifests[sessionId]?.chunks[index]?.status = status
+        if status == .stored { refusals[sessionId] = nil }
         persist(sessionId)
     }
 

@@ -9,6 +9,7 @@ import { ACCOUNT_AI_OFF_TEXT, accountAiOff, isAiAllowed } from '../utils/aiUsage
 import api from '../api';
 import { isSharedPrivacy } from "../utils/sharedThread";
 import { entryQuestion } from '../utils/entryPrompt';
+import { GLEAN_QUESTION, chosenSource, gleanLine } from '../utils/gleanSources';
 
 export default function WritePage() {
   const navigate = useNavigate();
@@ -33,7 +34,8 @@ export default function WritePage() {
   // decisions (`agentic`, `auto_generate`) instead of the bare node it
   // used to become.
   const handleSubmit = async ({
-    content, privacy_level, ai_usage, streaming_session_id,
+    content, privacy_level, ai_usage, streaming_session_id, send_key,
+    form_key, revision,
   }) => {
     // Auto-generate requires AI-allowed ai_usage. Craft-mode users who
     // switch ai_usage to 'none' (or anything outside AI_ALLOWED) get a
@@ -47,9 +49,9 @@ export default function WritePage() {
       );
       const res = streaming_session_id
         ? await api.post(`/drafts/streaming/${streaming_session_id}/save-as-node`, {
-          content, privacy_level, ai_usage,
+          content, privacy_level, ai_usage, send_key, form_key, revision,
         })
-        : await api.post('/nodes/', { content, privacy_level, ai_usage });
+        : await api.post('/nodes/', { content, privacy_level, ai_usage, send_key });
       return { id: res.data.id };
     }
     // Respect the user's auto-generate preference from the very first
@@ -68,13 +70,14 @@ export default function WritePage() {
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
         {
           content, privacy_level, ai_usage, agentic: true,
-          auto_generate: autoGenerate, ...entry,
+          auto_generate: autoGenerate, ...entry, send_key, form_key, revision,
         },
       );
       return res.data;
     }
     const res = await api.post('/textmode/start', {
       content, privacy_level, ai_usage, auto_generate: autoGenerate, ...entry,
+      send_key,
     });
     return res.data;
   };
@@ -134,12 +137,26 @@ export default function WritePage() {
         fontSize: 'clamp(1.6rem, 3.5vw, 2.2rem)',
         fontWeight: 300,
         color: 'var(--text-primary)',
-        margin: '0 0 32px 0',
+        margin: glean ? '0 0 12px 0' : '0 0 32px 0',
         maxWidth: '760px',
         textAlign: 'center',
       }}>
-        {entryQuestion(user)}
+        {glean ? GLEAN_QUESTION : entryQuestion(user)}
       </h1>
+      {glean && (
+        <p style={{
+          fontFamily: 'var(--sans)',
+          fontSize: '0.9rem',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          lineHeight: 1.6,
+          margin: '0 0 32px 0',
+          maxWidth: '560px',
+          textAlign: 'center',
+        }}>
+          {gleanLine(chosenSource(user))}
+        </p>
+      )}
 
       <div style={{ width: '1170px', maxWidth: '90vw' }}>
         <NodeForm
@@ -150,6 +167,7 @@ export default function WritePage() {
           onSubmitOverride={handleSubmit}
           uploadReplyOptions={uploadReplyOptions}
           onSuccess={handleSuccess}
+          onSavedMeanwhile={() => markHasOwnEntries()}
         />
       </div>
       {openingNode && <NodeOpeningSpinner />}
