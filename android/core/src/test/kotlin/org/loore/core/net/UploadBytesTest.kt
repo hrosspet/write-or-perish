@@ -7,23 +7,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.TestBackend
-import java.nio.file.Files
 
 /**
- * A recorded chunk's upload (`ApiClient.uploadFile`). Found on the emulator:
+ * A recorded chunk's upload (`ApiClient.uploadBytes`). Found on the emulator:
  * the Voice backend's upload URL is a path, which the client could not parse.
  */
-class UploadFileTest {
+class UploadBytesTest {
     private val backend = TestBackend()
 
     @After
     fun tearDown() = backend.close()
 
     @Test
-    fun aPathGoesToThisClientsBackendWithTheFileAsBody(): Unit = runBlocking {
+    fun aPathGoesToThisClientsBackendWithTheBytesAsBody(): Unit = runBlocking {
         backend.server.enqueue(MockResponse().setResponseCode(202).setBody("""{"status":"stored"}"""))
-        val file = Files.createTempFile("chunk", ".body").toFile().apply { writeText("--b\r\nbody\r\n--b--\r\n") }
-        val (status, body) = backend.client.uploadFile("/api/drafts/streaming/s1/audio-chunk", "multipart/form-data; boundary=b", file)
+        val chunk = "--b\r\nbody\r\n--b--\r\n".toByteArray()
+        val (status, body) = backend.client.uploadBytes("/api/drafts/streaming/s1/audio-chunk", "multipart/form-data; boundary=b", chunk)
         assertEquals(202, status)
         assertEquals("""{"status":"stored"}""", String(body))
         val request = backend.server.takeRequest()
@@ -32,6 +31,5 @@ class UploadFileTest {
         assertEquals("multipart/form-data; boundary=b", request.getHeader("Content-Type"))
         assertEquals("--b\r\nbody\r\n--b--\r\n", request.body.readUtf8())
         assertTrue(request.getHeader(ApiClient.CLIENT_HEADER) == ApiClient.CLIENT_NAME)
-        file.delete()
     }
 }

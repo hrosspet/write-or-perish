@@ -101,7 +101,7 @@ struct DownloadAudioButton: View {
                 loading = true
                 Task {
                     defer { loading = false }
-                    file = try? await AudioDownloader.download(nodeId: nodeId, api: app.api)
+                    file = try? await app.fileOfThisSignIn { try await AudioDownloader.download(nodeId: nodeId, api: app.api) }
                     shown = file
                 }
             } label: {

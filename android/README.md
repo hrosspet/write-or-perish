@@ -194,11 +194,15 @@ the emulator"). The list for the first device run (the iPhone's list in
   entry with replies after changing its AI usage (the question); a public
   reply (the question, then public); an entry over 100,000 characters (Long
   entry).
+- Send and airplane mode at once; the form says that it did not work. Airplane
+  mode off, Send again: the Log has the entry once, with one reply. The same
+  with a dictated entry and a reply.
 - Craft mode: the privacy and AI usage selectors on a new entry and a reply,
   their choices sent as shown (check the entry's settings on the web
   afterwards); type, then choose Private and None, close the form and open it
   again (the text and both choices are there; Discard draft brings the
-  defaults back); choose None while dictating, then Stop (the text comes, None
+  defaults back); the same in airplane mode, switched off before the form is
+  opened again; choose None while dictating, then Stop (the text comes, None
   stays); Write New Entry from the Log's plus with Agentic Reply and
   Auto-generate; LLM Response with a model picked in the picker.
 - Without craft mode: the Log's plus opens Write New Entry with no privacy,
@@ -343,6 +347,11 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Account: Disconnect X, then Connect X, twice in one run (X asks for the
   login each time and the connect finishes); References' X bookmarks connect
   twice in one run, once cancelled half-way.
+- Airplane mode in Voice, in Text mode and during a dictation: "You're
+  offline" within a second or two, Record and Send off (a recording goes on),
+  everything on again with the connection. The same between Wi-Fi and mobile
+  data (no "You're offline" in between), and on a Wi-Fi with a sign-in page
+  (Record stays on; the press fails with a message until you signed in).
 - Sign out with a recording kept on the phone (airplane mode at Stop): every
   sign-out button asks first; "Stay signed in" keeps it and it uploads when
   the phone is back online.
@@ -380,6 +389,14 @@ Voice → "Sound while Loore thinks" on Soft, notifications allowed.
   stop at ~45 s, force-stop Loore, airplane mode off, wait (WorkManager
   sends the chunks), open Voice: "Unfinished Voice recording" → Continue →
   a few seconds → Stop; the transcript has all parts.
+- A recording paused in the pocket (#752): record 20 s, pause, lock the phone
+  for 10 minutes. Meanwhile Voice on the web says "You have a recording open
+  in another tab or on another device." Resume on the phone, record a few
+  seconds, Stop: the transcript has both parts.
+- A recording that goes on elsewhere (#769): record 20 s, airplane mode,
+  record 20 s more. "Continue here" on the web, say a sentence, then airplane
+  mode off on the phone: it stops and says so, and the entry made on the web
+  has all three parts in the order they were said.
 - A 60-minute recording (locked): the warning at 59:00 (sound, notification,
   toast), the whole hour in the transcript. There is no stop at two hours:
   transcription ends at two hours, and the server's limit at about four

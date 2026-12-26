@@ -81,17 +81,16 @@ final class EditFormBaseTests: StubbedAppTestCase {
         await model.start()
         model.content = "typed"
         model.contentChanged(from: openedOn, to: "typed")
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(body(of: "POST /api/drafts/")?["base_content"] as? String, openedOn)
         XCTAssertEqual(body(of: "POST /api/drafts/")?["node_id"] as? Int, 9)
     }
 
     func testANewEntrysDraftSendsNoBase() async {
         StubURLProtocol.install { _ in .json(200, #"{"id":5,"content":"typed","updated_at":"2026-11-24T10:00:00Z"}"#) }
-        let drafts = DraftAutosaver(api: app.api, nodeId: nil, parentId: 7, base: "ignored",
-                                    debounceDelay: 5, autoSaveInterval: 60)
-        drafts.save("typed")
-        await drafts.flush()
+        let writing = Writing(at: .reply(7), account: 5, base: "ignored", api: app.api, in: app.writings, saveDelay: 60)
+        writing.save("typed")
+        await writing.flush()
         XCTAssertNil(body(of: "POST /api/drafts/")?["base_content"])
     }
 
@@ -121,11 +120,11 @@ final class EditFormBaseTests: StubbedAppTestCase {
         XCTAssertNotNil(model.olderDraft)
         model.content = "typed on the current text"
         model.contentChanged(from: openedOn, to: model.content)
-        await model.drafts.flush()  // the autosave lands: row 5
+        await model.writing.flush()  // the autosave lands: row 5
         await model.submit()
         XCTAssertNotNil(result())
-        let deletes = StubURLProtocol.requests.filter { $0.httpMethod == "DELETE" }
-        XCTAssertEqual(deletes.map { $0.url?.query ?? "" }, ["node_id=9&draft_id=3&draft_id=5"])
+        await app.writings.arrived(at: .edit(9))
+        XCTAssertEqual(deletedDrafts.sorted(), ["node_id=9&draft_id=3", "node_id=9&revision=1&draft_id=5"])
     }
 
     // #799 review 3: the page that opened the form still shows an older text
@@ -143,7 +142,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
         XCTAssertEqual(model.base, current)
         model.content = current + "more"
         model.contentChanged(from: current, to: model.content)
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(body(of: "POST /api/drafts/")?["base_content"] as? String, current)
         await model.submit()
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["base_content"] as? String, current)
@@ -167,7 +166,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
         let (model, _) = editForm(pagePrivacy: .public, entryPrivacy: "private") { _ in
             .json(200, #"{"node":{"id":9,"content":"saved"},"descendants_updated":0}"#)
         }
-        model.privacy = .circles  // picked while the form reads the entry
+        model.choosePrivacy(.circles)  // picked while the form reads the entry
         await model.start()
         XCTAssertEqual(model.privacy, .circles)
         XCTAssertEqual(model.openedPrivacy, .private)
@@ -186,6 +185,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
         XCTAssertEqual(model.privacy, .public)
         XCTAssertEqual(model.openedPrivacy, .private)
         XCTAssertEqual(model.aiUsage, .chat, "untouched: the entry's")
+        model.closed()
 
         let (untouched, _) = editForm(pagePrivacy: .public, entryPrivacy: "private") { _ in
             .json(200, #"{"node":{"id":9,"content":"saved"},"descendants_updated":0}"#)
@@ -203,7 +203,7 @@ final class EditFormBaseTests: StubbedAppTestCase {
             .json(409, #"{"error":"There's a newer version of this text","code":"content_changed"}"#)
         }
         await model.start()
-        model.privacy = .public
+        model.choosePrivacy(.public)
         await model.submit()
         XCTAssertTrue(model.newerVersion)
         XCTAssertFalse(calls.contains("POST /api/drafts/"))

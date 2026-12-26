@@ -348,7 +348,9 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
     }
 
     /// One send of "hello" from the form; the requests other than drafts, with
-    /// their bodies as sorted JSON.
+    /// their bodies as sorted JSON. The entry's request has a key of its own each time
+    /// (#1008), which is looked at here and left out of the body. No GET: a reply an
+    /// earlier test waited for may still be asked for while this one runs.
     private func send(craftMode: Bool) async -> Sent {
         installRoutes()
         let form = model(craftMode: craftMode)
@@ -359,13 +361,16 @@ final class WriteNewEntryPlusTests: StubbedAppTestCase {
         XCTAssertNotNil(opened, "the entry opens")
         XCTAssertNil(form.error)
         let requests = StubURLProtocol.requests.filter {
-            !($0.url?.path(percentEncoded: true) ?? "").hasPrefix("/api/drafts")
+            $0.httpMethod != "GET" && !($0.url?.path(percentEncoded: true) ?? "").hasPrefix("/api/drafts")
         }
         return Sent(
             calls: requests.map { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" },
-            bodies: requests.map { request in
-                guard let data = request.httpBody, let object = try? JSONSerialization.jsonObject(with: data),
-                      let sorted = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            bodies: requests.enumerated().map { index, request in
+                guard let data = request.httpBody,
+                      var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
+                let key = object.removeValue(forKey: "send_key") as? String
+                XCTAssertEqual(key?.count, index == 0 ? 36 : nil, "the entry's request has a key, no other")
+                guard let sorted = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
                 else { return "" }
                 return String(decoding: sorted, as: UTF8.self)
             })

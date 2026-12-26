@@ -27,6 +27,20 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: words-stay -->
+## 2026-12-26 — Your words stay when the connection drops
+
+Loore on the web now keeps what you write and say when the connection is gone or breaks off:
+
+- **Recording** goes on, also when your sign-in ends. What hasn't reached Loore yet is kept in your browser and sent when you are back online and signed in.
+- **Writing** goes on too. Keep the tab open until you are online again, and Loore saves your text.
+- **Send** can be pressed again if it didn't get through. The entry is saved once, with one reply.
+- **After Send** you can go on changing the text. What you change stays in the form as a draft.
+
+An edit of your profile that you make while Loore is updating it is kept as well.
+
+The phone apps follow with their next version.
+
 <!-- id: beta-opens -->
 ## 2026-12-22 — Loore enters its Beta
 

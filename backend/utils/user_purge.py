@@ -87,7 +87,8 @@ from backend.models import (
     NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
     PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
-    ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
+    ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft,
+    StreamingPiece, StreamingRecording, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
 )
@@ -107,6 +108,8 @@ _DATED_USER_TABLES = {
     ArtifactView: ArtifactView.viewed_at,
     ProfileBlockedRange: ProfileBlockedRange.created_at,
     IntentionsRun: IntentionsRun.started_at,
+    StreamingPiece: StreamingPiece.created_at,
+    StreamingRecording: StreamingRecording.created_at,
 }
 
 # ── Heuristics (see the PR for why each value) ──────────────────────────
@@ -437,13 +440,18 @@ def plan_nodes(user_id, scope=None):
 
 def _session_ids(user_id, plan):
     """Streaming sessions of the user: their drafts' sessions, their
-    nodes' sessions and the session folders under ``drafts/<id>/`` (left
-    by abandoned recordings whose draft is gone). Draft session ids are
-    server uuids, so none can be another user's."""
+    nodes' sessions, the ones without a draft that are remembered
+    (StreamingRecording) and the session folders under ``drafts/<id>/``
+    (left by abandoned recordings whose draft is gone). Draft session ids
+    are server uuids, so none can be another user's."""
     from backend.utils.audio_storage import is_storage_id
     scope = plan._scope(user_id)
     sessions = {s for (s,) in db.session.query(Draft.session_id).filter(
         scope.rows(Draft), Draft.session_id.isnot(None))}
+    sessions.update(s for (s,) in db.session.query(
+        StreamingRecording.session_id).filter(
+        scope.rows(StreamingRecording), ~select(Draft.id).where(
+            Draft.session_id == StreamingRecording.session_id).exists()))
     for chunk in _chunks(plan.parents):
         sessions.update(s for (s,) in db.session.query(
             Node.streaming_session_id).filter(
@@ -1155,6 +1163,10 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # What is remembered of the account's recordings beside their drafts
+    # (utils/recording_pieces, A.247): settings, piece numbers and digests.
+    (StreamingPiece, "streaming_piece"),
+    (StreamingRecording, "streaming_recording"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1346,6 +1358,7 @@ def _tombstone(ids, now):
         Node.tool_calls_meta: None,
         Node.public_slug: None,
         Node.source_key: None,
+        Node.send_key: None,
         Node.audio_original_url: None,
         Node.audio_tts_url: None,
         Node.audio_duration_sec: None,
@@ -2139,13 +2152,13 @@ def restore_profile_versions(user_id, since):
       user's edit wins. The restored profile is made the newest version
       again by a copy of it (generation_type "revert", as the revert
       button makes, its text copied as stored, nothing decrypted), and
-      the user's newest version is recorded as the pending merge
-      (exports.plan_user_version_merge), so the next update merges it
-      into the restored profile (#183, #421).
+      what the profile in use until now held of the user's versions
+      waits on it (utils/profile_edits), so the next update merges them
+      into the restored profile (#183, #421, #619).
 
     Runs in the caller's transaction (cancel_jobs); nothing commits here.
     Returns {"dropped": n, "pending_merge": version id or None}."""
-    from backend.tasks.exports import plan_user_version_merge
+    from backend.utils import profile_edits
     from backend.utils.privacy import AI_ALLOWED
     from backend.utils.profile_versions import (
         coverage_of, current_profile_query,
@@ -2155,6 +2168,9 @@ def restore_profile_versions(user_id, since):
         UserProfile.created_at > since).all()
     dropped = [p.id for p in rows if p.generated_by != "user"]
     kept = [p for p in rows if p.generated_by == "user"]
+    user = db.session.get(User, user_id)
+    # Read before the versions that link them are deleted.
+    edits = profile_edits.known_ids(user) if user is not None else []
     for chunk in _chunks(dropped):
         TTSChunk.query.filter(TTSChunk.profile_id.in_(chunk)).delete(
             synchronize_session=False)
@@ -2177,7 +2193,6 @@ def restore_profile_versions(user_id, since):
     mergeable = [p for p in kept if p.ai_usage in AI_ALLOWED]
     restored = current_profile_query(user_id).filter(
         UserProfile.created_at <= since).first()
-    user = db.session.get(User, user_id)
     if mergeable and restored is not None and user is not None:
         copy = UserProfile(
             user_id=user_id, generated_by=restored.generated_by,
@@ -2187,9 +2202,8 @@ def restore_profile_versions(user_id, since):
         copy.content = restored.content
         db.session.add(copy)
         db.session.flush()
-        newest = max(mergeable, key=lambda p: (p.created_at, p.id))
-        carried = plan_user_version_merge(user, newest, new_base=copy)
-        pending = carried.id if carried is not None else None
+        profile_edits.note_went_back(user, copy, restored, also=edits)
+        pending = user.profile_pending_merge_id
     if dropped or kept:
         logger.info("Restore for user %s: %d profile version(s) built since "
                     "the request dropped, %d of the user's kept%s", user_id,

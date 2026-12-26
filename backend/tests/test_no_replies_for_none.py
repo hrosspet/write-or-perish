@@ -892,7 +892,8 @@ class TestVoiceFinalizeNothingTranscribed:
         assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED
         assert draft.llm_node_id is None
         entry = Node.query.one()  # no Voice prompt node, no reply
-        assert "failed to transcribe" in entry.get_content()
+        assert ("could not be turned into text. Its audio is saved."
+                in entry.get_content())
         assert _llm_count() == 0
         st._fake_llm.generate_llm_response.si.assert_not_called()
 
@@ -922,27 +923,41 @@ class TestVoiceFinalizeNothingTranscribed:
         assert NodeTranscriptChunk.query.count() == 0
 
     def test_chunk_still_processing_after_the_wait_counts_as_failed(self, st):
+        # Its batch was lost with its worker: queued again twice, and then
+        # the entry says so (tests/test_recordings_kept: A.247).
         user = _user()
         _voice_draft(user, "sess-slow", "chat")
         self._chunk("sess-slow", "processing")
 
         import time as real_time
-        ticks = iter(range(0, 10000, 400))
+        now = {"t": 0.0}
 
-        class FakeTime:
-            sleep = staticmethod(lambda *_: None)
-            monotonic = staticmethod(lambda: next(ticks))
-
-            def __getattr__(self, name):
-                return getattr(real_time, name)
-
-        with patch.object(st, "time", FakeTime()):
-            self._finalize(st, user, "sess-slow")
+        def sleep(seconds):
+            now["t"] += seconds
+        task, runs = MagicMock(), 0
+        kwargs = dict(label="Voice", user_id=user.id, parent_id=None,
+                      model="gpt-5")
+        with patch.object(st, "time", MagicMock(
+                time=lambda: real_time.time() + now["t"],
+                monotonic=lambda: now["t"], sleep=sleep)), \
+                patch.object(st, "queue_batches"):
+            while Node.query.count() == 0 and runs < 400:
+                task.apply_async.reset_mock()
+                st.finalize_draft_streaming(task, "sess-slow", 1, **kwargs)
+                if task.apply_async.called:
+                    again = dict(task.apply_async.call_args.kwargs["kwargs"])
+                    kwargs = {k: v for k, v in again.items()
+                              if k not in ("session_id", "total_chunks")}
+                    now["t"] += 16 * 60
+                NodeTranscriptChunk.query.filter_by(
+                    session_id="sess-slow").update({"status": "processing"})
+                _db.session.commit()
+                runs += 1
 
         draft = Draft.query.filter_by(session_id="sess-slow").one()
         assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED
         entry = Node.query.one()
-        assert "failed to transcribe" in entry.get_content()
+        assert "could not be turned into text" in entry.get_content()
         st._fake_llm.generate_llm_response.si.assert_not_called()
 
     def test_some_failed_chunks_still_get_a_reply(self, st):

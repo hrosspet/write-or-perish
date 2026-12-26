@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import org.loore.app.MainActivity
 import org.loore.app.R
+import org.loore.core.voice.LocalNotice
 
 /**
  * What the conversation's notification shows (design §3.18: the Live
@@ -360,6 +361,13 @@ object Alerts {
     fun withdraw(context: Context, id: Int) {
         context.getSystemService(NotificationManager::class.java).cancel(TAG, id)
     }
+
+    /** One of a recording's notices, with its own words unless [body] says more. */
+    fun post(context: Context, notice: LocalNotice, body: String?) = post(context, id(notice), notice.title, body ?: notice.body)
+
+    fun withdraw(context: Context, notice: LocalNotice) = withdraw(context, id(notice))
+
+    private fun id(notice: LocalNotice) = notice.ordinal + 1
 
     private const val TAG = "loore-alert"
 }

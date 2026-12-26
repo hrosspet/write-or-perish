@@ -116,6 +116,8 @@ fun NodeFormSheet(
     models: SessionModels,
     onSuccess: (NodeFormResult) -> Unit,
     onClose: () -> Unit,
+    /** The entry is saved, and the sheet stays open with what was changed since (#1014). */
+    onSavedMeanwhile: (NodeFormResult) -> Unit = {},
 ) {
     val c = Loore.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -154,7 +156,7 @@ fun NodeFormSheet(
                 NodeForm(key, sheetConfig, app, models, onSuccess = { result ->
                     models.dropForm(key)
                     onSuccess(result)
-                })
+                }, onSavedMeanwhile = onSavedMeanwhile)
             }
         }
     }
@@ -181,5 +183,6 @@ fun WriteNewEntrySheet(app: AppState, models: SessionModels, craftMode: Boolean 
             models.openThread(id, result.awaitLLM)
         },
         onClose = onClose,
+        onSavedMeanwhile = { result -> result.entryId?.let(app.signals::postNodeCreated) },
     )
 }

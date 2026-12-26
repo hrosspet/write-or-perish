@@ -500,6 +500,14 @@ Account → Voice → "Sound while Loore thinks" on Soft.
       upload session finishes the queued chunks without the app), open Loore →
       Voice: "Unfinished Voice recording" → Continue → record a few seconds → stop.
       The reply's transcript contains all three parts.
+- [ ] **A recording paused in the pocket (#752).** Record 20 s, pause, lock the phone for
+      10 minutes. Meanwhile Voice on the web says "You have a recording open in another tab
+      or on another device." Resume on the phone, record a few seconds, stop: the
+      transcript has both parts.
+- [ ] **A recording that goes on elsewhere (#769).** Record 20 s, airplane mode, record 20 s
+      more. "Continue here" on the web, say a sentence, then turn airplane mode off on the
+      phone: it stops and says so, and the entry made on the web has all three parts in the
+      order they were said.
 - [ ] **Headphones unplugged / AirPods removed during playback** pause the reply.
 - [ ] **Bluetooth headphones on a walk (#423).** Record several voice turns of a few
       minutes with the phone locked in a pocket: the transcripts are complete, and
@@ -546,6 +554,10 @@ xcrun devicectl device copy from --device <device id> \
       form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
       near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
       text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
+- [ ] **Send on a weak connection (#1008).** Settings → Developer → Network Link Conditioner → "Very Bad Network" (or
+      where the phone hardly has a signal): Log → "+", write, Send. When the form says that it did not work, press Send
+      again: the thread opens, and the Log has the entry once, with one reply. The same with Text mode, a reply and a
+      dictated entry.
 - [ ] **A draft's settings (A.245).** Craft mode on: Log → "+" → type a line, choose Private and None, close the sheet at
       once, open it again: the text and both choices are there; the same in a thread's reply form and in Edit Text (its
       text changed). "Discard draft" brings the defaults back. With such a draft waiting, turn craft mode off: the form

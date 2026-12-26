@@ -10,7 +10,7 @@ import java.time.format.DateTimeFormatter
  * plain-text file per record tap in `noBackupFilesDir/recording-logs/`,
  * with the route and format, interruptions, restarts, chunk sizes and the
  * input level once a second. No audio and no words. The newest 20 are kept;
- * all are deleted at sign-out. Read from a debug build with
+ * all are deleted at every sign-out. Read from a debug build with
  * `adb shell run-as org.loore.app cat no_backup/recording-logs/<file>`.
  */
 class RecordingLog(private val dir: File) : RecordingNotes {
@@ -41,7 +41,7 @@ class RecordingLog(private val dir: File) : RecordingNotes {
         note("level ${"%.2f".format(value)}")
     }
 
-    /** Sign-out: every log goes. */
+    /** Any sign-out, a deleted account's too: every log goes, and later notes write nothing. */
     @Synchronized
     fun deleteAll() {
         file = null

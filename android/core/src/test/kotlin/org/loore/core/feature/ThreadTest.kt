@@ -137,6 +137,21 @@ class ThreadPageTest : StubbedAppTest() {
         assertTrue(eventually { path.lastOrNull() == AppRoute.Thread(13, 77) })
     }
 
+    /** The form stays open with what was changed after Send (#1014): the reply is asked for, and the page stays. */
+    @Test
+    fun aReplySavedMeanwhileIsAnsweredAndThePageStays() = test {
+        val model = loadedModel()
+        val before = path
+        model.inlineReplySavedMeanwhile(NodeFormResult(id = 11, tipId = 13, privacy = PrivacyLevel.PRIVATE))
+        assertNotNull(body("POST /api/nodes/13/llm"))
+        delay(50)
+        assertEquals(before, path)
+        // A shared one gets none, as after any Send.
+        backend.seen.clear()
+        model.inlineReplySavedMeanwhile(NodeFormResult(id = 11, privacy = PrivacyLevel.PUBLIC))
+        assertFalse(calls.any { it.endsWith("/llm") })
+    }
+
     @Test
     fun aChainWithAIOffTurnsAutoGenerateOff() = test {
         val model = loadedModel(focal(rootAIUsage = "none"))
@@ -423,6 +438,23 @@ class ThreadPageTest : StubbedAppTest() {
             "1 reply stays at Chat. Posts fetched from X can't be used for training, under X's rules for developers.",
             app.toasts.toasts.value.last().message,
         )
+    }
+
+    /** The edit form stays open with what was changed after Save (#1014): no reply is asked for before that is saved. */
+    @Test
+    fun anEditSavedMeanwhileIsShownBehindItsForm() = test {
+        val model = loadedModel()
+        model.beginEdit(model.target(model.node!!))
+        model.editSavedMeanwhile(NodeFormResult(id = 10, editedNode = model.node!!.copy(content = "edited")))
+        assertEquals("edited", model.node?.content)
+        assertTrue(model.state.value.showEditForm)
+        assertNotNull(model.state.value.editTarget)
+        assertFalse(calls.any { it.endsWith("/llm") })
+
+        model.editSaved(NodeFormResult(id = 10, editedNode = model.node!!.copy(content = "edited twice")))
+        assertEquals("edited twice", model.node?.content)
+        assertFalse(model.state.value.showEditForm)
+        assertTrue("then as after any edit", calls.any { it.endsWith("/llm") })
     }
 
     /** Edits the page's entry to [aiUsage]; [replies]: what the server's answer names for replies under it. */

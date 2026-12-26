@@ -1,98 +1,6 @@
 import XCTest
 @testable import Loore
 
-/// The drafts' side of the server: one draft per place, answered as `routes/drafts.py` does
-/// (both settings, null where nothing was chosen by hand), the entry replied to (7) and the
-/// entry edited (9), as they are now.
-private final class DraftServer: @unchecked Sendable {
-    struct Row: Equatable {
-        var content: String
-        var privacy: String?
-        var aiUsage: String?
-    }
-
-    private let lock = NSLock()
-    private var stored: [String: Row] = [:]
-    private var extra: [String: [String: Any]] = [:]
-    private var answers: [String: StubResponse] = [:]
-    private var delays: [String: TimeInterval] = [:]
-    private var nodes: [Int: [String: Any]] = [
-        7: ["id": 7, "content": "p", "node_type": "user", "user": ["id": 5, "username": "seowriter"],
-            "privacy_level": "public", "ai_usage": "train"],
-        9: ["id": 9, "content": "An entry.", "node_type": "user", "user": ["id": 5, "username": "seowriter"],
-            "privacy_level": "public", "ai_usage": "chat", "child_count": 0, "children": [], "ancestors": []],
-    ]
-
-    private func locked<T>(_ work: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return work()
-    }
-
-    /// The draft of a place: "" (a new entry), "parent_id=7", "node_id=9".
-    subscript(place: String) -> Row? {
-        get { locked { stored[place] } }
-        set { locked { stored[place] = newValue } }
-    }
-
-    /// Further fields of a place's draft, as GET answers them.
-    func add(_ fields: [String: Any], to place: String) { locked { extra[place] = fields } }
-    func set(_ fields: [String: Any], of node: Int) { locked { nodes[node]?.merge(fields) { $1 } } }
-    /// Answers `call` ("METHOD /path") in place of the stand-in; nil: the stand-in again.
-    func answer(_ call: String, _ status: Int, _ body: String = #"{"error":"no"}"#) { locked { answers[call] = .json(status, body) } }
-    func answersAgain(_ call: String) { locked { answers[call] = nil } }
-    func delay(_ call: String, _ seconds: TimeInterval) { locked { delays[call] = seconds } }
-
-    func respond(_ request: URLRequest) -> StubResponse {
-        let call = "\(request.httpMethod ?? "") \(request.url?.path(percentEncoded: true) ?? "")"
-        var stub = locked { answers[call] } ?? standIn(call, request)
-        stub.chunkDelay = locked { delays[call] } ?? 0
-        return stub
-    }
-
-    private func json(_ status: Int, _ body: [String: Any]) -> StubResponse {
-        .json(status, String(data: try! JSONSerialization.data(withJSONObject: body), encoding: .utf8)!)
-    }
-
-    private func place(_ ids: [String: Any]) -> String {
-        for key in ["node_id", "parent_id"] { if let id = ids[key], !(id is NSNull) { return "\(key)=\(id)" } }
-        return ""
-    }
-
-    private func standIn(_ call: String, _ request: URLRequest) -> StubResponse {
-        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        let asked = place(Dictionary(query.map { ($0.name, $0.value ?? "") }) { first, _ in first })
-        switch call {
-        case "GET /api/drafts/":
-            guard let row = self[asked] else { return json(404, ["error": "No draft found"]) }
-            var body: [String: Any] = ["id": 5, "content": row.content, "updated_at": "2026-12-24T10:00:00Z",
-                                       "privacy_level": row.privacy ?? NSNull(), "ai_usage": row.aiUsage ?? NSNull()]
-            body.merge(locked { extra[asked] ?? [:] }) { $1 }
-            return json(200, body)
-        case "POST /api/drafts/":
-            let sent = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-            let place = place(sent)
-            locked {
-                var row = stored[place] ?? Row(content: "")
-                row.content = sent["content"] as? String ?? ""
-                if let level = sent["privacy_level"] { row.privacy = level as? String }
-                if let usage = sent["ai_usage"] { row.aiUsage = usage as? String }
-                stored[place] = row
-            }
-            return json(200, ["id": 5, "content": "", "updated_at": "2026-12-24T10:00:00Z"])
-        case "DELETE /api/drafts/":
-            self[asked] = nil
-            return json(200, ["message": "Draft deleted"])
-        case "GET /api/nodes/7": return json(200, locked { nodes[7]! })
-        case "GET /api/nodes/9": return json(200, locked { nodes[9]! })
-        case "PUT /api/nodes/9": return json(200, ["node": ["id": 9, "content": "saved"], "descendants_updated": 0])
-        case "POST /api/nodes/": return json(201, ["id": 20])
-        case "POST /api/textmode/start": return json(202, ["conversation_id": 1, "user_node_id": 2, "llm_node_id": 3])
-        default: return json(404, ["error": "unexpected \(call)"])
-        }
-    }
-}
-
 /// The privacy level and AI usage a person chose by hand belong to the draft (A.245): they are
 /// saved with it and stand in the form when it is opened again. What nobody chose is the form's
 /// own start: the account's defaults, the thread's or the entry's settings, as they are then.
@@ -112,6 +20,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         self.server = server
         StubURLProtocol.install { server.respond($0) }
         defaults.set("true", forKey: DefaultsKey.publicReplyAck)
+        app.writings.again = 60
         try account("public", "chat")
     }
 
@@ -124,13 +33,19 @@ final class DraftSettingsTests: StubbedAppTestCase {
 
     /// Long pauses: what a test sees saved was saved because of what it did, not because time passed.
     private func form(_ config: NodeFormConfig) -> NodeFormModel {
-        NodeFormModel(config: config, app: app, defaults: defaults, saveDelay: 60, saveInterval: 60)
+        NodeFormModel(config: config, app: app, defaults: defaults, saveDelay: 60, firstRetry: 60, lookInterval: 0.02)
     }
 
     private func open(_ config: NodeFormConfig) async -> NodeFormModel {
         let model = form(config)
         await model.start()
         return model
+    }
+
+    /// "Recover": the text of the recording on offer comes into the form.
+    private func recover(_ model: NodeFormModel) async {
+        model.takeRecording()
+        await model.offerTask?.value
     }
 
     private func type(_ text: String, in model: NodeFormModel) {
@@ -140,7 +55,16 @@ final class DraftSettingsTests: StubbedAppTestCase {
     }
 
     /// The form leaves the screen.
-    private func leave(_ model: NodeFormModel) async { await model.drafts.suspend() }
+    private func leave(_ model: NodeFormModel) async { await model.writing.suspend() }
+
+    /// It is closed. What the next form at the place has comes from the server then.
+    private func close(_ model: NodeFormModel) async {
+        model.closed()
+        await arrived(model)
+    }
+
+    /// What is on its way to the server from there has arrived.
+    private func arrived(_ model: NodeFormModel) async { await app.writings.arrived(at: model.writing.place) }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<200 {
@@ -179,7 +103,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         type("A first line.", in: first)
         first.choosePrivacy(.private)
         first.chooseAIUsage(.off)
-        await leave(first)
+        await close(first)
         XCTAssertEqual(server[""], Row(content: "A first line.", privacy: "private", aiUsage: "none"))
 
         let again = await open(newEntry)
@@ -196,7 +120,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         type("A first line.", in: first)
         first.choosePrivacy(.public)
         first.chooseAIUsage(.train)
-        await leave(first)
+        await close(first)
         let again = await open(newEntry)
         XCTAssertEqual(shown(again), "public train")
         await again.submit()
@@ -209,7 +133,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         type("A reply.", in: first)
         first.choosePrivacy(.private)
         first.chooseAIUsage(.off)
-        await leave(first)
+        await close(first)
 
         let again = await open(reply)
         XCTAssertEqual(again.content, "A reply.")
@@ -225,7 +149,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         type("An entry, changed.", in: first)
         first.choosePrivacy(.private)
         first.chooseAIUsage(.off)
-        await leave(first)
+        await close(first)
 
         let again = await open(edit)
         XCTAssertEqual(again.content, "An entry, changed.")
@@ -239,7 +163,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
     func testAChoiceAfterTheLastLetterIsSavedAtOnce() async {
         let model = await open(newEntry)
         type("A first line.", in: model)
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server[""], Row(content: "A first line."))
         model.chooseAIUsage(.off)
         var saved = await eventually { server[""]?.aiUsage == "none" }
@@ -254,29 +178,29 @@ final class DraftSettingsTests: StubbedAppTestCase {
         let model = await open(newEntry)
         type("A first line.", in: model)
         server.delay("POST /api/drafts/", 0.3)
-        let saving = Task { await model.drafts.flush() }
+        let saving = Task { await model.writing.flush() }
         let onItsWay = await eventually { saves.count == 1 }
         XCTAssertTrue(onItsWay)
         model.chooseAIUsage(.off)
         await saving.value
         await leave(model)
         XCTAssertEqual(saves.map(settings), ["- -", "- none"])
-        XCTAssertFalse(model.drafts.hasPendingChanges)
+        XCTAssertFalse(model.writing.isUnsaved)
     }
 
     func testAChoiceThatCouldNotBeSavedGoesOutWithTheNextTry() async {
         let model = await open(newEntry)
         type("A first line.", in: model)
-        await model.drafts.flush()
+        await model.writing.flush()
         server.answer("POST /api/drafts/", 500)
         model.chooseAIUsage(.off)
-        let tried = await eventually { saves.count == 2 && !model.drafts.isSaving }
+        let tried = await eventually { saves.count == 2 && !model.writing.isSaving }
         XCTAssertTrue(tried)
-        XCTAssertTrue(model.drafts.hasPendingChanges)
+        XCTAssertTrue(model.writing.isUnsaved)
         server.answersAgain("POST /api/drafts/")
         await leave(model)
         XCTAssertEqual(server[""]?.aiUsage, "none")
-        XCTAssertFalse(model.drafts.hasPendingChanges)
+        XCTAssertFalse(model.writing.isUnsaved)
     }
 
     func testAChoiceWithoutTextWaitsForTheFirstText() async {
@@ -293,7 +217,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
     func testAChoiceOverAnEmptiedFormIsSavedWithTheDraftsText() async {
         let model = await open(newEntry)
         type("A first line.", in: model)
-        await model.drafts.flush()
+        await model.writing.flush()
         type("", in: model)
         model.choosePrivacy(.private)
         await leave(model)
@@ -316,7 +240,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             let model = await open(config)
             type(text, in: model)
             model.chooseAIUsage(.off)
-            await leave(model)
+            await close(model)
         }
         XCTAssertEqual(saves.map(settings), ["- none", "- none", "- none"])
         try account("private", "chat")
@@ -367,6 +291,22 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertTrue(saved)
     }
 
+    /// It was made for something else: it doesn't open a draft that was made stricter.
+    func testAChoiceMadeBeforeTheDraftArrivesOpensNothing() async {
+        server[""] = Row(content: "A first line.", privacy: "private")
+        server.delay("GET /api/drafts/", 0.3)
+        let model = form(newEntry)
+        let opening = Task { await model.start() }
+        let asked = await eventually { calls.contains("GET /api/drafts/") }
+        XCTAssertTrue(asked)
+        model.choosePrivacy(.public)
+        model.chooseAIUsage(.train)
+        await opening.value
+        XCTAssertEqual(shown(model), "private train", "nothing was chosen for its AI usage")
+        let saved = await eventually { server[""] == Row(content: "A first line.", privacy: "private", aiUsage: "train") }
+        XCTAssertTrue(saved)
+    }
+
     /// `/api/textmode/start` takes no Circles. A draft can bring it: a reply's, whose thread is gone.
     func testANewEntryIsNeverCircles() async {
         server[""] = Row(content: "A first line.", privacy: "circles")
@@ -377,7 +317,8 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertEqual(answer.privacy, .circles)
     }
 
-    /// Text typed in a form that could not read its draft is saved with what the form shows.
+    /// Text typed in a form that could not read the place's draft is saved with what the form shows,
+    /// beside that one.
     func testADraftThatCouldNotBeReadLendsNothing() async {
         server[""] = Row(content: "Another.", privacy: "public", aiUsage: "train")
         server.answer("GET /api/drafts/", 500)
@@ -386,6 +327,14 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.chooseAIUsage(.off)
         await leave(model)
         XCTAssertEqual(server[""], Row(content: "A first line.", aiUsage: "none"))
+        XCTAssertEqual(server.texts(""), ["A first line.", "Another."])
+
+        // A server from before has one draft for both.
+        server.isFromBefore = true
+        server[""] = Row(content: "Another.", privacy: "public", aiUsage: "train")
+        type("A first line, changed.", in: model)
+        await leave(model)
+        XCTAssertEqual(server[""], Row(content: "A first line, changed.", aiUsage: "none"))
     }
 
     // MARK: Discard draft and Send
@@ -416,6 +365,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             await leave(model)
             XCTAssertEqual(server[place], Row(content: "And again."))
             server.answersAgain("DELETE /api/drafts/")
+            await close(model)
         }
     }
 
@@ -426,10 +376,12 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.chooseAIUsage(.off)
         await model.submit()
         XCTAssertEqual(shown(model), "private none", "what was sent, while the form closes")
+        await arrived(model)
         XCTAssertNil(server[""])
         model.chooseAIUsage(.train)
         await leave(model)
         XCTAssertNil(server[""], "nothing is saved after the send")
+        await close(model)
         let next = await open(newEntry)
         XCTAssertEqual(shown(next), "public chat")
     }
@@ -457,6 +409,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             model.useAgenticPrompt = agentic
             await model.submit()
             XCTAssertNil(model.error)
+            await close(model)
         }
         XCTAssertEqual(calls.filter { $0.hasPrefix("POST ") }, ["POST /api/nodes/", "POST /api/nodes/"])
     }
@@ -536,10 +489,11 @@ final class DraftSettingsTests: StubbedAppTestCase {
         server.answer("GET /api/drafts/streaming/s1/status", 200,
                       #"{"session_id":"s1","streaming_status":"completed","content":"Spoken.","completed_chunks":1,"failed_chunks":0,"chunks":[]}"#)
         let model = await open(newEntry)
+        await recover(model)
         XCTAssertEqual(model.content, "Spoken.")
         XCTAssertEqual(shown(model), "private chat")
         await leave(model)
-        XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private"))
+        XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private", aiUsage: "chat"), "both are named")
         XCTAssertEqual(recordingSaves, [], "its draft has them")
     }
 
@@ -548,6 +502,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
         server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 409)
         let model = await open(newEntry)
+        await recover(model)
         XCTAssertEqual(shown(model), "public chat")
         XCTAssertFalse(model.privacyChosen)
         XCTAssertNil(model.streamingSessionId)
@@ -557,17 +512,19 @@ final class DraftSettingsTests: StubbedAppTestCase {
         server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
         let model = await open(newEntry)
         type("Typed.", in: model)
-        await model.drafts.flush()
+        await model.writing.flush()
         model.dictationStarted()
         model.dictationSession("s1")
         model.dictationTranscript("Spoken")
         model.choosePrivacy(.private)
-        let saved = await eventually { server[""] == Row(content: "Typed.", privacy: "private") && !recordingSaves.isEmpty }
+        let saved = await eventually {
+            server[""] == Row(content: "Typed.", privacy: "private", aiUsage: "chat") && !recordingSaves.isEmpty
+        }
         XCTAssertTrue(saved)
         XCTAssertEqual(recordingSaves, ["private -"], "both have a draft of their own")
         model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
         await leave(model)
-        XCTAssertEqual(server[""], Row(content: "Typed.\n\nSpoken.", privacy: "private"))
+        XCTAssertEqual(server[""], Row(content: "Typed.\n\nSpoken.", privacy: "private", aiUsage: "chat"))
     }
 
     // MARK: Before a recording's text is in
@@ -581,10 +538,10 @@ final class DraftSettingsTests: StubbedAppTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(recordingSaves, [], "it was started with what was chosen before")
         model.choosePrivacy(.private)
-        let first = await eventually { recordingSaves == ["private train"] }
+        let first = await eventually { recordingSaves == ["private -"] }
         XCTAssertTrue(first)
         model.chooseAIUsage(.off)
-        let second = await eventually { recordingSaves == ["private train", "private none"] }
+        let second = await eventually { recordingSaves == ["private -", "- none"] }
         XCTAssertTrue(second)
         XCTAssertEqual(saves.count, 0, "there is no text yet")
         XCTAssertEqual(shown(model), "private none")
@@ -644,9 +601,9 @@ final class DraftSettingsTests: StubbedAppTestCase {
             // Another choice is asked for once more: it may be one the server takes.
             model.chooseAIUsage(.off)
             await app.recordingSettings.arrived()
-            XCTAssertEqual(recordingSaves.last, "private none", "\(status)")
+            XCTAssertEqual(recordingSaves.last, "- none", "\(status)")
             model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
-            await leave(model)
+            await close(model)
             XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private", aiUsage: "none"), "\(status)")
             XCTAssertEqual(recordingSaves.count, before + 2, "\(status)")
         }
@@ -660,24 +617,29 @@ final class DraftSettingsTests: StubbedAppTestCase {
         let live = #"{"session_id":"s1","streaming_status":"recording","live":true,"content":"","chunks":[]}"#
         let endings: [(String, (NodeFormModel) async -> Void)] = [
             ("failed", { $0.dictationFailed("Streaming transcription failed", spendCapped: false) }),
-            ("continued elsewhere", { $0.dictationFailed(RecordingDevice.takenOverMessage, spendCapped: false) }),
+            ("continued elsewhere", {
+                $0.dictationOver()
+                $0.dictationFailed(RecordingDevice.takenOverMessage, spendCapped: false)
+            }),
             ("left behind", { $0.dictationLeft() }),
             ("its text discarded", {
                 $0.dictationFinished(sessionId: "s1", transcript: "Spoken.")
                 $0.discardDraft()
-                await $0.drafts.delete()
+                await self.arrived($0)
             }),
             ("another device records it", { [server] in
                 server?[""] = Row(content: "")
                 server?.add(["session_id": "s1", "has_stored_chunks": true], to: "")
                 server?.answer("GET /api/drafts/streaming/s1/status", 200, live)
                 await $0.start()
+                await self.recover($0)
             }),
             ("its text in the box", { [server] in
                 server?[""] = Row(content: "")
                 server?.add(["session_id": "s1", "has_stored_chunks": true], to: "")
                 server?.answer("GET /api/drafts/streaming/s1/status", 200, text)
                 await $0.start()
+                await self.recover($0)
             }),
         ]
         server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 200, "{}")
@@ -707,7 +669,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             let sent = recordingSaves.count
             model.chooseAIUsage(.train)
             type("The next text.", in: model)
-            await leave(model)
+            await close(model)
             await app.recordingSettings.arrived()
             XCTAssertEqual(server[""], Row(content: "The next text.", privacy: name == "its text discarded" ? nil : "private",
                                            aiUsage: "train"), name)
@@ -727,12 +689,12 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model.dictationStarted()
         model.dictationSession("s1")
         model.chooseAIUsage(.off)
-        await model.drafts.flush()
+        await model.writing.flush()
         model.dictationTranscript("Spoken")
         XCTAssertEqual(model.content, "Typed.\n\nSpoken")
 
         model.discardDraft()
-        await model.drafts.delete()
+        await arrived(model)
         XCTAssertEqual(model.content, "")
         XCTAssertFalse(model.hasDraft)
         XCTAssertEqual(shown(model), "private none")
@@ -740,43 +702,19 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertNil(server[""])
         model.chooseAIUsage(.chat)
         model.chooseAIUsage(.off)
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertNil(server[""], "a choice doesn't save the discarded text again")
         await app.recordingSettings.arrived()
-        XCTAssertEqual(recordingSaves.last, "private none")
+        XCTAssertEqual(recordingSaves.last, "- none", "it began with Private")
 
         model.dictationTranscript("Spoken.")
         XCTAssertEqual(model.content, "Spoken.")
         model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
-        await model.drafts.flush()
+        await model.writing.flush()
         XCTAssertEqual(server[""], Row(content: "Spoken.", privacy: "private", aiUsage: "none"))
         XCTAssertEqual(shown(model), "private none")
         await model.submit()
         XCTAssertEqual(sent("POST /api/drafts/streaming/s1/save-as-node"), "private none")
-    }
-
-    /// Of a recording left behind that is turned into text: with the settings it was recorded with.
-    func testDiscardingTheTypedTextDuringARecoveryKeepsTheRecordingsSettings() async {
-        server[""] = Row(content: "", aiUsage: "none")
-        server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
-        server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 200, "{}")
-        server.answer("GET /api/drafts/streaming/s1/status", 200,
-                      #"{"session_id":"s1","streaming_status":"completed","content":"Spoken.","completed_chunks":1,"failed_chunks":0,"chunks":[]}"#)
-        server.delay("GET /api/drafts/streaming/s1/status", 0.5)
-        let model = form(newEntry)
-        let opening = Task { await model.start() }
-        let taken = await eventually { shown(model) == "public none" }
-        XCTAssertTrue(taken)
-        type("Typed.", in: model)
-        model.discardDraft()
-        XCTAssertEqual(shown(model), "public none")
-        XCTAssertEqual(model.content, "")
-        await opening.value
-        XCTAssertEqual(model.content, "Spoken.")
-        XCTAssertEqual(shown(model), "public none")
-        await leave(model)
-        XCTAssertEqual(server[""], Row(content: "Spoken.", aiUsage: "none"))
-        XCTAssertEqual(saves.map(settings), ["- none"], "its own None is not cleared")
     }
 
     func testAChoiceStillOnItsWayArrivesWhenTheFormIsClosed() async {
@@ -788,21 +726,26 @@ final class DraftSettingsTests: StubbedAppTestCase {
         model?.dictationSession("s1")
         model?.chooseAIUsage(.off)
         model?.dictationLeft()
-        if let model { await leave(model) }
+        if let model { await close(model) }
         model = nil
         let gone = await eventually { closed == nil }
         XCTAssertTrue(gone)
 
-        // The recording is opened in the next form: a choice made there arrives with it.
+        // Its text comes into the next form: what was chosen for it stands there, and a choice
+        // made there before arrives with it.
         server[""] = Row(content: "")
         server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
-        server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 500)
+        server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 200, "{}")
+        server.answer("GET /api/drafts/streaming/s1/status", 200,
+                      #"{"session_id":"s1","streaming_status":"completed","content":"Spoken.","chunks":[]}"#)
         let next = await open(newEntry)
         next.choosePrivacy(.private)
+        XCTAssertEqual(shown(next), "private chat")
+        await recover(next)
+        XCTAssertEqual(shown(next), "private none")
         server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
         await app.recordingSettings.arrived()
         XCTAssertEqual(recordingSaves.last, "private none")
-        XCTAssertEqual(shown(next), "private chat", "the server answers None once it has it")
     }
 
     func testNothingIsOnItsWayAfterSigningOut() async {
@@ -860,7 +803,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         type("Another text.", in: dictated)
         its = await got { dictated.choosePrivacy(.public) }
         XCTAssertNil(its)
-        await dictated.drafts.flush()
+        await dictated.writing.flush()
         XCTAssertEqual(server[""], Row(content: "Another text.", privacy: "public", aiUsage: "chat"))
         dictated.discardDraft()
         let gone = await eventually { server[""] == nil }
@@ -873,8 +816,10 @@ final class DraftSettingsTests: StubbedAppTestCase {
         dictated.dictationFailed("Could not start recording.", spendCapped: false)
         its = await got { dictated.choosePrivacy(.private) }
         XCTAssertNil(its)
+        await close(dictated)
 
-        // Recovered without success: its settings stand in the form, which would send it with its audio.
+        // No words were heard in it: its settings stand in the form, which would send it with its audio.
+        // Where it can't be asked for its text they don't: it is on offer as before.
         let failed = #"{"session_id":"s1","streaming_status":"failed","content":"","chunks":[]}"#
         server.answer("GET /api/drafts/streaming/s1/status", 200, failed)
         for status in [200, 500] {
@@ -882,12 +827,15 @@ final class DraftSettingsTests: StubbedAppTestCase {
             server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
             server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", status, "{}")
             let model = await open(newEntry)
+            await recover(model)
             XCTAssertFalse(model.isRecoveringAudio)
-            XCTAssertEqual(shown(model), "private chat", "\(status)")
+            XCTAssertEqual(shown(model), status == 200 ? "private chat" : "public chat", "\(status)")
             its = await got { model.choosePrivacy(.public) }
             XCTAssertNil(its, "\(status)")
             its = await got { model.chooseAIUsage(.off) }
             XCTAssertEqual(its, "- none", "\(status)")
+            XCTAssertEqual(model.offer == nil, status == 200, "\(status)")
+            await close(model)
         }
     }
 
@@ -898,20 +846,20 @@ final class DraftSettingsTests: StubbedAppTestCase {
         server.answer("POST /api/drafts/streaming/s1/settings", 200, "{}")
         server.answer("POST /api/drafts/streaming/s1/transcribe-remaining", 200, "{}")
         server.answer("GET /api/drafts/streaming/s1/status", 200,
-                      #"{"session_id":"s1","streaming_status":"completed","content":"The first part, and the rest.","chunks":[]}"#)
-        server.delay("GET /api/drafts/streaming/s1/status", 0.5)
-        let model = form(newEntry)
-        let opening = Task { await model.start() }
-        let asked = await eventually { calls.contains("GET /api/drafts/streaming/s1/status") }
-        XCTAssertTrue(asked)
-        XCTAssertEqual(model.content, "The first part")
-        XCTAssertEqual(shown(model), "private chat")
+                      #"{"session_id":"s1","streaming_status":"recording","content":"The first part","chunks":[]}"#)
+        let model = await open(newEntry)
+        let recovering = Task { await recover(model) }
+        let come = await eventually { model.content == "The first part" }
+        XCTAssertTrue(come)
+        XCTAssertEqual(shown(model), "public chat")
         model.chooseAIUsage(.off)
         await leave(model)
         await app.recordingSettings.arrived()
         XCTAssertEqual(saves.count, 0)
-        XCTAssertEqual(recordingSaves, ["private none"])
-        await opening.value
+        XCTAssertEqual(recordingSaves, ["- none"])
+        server.answer("GET /api/drafts/streaming/s1/status", 200,
+                      #"{"session_id":"s1","streaming_status":"completed","content":"The first part, and the rest.","chunks":[]}"#)
+        await recovering.value
         XCTAssertEqual(model.content, "The first part, and the rest.")
         await leave(model)
         XCTAssertEqual(saves.map(settings), ["private none"])
@@ -928,7 +876,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
             model.dictationFinished(sessionId: "s1", transcript: "Spoken.")
             if sends { await model.submit() } else { model.discardDraft() }
             model.chooseAIUsage(.off)
-            await leave(model)
+            await close(model)
         }
         XCTAssertTrue(calls.contains("POST /api/drafts/streaming/s1/save-as-node"))
         XCTAssertEqual(recordingSaves, [])
@@ -957,12 +905,14 @@ final class DraftSettingsTests: StubbedAppTestCase {
         let model = await open(newEntry)
         model.dictationStarted()
         model.dictationSession("s1")
+        model.dictationOver()
         model.dictationFailed(RecordingDevice.takenOverMessage, spendCapped: false)
         try? await Task.sleep(nanoseconds: 100_000_000)
         model.choosePrivacy(.private)
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(recordingSaves, [])
         XCTAssertEqual(shown(model), "private chat")
+        await close(model)
 
         server[""] = Row(content: "")
         server.add(["session_id": "s1", "has_stored_chunks": true], to: "")
@@ -970,6 +920,7 @@ final class DraftSettingsTests: StubbedAppTestCase {
         server.answer("GET /api/drafts/streaming/s1/status", 200,
                       #"{"session_id":"s1","streaming_status":"recording","live":true,"content":"Still speaking","chunks":[]}"#)
         let opened = await open(newEntry)
+        await recover(opened)
         XCTAssertEqual(opened.content, "")
         XCTAssertNil(opened.streamingSessionId)
         opened.choosePrivacy(.private)
@@ -994,7 +945,8 @@ final class DraftSettingsTests: StubbedAppTestCase {
         XCTAssertTrue(asked)
         model.chooseAIUsage(.off)
         await opening.value
-        XCTAssertEqual(recordingSaves, ["private none"], "with what the recording brought")
+        await recover(model)
+        XCTAssertEqual(recordingSaves, ["- none"], "it has the other one itself")
         XCTAssertEqual(model.content, "Spoken.")
         XCTAssertEqual(shown(model), "private none")
         await leave(model)

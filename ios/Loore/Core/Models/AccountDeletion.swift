@@ -223,10 +223,10 @@ struct RestoreOffer: Decodable, Equatable, Sendable {
 /// An account whose deletion this phone learned of (#777): deleted here
 /// (`AppState.accountDeletionScheduled`), refused by the server with a 401
 /// that says so (`init(body:)`), or reached by a sign-in that asks the
-/// restore question (`RestoreOffer.deletedAccount`). Its recorded audio
-/// that has not reached Loore stays on the phone while the account can
-/// still be restored, and goes when it no longer can
-/// (`ChunkUploader.accountDeleted`).
+/// restore question (`RestoreOffer.deletedAccount`). Its recorded audio and
+/// text that have not reached Loore stay on the phone while the account can
+/// still be restored, and go when it no longer can
+/// (`ChunkUploader.accountDeleted`, `Writings.accountDeleted`).
 struct DeletedAccount: Equatable, Sendable {
     var account: Int
     /// When the deletion happens, at the end of the 30 days (nil: not known).
@@ -235,7 +235,7 @@ struct DeletedAccount: Equatable, Sendable {
     /// brings it back.
     var restorable: Bool
 
-    /// When the account's unsent audio leaves this phone: at once when
+    /// When the account's unsent audio and text leave this phone: at once when
     /// nothing can bring the account back, else on `deleteOn`. nil when the
     /// date is not known: kept as after any sign-out.
     var audioRemovedAt: Date? { restorable ? deleteOn : .distantPast }

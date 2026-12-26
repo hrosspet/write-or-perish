@@ -11,6 +11,8 @@ jest.mock('../api', () => ({
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { UserProvider, useUser } from './UserContext';
+import { fakeIndexedDB } from '../testing/fakeBrowserStore';
+import { keepChunk } from '../utils/unsentAudio';
 
 function Username() {
   const { user } = useUser();
@@ -33,6 +35,20 @@ test('the app load asks for the user without the profile', async () => {
   await waitFor(() => expect(screen.getByText('seowriter')).toBeInTheDocument());
   expect(mockGet).toHaveBeenCalledTimes(1);
   expect(mockGet).toHaveBeenCalledWith('/dashboard', { params: { profile: 0 } });
+});
+
+// #777: its audio that waits here goes once nothing can restore the account.
+test('the server says that the account of this sign-in is deleted for good', async () => {
+  const disk = fakeIndexedDB();
+  window.indexedDB = disk;
+  await keepChunk({ userId: 5, sessionId: 's1', chunkIndex: 0, blob: new Blob(['audio']), deviceKey: 'k' });
+  mockGet.mockRejectedValue({ response: {
+    status: 401, data: { code: 'account_deleted', user_id: 5, delete_on: null, restorable: false },
+  } });
+  render(<UserProvider><Username /></UserProvider>);
+  await waitFor(() => expect(disk.rows('audio')).toEqual([]));
+  expect(screen.getByText('nobody')).toBeInTheDocument();
+  delete window.indexedDB;
 });
 
 // Payments (#438): the server says the account is not let in. The user is

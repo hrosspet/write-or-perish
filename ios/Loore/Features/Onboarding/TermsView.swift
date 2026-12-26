@@ -33,12 +33,21 @@ enum TermsAcceptance {
         return false
     }
 
-    static let outdatedMessage = "These Terms are older than Loore's current ones, so they can't be "
-        + "accepted here. Update Loore from TestFlight or the App Store to read and accept the new Terms. "
-        + "Until then you can still export your data, delete your account or sign out below."
+    /// An account that waits for its approval can't export, and has no button for it.
+    static func outdatedMessage(approved: Bool) -> String {
+        "These Terms are older than Loore's current ones, so they can't be "
+            + "accepted here. Update Loore from TestFlight or the App Store to read and accept the new Terms. "
+            + "Until then you can still " + (approved ? "export your data, " : "") + "delete your account or sign out below."
+    }
     static let failedMessage = "Error accepting terms. Please try again."
-    static let notReadyText = "Not ready to agree? You can take your writing with you, delete your "
-        + "account, or sign out, without agreeing."
+
+    /// Above the ways out below "I Agree" (Terms §13), in the web's words; an
+    /// account that waits for its approval can't export.
+    static func notReadyText(approved: Bool) -> String {
+        approved
+            ? "Not ready to agree? You can take your writing with you, delete your account, or sign out, without agreeing."
+            : "Not ready to agree? You can delete your account or sign out, without agreeing."
+    }
 }
 
 /// The blocking Terms screen (web `TermsModal`): shown over everything while the
@@ -112,7 +121,7 @@ struct TermsView: View {
     private var withoutAgreeing: some View {
         VStack(alignment: .leading, spacing: 12) {
             HairlineDivider().padding(.vertical, 20)
-            Text(TermsAcceptance.notReadyText)
+            Text(TermsAcceptance.notReadyText(approved: app.isApproved))
                 .font(LooreFont.sans(13.6, .light))
                 .foregroundStyle(LooreColor.textSecondary)
                 .lineSpacing(4)
@@ -150,7 +159,7 @@ struct TermsView: View {
                 try await app.acceptTerms()
             } catch {
                 self.error = TermsAcceptance.isOutdated(error)
-                    ? TermsAcceptance.outdatedMessage : TermsAcceptance.failedMessage
+                    ? TermsAcceptance.outdatedMessage(approved: app.isApproved) : TermsAcceptance.failedMessage
             }
             accepting = false
         }
@@ -163,7 +172,7 @@ struct TermsView: View {
         Task {
             defer { exporting = false }
             do {
-                let target = try await DataExport.download(app.api)
+                guard let target = try await DataExport.download(app) else { return }
                 exportFile = ExportFile(url: target)
                 exportOnDisk = target
             } catch {

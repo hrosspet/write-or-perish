@@ -34,8 +34,14 @@ final class ThreadModel {
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
     private(set) var node: NodeDetail? {
-        didSet { if oldValue == nil, let node { isLong = node.ancestors.count > ThreadRows.mostAbove } }
+        didSet {
+            changes += 1
+            if oldValue == nil, let node { isLong = node.ancestors.count > ThreadRows.mostAbove }
+        }
     }
+    /// Raised by everything this page changes or saves in its thread: an edit, a tick, a pin, a
+    /// deleted reply, a decision, a finished reply. See `latestEntry`.
+    @ObservationIgnored private var changes = 0
     /// Many entries above the open one when the page was opened: how the page is laid out
     /// (`ThreadRows`). It stays so while the page is open.
     @ObservationIgnored private(set) var isLong = false
@@ -134,7 +140,9 @@ final class ThreadModel {
             // What the call wrote shows where it lives.
             ToolApprovalsModel.signalApproved(item, signals: app?.signals)
         }
-        approvals.onPendingChanged = { [weak app] _ in
+        checklistEdits.onSaved = { [weak self] in self?.changes += 1 }
+        approvals.onPendingChanged = { [weak self, weak app] _ in
+            self?.changes += 1
             // A Voice conversation in this thread may be waiting for this decision
             // (its Record, the lock screen's too, comes back when nothing waits).
             app?.audio.toolApprovalsDecidedElsewhere()
@@ -315,15 +323,8 @@ final class ThreadModel {
         guard let app else { return }
         loading = node == nil
         do {
-            // Opened from another node: fetched before the page opened (NodePrefetch),
-            // or still on its way after a slow answer (the same request, not a second).
-            let fetched: NodeDetail
-            switch node == nil ? NodePrefetch.shared.take(nodeId) : nil {
-            case .arrived(let detail)?: fetched = detail
-            case .inFlight(let request)?: fetched = try await request.value
-            case nil: fetched = try await app.api.nodeDetail(nodeId)
-            }
-            node = fetched
+            guard let fetched = try await latestEntry(app) else { return }
+            show(fetched)
             pageError = nil
             loading = false
             approvals.update(fetched.pendingApprovals, autoOpen: !firstLoadDone)
@@ -350,6 +351,38 @@ final class ThreadModel {
         await load()
         quotesVersion += 1
         refreshQuotesIfNeeded(force: true)
+    }
+
+    /// The entry as the server has it. An answer that was asked for before something was changed
+    /// or saved on this page can hold the entry as it was before that. It isn't shown: the page
+    /// waits for its saves and asks once more. Nil: that failed, and the page stays as it is.
+    private func latestEntry(_ app: AppState) async throws -> NodeDetail? {
+        var dropped = false
+        while true {
+            let asked = changes
+            let fetched: NodeDetail
+            do {
+                // Opened from another node: fetched before the page opened (NodePrefetch),
+                // or still on its way after a slow answer (the same request, not a second).
+                switch node == nil ? NodePrefetch.shared.take(nodeId) : nil {
+                case .arrived(let detail)?: fetched = detail
+                case .inFlight(let request)?: fetched = try await request.value
+                case nil: fetched = try await app.api.nodeDetail(nodeId)
+                }
+            } catch _ where dropped {
+                return nil
+            }
+            guard node != nil, changes != asked || checklistEdits.isSaving else { return fetched }
+            dropped = true
+            await checklistEdits.settled()
+        }
+    }
+
+    /// Puts the server's answer on the page, which is no change made here.
+    private func show(_ fetched: NodeDetail) {
+        let own = changes
+        node = fetched
+        changes = own
     }
 
     private func refreshQuotesIfNeeded(force: Bool = false) {
@@ -562,11 +595,10 @@ final class ThreadModel {
     /// the answer only when it is completed (web NodeDetail, #435 rework).
     private func reloadFinishedGleaning() {
         guard let app else { return }
-        let id = nodeId
         Task { [weak self] in
-            guard let fresh = try? await app.api.nodeDetail(id) else { return }
-            guard let self, self.nodeId == id, fresh.llmTaskStatus == .completed else { return }
-            self.node = fresh
+            guard let self, let fresh = try? await self.latestEntry(app),
+                  fresh.llmTaskStatus == .completed else { return }
+            self.show(fresh)
             self.refreshQuotesIfNeeded()
         }
     }
@@ -715,8 +747,8 @@ final class ThreadModel {
     func inlineReplySent(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
         guard app != nil, let newId = result.tipId ?? result.id else { return }
         do {
-            if let llmId = try await tryAutoGenerate(for: newId, chainAIUsages: chainAIUsages, autoGenerate: autoGenerate,
-                                                     entryPrivacy: result.privacy) {
+            let llmId = try await askForReply(to: newId, result, autoGenerate: autoGenerate)
+            if let llmId {
                 openThread(newId, awaitLLM: llmId)
             } else {
                 openThread(newId, awaitLLM: nil)
@@ -730,6 +762,25 @@ final class ThreadModel {
         }
     }
 
+    /// The same when more was written after Send (#1014): the reply is asked for, the page stays with
+    /// the form.
+    func inlineReplySavedMeanwhile(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
+        guard app != nil, let newId = result.tipId ?? result.id else { return }
+        do {
+            _ = try await askForReply(to: newId, result, autoGenerate: autoGenerate)
+        } catch {
+            if (error as? APIError)?.isThreadTooLong == true { return }
+            handleLLMRequestError(error)
+        }
+    }
+
+    private func askForReply(to entry: Int, _ result: NodeFormResult, autoGenerate: Binding<Bool>) async throws -> Int? {
+        try await ReplyOnce.ask(result.sendKey, under: entry) {
+            try await self.tryAutoGenerate(for: entry, chainAIUsages: self.chainAIUsages, autoGenerate: autoGenerate,
+                                           entryPrivacy: result.privacy)
+        }
+    }
+
     /// A reply typed under a read reply is a Text-mode message (#323).
     func submitReadReply(_ submission: NodeFormSubmission, autoGenerate: Bool) async throws -> NodeFormResult {
         guard let app else { throw CancellationError() }
@@ -739,7 +790,9 @@ final class ThreadModel {
             // plain note, as a typed one is below.
             var body: [String: JSONValue] = [
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
-                "ai_usage": .string(submission.aiUsage.rawString),
+                "ai_usage": .string(submission.aiUsage.rawString), "parent_id": .int(nodeId),
+                "send_key": .optional(submission.sendKey), "form_key": .optional(submission.formKey),
+                "revision": .optional(submission.revision),
             ]
             if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
@@ -761,12 +814,14 @@ final class ThreadModel {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
+                "send_key": .optional(submission.sendKey),
             ]))
             return NodeFormResult(id: created.id)
         }
         var body: [String: JSONValue] = [
             "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
             "ai_usage": .string(submission.aiUsage.rawString), "auto_generate": .bool(auto),
+            "send_key": .optional(submission.sendKey),
         ]
         if let requestModel { body["model"] = .string(requestModel) }
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object(body))
@@ -1063,8 +1118,9 @@ final class ThreadModel {
         "There's a newer version of this entry, so your change wasn't saved. Go back and open it again before continuing."
 
     /// Ticks and the row "+" in the focal entry: shown at once, saved one after
-    /// the other, each only over the text the screen shows (#795).
-    @ObservationIgnored private let checklistEdits = ContentEditQueue()
+    /// the other, each only over the text the screen shows (#795). The proposal card under the
+    /// entry saves the same text and uses it too.
+    @ObservationIgnored let checklistEdits = ContentEditQueue()
 
     func applyContentEdit(_ edit: @escaping (String) -> String, failure: @escaping (String) -> String) {
         guard let app else { return }
@@ -1162,10 +1218,35 @@ final class ThreadModel {
     // MARK: Edit (map D §4.7)
 
     func editSaved(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
-        guard let app, let node else { return }
+        guard let node else { return }
         let wasFocal = editTarget?.id == node.id
+        changes += 1
         showEditForm = false
         editTarget = nil
+        await showEdit(result, wasFocal: wasFocal)
+        guard wasFocal, let updated = self.node, !(updated.nodeType == .llm || updated.llmModel != nil) else { return }
+        do {
+            if let llmId = try await tryAutoGenerate(for: updated.id, chainAIUsages: chainAIUsages,
+                                                     autoGenerate: autoGenerate, entryPrivacy: updated.privacyLevel) {
+                openThread(llmId, awaitLLM: llmId)
+            }
+        } catch {
+            // The edit is saved. An edit that made the thread too long for a reply
+            // (#648) switches this page's form to the limit now (#747), as the web
+            // does; the PUT's answer does not carry the thread's length.
+            handleLLMRequestError(error)
+        }
+    }
+
+    /// The same when more was written after Send (#1014): the page shows the edit under the form,
+    /// which stays open, and asks for no reply.
+    func editSavedMeanwhile(_ result: NodeFormResult) async {
+        await showEdit(result, wasFocal: editTarget?.id == node?.id)
+    }
+
+    /// The page shows an edit that was saved.
+    private func showEdit(_ result: NodeFormResult, wasFocal: Bool) async {
+        guard let app, let node else { return }
         if result.descendantsUpdated > 0 {
             let n = result.descendantsUpdated
             app.toasts.show("Applied to \(n) repl\(n == 1 ? "y" : "ies") too")
@@ -1193,18 +1274,6 @@ final class ThreadModel {
             self.node?.systemPrompt = edited.systemPrompt
         }
         refreshQuotesIfNeeded()
-        guard let updated = self.node, !(updated.nodeType == .llm || updated.llmModel != nil) else { return }
-        do {
-            if let llmId = try await tryAutoGenerate(for: updated.id, chainAIUsages: chainAIUsages,
-                                                     autoGenerate: autoGenerate, entryPrivacy: updated.privacyLevel) {
-                openThread(llmId, awaitLLM: llmId)
-            }
-        } catch {
-            // The edit is saved. An edit that made the thread too long for a reply
-            // (#648) switches this page's form to the limit now (#747), as the web
-            // does; the PUT's answer does not carry the thread's length.
-            handleLLMRequestError(error)
-        }
     }
 
     // MARK: Delete (map D §4.8)
@@ -1251,6 +1320,7 @@ final class ThreadModel {
                     URLQueryItem(name: "delete_descendants", value: withDescendants ? "true" : "false"),
                     URLQueryItem(name: "delete_orphaned_prompt", value: includePrompt ? "true" : "false"),
                 ])
+                changes += 1
                 let n = answer.scheduled ?? 1
                 app.toasts.show("Deleted \(n) node\(n == 1 ? "" : "s")")
                 app.signals.post(.logChanged)

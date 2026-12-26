@@ -7,10 +7,13 @@ import UniformTypeIdentifiers
 /// dialog chain before a save. The host owns what happens after a send.
 struct NodeFormView: View {
     let config: NodeFormConfig
+    /// What was sent is saved, and the form stays for what was written since (#1014).
+    var onSavedMeanwhile: (NodeFormResult) -> Void = { _ in }
     let onSuccess: (NodeFormResult) -> Void
     @Environment(AppState.self) private var app
-    @Environment(\.scenePhase) private var scenePhase
     @State private var model: NodeFormModel?
+    /// Tells the model when the form went away for good, as it does its dictation (#753).
+    @State private var lifetime: DictationLifetime?
 
     var body: some View {
         Group {
@@ -23,19 +26,19 @@ struct NodeFormView: View {
         .onAppear {
             if model == nil {
                 let m = NodeFormModel(config: config, app: app)
-                m.onSuccess = onSuccess
                 model = m
+                lifetime = DictationLifetime { m.closed() }
                 // Not tied to a view task: a re-render must not cancel the draft load.
                 Task { await m.start() }
             }
             model?.onSuccess = onSuccess
-            model?.formAppeared()
+            model?.onSavedMeanwhile = onSavedMeanwhile
+            // A new entry starts with the account's defaults, which can have changed on
+            // another device.
+            if !config.isEdit, config.parentId == nil { Task { await app.refreshAccountDefaults() } }
         }
         .onDisappear {
             model?.formDisappeared()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { model?.drafts.flushInBackground() }
         }
         // The parent was edited above the form (made public or private, its AI
         // usage changed): the reply follows, keeping its text.
@@ -91,7 +94,16 @@ private struct NodeFormBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let note = model.recordingNote {
+                Text(note)
+                    .font(LooreFont.sans(13.6, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier("nodeForm.recordingNote")
+            }
             editor
+            notices
             olderDraftBox
             if model.showsSelectors {
                 PrivacySelectorView(privacy: Binding(get: { model.privacy }, set: { model.choosePrivacy($0) }),
@@ -160,6 +172,7 @@ private struct NodeFormBody: View {
             }
             keepEditorInView()
         }
+        .onAppear { model.whileWriting = { [weak model] in UITextView.looreChange({ model?.content }, $0) } }
         .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
         // "Save audio" of a dictation: presented from the form, which stays
         // while the Record button moves.
@@ -180,6 +193,9 @@ private struct NodeFormBody: View {
             case .split?:
                 SplitContentDialog(charCount: model.pendingPaste?.jsLength ?? model.content.jsLength,
                                    onConfirm: model.confirmSplit, onCancel: model.cancelSplit)
+            case .discard?:
+                DeleteConfirmDialog(mode: .draft, onConfirm: { _ in model.answerDiscard() },
+                                    onCancel: model.cancelDialog)
             case .quotesNotPublic(let refusal)?:
                 QuotesNotPublicDialog(refusal: refusal, onOpen: model.openQuoted, onClose: model.cancelDialog)
             case nil:
@@ -221,8 +237,10 @@ private struct NodeFormBody: View {
             .foregroundStyle(LooreColor.textPrimary)
             .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
-            // An edit form waits until it has read the entry (#799 review).
-            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
+            // An edit form waits until it has read the entry (#799 review), and the box for the text
+            // of a recording that is being recovered. What was sent waits for the entry's page.
+            .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready || model.isRecoveringAudio
+                || model.isGone)
             .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
                                                                     lineHeight: lineHeight, boxMinHeight: boxMinHeight),
                    // This frame fills the box: a text shorter than it starts at the top.
@@ -255,14 +273,25 @@ private struct NodeFormBody: View {
             .accessibilityIdentifier("nodeForm.text.\(idSuffix)")
     }
 
-    /// An edit draft older than the entry's last change (#761), under the
-    /// editor that shows the entry as it is now: the todo editor's "Your text,
-    /// not saved" box, with "Use my edit" while the form's text is untouched.
+    /// The place's draft could not be asked for (web `DraftNotCheckedNotice`).
+    @ViewBuilder private var notices: some View {
+        if model.draftNotChecked, !model.isGone {
+            Text("Loore couldn't check for an earlier draft here. It tries again by itself, and you can write meanwhile.")
+                .font(LooreFont.sans(13.6, .light))
+                .foregroundStyle(LooreColor.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+                .accessibilityIdentifier("nodeForm.draftNotChecked")
+        }
+    }
+
+    /// Another draft of the place, under the editor (web `OlderDraftBox`): to copy from or to
+    /// discard. An edit older than the entry's last change (#761) can also be used, while the
+    /// form's text is untouched.
     @ViewBuilder private var olderDraftBox: some View {
-        if let older = model.olderDraft {
+        if let older = model.olderDraft, let note = model.olderDraftNote {
             VStack(alignment: .leading, spacing: 8) {
-                Text(NodeFormModel.olderDraftNotice(older, entryChangedAt: model.entryChangedAt,
-                                                    formShowsNewerText: model.hasDraft))
+                Text(note)
                     .font(LooreFont.sans(12.8, .light))
                     .foregroundStyle(LooreColor.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -270,7 +299,7 @@ private struct NodeFormBody: View {
                     .padding(12)
                     .overlay(RoundedRectangle(cornerRadius: LooreRadius.small)
                         .strokeBorder(LooreColor.border, style: StrokeStyle(lineWidth: 1, dash: [4])))
-                    .accessibilityLabel("Your unsaved edit")
+                    .accessibilityLabel(config.isEdit ? "Your unsaved edit" : "Older draft")
                     .accessibilityIdentifier("nodeForm.olderDraft")
                 HStack(spacing: 8) {
                     if model.canUseOlderDraft {
@@ -292,17 +321,43 @@ private struct NodeFormBody: View {
         }
     }
 
+    /// A recording that waits in this place (#389, A.247): the person is asked before its text
+    /// comes into the box.
+    private func recordingOffer(_ offer: RecordingOffer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(offer.title)
+                .font(LooreFont.serif(16, .light, italic: true, relativeTo: .title3))
+                .foregroundStyle(LooreColor.textSecondary)
+            if let note = offer.note {
+                Text(note).foregroundStyle(LooreColor.textMuted)
+            }
+            FlowLayout(spacing: 8, lineSpacing: 8) {
+                Button(offer.goOn) { model.takeRecording() }
+                    .accessibilityIdentifier("nodeForm.recording.take")
+                Button(offer.dismiss) { model.dismissRecording() }
+                    .accessibilityIdentifier("nodeForm.recording.dismiss")
+            }
+            .buttonStyle(.looreOutline)
+            .disabled(model.isDiscardingRecording)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(StatusBox())
+    }
+
     @ViewBuilder private var statusLines: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let offer = model.offer {
+                recordingOffer(offer)
+            }
             if model.isRecoveringAudio {
-                Text("Transcribing recovered audio...")
-                    .font(LooreFont.sans(13.6, .light))
+                Text(NodeFormModel.recovering)
                     .foregroundStyle(LooreColor.textSecondary)
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(LooreColor.bgSurface, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
+                    .modifier(StatusBox())
+            }
+            if let problem = model.offerProblem {
+                Text(problem).foregroundStyle(LooreColor.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("nodeForm.recording.problem")
             }
             if !model.isOnline {
                 Text("You're offline").font(LooreFont.sans(13.6, .regular)).foregroundStyle(LooreColor.textMuted)
@@ -320,12 +375,11 @@ private struct NodeFormBody: View {
                     .accessibilityIdentifier("nodeForm.copyMine")
                 }
             }
-            if !model.content.jsTrimmed.isEmpty {
-                if model.drafts.isSaving {
+            if !model.content.jsTrimmed.isEmpty, !model.isGone {
+                if model.writing.isSaving {
                     Text("Saving...").foregroundStyle(LooreColor.accent)
-                } else if let saved = model.drafts.lastSaved, model.hasDraft || model.olderDraft == nil {
-                    // Not for an older edit on offer (#761): the box says when it was saved.
-                    Text("Draft saved \(DraftAutosaver.timeAgo(saved))").foregroundStyle(LooreColor.textMuted)
+                } else if let saved = model.writing.lastSaved {
+                    Text("Draft saved \(Writing.timeAgo(saved))").foregroundStyle(LooreColor.textMuted)
                 }
             }
         }
@@ -378,6 +432,46 @@ private struct NodeFormBody: View {
     }
 }
 
+/// The box of a line about a recording, under the text.
+private struct StatusBox: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LooreColor.bgSurface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
+    }
+}
+
+/// What was sent is saved, and the form stays for what was written since (web `SavedMeanwhileNotice`).
+/// Just above Send: the person is typing when it comes, and the keyboard's row covers what stands under the text.
+struct NodeFormSavedNotice: View {
+    let model: NodeFormModel
+    let saved: Writing.SavedMeanwhile
+
+    var body: some View {
+        Group {
+            if model.config.isEdit {
+                Text("What you sent is saved. Send saves this change too.")
+            } else {
+                (Text("What you sent is saved as ")
+                 + Text("[an entry](loore-app://entry)").foregroundColor(LooreColor.accent)
+                 + Text(". Send saves this text as a new one."))
+                    .environment(\.openURL, OpenURLAction { _ in
+                        // A form in a sheet closes first; its text is a draft.
+                        if let entry = saved.entry { model.openQuoted(entry) }
+                        return .handled
+                    })
+            }
+        }
+        .font(LooreFont.sans(13.6, .light))
+        .foregroundStyle(LooreColor.textPrimary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("nodeForm.savedMeanwhile")
+    }
+}
+
 /// "This entry will be public." just above Send (Peter, 2026-12-11).
 struct NodeFormPrivacyNotice: View {
     let text: String
@@ -408,16 +502,9 @@ struct NodeFormActionRow: View {
                 Text(model.sendLabel)
             }
             .buttonStyle(.loorePrimary)
-            .disabled(model.loading || !model.isOnline || model.isRecording)
+            .disabled(model.loading || model.isGone || !model.isOnline || model.isRecordingBusy)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityIdentifier("nodeForm.send.\(idSuffix)")
-            if model.hasDraft {
-                Button { model.discardDraft() } label: { ButtonIcon(systemName: "trash") }
-                    .buttonStyle(.looreIcon)
-                    .disabled(model.loading)
-                    .accessibilityLabel("Discard draft")
-                    .accessibilityIdentifier("nodeForm.discardDraft")
-            }
             if !model.config.isEdit {
                 DictationButton(model: model, slot: slot)
                 if !model.config.hideAudioUpload {
@@ -425,11 +512,20 @@ struct NodeFormActionRow: View {
                         ButtonIcon(systemName: "paperclip")
                     }
                     .buttonStyle(.looreIcon)
-                    .disabled(model.isRecording || !model.aiOn || !model.isOnline)
+                    .disabled(model.isRecordingBusy || model.isGone || !model.aiOn || !model.isOnline)
                     .accessibilityLabel("Upload audio or video")
                     .accessibilityHint(model.audioDisabledReason ?? "")
                     .accessibilityIdentifier("nodeForm.upload")
                 }
+            }
+            // Last in the row, so that its appearing moves no other button:
+            // a press aimed at Record must not land on it (A.241).
+            if model.hasDraft {
+                Button { model.discardPressed() } label: { ButtonIcon(systemName: "trash") }
+                    .buttonStyle(.looreIcon)
+                    .disabled(model.loading || model.isRecoveringAudio)
+                    .accessibilityLabel("Discard draft")
+                    .accessibilityIdentifier("nodeForm.discardDraft")
             }
         }
     }
@@ -448,6 +544,27 @@ struct DictationButton: View {
 }
 
 extension UITextView {
+    @MainActor private static weak var looreFocused: UITextView?
+
+    @objc fileprivate func looreIsFocused() { Self.looreFocused = self }
+
+    /// The words of a dictation come into a text that the person may be writing in (A.247). The field
+    /// they write in gets them at once and not with SwiftUI's next update, as a key pressed in between
+    /// would put the older text back, and its caret stays at its letter.
+    @MainActor
+    fileprivate static func looreChange(_ text: () -> String?, _ change: () -> (Int) -> Int) {
+        looreFocused = nil
+        UIApplication.shared.sendAction(#selector(looreIsFocused), to: nil, from: nil, for: nil)
+        // Not another field, nor one with a word that is still being put together (Japanese, for one).
+        let field = looreFocused.flatMap { $0.text == text() && $0.markedTextRange == nil ? $0 : nil }
+        let caret = field?.selectedRange
+        let place = change()
+        guard let field, let caret, let text = text(), field.text != text else { return }
+        field.textStorage.setAttributedString(NSAttributedString(string: text, attributes: field.typingAttributes))
+        let from = place(caret.location)
+        field.selectedRange = NSRange(location: from, length: place(NSMaxRange(caret)) - from)
+    }
+
     /// Sent to whichever text has the focus (`NodeFormBody.showCaretAgain`).
     @objc fileprivate func looreShowCaret() {
         if let manager = textLayoutManager { manager.ensureLayout(for: manager.documentRange) }

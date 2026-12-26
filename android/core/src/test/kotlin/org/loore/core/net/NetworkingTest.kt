@@ -125,6 +125,10 @@ class ApiErrorTest {
         assertTrue(offline.isOffline)
         assertNull(offline.status)
         assertTrue(ApiError.fromTransport(ConnectException("refused")).isOffline)
+        // Cut before the headers' end and in the body, in OkHttp's words.
+        assertTrue(ApiError.fromTransport(java.io.IOException("unexpected end of stream on http://127.0.0.1/...", java.io.EOFException())).isOffline)
+        assertTrue(ApiError.fromTransport(java.net.ProtocolException("unexpected end of stream")).isOffline)
+        assertTrue(ApiError.fromTransport(java.io.EOFException()).isOffline)
         assertTrue(ApiError.fromTransport(java.io.IOException("Canceled")).isCancelled)
         assertEquals(ApiError.Unauthorized(), ApiError.fromTransport(ApiError.Unauthorized()))
         assertFalse(ApiError.fromTransport(java.io.IOException("other")).isOffline)
@@ -253,7 +257,7 @@ class ApiClientTest {
     @Test
     fun errorsRaiseEvents() = runBlocking {
         val events = mutableListOf<ApiEvent>()
-        backend.client.eventHandler = { events.add(it) }
+        backend.client.eventHandler = { event, _ -> events.add(event) }
         backend.enqueue(backend.json(401, """{"error":"Unauthorized"}"""))
         backend.enqueue(backend.json(402, """{"error":"monthly_spend_limit_reached","message":"capped"}"""))
         backend.enqueue(backend.json(403, """{"error":"Your account is not approved. Please wait for approval."}"""))

@@ -344,6 +344,13 @@ def _write(path, data):
     return path
 
 
+def _stopped(session_id):
+    """What the Stop's route does to the draft before the finalize runs."""
+    Draft.query.filter_by(session_id=session_id).update(
+        {"streaming_status": "finalizing"})
+    _db.session.commit()
+
+
 def _recording(user, session_id, chunk_indices, root):
     # A Voice recording the AI may transcribe (#665).
     draft = Draft(user_id=user.id, session_id=session_id, label="Voice",
@@ -474,6 +481,7 @@ class TestCappedRecordingIsTranscribed:
         fake_llm = MagicMock()
         saved_llm = sys.modules.get("backend.tasks.llm_completion")
         sys.modules["backend.tasks.llm_completion"] = fake_llm
+        _stopped("sess-4")
         try:
             st.finalize_draft_streaming(
                 MagicMock(), "sess-4", 0, label="Voice", user_id=user.id,
@@ -550,55 +558,56 @@ class TestDuplicateChunkUpload:
         )
 
     def test_late_copy_leaves_the_stored_file_alone(self, client, alice):
+        # Stored before digests were kept (A.247): compared with the file.
+        chunk_dir = self._session(alice)
+        stored = chunk_dir / "chunk_0005.webm"
+        stored.write_bytes(FRAGMENT_BYTES)
+
+        resp = self._upload(client)
+
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert resp.get_json()["session_id"] == self.SESSION
+        assert NodeTranscriptChunk.query.filter_by(
+            session_id=self.SESSION).count() == 1
+        assert sorted(p.name for p in chunk_dir.iterdir()) == [
+            "chunk_0005.webm"]
+
+    def test_other_audio_never_replaces_the_stored_file(self, client, alice):
         chunk_dir = self._session(alice)
         stored = chunk_dir / "chunk_0005.webm"
         stored.write_bytes(b"first copy")
 
-        resp = self._upload(client, payload=FRAGMENT_BYTES + b"x")
+        resp = self._upload(client)
 
-        assert resp.status_code == 200, resp.get_data(as_text=True)
-        assert resp.get_json()["message"] == "Chunk already uploaded"
+        assert resp.status_code == 202, resp.get_data(as_text=True)
+        assert resp.get_json()["session_id"] != self.SESSION
         assert stored.read_bytes() == b"first copy"
-        assert sorted(p.name for p in chunk_dir.iterdir()) == [
-            "chunk_0005.webm"]
 
-    @pytest.mark.parametrize("missed_checks", [1, 2])
     def test_copy_racing_the_first_is_not_an_error(
-            self, client, alice, monkeypatch, missed_checks):
-        # The other copy's row is committed while this one stores its
-        # file: seen by the second existence check (1), or only by the
-        # insert's unique constraint (2).
-        chunk_dir = self._session(alice)
-        real_query = NodeTranscriptChunk.query
-        missed = []
+            self, client, alice, monkeypatch):
+        # The other copy is stored while this one's file is encrypted: seen
+        # by the check under the draft row's lock, just before the move.
+        chunk_dir = self._session(alice, stored_row=False)
+        from backend.routes import drafts as drafts_routes
+        real_stage = drafts_routes.stage_encrypted_file
+        other = []
 
-        class _RacingQuery:
-            def filter_by(self, **kw):
-                q = real_query.filter_by(**kw)
-                if len(missed) >= missed_checks:
-                    return q
-                missed.append(kw)
-                return type("_Q", (), {"first": lambda _self: None})()
-
-            def __getattr__(self, name):
-                return getattr(real_query, name)
-
-        monkeypatch.setattr(NodeTranscriptChunk, "query", _RacingQuery())
+        def stage(src, dest):
+            if not other:
+                other.append(None)
+                other[0] = self._upload(client)
+            return real_stage(src, dest)
+        monkeypatch.setattr(drafts_routes, "stage_encrypted_file", stage)
 
         resp = self._upload(client)
 
-        assert len(missed) == missed_checks, "the race was not simulated"
+        assert other[0].status_code == 202
         assert resp.status_code == 200, resp.get_data(as_text=True)
-        assert resp.get_json()["message"] == "Chunk already uploaded"
-        monkeypatch.undo()
+        assert resp.get_json()["session_id"] == self.SESSION
         assert NodeTranscriptChunk.query.filter_by(
             session_id=self.SESSION, chunk_index=5).count() == 1
-        # No upload file is left. Seen by the check just before the move
-        # (1), this copy leaves the stored chunk's files alone (#388 puts
-        # files in place only after that check); seen only by the insert
-        # (2), its file was moved into place.
-        assert sorted(p.name for p in chunk_dir.iterdir()) == (
-            [] if missed_checks == 1 else ["chunk_0005.webm"])
+        assert sorted(p.name for p in chunk_dir.iterdir()) == [
+            "chunk_0005.webm"]
 
     def test_first_copy_is_stored(self, client, alice):
         chunk_dir = self._session(alice, stored_row=False)
@@ -633,6 +642,7 @@ class TestFinalizeWait:
         monkeypatch.setattr(st, "time", SimpleNamespace(
             time=time.time, monotonic=time.monotonic, sleep=sleep))
 
+        _stopped("sess-5")
         result = st.finalize_draft_streaming(MagicMock(), "sess-5", 1)
 
         assert result["status"] == "draft_deleted"
@@ -659,6 +669,7 @@ class TestFinalizeWait:
         monkeypatch.setattr(st, "time", SimpleNamespace(
             time=time.time, monotonic=time.monotonic, sleep=sleep))
 
+        _stopped("sess-6")
         result = st.finalize_draft_streaming(MagicMock(), "sess-6", 2)
 
         assert result["status"] == "draft_deleted"

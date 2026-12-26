@@ -5,8 +5,11 @@ import SwiftUI
 /// Shared setup: an `AppState` whose API goes through `StubURLProtocol`.
 @MainActor
 class StubbedAppTestCase: XCTestCase {
-    var app: AppState!
+    var app: AppState! { didSet { apps.append(Used(app: app)) } }
     var defaults: UserDefaults!
+    private struct Used { weak var app: AppState? }
+    /// Those of this test, also one that was ended in it and is still there.
+    private var apps: [Used] = []
 
     static let userJSON = """
     {"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"plan":"alpha","craft_mode":true,
@@ -24,12 +27,35 @@ class StubbedAppTestCase: XCTestCase {
     }
 
     override func tearDown() async throws {
+        for used in apps { if let app = used.app { Self.end(app) } }
         StubURLProtocol.reset()
+    }
+
+    /// What an app still wants to save it goes on trying to: that would come to the next test's server.
+    static func end(_ app: AppState) {
+        app.writings.signedIn(account: nil, api: app.api)
+        app.recordingSettings.forget()
     }
 
     /// Requests seen so far as "METHOD /path".
     var calls: [String] {
         StubURLProtocol.requests.map { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" }
+    }
+
+    /// As the text field does it.
+    func write(_ text: String, in model: NodeFormModel) {
+        let old = model.content
+        model.content = text
+        model.contentChanged(from: old, to: text)
+    }
+
+    /// What the queries of the requests to delete drafts say, without the form's key.
+    var deletedDrafts: [String] {
+        StubURLProtocol.requests.filter { $0.httpMethod == "DELETE" && $0.url?.path(percentEncoded: true) == "/api/drafts/" }
+            .map { request in
+                (URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                    .filter { $0.name != "form_key" }.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
+            }
     }
 
     func body(of call: String) -> [String: Any]? {
@@ -65,13 +91,14 @@ final class NodeFormModelTests: StubbedAppTestCase {
             return .json(200, "{}")
         }
         let (model, result) = form(NodeFormConfig(parentId: 7))
-        model.content = "hi"
+        write("hi", in: model)
         await model.submit()
         XCTAssertEqual(result()?.id, 42)
         XCTAssertNil(result()?.awaitLLM)
         XCTAssertEqual(body(of: "POST /api/nodes/")?["parent_id"] as? Int, 7)
         XCTAssertEqual(body(of: "POST /api/nodes/")?["content"] as? String, "hi")
-        XCTAssertTrue(calls.contains("DELETE /api/drafts/"))
+        await app.writings.arrived(at: .reply(7))
+        XCTAssertEqual(deletedDrafts, ["parent_id=7&revision=1&entry_id=42"])
     }
 
     func testEditWithGeneratedAudioAsksFirstThenSavesTheChoice() async {
@@ -93,7 +120,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in .json(200, #"{"node":{"id":9,"content":"same"},"descendants_updated":3}"#) }
         let (model, result) = form(NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .private,
                                                                initialAIUsage: .chat, hasChildren: true)))
-        model.aiUsage = .off
+        model.chooseAIUsage(.off)
         await model.submit()
         XCTAssertTrue(model.showScopeDialog)
         model.answerScope(true)
@@ -186,7 +213,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
             await model.start()
             XCTAssertFalse(model.lockPrivacy)
             XCTAssertEqual(model.privacy, .public)
-            model.privacy = .private
+            model.choosePrivacy(.private)
             XCTAssertFalse(model.autoGenerateLocked)
             model.content = "for me only"
             await model.submit()
@@ -218,7 +245,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         let (model, _) = form(config)
         await model.start()
         XCTAssertTrue(model.lockPrivacy)
-        model.privacy = .private
+        model.choosePrivacy(.private)
         XCTAssertEqual(model.effectivePrivacy, .public)
     }
 
@@ -296,7 +323,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(true, forKey: DefaultsKey.agenticReply)
         defaults.set(false, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = "hello"
         await model.submit()
         XCTAssertEqual(result()?.id, 2)
@@ -316,7 +343,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(true, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         let long = String(repeating: "line\n", count: nodeCharCap / 2)
         model.content = long
         await model.submit()
@@ -340,7 +367,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = "hello"
         await model.submit()
         XCTAssertEqual(result()?.id, 21)
@@ -357,7 +384,7 @@ final class NodeFormModelTests: StubbedAppTestCase {
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(true, forKey: DefaultsKey.autoGenerate)
         let (model, result) = form(NodeFormConfig(parentId: nil, allowAgenticPrompt: true))
-        model.aiUsage = .chat
+        model.chooseAIUsage(.chat)
         model.content = String(repeating: "line\n", count: nodeCharCap / 2)
         await model.submit()
         model.confirmSplit()
@@ -389,11 +416,14 @@ final class NodeFormModelTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in .json(200, "{}") }
         let (model, result) = form(config)
         XCTAssertEqual(model.aiUsage, .chat) // the account default
-        model.content = "typed"
+        write("typed", in: model)
         await model.submit()
         XCTAssertEqual(got?.content, "typed")
+        XCTAssertEqual(got?.formKey, model.writing.key)
+        XCTAssertEqual(got?.revision, 1)
         XCTAssertEqual(result()?.llmNodeId, 6)
-        XCTAssertTrue(calls.contains("DELETE /api/drafts/"))
+        await app.writings.arrived(at: .newEntry)
+        XCTAssertEqual(deletedDrafts, ["revision=1&entry_id=5"])
         XCTAssertEqual(app.toasts.toasts.last?.message, "refused")
     }
 
@@ -438,9 +468,9 @@ final class NodeFormModelTests: StubbedAppTestCase {
 
     func testDraftTimeAgo() {
         let now = Date()
-        XCTAssertEqual(DraftAutosaver.timeAgo(now.addingTimeInterval(-10), now: now), "just now")
-        XCTAssertEqual(DraftAutosaver.timeAgo(now.addingTimeInterval(-600), now: now), "10m ago")
-        XCTAssertEqual(DraftAutosaver.timeAgo(now.addingTimeInterval(-7300), now: now), "2h ago")
+        XCTAssertEqual(Writing.timeAgo(now.addingTimeInterval(-10), now: now), "just now")
+        XCTAssertEqual(Writing.timeAgo(now.addingTimeInterval(-600), now: now), "10m ago")
+        XCTAssertEqual(Writing.timeAgo(now.addingTimeInterval(-7300), now: now), "2h ago")
     }
 
     // MARK: An edit draft older than the entry's last change (#761)
@@ -486,10 +516,6 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertFalse(calls.contains { $0.hasPrefix("DELETE") }, "the person's text stays on the server")
     }
 
-    private func deleteQueries() -> [String] {
-        StubURLProtocol.requests.filter { $0.httpMethod == "DELETE" }.map { $0.url?.query ?? "" }
-    }
-
     func testUsingTheOlderEditMakesItTheFormsText() async {
         let model = editForm(Self.olderDraft)
         await model.start()
@@ -498,8 +524,8 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertNil(model.olderDraft)
         XCTAssertTrue(model.hasDraft)
         // Saved as the newest draft first, then its older row goes.
-        let deleted = await eventually { self.deleteQueries() == ["node_id=9&draft_id=3"] }
-        XCTAssertTrue(deleted, "\(deleteQueries())")
+        let deleted = await eventually { self.deletedDrafts == ["node_id=9&draft_id=3"] }
+        XCTAssertTrue(deleted, "\(deletedDrafts)")
         XCTAssertEqual(body(of: "POST /api/drafts/")?["content"] as? String, "- [ ] milk\n- [ ] eggs")
         let post = StubURLProtocol.requests.firstIndex { $0.httpMethod == "POST" }
         let delete = StubURLProtocol.requests.firstIndex { $0.httpMethod == "DELETE" }
@@ -511,8 +537,8 @@ final class NodeFormModelTests: StubbedAppTestCase {
         await model.start()
         model.discardOlderDraft()
         XCTAssertNil(model.olderDraft)
-        let deleted = await eventually { self.deleteQueries() == ["node_id=9&draft_id=3"] }
-        XCTAssertTrue(deleted, "\(deleteQueries())")
+        let deleted = await eventually { self.deletedDrafts == ["node_id=9&draft_id=3"] }
+        XCTAssertTrue(deleted, "\(deletedDrafts)")
         XCTAssertEqual(model.content, "- [x] milk")
     }
 
@@ -532,9 +558,10 @@ final class NodeFormModelTests: StubbedAppTestCase {
         model.useOlderDraft()
         XCTAssertEqual(model.content, "- [x] milk\n- [x] bread", "typed text is never replaced")
         XCTAssertNotNil(model.olderDraft)
-        await model.drafts.suspend()  // the form closes
+        model.closed()
+        await app.writings.arrived(at: .edit(9))
         XCTAssertEqual(body(of: "POST /api/drafts/")?["content"] as? String, "- [x] milk\n- [x] bread")
-        XCTAssertTrue(deleteQueries().isEmpty, "nothing deletes the older edit")
+        XCTAssertTrue(deletedDrafts.isEmpty, "nothing deletes the older edit")
 
         let reopened = editForm(Self.typedNextToOlder)
         await reopened.start()
@@ -545,6 +572,17 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertFalse(reopened.canUseOlderDraft, "never replaces the typed text")
     }
 
+    // The Share screen lists drafts above what is published (A.241).
+    func testShareDraftsStandFirstInTheServersOrder() {
+        let shares = [ShareItem(id: 4, content: "newer draft"),
+                      ShareItem(id: 3, content: "published", status: "published"),
+                      ShareItem(id: 2, content: "older draft"),
+                      ShareItem(id: 1, content: "taken back", status: "revoked")]
+        let groups = ShareView.groups(shares)
+        XCTAssertEqual(groups.map(\.title), ["Drafts", "Published", "Revoked"])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [[4, 2], [3], [1]])
+    }
+
     // "Discard draft" next to a kept older edit deletes only the typed text.
     func testDiscardingTheTypedDraftKeepsTheOlderEdit() async {
         let model = editForm(Self.typedNextToOlder)
@@ -553,8 +591,35 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertEqual(model.content, "- [x] milk")
         XCTAssertNotNil(model.olderDraft)
         XCTAssertTrue(model.canUseOlderDraft)
-        let deleted = await eventually { self.deleteQueries() == ["node_id=9&draft_id=4"] }
-        XCTAssertTrue(deleted, "\(deleteQueries())")
+        let deleted = await eventually { self.deletedDrafts == ["node_id=9&revision=0&draft_id=4"] }
+        XCTAssertTrue(deleted, "\(deletedDrafts)")
+    }
+
+    // "Discard draft" asks first for a text of more than 200 characters (A.241).
+    func testDiscardingAsksOnlyForALongText() async {
+        let model = editForm(Self.typedNextToOlder)
+        await model.start()
+        let long = String(repeating: "x", count: NodeFormModel.askBeforeDiscardChars + 1)
+        model.content = long
+        model.discardPressed()
+        XCTAssertEqual(model.dialog, .discard)
+        model.cancelDialog()  // "Keep it"
+        XCTAssertEqual(model.content, long)
+        XCTAssertTrue(deletedDrafts.isEmpty)
+        model.discardPressed()
+        model.answerDiscard()
+        XCTAssertNil(model.dialog)
+        XCTAssertEqual(model.content, "- [x] milk")
+        // Deleted before this test goes on, and not while the next one runs.
+        let deleted = await eventually {
+            self.deletedDrafts == ["node_id=9&revision=0&draft_id=4"] && model.writing.savedId == nil
+        }
+        XCTAssertTrue(deleted, "\(deletedDrafts)")
+
+        model.content = String(repeating: "x", count: NodeFormModel.askBeforeDiscardChars)
+        model.discardPressed()
+        XCTAssertNil(model.dialog)
+        XCTAssertEqual(model.content, "- [x] milk")
     }
 
     func testADraftNewerThanTheEntryLoadsAsBefore() async {
@@ -581,28 +646,52 @@ final class NodeFormModelTests: StubbedAppTestCase {
         await model.start()
         await model.submit()
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["content"] as? String, "- [x] milk")
-        let delete = StubURLProtocol.requests.last { $0.httpMethod == "DELETE" }
-        XCTAssertEqual(delete?.url?.path(percentEncoded: true), "/api/drafts/")
-        XCTAssertEqual(delete?.url?.query, "node_id=9&draft_id=3")
         XCTAssertNil(model.olderDraft)
+        await app.writings.arrived(at: .edit(9))
+        XCTAssertEqual(deletedDrafts, ["node_id=9&draft_id=3"])
     }
 
     func testTheOlderEditsNoticeSaysWhenEachWasMade() throws {
         let utc = TimeZone(identifier: "UTC")!
         let draft = try decode(Draft.self, Self.olderDraft)
         XCTAssertTrue(draft.olderThanEntry)
-        let older = Draft.OlderEdit(id: draft.id, content: draft.content, updatedAt: draft.updatedAt)
-        XCTAssertEqual(NodeFormModel.olderDraftNotice(older, entryChangedAt: draft.entryUpdatedAt,
+        XCTAssertEqual(NodeFormModel.olderDraftNotice(Draft.OlderEdit(draft), isEdit: true, entryChangedAt: draft.entryUpdatedAt,
                                                       formShowsNewerText: false, timeZone: utc),
                        "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), "
                        + "so the form shows the entry as it is now.")
         let typed = try decode(Draft.self, Self.typedNextToOlder)
         XCTAssertFalse(typed.olderThanEntry)
         let kept = try XCTUnwrap(typed.olderDraft)
-        XCTAssertEqual(NodeFormModel.olderDraftNotice(kept, entryChangedAt: typed.entryUpdatedAt,
+        XCTAssertEqual(NodeFormModel.olderDraftNotice(kept, isEdit: true, entryChangedAt: typed.entryUpdatedAt,
                                                       formShowsNewerText: true, timeZone: utc),
                        "Your unsaved edit from 2026/11/20 14:03. The entry changed after it (2026/11/21 09:12), "
                        + "so the form shows what you typed since.")
+        // Of another form (#1014): on the entry's present text, and outside an edit.
+        let other = try XCTUnwrap(try decode(Draft.self, #"""
+        {"id":4,"content":"x","version":"4-a","older_draft":{"id":3,"content":"y","version":"3-b","updated_at":"2026-11-20T14:03:00Z"}}
+        """#).olderDraft)
+        XCTAssertFalse(other.olderThanEntry)
+        XCTAssertEqual(NodeFormModel.olderDraftNotice(other, isEdit: true, entryChangedAt: nil, formShowsNewerText: true, timeZone: utc),
+                       "Another unsaved edit from 2026/11/20 14:03. Copy what you need into the form.")
+        XCTAssertEqual(NodeFormModel.olderDraftNotice(other, isEdit: false, entryChangedAt: nil, formShowsNewerText: true, timeZone: utc),
+                       "An older draft from 2026/11/20 14:03, not sent. Copy what you need into the form.")
+        // A text copied from it gets the form's settings (A.246): it says which stricter ones it had.
+        func said(_ privacy: PrivacyLevel?, _ aiUsage: AIUsage?) -> String {
+            var older = other
+            older.chosen = ChosenSettings(privacy: privacy, aiUsage: aiUsage)
+            return NodeFormModel.olderDraftSettings(older, formShows: ChosenSettings(privacy: .public, aiUsage: .chat))
+        }
+        XCTAssertEqual(said(.private, .train), " It was set to Private.")
+        XCTAssertEqual(said(nil, .off), " It was set to AI usage None.")
+        XCTAssertEqual(said(.private, .off), " It was set to Private and AI usage None.")
+        XCTAssertEqual(said(.public, .chat) + said(nil, nil), "")
+        // A recording's text has the recording's own settings (A.247), whatever was chosen for the draft.
+        let spoken = try XCTUnwrap(try decode(Draft.self, #"""
+        {"id":4,"content":"x","version":"4-a","older_draft":{"id":3,"content":"y","version":"3-b","session_id":"s1",
+         "privacy_level":null,"ai_usage":null,"recorded":{"privacy_level":"private","ai_usage":"chat"}}}
+        """#).olderDraft)
+        XCTAssertEqual(NodeFormModel.olderDraftSettings(spoken, formShows: ChosenSettings(privacy: .public, aiUsage: .chat)),
+                       " It was set to Private.")
         let plain = try decode(Draft.self, #"{"id":4,"content":"x"}"#)
         XCTAssertFalse(plain.olderThanEntry)
         XCTAssertNil(plain.entryUpdatedAt)
@@ -610,14 +699,19 @@ final class NodeFormModelTests: StubbedAppTestCase {
     }
 }
 
-/// Review M5: the draft survives the form leaving the screen.
+/// How a form's text is saved (`Writing`), also when the form leaves the screen (review M5).
 @MainActor
-final class DraftAutosaverTests: StubbedAppTestCase {
+final class WritingSaveTests: StubbedAppTestCase {
     private var postedContents: [String] {
         StubURLProtocol.requests.filter { $0.httpMethod == "POST" }.compactMap { request in
             let object = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
             return object?["content"] as? String
         }
+    }
+
+    /// A text of the account that is signed in, saved only when the test says so.
+    private func text(at place: WritingPlace = .reply(7)) -> Writing {
+        Writing(at: place, account: 5, api: app.api, in: app.writings, saveDelay: 60)
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
@@ -628,28 +722,33 @@ final class DraftAutosaverTests: StubbedAppTestCase {
         return condition()
     }
 
-    func testLeavingTheScreenSavesTheTextStillInTheDebounce() async {
+    func testLeavingTheScreenSavesTheTextStillInItsPause() async {
         StubURLProtocol.install { _ in .json(200, #"{"id":1,"content":"typed"}"#) }
-        let drafts = DraftAutosaver(api: app.api, nodeId: nil, parentId: 7, debounceDelay: 5, autoSaveInterval: 60)
-        drafts.save("typed")
-        await drafts.suspend()
+        let writing = text()
+        writing.save("typed")
+        XCTAssertTrue(writing.isUnsaved)
+        await writing.suspend()
         XCTAssertEqual(postedContents, ["typed"])
-        XCTAssertFalse(drafts.hasPendingChanges)
+        XCTAssertFalse(writing.isUnsaved)
     }
 
-    func testAFailedSaveIsRetriedWhenTheFormIsBack() async {
+    /// Also when the form is gone by then.
+    func testAFailedSaveIsTriedAgain() async {
         final class Box: @unchecked Sendable { var fail = true }
         let box = Box()
         StubURLProtocol.install { _ in box.fail ? .json(500, #"{"error":"down"}"#) : .json(200, #"{"id":1,"content":"typed"}"#) }
-        let drafts = DraftAutosaver(api: app.api, nodeId: nil, parentId: 7, debounceDelay: 5, autoSaveInterval: 0.1)
-        drafts.save("typed")
-        await drafts.suspend()
-        XCTAssertTrue(drafts.hasPendingChanges, "kept for a retry")
+        app.writings.again = 0.1
+        let writing = text()
+        writing.save("typed")
+        await writing.suspend()
+        XCTAssertTrue(writing.isUnsaved, "kept for another try")
         box.fail = false
-        drafts.resume()
-        let saved = await eventually { !drafts.hasPendingChanges }
-        XCTAssertTrue(saved, "the retry interval runs again")
+        let saved = await eventually { !writing.isUnsaved }
+        XCTAssertTrue(saved)
         XCTAssertEqual(postedContents.last, "typed")
+        let count = postedContents.count
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(postedContents.count, count, "once it is there, no more")
     }
 
     func testAFlushDuringASaveAlsoSavesTheNewerText() async {
@@ -657,20 +756,20 @@ final class DraftAutosaverTests: StubbedAppTestCase {
             StubResponse(status: 200, headers: ["Content-Type": "application/json"],
                          chunks: [Data(#"{"id":1,"content":"x"}"#.utf8)], chunkDelay: 0.2)
         }
-        let drafts = DraftAutosaver(api: app.api, nodeId: nil, parentId: 7, debounceDelay: 5, autoSaveInterval: 60)
-        drafts.save("first")
-        let first = Task { await drafts.flush() }
-        await Task.yield()
-        drafts.save("first and more")
-        await drafts.suspend()
+        let writing = text()
+        writing.save("first")
+        let first = Task { await writing.flush() }
+        let onItsWay = await eventually { !postedContents.isEmpty }
+        XCTAssertTrue(onItsWay)
+        writing.save("first and more")
+        await writing.suspend()
         await first.value
         XCTAssertEqual(postedContents, ["first", "first and more"])
-        XCTAssertFalse(drafts.hasPendingChanges)
+        XCTAssertFalse(writing.isUnsaved)
     }
 
-    /// A send deletes the draft while an autosave may still be on its way: the
-    /// DELETE goes out only after that save is answered, or the save would
-    /// bring the sent text back as a draft.
+    /// A send deletes the draft while a save may still be on its way: the DELETE goes out only
+    /// after that save is answered, or the save would bring the sent text back as a draft.
     func testDeletingWaitsForASaveAlreadyOnItsWay() async throws {
         final class Clock: @unchecked Sendable { var postStarted: Date?; var deleteStarted: Date? }
         let clock = Clock()
@@ -683,16 +782,19 @@ final class DraftAutosaverTests: StubbedAppTestCase {
             return StubResponse(status: 200, headers: ["Content-Type": "application/json"],
                                 chunks: [Data(#"{"id":1,"content":"sent"}"#.utf8)], chunkDelay: 0.3)
         }
-        let drafts = DraftAutosaver(api: app.api, nodeId: nil, parentId: nil, debounceDelay: 5, autoSaveInterval: 60)
-        drafts.save("sent")
-        let save = Task { await drafts.flush() }
-        await Task.yield()
-        await drafts.delete()
+        let writing = text(at: .newEntry)
+        writing.save("sent")
+        let save = Task { await writing.flush() }
+        let onItsWay = await eventually { clock.postStarted != nil }
+        XCTAssertTrue(onItsWay)
+        await writing.delete(writing.state)?.value
         await save.value
         let posted = try XCTUnwrap(clock.postStarted)
         let deleted = try XCTUnwrap(clock.deleteStarted)
         XCTAssertGreaterThanOrEqual(deleted.timeIntervalSince(posted), 0.25)
-        XCTAssertFalse(drafts.hasPendingChanges)
+        XCTAssertFalse(writing.isUnsaved)
+        XCTAssertNil(writing.version)
+        XCTAssertNil(writing.lastSaved, "its draft is gone")
     }
 }
 

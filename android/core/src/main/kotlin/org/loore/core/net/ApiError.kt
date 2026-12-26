@@ -9,6 +9,7 @@ import org.loore.core.json.stringValue
 import org.loore.core.model.DeletedAccount
 import org.loore.core.model.LooreDate
 import org.loore.core.text.SpendCap
+import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -117,6 +118,9 @@ sealed class ApiError(message: String) : Exception(message) {
     val isCancelled: Boolean get() = this is Transport && kind == TransportKind.CANCELLED
     val isOffline: Boolean get() = this is Transport && kind == TransportKind.OFFLINE
 
+    /** Loore gave no answer, or its server failed. A 5xx with a code is a refusal: its sentence says why. */
+    val isNotReached: Boolean get() = !isCancelled && (status ?: 500) >= 500 && code == null
+
     /** Text for a toast or inline error: the server's words, else [fallback]. */
     fun userMessage(fallback: String): String = serverMessage ?: fallback
 
@@ -194,6 +198,8 @@ sealed class ApiError(message: String) : Exception(message) {
                 // OkHttp's call timeout, and a connection dropped on the way.
                 error is InterruptedIOException && error.message == "timeout" -> TransportKind.OFFLINE
                 error is SocketException -> TransportKind.OFFLINE
+                // The connection closed before the answer's end (the iPhone's `NSURLErrorNetworkConnectionLost`).
+                error is EOFException || error.message?.startsWith("unexpected end of stream") == true -> TransportKind.OFFLINE
                 else -> TransportKind.OTHER
             }
             return Transport(kind, error.message ?: error.javaClass.simpleName)

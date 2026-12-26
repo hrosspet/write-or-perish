@@ -142,6 +142,7 @@ enum APIPath {
     static func streamingSettings(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/settings" }
     static func streamingRelease(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/release" }
     static func streamingClaim(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/claim" }
+    static func streamingAlive(_ sid: String) -> String { "/api/drafts/streaming/\(escape(sid))/alive" }
     static let voice = "/api/voice/"
     static func voiceFromNode(_ id: Int) -> String { "/api/voice/from-node/\(id)" }
     /// Whether Voice mode may run (`?parent=<id>` for a thread); AI usage `none` closes it.

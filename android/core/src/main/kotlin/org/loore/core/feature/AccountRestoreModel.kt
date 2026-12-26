@@ -7,6 +7,7 @@ import org.loore.core.json.bool
 import org.loore.core.json.instant
 import org.loore.core.json.int
 import org.loore.core.json.string
+import org.loore.core.model.DeletedAccount
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.state.AppState
@@ -21,7 +22,11 @@ data class RestoreOffer(
     val restorable: Boolean,
     /** The deletion replaced a "Delete all my content": a restore brings it back too (#268). */
     val writingComesBack: Boolean = false,
-)
+    val userId: Int? = null,
+) {
+    /** What the offer says about the account, for its recordings that wait on this phone (#777). */
+    val deletedAccount: DeletedAccount? get() = userId?.let { DeletedAccount(it, deleteOn, restorable) }
+}
 
 /**
  * The restore question after a sign-in into a deleted account (port of
@@ -70,8 +75,14 @@ class AccountRestoreModel(private val app: AppState) {
     suspend fun load() {
         _state.value = try {
             val offer = app.api.get(ApiPath.ACCOUNT_RESTORE) {
-                RestoreOffer(it.string("username", ""), it.instant("delete_on"), it.bool("restorable", true), it.bool("writing_comes_back", false))
+                RestoreOffer(
+                    it.string("username", ""), it.instant("delete_on"), it.bool("restorable", true), it.bool("writing_comes_back", false),
+                    it.int("user_id"),
+                )
             }
+            // Recordings and texts of this account that wait on this phone stay only while it can
+            // be restored; "Restore my account" signs in and sends them (#777).
+            offer.deletedAccount?.let(app::accountDeleted)
             State(Status.Offer(offer))
         } catch (e: ApiError) {
             // The web: any failure means there is nothing to restore here.

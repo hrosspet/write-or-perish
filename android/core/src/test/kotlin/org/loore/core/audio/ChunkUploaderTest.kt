@@ -3,9 +3,12 @@ package org.loore.core.audio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,7 +43,7 @@ class ChunkUploaderTest {
     private fun chunk(i: Int) = RecordedChunk(i, ByteArray(32) { i.toByte() }, 15.0)
 
     private fun indexOf(request: ChunkUploader.UploadRequest): Int {
-        val body = request.readBody().toString(Charsets.ISO_8859_1)
+        val body = request.body.toString(Charsets.ISO_8859_1)
         val marker = "name=\"chunk_index\"\r\n\r\n"
         val at = body.indexOf(marker)
         if (at < 0) return -1
@@ -69,7 +72,7 @@ class ChunkUploaderTest {
         u.transport = { r ->
             requests += r
             sent += indexOf(r)
-            bodies += r.body.readBytes().toString(Charsets.ISO_8859_1)
+            bodies += r.body.toString(Charsets.ISO_8859_1)
             answer(202)
         }
         val url = "http://10.0.2.2:5010/api/drafts/streaming/s1/audio-chunk"
@@ -91,7 +94,7 @@ class ChunkUploaderTest {
     }
 
     @Test
-    fun aChunkPastTheRecordingsLimitEndsItsUploadsForGood() = test {
+    fun aChunkPastTheRecordingsLimitWaitsOnThePhone() = test {
         val words = ChunkUploader.LONGEST_RECORDING_MESSAGE
         val u = uploader()
         val sent = mutableListOf<Int>()
@@ -117,15 +120,17 @@ class ChunkUploaderTest {
         assertEquals(3, outcome.beyond)
         assertEquals(6, outcome.produced)
         assertEquals("the chunks the server holds, not the ones recorded", 3, outcome.totalForFinalize)
-        assertEquals("the refused chunks are not kept for another try", listOf("manifest.json"), files("s20"))
+        assertEquals("the refused chunks stay", listOf("chunk_3.body", "chunk_4.body", "chunk_5.body", "manifest.json"), files("s20"))
+        assertTrue("WorkManager has nothing to do for them now", u.backgroundPass("s20"))
+        assertEquals(4, sent.size)
 
-        // A relaunch sends nothing of it.
+        // The next launch tries them again: a server that keeps them may be there by then.
         val relaunched = uploader()
         val resent = mutableListOf<Int>()
         relaunched.transport = { r -> resent += indexOf(r); answer(202) }
         relaunched.resumePending()
-        relaunched.settle("s20")
-        assertEquals(emptyList<Int>(), resent)
+        waitFor { !File(root, "s20").exists() }
+        assertEquals(listOf(3, 4, 5), resent)
     }
 
     @Test
@@ -156,7 +161,7 @@ class ChunkUploaderTest {
     }
 
     @Test
-    fun aChunkAfterTheFinalizeIsDroppedQuietlyNotTheBound() = test {
+    fun aChunkAfterTheFinalizeIsKeptQuietlyNotTheBound() = test {
         val u = uploader()
         val sent = mutableListOf<Int>()
         u.transport = { r ->
@@ -173,13 +178,64 @@ class ChunkUploaderTest {
         u.onRefused = { _, m -> said += m }
         u.open("s23", "http://x/c")
         repeat(2) { u.enqueue("s23", chunk(it)) }
-        waitFor { u.outcome("s23").beyond > 0 }
+        waitFor { sent.size == 2 }
         u.enqueue("s23", chunk(2))
         val outcome = u.settle("s23")
         assertEquals(emptyList<String>(), said)
-        assertEquals("sent once, not again at Stop; later chunks go", listOf(0, 1, 2), sent)
+        assertEquals("later chunks go; once more at Stop", listOf(0, 1, 2, 1), sent)
         assertEquals(2, outcome.stored)
-        assertEquals(emptyList<Int>(), outcome.failed)
+        assertEquals(0, outcome.beyond)
+        assertEquals(listOf(1), outcome.failed)
+        assertEquals(listOf("chunk_1.body", "manifest.json"), files("s23"))
+    }
+
+    /**
+     * #768: the person logs out with the connection back during the 16 s before
+     * the next attempt. The running recording's piece and an earlier recording's
+     * go at once, and one that was given up before is tried again.
+     */
+    @Test
+    fun sendNowEndsTheRetryPausesAndTriesWhatWaits() = test {
+        val u = uploader()
+        val offline: suspend (ChunkUploader.UploadRequest) -> ChunkUploader.UploadAnswer = { throw IOException("offline") }
+        u.transport = offline
+        u.resumePending(account = 5)
+        u.open("given-up", "http://x/given-up/c")
+        u.enqueue("given-up", chunk(0))
+        assertEquals(listOf(0), u.settle("given-up").failed)
+
+        var attempts = 0
+        u.transport = { attempts += 1; throw IOException("offline") }
+        u.retryDelay = { 16_000L }
+        u.open("earlier", "http://x/earlier/c")
+        u.enqueue("earlier", chunk(0))
+        u.close("earlier")
+        u.open("running", "http://x/running/c")
+        u.enqueue("running", chunk(0))
+        waitFor { attempts == 2 }
+        val sent = mutableListOf<String>()
+        u.transport = { r -> sent += r.url.split("/")[3]; answer(202) }
+
+        val stopped = scope.async { u.settle("running") } // as the recorder does when it is left
+        withTimeout(4_000) {
+            u.sendNow().joinAll()
+            assertEquals(emptyList<Int>(), stopped.await().failed)
+        }
+
+        assertEquals(setOf("given-up", "earlier", "running"), sent.toSet())
+        assertFalse(u.holdsUnsentAudio(5))
+    }
+
+    /** A recording still being written is its recorder's: [ChunkUploader.sendNow] does not close it. */
+    @Test
+    fun sendNowLeavesARecordingBeingWrittenOpen() = test {
+        val u = uploader()
+        u.transport = { answer(202) }
+        u.open("running", "http://x/c")
+        u.enqueue("running", chunk(0))
+        assertEquals(0, u.sendNow().size)
+        u.enqueue("running", chunk(1))
+        assertEquals(2, u.settle("running").stored)
     }
 
     @Test
@@ -216,8 +272,7 @@ class ChunkUploaderTest {
         repeat(4) { u.enqueue("s7", chunk(it)) }
         val outcome = u.settle("s7")
         assertEquals("5 attempts, then one more at Stop", 6, attempts[1])
-        assertEquals("one attempt once the network is known down, one more at Stop", 2, attempts[2])
-        assertEquals(2, attempts[3])
+        assertEquals("Stop doesn't wait for each: the others would miss the same connection", listOf(null, null), listOf(attempts[2], attempts[3]))
         assertEquals(listOf(1, 2, 3), outcome.failed)
     }
 
@@ -264,10 +319,9 @@ class ChunkUploaderTest {
         val sent = mutableListOf<Int>()
         relaunched.transport = { r -> sent += indexOf(r); answer(202) }
         relaunched.resumePending()
-        val resumed = relaunched.settle("s9")
+        waitFor { !File(root, "s9").exists() }
         assertEquals(listOf(0, 1), sent)
-        assertEquals(2, resumed.stored)
-        assertEquals(emptyList<Int>(), resumed.failed)
+        assertFalse("sent, released and forgotten", File(root, "s9").exists())
     }
 
     @Test
@@ -303,35 +357,50 @@ class ChunkUploaderTest {
         assertEquals("no retry, and chunk 1 is not sent into a dead session", 1, calls)
         assertEquals("Your audio recording could not be processed. Please try recording again. (No moof/mdat)", fatal)
         assertNotNull(outcome.fatalMessage)
-        assertEquals("a dead session keeps no audio", listOf("manifest.json"), files("s4"))
+        assertEquals("it may be the server's own trouble: the audio stays", listOf("chunk_0.body", "chunk_1.body", "manifest.json"), files("s4"))
 
-        // Not resumed after a relaunch.
+        // The next launch tries it once more.
         val relaunched = uploader()
-        var resent = 0
-        relaunched.transport = { resent += 1; answer(202) }
+        val resent = mutableListOf<Int>()
+        relaunched.transport = { r -> resent += indexOf(r); answer(202) }
         relaunched.resumePending()
-        relaunched.settle("s4")
-        assertEquals(0, resent)
-        assertFalse(File(root, "s4").exists())
+        waitFor { !File(root, "s4").exists() }
+        assertEquals(listOf(0, 1), resent)
     }
 
+    /** A server before A.247 takes nothing more of a recording another device continued, or that it no longer has. */
     @Test
-    fun takenOverIsFatalAndSaysTheRecordingContinuedElsewhere() = test {
-        val u = uploader()
-        var fatal: String? = null
-        u.onFatal = { _, m -> fatal = m }
-        var calls = 0
-        u.transport = {
-            calls += 1
-            answer(409, """{"error":"This recording was continued in another tab or on another device.","code":"session_taken_over"}""")
+    fun aRecordingThatIsElsewhereOnAnOlderServerStopsHereAndStaysOnThePhone() = test {
+        val cases = listOf(
+            Triple("s5", 409, "session_taken_over") to
+                "This recording was continued in another tab or on another device, so recording stopped here. ${ChunkUploader.KEPT_MESSAGE}",
+            Triple("s13", 404, "session_not_found") to
+                "This recording was ended in another tab or on another device, so recording stopped here. ${ChunkUploader.KEPT_MESSAGE}",
+        )
+        for ((case, sentence) in cases) {
+            val (sid, status, code) = case
+            val u = uploader()
+            val said = mutableListOf<String>()
+            u.onElsewhere = { _, m -> said += m }
+            u.onFatal = { _, m -> said += "fatal: $m" }
+            var calls = 0
+            u.transport = {
+                calls += 1
+                answer(status, """{"error":"Some words of the server's","code":"$code"}""")
+            }
+            u.resumePending(account = 5)
+            u.open(sid, "http://x/c")
+            u.enqueue(sid, chunk(0))
+            u.enqueue(sid, chunk(1))
+            val outcome = u.settle(sid)
+            assertEquals("once, and once more at Stop", 2, calls)
+            assertEquals(listOf(sentence), said)
+            assertEquals(sentence, outcome.elsewhere)
+            assertEquals(null, outcome.fatalMessage)
+            assertTrue(u.holdsUnsentAudio(5))
+            assertEquals(listOf("chunk_0.body", "chunk_1.body", "manifest.json"), files(sid))
+            u.reset(5)
         }
-        u.open("s5", "http://x/c")
-        u.enqueue("s5", chunk(0))
-        u.enqueue("s5", chunk(1))
-        val outcome = u.settle("s5")
-        assertEquals(1, calls)
-        assertEquals(RecordingDevice.TAKEN_OVER_MESSAGE, fatal)
-        assertEquals(RecordingDevice.TAKEN_OVER_MESSAGE, outcome.fatalMessage)
     }
 
     @Test
@@ -340,20 +409,24 @@ class ChunkUploaderTest {
         var takenOver = true
         val sent = mutableListOf<Int>()
         u.transport = { r ->
-            sent += indexOf(r)
-            if (takenOver) answer(409, """{"code":"session_taken_over"}""") else answer(202)
+            if (takenOver) {
+                answer(409, """{"code":"session_taken_over"}""")
+            } else {
+                sent += indexOf(r)
+                answer(202)
+            }
         }
         u.open("s6", "http://x/c")
         u.enqueue("s6", chunk(0))
-        u.settle("s6")
+        assertNotNull(u.settle("s6").elsewhere)
         takenOver = false
         val first = u.open("s6", "http://x/c", firstIndex = 3)
         assertEquals(3, first)
         u.enqueue("s6", chunk(3))
         val outcome = u.settle("s6")
-        assertEquals(listOf(0, 3), sent)
-        assertEquals(1, outcome.stored)
-        assertEquals(null, outcome.fatalMessage)
+        assertEquals("what was refused then goes now", listOf(0, 3), sent)
+        assertEquals(2, outcome.stored)
+        assertEquals(null, outcome.elsewhere)
     }
 
     /** Found on the emulator: a URL the client could not parse threw out of the worker and ended the app. */
@@ -371,10 +444,13 @@ class ChunkUploaderTest {
     @Test
     fun aDuplicateAnswerCountsAsStored() = test {
         val u = uploader()
+        val said = mutableListOf<String>()
+        u.onMessage = { _, m -> said += m }
         u.transport = { answer(200, """{"message":"Chunk already uploaded"}""") }
         u.open("s10", "http://x/c")
         u.enqueue("s10", chunk(0))
         assertEquals(1, u.settle("s10").stored)
+        assertEquals("an older server's word is not for the person", emptyList<String>(), said)
     }
 
     @Test
@@ -447,35 +523,15 @@ class ChunkUploaderTest {
         u.settle("s12")
         val relaunched = uploader()
         val sent = mutableListOf<Int>()
-        relaunched.transport = { r -> sent += indexOf(r); answer(404, """{"code":"session_not_found"}""") }
+        relaunched.transport = { r ->
+            sent += indexOf(r)
+            assertEquals("whose it is is only guessed", null, Multipart.unpack(r.body)!!.fields["recorded_by"])
+            answer(404, """{"code":"session_not_found"}""")
+        }
         relaunched.resumePending(account = 5)
         relaunched.settle("s12")
         assertEquals(listOf(0, 0), sent)
         assertTrue("an adopted queue may be another account's: a not-found deletes nothing", File(root, "s12/chunk_0.body").exists())
-    }
-
-    @Test
-    fun aRecordingTheServerNoLongerHasLeavesThePhone() = test {
-        val u = uploader()
-        var fatal: String? = null
-        u.onFatal = { _, m -> fatal = m }
-        u.transport = { answer(404, """{"error":"Session not found","code":"session_not_found"}""") }
-        u.resumePending(account = 5)
-        u.open("s13", "http://x/c")
-        u.enqueue("s13", chunk(0))
-        u.enqueue("s13", chunk(1))
-        val outcome = u.settle("s13")
-        assertEquals(ChunkUploader.SESSION_NOT_FOUND_MESSAGE, fatal)
-        assertNotNull(outcome.fatalMessage)
-        assertFalse(u.holdsUnsentAudio(5))
-        // A 404 without the code is not the recording being gone.
-        val other = uploader()
-        other.transport = { answer(404, "<html>") }
-        other.resumePending(account = 5)
-        other.open("s14", "http://x/c")
-        other.enqueue("s14", chunk(0))
-        assertEquals(listOf(0), other.settle("s14").failed)
-        assertTrue(File(root, "s14/chunk_0.body").exists())
     }
 
     @Test
@@ -543,7 +599,7 @@ class ChunkUploaderTest {
     fun aQueuedChunkIsNeverWrittenOver() = test {
         val u = uploader()
         val bodies = mutableListOf<ByteArray>()
-        u.transport = { r -> bodies += r.body.readBytes(); throw IOException("offline") }
+        u.transport = { r -> bodies += r.body; throw IOException("offline") }
         u.open("s19", "http://x/c")
         u.enqueue("s19", chunk(0))
         u.enqueue("s19", RecordedChunk(0, ByteArray(32) { 99 }, 1.0))
@@ -552,61 +608,41 @@ class ChunkUploaderTest {
         assertTrue(bodies.all { b -> b.toString(Charsets.ISO_8859_1).contains(String(ByteArray(32) { 0 }, Charsets.ISO_8859_1)) })
     }
 
+    /** The app ended while recording: nobody records it any more, however long ago that was. */
     @Test
-    fun aRelaunchInsideTheWindowReleasesTheRecordingTheKilledAppLeft() = test {
-        var clock = Instant.parse("2026-12-01T10:00:00Z")
-        val u = uploader().apply { now = { clock } }
+    fun aRelaunchReleasesTheRecordingsTheKilledAppLeft() = test {
+        val u = uploader()
         u.transport = { answer(202) }
         u.open("s24", "http://x/c")
         u.enqueue("s24", chunk(0))
+        u.open("s26", "http://x/c") // nothing of it reached the queue
         waitFor { u.outcome("s24").stored == 1 }
-        // The app ends while recording (not closed). A relaunch 20 s later:
-        clock = clock.plusSeconds(20)
-        val relaunched = uploader().apply { now = { clock } }
-        assertEquals(listOf("s24"), relaunched.resumePending(releaseMargin = Duration.ofSeconds(5)))
+        val relaunched = uploader().apply { now = { Instant.now().plus(Duration.ofDays(3)) } }
+        val released = mutableListOf<String>()
+        relaunched.release = { released += it; true }
+        relaunched.resumePending()
+        waitFor { released.size == 2 }
+        assertEquals(setOf("s24", "s26"), released.toSet())
+        waitFor { root.list()!!.isEmpty() }
+        assertEquals("nothing of them is left to do", emptyList<String>(), root.list()!!.toList())
     }
 
     @Test
-    fun aRelaunchAfterTheWindowOrWithNoUploadRecordDoesNotRelease() = test {
-        var clock = Instant.parse("2026-12-01T10:00:00Z")
-        val u = uploader().apply { now = { clock } }
-        u.transport = { answer(202) }
-        u.open("s25", "http://x/c")
-        u.enqueue("s25", chunk(0))
-        waitFor { u.outcome("s25").stored == 1 }
-        clock = clock.plusSeconds(41)
-        assertEquals(emptyList<String>(), uploader().apply { now = { clock } }.resumePending(releaseMargin = Duration.ofSeconds(5)))
-
-        val v = uploader()
-        v.transport = { answer(500) }
-        v.open("s26", "http://x/c") // opened, nothing stored: no upload record
-        assertEquals(emptyList<String>(), uploader().resumePending())
-    }
-
-    @Test
-    fun mayReleaseOnlyInsideTheWindowLessTheMargin() {
-        val t = Instant.parse("2026-12-01T10:00:00Z")
-        val m = Duration.ofSeconds(5)
-        assertTrue(ChunkUploader.mayRelease(t, t.plusSeconds(39), m))
-        assertFalse(ChunkUploader.mayRelease(t, t.plusSeconds(40), m))
-        assertFalse("a clock that went back", ChunkUploader.mayRelease(t, t.minusSeconds(1), m))
-        assertFalse(ChunkUploader.mayRelease(null, t, m))
-    }
-
-    @Test
-    fun aRelaunchResumesPendingChunksAndDoesNotReleaseThem() = test {
+    fun aRelaunchSendsWhatIsLeftAndThenReleases() = test {
         val u = uploader()
         u.transport = { throw IOException("offline") }
         u.open("s27", "http://x/c")
         repeat(2) { u.enqueue("s27", chunk(it)) }
         delay(20)
         val relaunched = uploader()
-        val sent = mutableListOf<Int>()
-        relaunched.transport = { r -> sent += indexOf(r); answer(202) }
-        assertEquals("chunks still to upload: not released", emptyList<String>(), relaunched.resumePending())
-        val outcome = relaunched.settle("s27")
-        assertEquals(listOf(0, 1), sent)
-        assertEquals(2, outcome.stored)
+        val order = mutableListOf<String>()
+        relaunched.transport = { r -> order += "chunk ${indexOf(r)}"; answer(202) }
+        relaunched.release = { order += "release $it"; true }
+        relaunched.resumePending()
+        assertTrue("its rest is being sent: this phone does not offer it", relaunched.hasInHand("s27"))
+        waitFor { !File(root, "s27").exists() }
+        assertEquals(listOf("chunk 0", "chunk 1", "release s27"), order)
+        assertFalse(relaunched.hasInHand("s27"))
     }
 
     @Test
@@ -637,9 +673,12 @@ class ChunkUploaderTest {
     fun theManifestSurvivesARoundTrip() {
         val m = ChunkUploader.Manifest(
             "sid", "http://x/c",
-            mutableMapOf(2 to ChunkUploader.ChunkRecord(2, ChunkUploader.ChunkStatus.FAILED, "multipart/form-data; boundary=b", 3, 120)),
-            closed = true, firstIndex = 2, lastUploadAt = Instant.ofEpochMilli(1234), limitFrom = 9, account = 5,
-            serverHeld = 2, adopted = true, accountDeletedOn = Instant.ofEpochMilli(5678),
+            mutableMapOf(
+                2 to ChunkUploader.ChunkRecord(2, ChunkUploader.ChunkStatus.FAILED, "multipart/form-data; boundary=b", 3, 120, "ab12"),
+                3 to ChunkUploader.ChunkRecord(3, ChunkUploader.ChunkStatus.STORED, "multipart/form-data; boundary=c", 1, 9, null, "own1"),
+            ),
+            closed = true, firstIndex = 2, account = 5, serverHeld = 2, adopted = true, accountDeletedOn = Instant.ofEpochMilli(5678),
+            toRelease = mutableSetOf("own1"), said = mutableSetOf("A \"sentence\"."),
         )
         val back = ChunkUploader.Manifest.fromJson(m.toJson())!!
         assertEquals(m.toJson(), back.toJson())
@@ -655,10 +694,10 @@ class ChunkUploaderTest {
         val full = mutableListOf<String>()
         u.onStorageFull = { full += it }
         val sent = mutableListOf<Int>()
-        val fromMemory = mutableListOf<Boolean>()
-        u.transport = { r -> sent += indexOf(r); fromMemory += (r.content != null); answer(202) }
-        u.open("s1", "https://x/api/drafts/streaming/s1/audio-chunk")
         val dir = File(root, "s1")
+        val fromMemory = mutableListOf<Boolean>()
+        u.transport = { r -> sent += indexOf(r); fromMemory += !File(dir, "chunk_${indexOf(r)}.body").exists(); answer(202) }
+        u.open("s1", "https://x/api/drafts/streaming/s1/audio-chunk")
         assertTrue(dir.setWritable(false))
         try {
             u.enqueue("s1", chunk(0))
@@ -695,8 +734,8 @@ class ChunkUploaderTest {
     @Test
     fun aFolderWithBodiesButNoManifestIsRebuiltNotDeleted() = test {
         val dir = File(root, "s9").apply { mkdirs() }
-        File(dir, "chunk_0.body").writeBytes(Multipart.body("loore-abc", chunk(0), key))
-        File(dir, "chunk_1.body").writeBytes(Multipart.body("loore-def", chunk(1), key))
+        File(dir, "chunk_0.body").writeBytes(Multipart.body("loore-abc", chunk(0), key, recordedBy = 5))
+        File(dir, "chunk_1.body").writeBytes(Multipart.body("loore-def", chunk(1), key, recordedBy = 5))
         File(dir, "manifest.json").writeText("{not json")
         val u = uploader()
         val requests = mutableListOf<ChunkUploader.UploadRequest>()

@@ -48,10 +48,7 @@ final class RecordingLog: @unchecked Sendable {
             closeLocked()
             let fileManager = FileManager.default
             try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            var dir = directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? dir.setResourceValues(values)
+            PrivateFiles.keepOutOfBackups(directory)
             pruneLocked(leaving: Self.keep - 1)
             let url = directory.appendingPathComponent(Self.fileName(for: now))
             fileManager.createFile(atPath: url.path, contents: nil)

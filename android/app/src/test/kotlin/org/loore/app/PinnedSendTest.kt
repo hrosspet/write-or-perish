@@ -30,10 +30,13 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
@@ -106,7 +109,7 @@ class PinnedSendTest {
         override fun playErrorSound() = Unit
         override fun playInterruptionAlert() = Unit
         override fun playLongRecordingWarning() = Unit
-        override fun postNotice(notice: LocalNotice) = Unit
+        override fun postNotice(notice: LocalNotice, body: String?) = Unit
         override fun withdrawNotice(notice: LocalNotice) = Unit
         override fun dictationRecording(dictation: DictationController) = Unit
         override fun dictationStopped(dictation: DictationController) = Unit
@@ -116,14 +119,19 @@ class PinnedSendTest {
     /** Draft saves wait here until a test lets them answer (500); every other request answers 404 at once. */
     private val savesHeld = CountDownLatch(1)
 
+    /** The answer to Send waits for this. */
+    private val sendHeld = CountDownLatch(1)
+
     /** No network: the requests are answered in the client itself. */
     private val answeringClient = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val save = request.method == "POST" && request.url.encodedPath.startsWith("/api/drafts")
         if (save) savesHeld.await(10, TimeUnit.SECONDS)
+        val send = request.method == "POST" && request.url.encodedPath == "/api/nodes/"
+        if (send) sendHeld.await(10, TimeUnit.SECONDS)
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-            .code(if (save) 500 else 404).message("stand-in")
-            .body("{}".toResponseBody("application/json".toMediaType())).build()
+            .code(if (save) 500 else if (send) 200 else 404).message("stand-in")
+            .body((if (send) """{"id":30,"content":""}""" else "{}").toResponseBody("application/json".toMediaType())).build()
     }.build()
 
     private fun app(): AppState {
@@ -191,6 +199,7 @@ class PinnedSendTest {
     fun touchExplorationOff() {
         accessibility().setTouchExplorationEnabled(false)
         savesHeld.countDown()
+        sendHeld.countDown()
     }
 
     /**
@@ -265,6 +274,45 @@ class PinnedSendTest {
         compose.onNodeWithTag("elsewhere").requestFocus()
         compose.onNodeWithTag("nodeForm.pinnedActions").assertDoesNotExist()
         compose.onNode(sendInForm).assertExists()
+        models.close()
+    }
+
+    /** The answer to Send comes while the person types on: above the keyboard they see what became of what they sent (A.246). */
+    @Test
+    fun whatWasSentIsSaidAboveTheKeyboardAndTheLastLineStaysInView() {
+        val app = app()
+        val models = SessionModels(app) { NoDevice }
+        show(app, models)
+        val text = compose.onNodeWithTag("nodeForm.text.new")
+        val long = (1..40).joinToString("\n") { "Line $it of a long entry." }
+        text.requestFocus()
+        keyboard(500)
+        text.performTextReplacement(long)
+        compose.waitUntil(8_000) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+            compose.onAllNodes(sendPinned and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(sendPinned).performClick()
+        text.performTextReplacement("$long And on.")
+        compose.mainClock.advanceTimeBy(1_000)
+        val pinned = compose.onNodeWithTag("nodeForm.pinnedActions")
+        fun lastLineUnderTheRow(): Float {
+            val density = view.resources.displayMetrics.density
+            val editor = text.fetchSemanticsNode()
+            return editor.positionInRoot.y + editor.size.height - 14 * density - pinned.fetchSemanticsNode().boundsInRoot.top
+        }
+        assertTrue("before the answer: ${lastLineUnderTheRow()} px", lastLineUnderTheRow() <= 0)
+
+        sendHeld.countDown()
+        val said = hasTestTag("nodeForm.savedMeanwhile")
+        compose.waitUntil(8_000) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            compose.onAllNodes(said).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNode(said and hasAnyAncestor(hasTestTag("nodeForm.pinnedActions"))).assertIsDisplayed()
+        compose.onNode(sendPinned).assertIsDisplayed()
+        assertTrue("after it: ${lastLineUnderTheRow()} px", lastLineUnderTheRow() <= 0)
         models.close()
     }
 

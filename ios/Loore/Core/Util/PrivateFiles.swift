@@ -30,4 +30,12 @@ enum PrivateFiles {
             try? fileManager.removeItem(at: parent)
         }
     }
+
+    /// What is in the folder stays on this phone: it is in no backup of it, on a computer or in iCloud.
+    static func keepOutOfBackups(_ folder: URL) {
+        var folder = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+    }
 }

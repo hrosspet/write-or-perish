@@ -167,6 +167,13 @@ enum APIError: Error, Equatable, Sendable {
         return false
     }
 
+    /// No answer, or a server that can't answer now: a 5xx without a code of Loore's own, which
+    /// would come with its reason.
+    var isNotReached: Bool {
+        if case .transport = self { return true }
+        return code == nil && (status ?? 0) >= 500
+    }
+
     /// Text for a toast or inline error: the server's words, else `fallback`.
     func userMessage(fallback: String) -> String {
         serverMessage ?? fallback

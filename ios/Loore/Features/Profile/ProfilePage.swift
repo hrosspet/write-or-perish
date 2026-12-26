@@ -96,6 +96,9 @@ struct ProfilePage: View {
         }
         if let profile {
             DocMetaLine(text: Self.metaLine(profile))
+            if let line = Self.waitingLine(profile) {
+                DocStatusLine(text: line).accessibilityIdentifier("profile.editsWaiting")
+            }
         }
         DocDivider()
 
@@ -162,6 +165,11 @@ struct ProfilePage: View {
             text += " · Data through \(LooreDateFormat.date(cutoff, relative: false))"
         }
         return text
+    }
+
+    /// Below the meta line while an edit waits to be merged into the text on the page (#619); nil: no line.
+    static func waitingLine(_ profile: LatestProfile) -> String? {
+        profile.editsWaiting ? "Some of your edits are not in this version yet. The next update adds them." : nil
     }
 
     /// `{origin: {tokens}}` as ordered pairs (keys sorted: JSON key order is not kept by the decoder).
@@ -294,6 +302,7 @@ struct ProfilePage: View {
         let api = app.api
         return VersionHistorySource(
             title: "Profile History",
+            documentName: "profile",
             loadVersions: { try await (api.get(APIPath.profileVersions) as VersionList).versions },
             loadContent: { version in
                 guard let id = version.id.rowId else { return "" }

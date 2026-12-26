@@ -98,9 +98,10 @@ fun DictationButtons(
     val interrupted = d.isInterrupted && state == DictationController.State.RECORDING
     val idleOffline = !online && state == DictationController.State.IDLE
     // Only starting can be locked: AI usage None, the entry's or the account's (Peter, 2026-12-14), greys out
-    // Record. Stop, Resume and Retry always work, also after None was chosen while it records.
+    // Record, and so does another recording's text on its way into the box. Stop, Resume and Retry always work,
+    // also after None was chosen while it records.
     val disabled = state == DictationController.State.IDLE &&
-        (form.loading || form.aiUsage == org.loore.core.model.AIUsage.OFF || model.accountAIOff)
+        (form.loading || form.isRecoveringAudio || form.aiUsage == org.loore.core.model.AIUsage.OFF || model.accountAIOff)
     val blocked = disabled || idleOffline || state == DictationController.State.INITIALIZING ||
         state == DictationController.State.FINALIZING
     val words = (state == DictationController.State.RECORDING && !interrupted) || state == DictationController.State.ERROR

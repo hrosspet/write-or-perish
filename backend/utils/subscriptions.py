@@ -334,18 +334,16 @@ def refuse_not_let_in(user):
 # data download includes (routes/export_data.iter_drafts_part).
 
 # INTRODUCED HEURISTIC: how long after it started a recording or upload may
-# still be finished under this exception, and so what an account that is
-# not let in can still have transcribed (one recording's audio). Three
-# hours is far longer than recordings run in practice, but neither app
-# limits a recording's length (the web's ~60-minute cliff is the open bug
-# #127; the iPhone has none) and Draft.created_at counts pauses: a
-# recording still running three hours after it started loses what is
-# recorded after that (its chunks are refused; what came before is kept).
-RECORDING_IN_PROGRESS_MAX_AGE = timedelta(hours=3)
+# still be finished under this exception. A recording takes up to four hours
+# of audio (utils/recording_limits), and its age counts its pauses and the
+# time the app was offline too, so it is a day (A.249; three hours before,
+# which refused the end of a long one). What it can cost does not grow with
+# the age: one recording has two hours transcribed at most.
+RECORDING_IN_PROGRESS_MAX_AGE = timedelta(hours=24)
 
 _DRAFT_SESSION_CALL = re.compile(
-    r"^/api/drafts/streaming/([^/]+)/(audio-chunk|finalize|release|settings|"
-    r"status)$")
+    r"^/api/drafts/streaming/([^/]+)/"
+    r"(audio-chunk|alive|finalize|release|settings|status)$")
 _DRAFT_SESSION_STREAM = re.compile(
     r"^/api/sse/drafts/([^/]+)/transcription-stream$")
 _UPLOAD_CALLS = ("/api/nodes/upload/chunk", "/api/nodes/upload/finalize")
@@ -381,7 +379,7 @@ def finishes_recording_in_progress(user, req, now=None):
                 or draft.created_at < since:
             return False
         status = draft.streaming_status
-        if action in ("audio-chunk", "release"):
+        if action in ("audio-chunk", "alive", "release"):
             # Whatever the gap since its last sign of life: a long pause or
             # a relaunch must not lose the rest (the route still refuses a
             # device the session was taken over from).

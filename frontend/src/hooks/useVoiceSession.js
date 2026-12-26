@@ -141,20 +141,10 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     window.history.replaceState({}, '', url);
   }, [llmNodeId]);
 
-  // Warn before leaving the page while recording is active.
-  // beforeunload handles browser refresh/close; useBlocker handles SPA navigation.
-  useEffect(() => {
-    if (phase !== 'recording') return;
-    const handleBeforeUnload = (e) => {
-      e.preventDefault();
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [phase]);
-
   // NOTE: SPA navigation during recording is not blocked. useBlocker/usePrompt
   // require createBrowserRouter (data router) but the app uses <BrowserRouter>.
-  // beforeunload above covers browser refresh/close/external navigation.
+  // useStreamingTranscription asks before a refresh, close or external
+  // navigation.
 
   // TTS state
   const ttsTriggeredForNodeRef = useRef(null);
@@ -246,7 +236,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       el.pause();
       el.srcObject = null;
       try { oscillator.stop(); } catch (_) {}
-      ctx.close().catch(() => {});
+      // A moment later: the sound that says why the recording ended may
+      // still play in it (utils/errorSound).
+      setTimeout(() => ctx.close().catch(() => {}), 1500);
       silentAudioRef.current = null;
     }
   }, []);
@@ -450,12 +442,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     // finalized with the chunks the server took (utils/recordingLimits).
     onLimitReached: () => handleStopRef.current?.(),
     onError: (err) => {
-      // Surface (1) startup failures (getUserMedia/MediaRecorder ctor) and
-      // (2) fatal upload failures (server rejected chunk 0 with
-      // init_parse_failed — recorder was reset, session is dead).
-      // Non-fatal upload failures (transient network) preserve prior silent
-      // retry-queue behavior so they don't interrupt an in-progress recording.
-      if (!err?.startup && !err?.fatal) return;
+      // A recording that could not start (`startup`), or that ended here
+      // without a reply (`fatal`). What does not end it (no connection) is
+      // said on its screen (streaming.notice).
       // A refused start says why aloud (#651): the usage limit, AI usage, a
       // waiting change. The thread's length is said with its screen below.
       sayTurnRefusal(startRefusalCode(err));
@@ -675,7 +664,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // mode had no warning at all, so a long voice turn walked into the
   // ~60-minute cliff silently. Armed in each record-press gesture below.
   const { armAlertContext } = useLongRecordingWarning(
-    streaming.duration || 0, phase === 'recording');
+    streaming.duration || 0, phase === 'recording', streaming.textEnded, streaming.textLate);
   // Called in the record-press gesture, after startSilentAudio(): on iOS
   // the chime reuses the silent-audio context that gesture just started
   // instead of opening a second one next to the live mic; elsewhere the
@@ -1344,7 +1333,11 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // /drafts/interrupted payload — required so the recorder records in the
   // same family chunk 0 was uploaded with (otherwise the server rejects with
   // mime_mismatch).
-  const handleResumeSession = useCallback(({ sessionId, draftId, chunkCount, parentId: draftParentId, mimeType }) => {
+  // recordedSeconds: how long it is already. takeOver: also when another
+  // device still holds it ("Continue here").
+  const handleResumeSession = useCallback(({
+    sessionId, draftId, chunkCount, parentId: draftParentId, mimeType, recordedSeconds, takeOver,
+  }) => {
     turnRef.current += 1;
     // Restore thread context so finalization uses the correct parent
     if (draftParentId != null) {
@@ -1360,7 +1353,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     setHasError(false);
     startSilentAudio();
     armLongRecordingAlert();
-    streaming.resumeStreaming(sessionId, draftId, chunkCount, mimeType);
+    streaming.resumeStreaming(sessionId, draftId, chunkCount, mimeType, { recordedSeconds, takeOver });
   }, [streaming, startSilentAudio, armLongRecordingAlert]);
 
   const handlePauseRecording = useCallback(() => {

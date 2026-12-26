@@ -44,7 +44,17 @@ enum class SpokenRefusal(val code: String) {
     SUBSCRIPTION_ENDED("subscription_required_ended"),
     PAYMENT_FAILED("subscription_required_past_due"),
     FREE_MONTH_ENDED("subscription_required_free_month"),
-    NO_SUBSCRIPTION("subscription_required_none");
+    NO_SUBSCRIPTION("subscription_required_none"),
+
+    /**
+     * A recording didn't start because Loore can't be reached (#1032): the
+     * request for it got no answer, or the server failed. No clip: it could
+     * not be asked for then either, so the device says it.
+     */
+    NOT_REACHED("not_reached");
+
+    /** Whether the server has the sentence in the replies' voice. */
+    val hasClip: Boolean get() = this != NOT_REACHED
 
     /** A recording kept after the account's access ended (#438). */
     val isAccessEnded: Boolean
@@ -63,6 +73,7 @@ enum class SpokenRefusal(val code: String) {
             PAYMENT_FAILED -> "Your last payment didn't go through, so Loore doesn't reply. Your recording is saved."
             FREE_MONTH_ENDED -> "Your free month has ended, so Loore doesn't reply. Your recording is saved."
             NO_SUBSCRIPTION -> "Loore doesn't reply on an account without a subscription. Your recording is saved."
+            NOT_REACHED -> "Recording didn't start. Loore can't be reached."
         }
 
     /** `GET` path of the sentence's clip in the replies' voice. */
@@ -117,7 +128,7 @@ class RefusalVoice {
         stopClip()
         stopDevice()
         var data = clips[refusal]
-        if (data == null) {
+        if (data == null && refusal.hasClip) {
             data = fetch(refusal)
             if (data != null) clips[refusal] = data
         }

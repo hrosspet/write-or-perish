@@ -119,12 +119,12 @@ from backend.utils.hidden_rows import (
 )
 from backend.utils.llm_batch import apply_batch_key_override, blocked_items
 from backend.utils.privacy import AI_ALLOWED, account_allows_ai
-from backend.utils.profile_versions import (
-    WINDOW_TYPES, current_profile_query)
+from backend.utils.profile_versions import WINDOW_TYPES
 from backend.utils.profile_providers import (  # noqa: F401 (re-exported)
     PREFILL_ORIGIN, PUBLIC_PROVENANCES, agreed_to_both, note_private_read,
     prepared_and_unused, writing_is_public_only)
-from backend.utils import refusal_backoff, run_locks, soft_limit
+from backend.utils import (
+    profile_edits, refusal_backoff, run_locks, soft_limit)
 from backend.utils.tokens import approximate_token_count, format_date_metadata
 # Module references (see profile_batch's note): exports and profile_batch
 # may be half-initialised when this module is imported.
@@ -486,11 +486,6 @@ def retire_withheld_rows(user, set_id):
     return retired
 
 
-def _visible_profile(user_id):
-    return current_profile_query(user_id).filter(
-        UserProfile.ai_usage.in_(AI_ALLOWED)).first()
-
-
 # ── the attempt history ───────────────────────────────────────────────────
 
 def _attempt_key(kind, start, cutoff=None):
@@ -799,10 +794,11 @@ def pass_models(user, state, chained_base, cross):
 class MergePlan:
     groups: list = field(default_factory=list)       # member lists to send
     final_inputs: list = None                        # None: not due
-    user_version: object = None
+    user_versions: list = field(default_factory=list)   # the user's: ids
+    stands_for: list = field(default_factory=list)   # and those of the base
+    base: object = None                              # the final's, if any
     waiting: bool = False                            # something in flight
     nothing_read: bool = False                       # every input skipped
-    older_versions: list = field(default_factory=list)  # #421: ids
     _sent: list = None                               # final_inputs_to_send
 
 
@@ -818,37 +814,6 @@ def _set_started_at(windows):
     times = [w.source_rendered_at or w.created_at for w in windows
              if (w.source_rendered_at or w.created_at)]
     return min(times) if times else None
-
-
-def user_version_for(user, set_id, windows):
-    """The version of the user's that the set's final merges, at its date:
-    the newest AI-readable version the user wrote (or reverted to) after
-    the set started, else the version a rebuild still has to merge
-    (User.profile_pending_merge_id, #183), else the one the set's last
-    final merged. None when there is none. The older rounds of edits it
-    carries are merged before it (``final_user_versions``, #421)."""
-    started = _set_started_at(windows)
-    if started is not None:
-        newest = UserProfile.query.filter(
-            UserProfile.user_id == user.id,
-            UserProfile.ai_usage.in_(AI_ALLOWED),
-            UserProfile.created_at > started,
-            or_(UserProfile.generated_by == "user",
-                UserProfile.generation_type == "revert"),
-        ).order_by(UserProfile.created_at.desc()).first()
-        if newest is not None:
-            return newest
-    pending = _exports.pending_merge_version(user)
-    if pending is not None:
-        return pending
-    from backend.utils.profile_versions import latest_set_final
-    final = latest_set_final(user.id, set_id)
-    if final is not None and final.merged_profile_id:
-        merged = db.session.get(UserProfile, final.merged_profile_id)
-        if (merged is not None and merged.user_id == user.id
-                and merged.ai_usage in AI_ALLOWED):
-            return merged
-    return None
 
 
 def _group_matches(group, members):
@@ -870,17 +835,16 @@ def set_superseded(user, set_id, final=None):
         user, final.created_at) is not None
 
 
-def final_user_versions(version, base):
-    """The versions of the user's a set's final merges, oldest first:
-    the rounds of the user's edits ``version`` carries that the set's
-    ``base`` does not already hold (exports.user_versions_to_merge, #421),
-    then ``version`` (``user_version_for``) itself, unless it is the base.
-    Metadata only."""
-    if version is None or (base is not None and version.id == base.id):
-        return []
-    older = [v for v in _exports.user_versions_to_merge(version, base)
-             if v.id != version.id]
-    return older + [version]
+def final_user_versions(user, base, windows):
+    """The versions of the user's a set's final merges, by when the user
+    saved them: every one the profile in use contains and every one that
+    waits (#183, #421, #619), without what the set's ``base`` contains.
+    Also a version the user went back to after the set was started.
+    Metadata only. Returns (the versions, the ids of all the final stands
+    for, those of the base included)."""
+    every, ids = profile_edits.ids_for_final(
+        user, base, _set_started_at(windows))
+    return [db.session.get(UserProfile, vid) for vid in ids], every
 
 
 def _with_user_versions(inputs, versions):
@@ -902,25 +866,21 @@ def _with_user_versions(inputs, versions):
     return out
 
 
-def final_inputs_to_send(plan):
+def final_inputs_to_send(user, plan):
     """The final's inputs as the merge reads them: each older round of the
     user's edits without the lines a newer round changed, and left out when
-    none of its own changes is left (exports.user_merge_input; Peter,
-    2026-11-10: option (c)). Decrypts those rounds, so it runs only when
-    the final goes out, not when ``merge_plan`` is asked whether it is
-    due. Once per plan."""
+    none of its own changes is left (exports.edits_to_read; Peter,
+    2026-11-10: option (c)). Decrypts those rounds, so it runs only when the
+    final goes out, not when ``merge_plan`` is asked whether it is due. Once
+    per plan."""
     if plan.final_inputs is None:
         return None
     if plan._sent is None:
-        older = set(plan.older_versions)
-        sent = []
-        for p in plan.final_inputs:
-            if p.id in older:
-                p = _exports.user_merge_input(p, plan.user_version)
-                if p is None:
-                    continue
-            sent.append(p)
-        plan._sent = sent
+        edits = [p for p in plan.final_inputs if p.id in plan.user_versions]
+        others = [p for p in plan.final_inputs if p not in edits]
+        base, edits = _exports.edits_to_read(user, plan.base, edits)
+        plan._sent = _with_user_versions(
+            [base if p is plan.base else p for p in others], edits)
     return plan._sent
 
 
@@ -993,29 +953,23 @@ def merge_plan(user, state, grouped=None, redo_final=False):
         return plan
     base = state.base if (state.base is not None
                           and state.base.ai_usage in AI_ALLOWED) else None
-    version = user_version_for(user, state.set_id, windows)
     inputs = ([base] if base is not None else []) + mid
-    newest = ([] if version is None
-              or (base is not None and version.id == base.id) else [version])
-    if all(p.generation_type == "window_skip" for p in inputs + newest):
+    users, stands_for = final_user_versions(user, base, windows)
+    if all(p.generation_type == "window_skip" for p in inputs + users):
         plan.nothing_read = True
         return plan
     tip = windows[-1]
-    # The older rounds of the user's edits are older than ``version``, so
-    # the version alone tells whether the final is current.
     if (not redo_final and final is not None
             and final.parent_profile_id == tip.id
-            and final.merged_profile_id == (version.id if version else None)
-            and all(final.created_at > p.created_at
-                    for p in inputs + newest)):
+            and all(final.created_at > p.created_at for p in inputs)
+            and profile_edits.contains(user, final, stands_for)):
         return plan
-    # #421: every round of the user's edits the version carries, each at its
-    # date; the older ones are read reduced when the final goes out
-    # (final_inputs_to_send).
-    users = final_user_versions(version, base)
+    # #421: every round of the user's edits, each at its date; the older
+    # ones are read reduced when the final goes out (final_inputs_to_send).
     plan.final_inputs = _with_user_versions(inputs, users)
-    plan.user_version = version
-    plan.older_versions = [v.id for v in users[:-1]]
+    plan.user_versions = [v.id for v in users]
+    plan.stands_for = stands_for
+    plan.base = base
     return plan
 
 
@@ -1918,12 +1872,12 @@ def _merge_requests(user, state, models, sub, keys, history):
     if plan.final_inputs is not None and _structure() == "flat":
         if not sub.may_reach(provider, user.id):
             return False
-        messages = _merge_messages(user, final_inputs_to_send(plan))
+        messages = _merge_messages(user, final_inputs_to_send(user, plan))
         over, tokens = merge_over_cap(models.merge, messages, keys)
         if over:
             logger.info("User %s: a flat merge of %d versions is %s tokens, "
                         "over %s's cap; merging in groups", user.id,
-                        len(final_inputs_to_send(plan)), tokens,
+                        len(final_inputs_to_send(user, plan)), tokens,
                         models.merge)
             plan = merge_plan(user, state, grouped=True)
     base_id = state.base.id if state.base is not None else None
@@ -1972,7 +1926,7 @@ def _merge_requests(user, state, models, sub, keys, history):
         return False
     if not sub.may_reach(provider, user.id):
         return False
-    inputs = final_inputs_to_send(plan)
+    inputs = final_inputs_to_send(user, plan)
     messages = _merge_messages(user, inputs)
     over, tokens = merge_over_cap(models.merge, messages, keys)
     if over:
@@ -1986,8 +1940,12 @@ def _merge_requests(user, state, models, sub, keys, history):
         "set": state.set_id, "base_id": base_id, "attempt": attempt,
         "start": None, "cutoff": _iso(tip.source_data_cutoff),
         "tip_id": tip.id, "inputs": [p.id for p in inputs],
-        "user_version_id": (plan.user_version.id
-                            if plan.user_version is not None else None),
+        "user_version_id": (plan.user_versions[-1] if plan.user_versions
+                            else None),
+        # Every version of the user's the final stands for: also one its
+        # base has, and one left out because newer ones changed all of its
+        # lines (#619).
+        "user_version_ids": plan.stands_for,
         "built_at": _iso(sub.read_at),
         "cumulative": tip.source_tokens_used,
         "origin_stats": tip.source_origin_stats, "model_id": models.merge,
@@ -2046,12 +2004,6 @@ def next_work(user, keys, deadline, wait_for_imports=True, task_id=None):
         # discarded), the next pass builds on the user's version.
         return "idle"
     history = attempt_history(user.id)
-    if fresh and base is None:
-        # A rebuild from the start merges the user's version the current
-        # profile carries, at its date (#183).
-        if _exports.plan_user_version_merge(
-                user, _visible_profile(user.id)) is not None:
-            db.session.commit()
     state = set_state(user, set_id, base, history)
     # Again after the in-flight items are read: the poller may have
     # collected a blocked item since the check at the top. It commits the
@@ -2758,17 +2710,16 @@ def _collect_merge(user, item, result, job, gen_template, history, notes):
         UserProfile.created_at >= job.submitted_at).first()
     if existing is not None:
         return "saved"
-    version_id = item.get("user_version_id")
     final = _exports._save_profile(
         user, item["model_id"], response["content"], response,
         source_tokens_used=item.get("cumulative"), source_data_cutoff=cutoff,
         generation_type="integration", parent_profile_id=item.get("tip_id"),
         batch=True, source_origin_stats=item.get("origin_stats"),
-        merged_profile_id=version_id, window_set=item["set"],
+        merged_profile_id=item.get("user_version_id"),
+        # None for a final sent before #619: it names the newest only.
+        merged_profile_ids=item.get("user_version_ids"),
+        window_set=item["set"],
         read_at=item_read_at(item))
-    if (version_id and user.profile_pending_merge_id == version_id
-            and final.ai_usage in AI_ALLOWED):
-        user.profile_pending_merge_id = None
     user.profile_batch_attempts = 0
     db.session.commit()
     logger.info("User %s: saved the final merge of profile set %s (%d "

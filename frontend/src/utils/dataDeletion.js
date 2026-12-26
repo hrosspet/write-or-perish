@@ -3,10 +3,23 @@ import { skipUpdatesOnce } from "../hooks/useSessionUpdates";
 // its dialog and the status notice.
 import api from "../api";
 import { formatLongDate } from "./date";
+import { accountDeleted } from "./unsentAudio";
 
 // The date a scheduled deletion happens, e.g. "November 5, 2026".
 export function formatDeletionDate(value) {
   return formatLongDate(value);
+}
+
+// The account is deleted, and signed out on the server: a full load drops the
+// app's state. `answer`: the server's, with the date until which a sign-in
+// restores it; null when it is deleted at once.
+export async function leaveDeletedAccount(user, answer) {
+  await accountDeleted({
+    user_id: user.id, delete_on: answer?.delete_on, restorable: !!answer,
+  });
+  window.location.assign(answer
+    ? `/account-deleted?on=${encodeURIComponent(answer.delete_on || "")}`
+    : "/account-deleted?now=1");
 }
 
 // Deleting the content (at once) and deleting the account revoke Loore's

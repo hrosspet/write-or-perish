@@ -386,17 +386,47 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertEquals(1, recorder.calls.count { it == "pause" })
     }
 
+    // Stop sends the recording, also when the screen is left right after it (A.247); the audio is not taken back (M11).
     @Test
-    fun leavingDuringStopDoesNotReactivateTheSession() = test {
+    fun leavingAfterStopStillSendsTheRecording() = test {
         recorder.stopDelay = 0.1
         recordAndStop()
         turn.tearDown()
         assertEquals(listOf("deactivate", "conversation.ended"), audio.events.takeLast(2))
+        wait("finalized") { backend.log.contains("finalize total=2 parent=50 model=gpt-6-luna") }
         delay(200)
         assertFalse(audio.events.contains("category.playback"))
+        assertEquals("nobody waits for a reply", State.IDLE, turn.state)
+        assertFalse(backend.log.contains("status"))
+        assertEquals(listOf("sid-1"), recorder.forgotten)
+        assertTrue(notices.toasts.isEmpty())
+    }
+
+    // What went wrong with it is still said, without the error sound: another recording may run.
+    @Test
+    fun aRecordingLeftAfterStopSaysWhatWentWrong() = test {
+        recorder.stopDelay = 0.1
+        recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1))
+        recordAndStop()
+        turn.tearDown()
+        wait("said") { notices.toasts.isNotEmpty() }
+        assertEquals(listOf(VoiceTurnController.MISSING_CHUNKS_MESSAGE), notices.toasts)
+        assertEquals(listOf("sid-1"), recorder.letGone)
         assertFalse(backend.log.any { it.startsWith("finalize") })
-        // Android: the stop's job ran although it was cancelled before it started.
-        assertTrue("the recorder stopped, its uploads finished", recorder.calls.contains("stop"))
+        assertEquals(0, errorSounds)
+        assertFalse(turn.hasError)
+    }
+
+    // The account signed out meanwhile: nothing of it can be sent now, and there is nobody to tell.
+    @Test
+    fun aRecordingStoppedAtASignOutSaysNothing() = test {
+        recorder.stopDelay = 0.1
+        recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1), gone = true)
+        recordAndStop()
+        turn.tearDown()
+        delay(200)
+        assertTrue(notices.toasts.isEmpty() && notices.lasting.isEmpty())
+        assertFalse(backend.log.contains("discard") || backend.log.any { it.startsWith("finalize") })
     }
 
     // M10: returning to the Voice screen must not apply its route parameters again.
@@ -1054,7 +1084,7 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         wait("discard") { backend.log.contains("discard") }
         assertEquals(listOf("sid-1"), backend.discarded)
         assertEquals(listOf("sid-1"), recorder.forgotten)
-        assertEquals(emptyList<String>(), backend.released)
+        assertEquals(emptyList<String>(), recorder.letGone)
     }
 
     // #753: leaving mid-recording queues the unfinished piece (the recorder's
@@ -1067,8 +1097,7 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         turn.tearDown()
         assertEquals("leave", recorder.calls.first { it == "leave" || it == "cancel" })
         assertEquals(State.IDLE, turn.state)
-        wait("released") { backend.released == listOf("sid-1") }
-        assertEquals(listOf("sid-1"), recorder.forgotten)
+        wait("let go") { recorder.letGone == listOf("sid-1") }
         assertFalse(backend.log.contains("discard"))
         assertFalse("left, not finished", backend.log.any { it.startsWith("finalize") })
     }
@@ -1079,20 +1108,18 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         wait("recording") { turn.state == State.RECORDING }
         turn.pauseRecording()
         turn.tearDown()
-        wait("released") { backend.released == listOf("sid-1") }
+        wait("let go") { recorder.letGone == listOf("sid-1") }
         assertTrue(recorder.calls.contains("leave"))
     }
 
-    // #753: pieces still on the phone (offline) stay queued; released before
-    // they land, the session could be continued over their numbers.
+    // #753: pieces still on the phone (offline) stay queued; the session is released once they are sent.
     @Test
-    fun leavingWithPiecesStillOnThePhoneDoesNotReleaseTheSession() = test {
+    fun leavingWithPiecesStillOnThePhoneKeepsThem() = test {
         recorder.leaveResult = RecordingLeft.Pending("sid-1")
         turn.start()
         wait("recording") { turn.state == State.RECORDING }
         turn.tearDown()
-        delay(100)
-        assertEquals(emptyList<String>(), backend.released)
+        wait("let go") { recorder.letGone == listOf("sid-1") }
         assertEquals(emptyList<String>(), backend.discarded)
         assertEquals("its queued pieces stay", emptyList<String>(), recorder.forgotten)
     }
@@ -1110,7 +1137,6 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         delay(400)
         assertTrue(recorder.calls.contains("leave"))
         assertFalse("the held chunks never go", recorder.calls.any { it.startsWith("release from") })
-        assertEquals(emptyList<String>(), backend.released)
         assertEquals(emptyList<String>(), backend.discarded)
         assertEquals(emptyList<String>(), recorder.forgotten)
     }
@@ -1199,8 +1225,68 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertFalse(backend.log.any { it.startsWith("finalize") })
         assertFalse(backend.log.contains("discard"))
         assertFalse("the queued chunks stay on the phone", recorder.calls.contains("forget"))
+        assertEquals("sent when that works again, then offered", listOf("sid-1"), recorder.letGone)
         assertEquals(listOf(VoiceTurnController.MISSING_CHUNKS_MESSAGE), notices.toasts)
         assertFalse(audio.cueOn)
+    }
+
+    // #755: the server refused the recording's audio (the usage limit, too many
+    // open recordings). The turn stops at once and says why in the server's
+    // words, on the screen until dismissed and as a notification; never as a
+    // missing connection. Nothing is finalized: the audio stays on the phone.
+    @Test
+    fun aRefusedRecordingStopsAtOnceInTheServersWords() = test {
+        val words = "You have several recordings that are not finished. Save, finish or discard one of them, then start a new one."
+        recorder.outcome = UploadOutcome(produced = 2, stored = 0, failed = listOf(0, 1), refusal = words)
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+
+        recorder.onRefused?.invoke()
+
+        assertEquals(State.STOPPING, turn.state)
+        wait("ended") { turn.state == State.IDLE }
+        assertTrue(recorder.calls.contains("stop"))
+        assertFalse(backend.log.toString(), backend.log.any { it.startsWith("finalize") })
+        assertEquals(listOf(words), notices.lasting)
+        assertEquals("nothing about the connection", emptyList<String>(), notices.toasts)
+        assertEquals(listOf(LocalNotice.RECORDING_STOPPED), notices.notified)
+        assertEquals(listOf<String?>(words), notices.notifiedBodies)
+        assertEquals(1, errorSounds)
+        assertTrue(turn.hasError)
+        assertEquals(listOf("sid-1"), recorder.letGone)
+    }
+
+    // A.247: another device went on with the recording, or it was ended there. Recording stops here at once and says
+    // so, also to whoever has the phone in a pocket; what is not sent yet is sent, and nothing is finalized.
+    @Test
+    fun aRecordingContinuedElsewhereStopsAndSaysSo() = test {
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+
+        recorder.onElsewhere?.invoke(RecordingDevice.TAKEN_OVER_MESSAGE)
+
+        assertEquals(State.IDLE, turn.state)
+        assertTrue("left with its last piece, not cancelled", recorder.calls.contains("leave") && !recorder.calls.contains("cancel"))
+        wait("let go") { recorder.letGone == listOf("sid-1") }
+        assertEquals(listOf(RecordingDevice.TAKEN_OVER_MESSAGE), notices.lasting)
+        assertEquals(listOf(LocalNotice.RECORDING_STOPPED), notices.notified)
+        assertEquals(listOf<String?>(RecordingDevice.TAKEN_OVER_MESSAGE), notices.notifiedBodies)
+        assertEquals(1, errorSounds)
+        assertFalse(backend.log.contains("discard") || backend.log.any { it.startsWith("finalize") })
+        // The next recording is a new one.
+        turn.start()
+        wait("recording again") { turn.state == State.RECORDING }
+    }
+
+    // The same, learned only while Stop sent the last pieces.
+    @Test
+    fun aRecordingThatTurnsOutToBeElsewhereAtStopIsNotFinalized() = test {
+        recorder.outcome = UploadOutcome(produced = 2, stored = 2, failed = emptyList(), elsewhere = RecordingDevice.ENDED_MESSAGE)
+        recordAndStop()
+        wait("ended") { turn.state == State.IDLE }
+        assertEquals(listOf(RecordingDevice.ENDED_MESSAGE), notices.lasting)
+        assertFalse(backend.log.any { it.startsWith("finalize") })
+        assertEquals(listOf("sid-1"), recorder.letGone)
     }
 
     // The server took no more of the recording (past what one recording may
@@ -1290,8 +1376,8 @@ class VoiceTurnTest : VoiceTurnTestBase() {
 
     // #736: Voice does not read the transcription stream, so it says the
     // two-hour message itself once its recording holds two hours of audio. Once
-    // per recording; the recording goes on; not a failure, so no sound and no
-    // notification.
+    // per recording, with the chime and a notification (A.249); the recording
+    // goes on; not a failure, so no error sound.
     @Test
     fun pastTwoHoursOfAudioVoiceSaysTheRestIsNotTurnedIntoText() = test {
         assertEquals(2.0 * 60 * 60, VoiceTurnController.Timings().untranscribed, 0.0)
@@ -1310,17 +1396,26 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertEquals("the words dictation and the web say", RecordingLimits.TOO_LONG_MESSAGE, RecordingLimits.untranscribedMessage(RecordingLimits.TOO_LONG_CODE))
         assertEquals(State.RECORDING, turn.state)
         assertEquals(0, errorSounds)
-        assertEquals(emptyList<LocalNotice>(), notices.notified)
+        assertEquals("one chime", 1, audio.events.count { it == "sound.59" })
+        assertEquals(listOf(LocalNotice.TEXT_ENDED), notices.notified)
+        assertEquals(RecordingLimits.TOO_LONG_MESSAGE, "${LocalNotice.TEXT_ENDED.title}. ${LocalNotice.TEXT_ENDED.body}")
         assertEquals(emptyList<String>(), notices.toasts)
     }
 
-    // A recording continued past two hours (its earlier chunks count) says it at once.
+    // A recording continued past two hours (its earlier chunks count) says it
+    // at once, and only it: not the 59-minute warning too (A.249).
     @Test
     fun aContinuedRecordingPastTwoHoursSaysItAtOnce() = test {
         turn.timings.untranscribed = 60.0
-        val draft = draft("""{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":4,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}""")
-        turn.resumeInterrupted(draft) // 4 chunks of 15 s, then 3 s here
+        turn.timings.longRecording = 30.0
+        val draft = draft("""{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":9,"recorded_seconds":60,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}""")
+        turn.resumeInterrupted(draft) // a minute in nine short chunks, then 3 s here
         wait("said") { notices.lasting == listOf(RecordingLimits.TOO_LONG_MESSAGE) }
+        delay(50)
+        assertEquals("the length the server measured, not 15 s a chunk", 63.0, turn.elapsed, 0.0)
+        assertEquals(1, audio.events.count { it == "sound.59" })
+        assertEquals(emptyList<String>(), notices.toasts)
+        assertEquals(listOf(LocalNotice.TEXT_ENDED), notices.notified)
     }
 
     // Each recording of the conversation says it when it gets there.
@@ -1529,6 +1624,45 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertEquals(listOf("Transcription is taking too long. Your recording is saved; try again in a moment."), notices.toasts)
         assertEquals(1, errorSounds)
         wait("deactivated after the sound") { deactivatedAfterTheSound() }
+    }
+
+    /** A.249: Loore has the recording, but its text is not there a minute later. */
+    @Test
+    fun aTextThatIsLateIsSaidOnce() = test {
+        turn.timings.statusPoll = 1.0
+        turn.timings.statusGiveUp = 15.0 * 60
+        backend.statuses = mutableListOf(status("finalizing"))
+        recordAndStop()
+        wait("transcribing") { turn.state == State.TRANSCRIBING }
+        delay(58_000)
+        assertEquals(emptyList<String>(), notices.toasts)
+        delay(4_000)
+        val late = "The text of your recording is taking longer than usual. What you said is saved, and Loore keeps trying. You don't have to wait here."
+        assertEquals(listOf(late), notices.toasts)
+        delay(300_000)
+        assertEquals("once", listOf(late), notices.toasts)
+        assertEquals("one chime", 1, audio.events.count { it == "sound.59" })
+        assertEquals("nothing failed", 0, errorSounds)
+        assertEquals(listOf(LocalNotice.TEXT_LATE), notices.notified)
+        assertEquals(late, "${LocalNotice.TEXT_LATE.title}. ${LocalNotice.TEXT_LATE.body}")
+        assertEquals(State.TRANSCRIBING, turn.state)
+        assertEquals(emptyList<Int>(), notices.dismissed)
+        assertFalse(notices.withdrawn.contains(LocalNotice.TEXT_LATE))
+
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        wait("the text is there") { turn.state != State.TRANSCRIBING }
+        assertEquals("it goes with the wait", listOf(1), notices.dismissed)
+        assertEquals(LocalNotice.TEXT_LATE, notices.withdrawn.last())
+    }
+
+    /** The server could not finish it and offers it as an unfinished one (A.249). */
+    @Test
+    fun aRecordingTheServerGaveBackSounds() = test {
+        backend.statuses = mutableListOf(status("finalizing"), status("recording"))
+        recordAndStop()
+        wait("idle") { turn.state == State.IDLE }
+        assertEquals(listOf("Loore couldn't finish your recording. What you said is kept: open Voice to continue or discard it."), notices.toasts)
+        assertEquals(1, errorSounds)
     }
 
     @Test
@@ -1756,6 +1890,16 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertFalse(backend.log.any { it.startsWith("init") })
         assertEquals(9, turn.threadParentId)
         assertEquals(listOf("old"), backend.claimed)
+        assertEquals("its release, if one is on its way, is waited for", listOf("old"), recorder.claiming)
+        assertEquals("nobody has it", emptyList<String>(), backend.takenOver)
+    }
+
+    // A.247: "Continue here" at a recording that another device still holds.
+    @Test
+    fun continuingHereTakesTheRecordingOverFromTheOtherDevice() = test {
+        turn.resumeInterrupted(draft("""{"id":3,"session_id":"old","chunk_count":4,"streaming_mime_type":"audio/mp4","live_elsewhere":true}"""))
+        wait("recording") { turn.state == State.RECORDING }
+        assertEquals(listOf("old"), backend.takenOver)
     }
 
     // #388: the claim names where the continuation starts (a chunk stored since
@@ -1796,7 +1940,20 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         backend.finalizeError = ApiError.Server(409, ServerErrorBody(error = "x", code = RecordingDevice.TAKEN_OVER_CODE))
         recordAndStop()
         wait("ended") { turn.state == State.IDLE }
-        assertEquals(RecordingDevice.TAKEN_OVER_MESSAGE, notices.toasts.last())
+        assertEquals(listOf(RecordingDevice.TAKEN_OVER_MESSAGE), notices.lasting)
+        assertEquals(listOf("sid-1"), recorder.letGone)
+    }
+
+    // A.247: it was ended elsewhere, and the server says what became of it.
+    @Test
+    fun aFinalizeOfARecordingThatEndedElsewhereSaysTheServersWords() = test {
+        val words = "This recording was ended in another tab or on another device. What you said is kept on Loore."
+        backend.finalizeError = ApiError.Server(409, ServerErrorBody(error = words, code = RecordingDevice.ENDED_CODE))
+        recordAndStop()
+        wait("ended") { turn.state == State.IDLE }
+        assertEquals(listOf(words), notices.lasting)
+        assertEquals(listOf(LocalNotice.RECORDING_STOPPED), notices.notified)
+        assertEquals(listOf("sid-1"), recorder.letGone)
     }
 
     @Test

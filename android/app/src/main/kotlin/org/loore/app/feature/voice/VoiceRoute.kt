@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import org.loore.app.state.AppContainer
 import org.loore.app.state.SessionModels
 import org.loore.core.nav.AppRoute
@@ -66,12 +67,6 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
             }
 
             override fun voiceScreenVisible(visible: Boolean) = audio.setVoiceScreenVisible(visible)
-
-            override fun forgetLocalChunks(sessionId: String) = container.uploads.uploader.forget(sessionId)
-
-            override suspend fun awaitAbandonedReleased() {
-                container.uploads.releasing?.join()
-            }
         }
     }
     val scope = rememberCoroutineScope()
@@ -92,6 +87,8 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
     }
     DisposableEffect(model) {
         model.appear()
+        // A new conversation goes by the account's AI usage, which can have changed on another device.
+        if (model.routeThreadId == null) models.scope.launch { container.app.refreshAccountDefaults() }
         onDispose { model.disappear() }
     }
     LaunchedEffect(model) { model.load() }

@@ -23,6 +23,8 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import AccountPage from './AccountPage';
+import { fakeIndexedDB } from '../testing/fakeBrowserStore';
+import { keepChunk } from '../utils/unsentAudio';
 
 const info = {
   grace_days: 30, username_reserve_days: 365, confirm_by_email: true,
@@ -86,8 +88,11 @@ test('an email account confirms by link: nothing is sent until the username is t
 });
 
 test('an account without email is scheduled at once and leaves the app', async () => {
-  mockPost.mockResolvedValue({ data: { status: 'scheduled', delete_on: '2026-11-08T12:00:00Z' } });
-  renderPage({ email: null, account_deletion: { ...info, confirm_by_email: false } });
+  const disk = fakeIndexedDB();
+  window.indexedDB = disk;
+  await keepChunk({ userId: 5, sessionId: 's1', chunkIndex: 0, blob: new Blob(['audio']), deviceKey: 'k' });
+  mockPost.mockResolvedValue({ data: { status: 'scheduled', delete_on: '2036-11-08T12:00:00Z' } });
+  renderPage({ id: 5, email: null, account_deletion: { ...info, confirm_by_email: false } });
   const dialog = openDialog().textContent;
   expect(screen.queryByText(/emails a confirmation link/)).toBeNull();
   expect(dialog).toMatch(/Your account is deleted at once and you are signed out everywhere/);
@@ -96,7 +101,11 @@ test('an account without email is scheduled at once and leaves the app', async (
   fireEvent.change(screen.getByLabelText(/type your username/i), { target: { value: 'alice' } });
   fireEvent.click(screen.getByRole('button', { name: /^delete my account signs you out now/i }));
   await waitFor(() => expect(assign).toHaveBeenCalledWith(
-    '/account-deleted?on=2026-11-08T12%3A00%3A00Z'));
+    '/account-deleted?on=2036-11-08T12%3A00%3A00Z'));
+  // Audio that waits in this browser stays as long as the account can be
+  // restored (#777).
+  expect(disk.rows('chunks')[0].goesAt).toBe(Date.parse('2036-11-08T12:00:00Z'));
+  delete window.indexedDB;
 });
 
 // The iPhone walk of 2026-12-12: the sentence above the button said "at
@@ -123,6 +132,26 @@ test('Keep my account and Escape close the dialog without sending', () => {
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(mockPost).not.toHaveBeenCalled();
+});
+
+test('while the request runs the dialog stays, and says when it failed', async () => {
+  let refuse;
+  mockPost.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+  renderPage();
+  openDialog();
+  fireEvent.change(screen.getByLabelText(/type your username/i), { target: { value: 'alice' } });
+  fireEvent.click(screen.getByRole('button', { name: /email me the confirmation link/i }));
+  const keep = screen.getByRole('button', { name: /keep my account/i });
+  expect(keep.disabled).toBe(true);
+  fireEvent.click(keep);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('dialog').parentElement);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  refuse({ response: { data: { error: 'Not now. Please try again.' } } });
+  await waitFor(() => expect(screen.getByText('Not now. Please try again.')).toBeTruthy());
+  expect(screen.getByLabelText(/type your username/i).value).toBe('alice');
+  fireEvent.click(keep);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 test('the dialog says a waiting content deletion is replaced, and how to remove X', () => {

@@ -386,14 +386,12 @@ class User(db.Model, UserMixin):
 
     # Flag: next profile generation should be a full regen (not incremental)
     profile_needs_full_regen = db.Column(db.Boolean, nullable=False, default=False)
-    # The version the user wrote that a rebuild or an import's re-tip in
-    # progress still has to merge into the new chain at its date (#183;
-    # tasks/exports.plan_user_version_merge): the newest one the old chain
-    # carried. The older ones it carries are merged before it, each at its
-    # date, only for the lines no newer one changed (#421;
-    # tasks/exports.user_versions_to_merge, user_merge_input). Cleared by the
-    # merge of this version and by any version the user saves. A plain id,
-    # not a foreign key.
+    # The newest version the user wrote that waits to be merged into the
+    # profile in use (#183). A copy of the last id of that profile's
+    # UserProfile.waiting_profile_ids, which is what the code reads (#619);
+    # this column counts only while the profile in use was saved before that
+    # list existed (utils/profile_edits.Versions.waiting). A plain id, not a
+    # foreign key.
     profile_pending_merge_id = db.Column(db.Integer, nullable=True)
 
     # --- Profile-generation batch pipeline (issue #173, Part A) ---
@@ -1250,6 +1248,12 @@ class Node(db.Model):
     # entry, for anything written in Loore, and for items imported
     # before this column existed. Says nothing about the content.
     split_item = db.Column(db.String(32), nullable=True, index=True)
+    # Which press of Send made this entry (utils/send_once, docs/SEND-ONCE.md):
+    # a SHA-256 of the form's random key, the text and its settings, so that
+    # Send pressed again after a lost answer finds the entry instead of
+    # making a second one (#1008). The key itself is not stored. NULL for
+    # every entry that no form with a key sent.
+    send_key = db.Column(db.String(64), nullable=True)
     # On a model-written node: "x_api" when the call that wrote it carried
     # posts Loore fetched through the X API (or text a model wrote from
     # them), so the text may repeat them (#689). The node is Chat at most,
@@ -1267,6 +1271,11 @@ class Node(db.Model):
             "human_owner_id", "source_key",
             name="uq_node_human_owner_source_key",
         ),
+        # One entry per press of Send (send_key above). Only the rows that
+        # have a key are in it.
+        db.Index("uq_node_human_owner_send_key", "human_owner_id",
+                 "send_key", unique=True,
+                 postgresql_where=db.text("send_key IS NOT NULL")),
         # The public listings (Commons feed, sitemap, a person's public
         # page) read the public nodes, newest first, and keep the tops of
         # threads (utils/public_threads). Public nodes are a small part
@@ -1662,7 +1671,9 @@ class Draft(db.Model):
     # A recording for whose text an AI usage was chosen since it began (A.245),
     # also the same one: the one it was started with, by which its audio is
     # turned into text (utils/recording_ai_usage). NULL: none was chosen, and
-    # ``ai_usage`` is the one it was started with.
+    # ``ai_usage`` is the one it was started with. A recording made for late
+    # pieces (A.247) has it from its start: the one of the recording they
+    # belong to.
     started_ai_usage = db.Column(db.String(20), nullable=True)
 
     # Server-side LLM generation: stores the LLM node ID when the finalize
@@ -1686,11 +1697,38 @@ class Draft(db.Model):
 
     # The device (or tab) that records this session (#388): its key is
     # set at init and by the claim of a device that continues the
-    # session. Chunks, finalize, release and the transcription stream
-    # sent with another key are refused, so two devices never record into
-    # one session. NULL for a session started by a client older than
-    # #388. See backend/utils/recording_device.py.
+    # session. Finalize, release and the transcription stream of another
+    # device are refused; its pieces are taken, each into the stretch it
+    # was recorded in (#769, utils/recording_pieces). NULL for a session
+    # started by a client older than #388. See
+    # backend/utils/recording_device.py.
     streaming_device_key = db.Column(db.String(64), nullable=True)
+
+    # When the writer's last audio came (or it started or claimed the
+    # recording). A recording that is only paused has other signs of life
+    # but no audio: those count for ALIVE_WITHOUT_AUDIO after it, and
+    # another device may take it over by hand once the audio is
+    # LIVE_SESSION_WINDOW_SEC old (utils/streaming_session, #752). NULL for
+    # a recording started before this was kept.
+    streaming_audio_at = db.Column(db.DateTime, nullable=True)
+    # The writer said it still holds the recording (paused, or sending):
+    # live until then (POST /streaming/<id>/alive, #752).
+    streaming_alive_until = db.Column(db.DateTime, nullable=True)
+    # What the writer's Stop announced: one past the last piece of its
+    # stretch (utils/recording_pieces); streaming_total_chunks is the
+    # count of the whole recording's pieces. NULL until then, and for a
+    # recording that ended without its writer's Stop.
+    streaming_end_index = db.Column(db.Integer, nullable=True)
+    # From here on the recording takes no more pieces: its text is put
+    # together, or it was taken by a form or saved. What still comes gets a
+    # recording of its own (utils/recording_pieces, #752, #987).
+    streaming_closed_at = db.Column(db.DateTime, nullable=True)
+    # What the writer's Stop asked for (label, thread, model, app), for the
+    # task that finishes the recording, and how many of its runs began and
+    # never ended; and when that task last showed itself. When it is lost,
+    # another run follows (utils/recording_finish). NULL before the Stop.
+    streaming_finish = db.Column(db.JSON, nullable=True)
+    streaming_finish_at = db.Column(db.DateTime, nullable=True)
 
     # An edit draft (node_id): the entry's text the form was opened on, as
     # the form sends it with each autosave; encrypted like content. When it
@@ -1700,6 +1738,14 @@ class Draft(db.Model):
     # the older text over a newer one. NULL for new-entry drafts and for
     # drafts saved by clients that don't send it.
     base_content = db.Column(db.Text, nullable=True)
+
+    # The writing form that wrote this draft last (a random key of its own)
+    # and the revision of its text then (A.246). No key: a client that
+    # doesn't name its form wrote it, or was given it. No revision: no form
+    # has written there since A.246, only a recording's transcription has.
+    # See backend/utils/draft_forms.py.
+    form_key = db.Column(db.String(64), nullable=True)
+    form_revision = db.Column(db.Integer, nullable=True)
 
     # Relationships
     user = db.relationship("User", backref="drafts")
@@ -1768,11 +1814,25 @@ class UserProfile(db.Model):
     parent_profile_id = db.Column(
         db.Integer, db.ForeignKey("user_profile.id"), nullable=True
     )
-    # On a merge step of a rebuild (#183): the version the user wrote that
-    # this version merged into the rebuilt chain. A later rebuild finds the
-    # user's version through it (tasks/exports.carried_user_version). A
-    # plain id, not a foreign key: it only points within one user's rows.
+    # On a merge step of a rebuild (#183) and a window set's final: the
+    # version the user wrote that this version merged, the newest when it
+    # merged several. A plain id, not a foreign key: it only points within
+    # one user's rows.
     merged_profile_id = db.Column(db.Integer, nullable=True)
+    # Every version of the user's this one merged, oldest first, also one
+    # of which nothing was left to merge because newer ones changed its
+    # lines again (#619; utils/profile_edits). A window set's final names
+    # every one it stands for, those its base contains too. A later rebuild
+    # finds the user's versions through it. Null where nothing was merged,
+    # and on a merge saved before the list existed: that one read
+    # ``merged_profile_id`` and the older rounds of edits it carries.
+    merged_profile_ids = db.Column(db.JSON, nullable=True)
+    # The versions of the user's this one does not contain and that are
+    # still to be merged into the profile, oldest first, as of when it was
+    # saved (#619; utils/profile_edits.note_waiting). Null on versions
+    # saved before the list existed and on those that are never the
+    # profile in use (a set's windows and groups, a version marked None).
+    waiting_profile_ids = db.Column(db.JSON, nullable=True)
     # Independent versions of a large build (#545,
     # backend/tasks/profile_windows.py): the window set a "window",
     # "window_skip", "group" or final "integration" row belongs to. Every
@@ -2271,7 +2331,10 @@ class NodeTranscriptChunk(db.Model):
     node_id = db.Column(db.Integer, db.ForeignKey("node.id"), nullable=True)
     # Session ID for draft-based streaming (links to Draft.session_id)
     session_id = db.Column(db.String(36), nullable=True, index=True)
-    # Zero-based index of the chunk
+    # The chunk's place in the recording. A recording's own numbers start at
+    # 0; each device that continues it counts from the next multiple of
+    # recording_pieces.STRETCH_STEP (#769), so the order of the numbers is
+    # the order of the recording, and two devices never share one.
     chunk_index = db.Column(db.Integer, nullable=False)
     # Transcribed text for this chunk
     text = db.Column(db.Text, nullable=True)
@@ -2289,10 +2352,11 @@ class NodeTranscriptChunk(db.Model):
     # transcribed (utils/recording_limits.MAX_TRANSCRIBED_SECONDS). NULL for
     # rows transcribed before it was kept, and for the other rows of a batch.
     audio_seconds = db.Column(db.Float, nullable=True)
-    # Seconds of audio this chunk is sent with, once the transcription task
-    # has measured it (the part's length on its first chunk, 0 on the
-    # others); NULL before. While the chunk waits for its transcript it
-    # counts toward the account's usage at a start
+    # Seconds of audio of this chunk, once the transcription task has
+    # measured it (the part's length on its first chunk, 0 on the others);
+    # NULL before. Their sum is how long the recording is
+    # (utils/recording_limits.length_refusal). While the chunk waits for its
+    # transcript it counts toward the account's usage at a start
     # (utils/recording_limits.pending_audio_seconds).
     pending_seconds = db.Column(db.Float, nullable=True)
 
@@ -2312,6 +2376,87 @@ class NodeTranscriptChunk(db.Model):
     def get_text(self) -> str:
         """Get decrypted text."""
         return decrypt_content(self.text)
+
+
+class StreamingRecording(db.Model):
+    """What Loore remembers of a recording beside its draft (A.247,
+    utils/recording_pieces): how many stretches were begun and, once it
+    ended, what a piece that still comes needs to get a recording of its
+    own: the label, the place and the settings. Nothing that was said.
+
+    Written at the recording's start and kept for MEMORY_KEPT_FOR after its
+    end and the last piece of it (recording_pieces.forget_ended, daily). Gone earlier with the
+    account (utils/user_purge) and with an entry that is deleted for good
+    (tasks/node_cleanup). The entry and the place are plain numbers, not
+    foreign keys: a deleted entry never waits for this row."""
+    __tablename__ = "streaming_recording"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    # The recording (Draft.session_id while it is there).
+    session_id = db.Column(db.String(36), nullable=False)
+    # Stretches begun so far: one at the start, one more at each claim.
+    stretches = db.Column(db.Integer, nullable=False, default=1)
+    # A recording of its own for pieces that had no place any more: the
+    # recording they were sent for, why (recording_pieces.ENDED, ...), and
+    # the first stretch recorded into this one itself (the ones before it
+    # are the other recording's).
+    recovered_from = db.Column(db.String(36), nullable=True, index=True)
+    recovered_because = db.Column(db.String(20), nullable=True)
+    own_from = db.Column(db.Integer, nullable=False, default=0)
+    # When a form last asked for the text of what was left behind here
+    # (transcribe-remaining): what comes while it waits becomes text at
+    # once. NULL again once somebody goes on recording.
+    text_asked_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    # Written when it ends.
+    ended_at = db.Column(db.DateTime, nullable=True, index=True)
+    ended_how = db.Column(db.String(20), nullable=True)
+    # The entry it became, if any.
+    node_id = db.Column(db.Integer, nullable=True, index=True)
+    # Its last writer, and whether that one's own Stop ended it.
+    device_key = db.Column(db.String(64), nullable=True)
+    finished = db.Column(db.Boolean, nullable=True)
+    parent_id = db.Column(db.Integer, nullable=True)
+    # The next four as its draft had them (the same names).
+    label = db.Column(db.String(20), nullable=True)
+    privacy_level = db.Column(db.String(20), nullable=True)
+    ai_usage = db.Column(db.String(20), nullable=True)
+    started_ai_usage = db.Column(db.String(20), nullable=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "session_id",
+                            name="uq_streaming_recording_session"),
+    )
+
+
+class StreamingPiece(db.Model):
+    """One piece of audio the server has said yes to (A.247,
+    utils/recording_pieces): the recording and the number it was sent for,
+    a digest of its bytes, and the recording that holds it. "Already there"
+    is said only of the same digest (#769). Kept and deleted with its
+    StreamingRecording.
+
+    *header*: for a piece that opens an audio stream, the stream's
+    technical header (the init segment as stored, no sound), which every
+    later piece of that stretch needs to be read. *header_ext*: its file
+    ending, e.g. ".mp4.enc"."""
+    __tablename__ = "streaming_piece"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    session_id = db.Column(db.String(36), nullable=False)
+    chunk_index = db.Column(db.Integer, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False)
+    stored_in = db.Column(db.String(36), nullable=False)
+    header = db.Column(db.LargeBinary, nullable=True)
+    header_ext = db.Column(db.String(12), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "session_id", "chunk_index", "sha256",
+                            name="uq_streaming_piece"),
+        db.Index("ix_streaming_piece_stored_in", "stored_in", "chunk_index"),
+    )
 
 
 class APICostLog(db.Model):
@@ -4405,6 +4550,12 @@ _install_hidden_rows()
 from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
 
 _install_feedback_notice()
+
+# What a recording leaves behind for a piece that comes after its end is
+# written when its draft goes, whichever route deletes it (A.247).
+from backend.utils.recording_pieces import install as _install_recording_pieces  # noqa: E402
+
+_install_recording_pieces()
 
 # A review account's rows stay private and its AI usage None, whatever a
 # route sets (utils/review_account._keep_closed).

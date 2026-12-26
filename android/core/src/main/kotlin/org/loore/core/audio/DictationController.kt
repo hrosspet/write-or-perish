@@ -48,7 +48,7 @@ import kotlin.math.roundToLong
  * Called on the main thread.
  */
 interface DictationPlatform {
-    /** This install's recording key (#388), sent with init, finalize, release and the stream. */
+    /** This install's recording key (#388), sent with every request about a recording. */
     val deviceKey: String
 
     /** A debug build reads a file instead of the microphone: no permission is asked. */
@@ -79,7 +79,9 @@ interface DictationPlatform {
     fun playErrorSound()
     fun playInterruptionAlert()
     fun playLongRecordingWarning()
-    fun postNotice(notice: LocalNotice)
+
+    /** [body]: the notification's text, else the notice's own. */
+    fun postNotice(notice: LocalNotice, body: String? = null)
     fun withdrawNotice(notice: LocalNotice)
 
     /** [dictation] records now: interruptions and the headset's loss go to it. */
@@ -148,7 +150,9 @@ class DictationController(
         val tick: Double = 0.25,
         val statusPoll: Double = 2.0,
         val statusGiveUp: Double = 15.0 * 60,
+        val textLate: Double = RecordingLimits.TEXT_LATE_SECONDS,
         val longRecording: Double = 59.0 * 60,
+        val untranscribed: Double = RecordingLimits.TRANSCRIBED_SECONDS,
         val stream: SseClient.Options = STREAM_OPTIONS,
     )
 
@@ -160,6 +164,8 @@ class DictationController(
         var session: (String) -> Unit = {},
         /** The whole transcript so far. */
         var transcript: (String) -> Unit = {},
+        /** Another device goes on with the recording, or it has ended (A.247); [failed] follows with the words. */
+        var elsewhere: () -> Unit = {},
         /** Transcription finished: the session id (for `save-as-node`) and the transcript. */
         var finished: (String, String) -> Unit = { _, _ -> },
         /** Failed or refused; the flag: a refusal already shown (spend cap toast, subscription banner). */
@@ -194,8 +200,8 @@ class DictationController(
     private var copyBroken = false
     private var warned = false
 
-    /** Codes already said for this recording's audio kept without its text (`RecordingLimits`): once each. */
-    private val untranscribedNoticed = mutableSetOf<String>()
+    /** This recording's end of the text was said ([sayTextEnded]). */
+    private var textEndedSaid = false
     private var interruptionToast: Int? = null
 
     /** The current hold left the microphone running (a lost headset microphone, #423). */
@@ -234,7 +240,7 @@ class DictationController(
         _snapshot.update { it.copy(hasRecording = false, elapsed = 0.0) }
         discardCopy()
         warned = false
-        untranscribedNoticed.clear()
+        textEndedSaid = false
         flowJob = scope.launch { begin(gen, parentId, privacy, aiUsage, permissions) }
     }
 
@@ -306,8 +312,13 @@ class DictationController(
     }
 
     private fun wire(r: VoiceRecording) {
-        r.onFatal = { fatalUpload(it) }
+        r.onFatal = { cannotGoOn(it) }
+        r.onElsewhere = {
+            callbacks.elsewhere()
+            cannotGoOn(it)
+        }
         r.onLimit = { reachedLimit(it) }
+        r.onRefused = { stop() }
         r.onSourceEnded = { stop() }
         r.onSourceFailed = { holdForInterruption(DEVICE_CHANGE_MESSAGE) }
     }
@@ -354,10 +365,10 @@ class DictationController(
     private fun listen(sid: String, gen: Int) {
         val tracker = LastChunkTracker()
         // The device key (#388): a session another device continued answers
-        // `session_taken_over` and ends the stream.
-        val stream = openStream.open(
-            ApiPath.sseDraftTranscription(sid), listOf("device_key" to platform.deviceKey), timings.stream, tracker::resumeQuery,
-        )
+        // `session_taken_over` and ends the stream. The server says it only to
+        // an app that keeps the audio it still holds (A.247).
+        val query = listOf("device_key" to platform.deviceKey, "keeps_audio" to "1")
+        val stream = openStream.open(ApiPath.sseDraftTranscription(sid), query, timings.stream, tracker::resumeQuery)
         sseJob = scope.launch {
             try {
                 stream.collect { message ->
@@ -367,7 +378,7 @@ class DictationController(
                     when (val e = TranscriptionStreamEvent.from(event)) {
                         is TranscriptionStreamEvent.ContentUpdate -> callbacks.transcript(e.content)
                         // Audio kept without its text (past the length one recording may have
-                        // transcribed): the recording goes on; said once, no error sound.
+                        // transcribed): the recording goes on; said once.
                         is TranscriptionStreamEvent.ChunkError -> noticeUntranscribed(e.code)
                         is TranscriptionStreamEvent.AllComplete -> {
                             val content = e.content
@@ -375,7 +386,7 @@ class DictationController(
                         }
                         // #388: another device continued this recording; the phone learns it here even while paused.
                         is TranscriptionStreamEvent.Other ->
-                            if (e.name == RecordingDevice.TAKEN_OVER_CODE) fatalUpload(RecordingDevice.TAKEN_OVER_MESSAGE)
+                            if (e.name == RecordingDevice.TAKEN_OVER_CODE) recorder?.continuedElsewhere()
                         else -> Unit
                     }
                 }
@@ -387,11 +398,22 @@ class DictationController(
         }
     }
 
-    /** A `chunk_error` that keeps the chunk's audio without its text: a toast once per code; nothing for a failure. */
+    /** A `chunk_error` that keeps the chunk's audio without its text says it, if this phone has not; nothing for a failure. */
     fun noticeUntranscribed(code: String?) {
-        val message = RecordingLimits.untranscribedMessage(code) ?: return
-        if (code == null || !untranscribedNoticed.add(code)) return
-        app.toasts.show(message, 10.0)
+        if (code == RecordingLimits.TOO_LONG_CODE) sayTextEnded()
+    }
+
+    /**
+     * From here on the recording is kept as audio, without its text: said
+     * once, with the chime and a notification (A.249; Voice says the same).
+     */
+    private fun sayTextEnded() {
+        if (textEndedSaid) return
+        textEndedSaid = true
+        warned = true
+        platform.playLongRecordingWarning()
+        app.toasts.show(RecordingLimits.TOO_LONG_MESSAGE, 10.0)
+        platform.postNotice(LocalNotice.TEXT_ENDED)
     }
 
     private fun startTicker(gen: Int) {
@@ -400,7 +422,9 @@ class DictationController(
             while (currentCoroutineContext().isActive && gen == generation && state == State.RECORDING) {
                 val now = recorder?.elapsed ?: 0.0
                 _snapshot.update { it.copy(elapsed = now) }
-                if (!warned && now >= timings.longRecording) {
+                if (now >= timings.untranscribed) {
+                    sayTextEnded()
+                } else if (!warned && now >= timings.longRecording) {
                     warned = true
                     platform.playLongRecordingWarning()
                     app.toasts.show(RecordingLimits.LONG_RECORDING_WARNING, 10.0)
@@ -425,95 +449,148 @@ class DictationController(
         // Started even when cancelled first (as a Swift task runs): the recorder
         // stops and its uploads finish whatever comes next.
         flowJob = scope.launch(start = CoroutineStart.ATOMIC) {
-            val outcome = withContext(NonCancellable) {
-                rec.stop().also {
-                    platform.deactivateRecording()
-                    platform.dictationStopped(this@DictationController)
-                }
-            }
-            if (gen != generation) return@launch
-            _snapshot.update { it.copy(elapsed = rec.elapsed) }
-            val fatal = outcome.fatalMessage
-            if (fatal != null) {
-                if (fatal == RecordingDevice.TAKEN_OVER_MESSAGE) rec.forget(sid)
-                platform.playErrorSound()
-                fail(fatal)
-                return@launch
-            }
-            if (outcome.produced == 0) {
-                discardQuietly(sid)
-                rec.forget(sid)
-                reset()
-                callbacks.failed(null, false)
-                return@launch
-            }
-            if (outcome.failed.isNotEmpty()) {
-                // Finalizing now would leave those chunks out of the transcript (B1).
-                platform.playErrorSound()
-                fail(VoiceTurnController.MISSING_CHUNKS_MESSAGE)
-                return@launch
-            }
+            var over = false
             try {
-                val body = buildJsonObject {
-                    put("total_chunks", outcome.totalForFinalize)
-                    put("device_key", platform.deviceKey)
+                val outcome = withContext(NonCancellable) {
+                    rec.stop().also {
+                        platform.deactivateRecording()
+                        platform.dictationStopped(this@DictationController)
+                    }
                 }
-                app.api.send(
-                    ApiRequest.json("POST", ApiPath.streamingFinalize(sid), body)
-                        .copy(timeoutSeconds = LiveVoiceBackend.FINALIZE_TIMEOUT_SECONDS),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val apiError = e as? ApiError
+                if (gen != generation) return@launch
+                _snapshot.update { it.copy(elapsed = rec.elapsed) }
                 when {
-                    // A retried finalize whose first answer was lost.
-                    apiError != null && VoiceTurnController.isAlreadyFinalizing(apiError) -> Unit
-                    // #388: another device continued the session.
-                    apiError?.code == RecordingDevice.TAKEN_OVER_CODE -> {
-                        if (gen != generation) return@launch
-                        platform.playErrorSound()
-                        fail(RecordingDevice.TAKEN_OVER_MESSAGE)
+                    // Another device goes on with it, or ended it (A.247): in the
+                    // server's words, also as a notification for a dictation in the background.
+                    outcome.elsewhere != null -> {
+                        callbacks.elsewhere()
+                        stopped(outcome.elsewhere)
                         return@launch
                     }
-                    else -> {
-                        if (gen != generation) return@launch
+                    outcome.fatalMessage != null -> {
                         platform.playErrorSound()
-                        fail(TRANSCRIPTION_FAILED_MESSAGE)
+                        fail(outcome.fatalMessage)
+                        return@launch
+                    }
+                    outcome.gone || outcome.produced == 0 -> {
+                        if (!outcome.gone) {
+                            discardQuietly(sid)
+                            rec.forget(sid)
+                            over = true
+                        }
+                        reset()
+                        callbacks.failed(null, false)
+                        return@launch
+                    }
+                    // Refused by the server (#755): in its words, as above.
+                    outcome.failed.isNotEmpty() && outcome.refusal != null -> {
+                        stopped(outcome.refusal)
+                        return@launch
+                    }
+                    // Finalizing now would leave those chunks out of the transcript (B1).
+                    outcome.failed.isNotEmpty() -> {
+                        platform.playErrorSound()
+                        fail(VoiceTurnController.MISSING_CHUNKS_MESSAGE)
                         return@launch
                     }
                 }
+                try {
+                    val body = buildJsonObject {
+                        put("total_chunks", outcome.totalForFinalize)
+                        put("device_key", platform.deviceKey)
+                    }
+                    app.api.send(
+                        ApiRequest.json("POST", ApiPath.streamingFinalize(sid), body)
+                            .copy(timeoutSeconds = LiveVoiceBackend.FINALIZE_TIMEOUT_SECONDS),
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Not when this was a retried finalize whose first answer was lost.
+                    if (!(e is ApiError && VoiceTurnController.isAlreadyFinalizing(e))) {
+                        if (gen != generation) return@launch
+                        val words = RecordingDevice.wordsAtStop(e)
+                        if (words != null) {
+                            callbacks.elsewhere()
+                            stopped(words)
+                        } else {
+                            platform.playErrorSound()
+                            fail(TRANSCRIPTION_FAILED_MESSAGE)
+                        }
+                        return@launch
+                    }
+                }
+                rec.forget(sid)
+                over = true
+                pollUntilDone(sid, gen)
+            } finally {
+                // Nobody here finishes it: it is offered to the person once the server has all of it.
+                if (!over) rec.letGo(sid)
             }
-            rec.forget(sid)
-            pollUntilDone(sid, gen)
         }
     }
 
-    /** After finalize (never before, #320): `/status` every 2 s until completed, at most 15 minutes. */
+    /** The recording ended here with the server's words, which the person may not see at once: the phone may be in a pocket. */
+    private fun stopped(words: String) {
+        platform.playErrorSound()
+        platform.postNotice(LocalNotice.RECORDING_STOPPED, words)
+        fail(words)
+    }
+
+    /**
+     * After finalize (never before, #320): `/status` every 2 s until completed,
+     * at most 15 minutes. How it ends otherwise is said, with the sound: the
+     * person may have put the phone away (A.249).
+     */
     private suspend fun pollUntilDone(sid: String, gen: Int) {
-        val deadline = System.nanoTime() + (timings.statusGiveUp * 1e9).toLong()
-        while (gen == generation && state == State.FINALIZING && System.nanoTime() < deadline &&
-            currentCoroutineContext().isActive
-        ) {
-            delay(millis(timings.statusPoll))
-            if (gen != generation || state != State.FINALIZING) return
-            val status = try {
-                app.api.get(ApiPath.streamingStatus(sid), poll = true, read = StreamingSessionStatus::from)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
+        var lateToast: Int? = null
+        try {
+            val began = System.nanoTime()
+            val deadline = began + (timings.statusGiveUp * 1e9).toLong()
+            while (gen == generation && state == State.FINALIZING && System.nanoTime() < deadline &&
+                currentCoroutineContext().isActive
+            ) {
+                delay(millis(timings.statusPoll))
+                if (gen != generation || state != State.FINALIZING) return
+                val status = try {
+                    app.api.get(ApiPath.streamingStatus(sid), poll = true, read = StreamingSessionStatus::from)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                when (status?.streamingStatus) {
+                    StreamingStatus.COMPLETED -> {
+                        complete(sid, status.content)
+                        return
+                    }
+                    StreamingStatus.FAILED -> {
+                        platform.playErrorSound()
+                        fail(TRANSCRIPTION_FAILED_MESSAGE)
+                        return
+                    }
+                    StreamingStatus.RECORDING -> {
+                        platform.playErrorSound()
+                        fail(VoiceTurnController.GIVEN_BACK_MESSAGE)
+                        return
+                    }
+                    else -> Unit
+                }
+                if (gen != generation || state != State.FINALIZING) return
+                if (lateToast == null && System.nanoTime() - began >= (timings.textLate * 1e9).toLong()) {
+                    platform.playLongRecordingWarning()
+                    platform.postNotice(LocalNotice.TEXT_LATE)
+                    lateToast = app.toasts.show(RecordingLimits.TEXT_LATE_MESSAGE, 24.0 * 60 * 60)
+                }
             }
-            when (status?.streamingStatus) {
-                StreamingStatus.COMPLETED -> {
-                    complete(sid, status.content)
-                    return
-                }
-                StreamingStatus.FAILED -> {
-                    fail(TRANSCRIPTION_FAILED_MESSAGE)
-                    return
-                }
-                else -> Unit
+            if (gen == generation && state == State.FINALIZING) {
+                platform.playErrorSound()
+                fail(VoiceTurnController.TRANSCRIPTION_SLOW_MESSAGE)
+            }
+        } finally {
+            lateToast?.let {
+                app.toasts.dismiss(it)
+                platform.withdrawNotice(LocalNotice.TEXT_LATE)
             }
         }
     }
@@ -617,7 +694,7 @@ class DictationController(
                 null
             } else {
                 generation += 1
-                val left = rec.leave(release = ::releaseQuietly, discard = ::discardQuietly)
+                val left = rec.leave(discard = ::discardQuietly)
                 listOf(sseJob, flowJob, tickJob).forEach { it?.cancel() }
                 platform.deactivateRecording()
                 platform.dictationStopped(this)
@@ -685,18 +762,20 @@ class DictationController(
         if (state == State.RECORDING) stop()
     }
 
-    private fun fatalUpload(message: String) {
+    /**
+     * Nothing more can be recorded into the session: the server could not read
+     * its audio, or another device goes on with it or ended it (A.247).
+     * Recording stops as when the form goes away ([leave]): the piece not yet
+     * cut is sent with the others, and nothing is finalized.
+     */
+    private fun cannotGoOn(message: String) {
         if (state != State.RECORDING) return
         generation += 1
-        recorder?.cancel()
-        // #388: the session is another device's now; its upload state here
-        // would drop the chunks of a later continue on this phone.
-        val sid = sessionId
-        if (message == RecordingDevice.TAKEN_OVER_MESSAGE && sid != null) recorder?.forget(sid)
+        recorder?.leave(discard = {})
         platform.deactivateRecording()
         platform.dictationStopped(this)
-        platform.playErrorSound()
-        fail(message)
+        endInterruption()
+        stopped(message)
     }
 
     private fun fail(message: String) {
@@ -706,15 +785,8 @@ class DictationController(
         callbacks.failed(message, false)
     }
 
-    private suspend fun discardQuietly(sid: String) = quietly { app.api.send(ApiRequest("DELETE", ApiPath.streamingDiscard(sid))) }
-
-    /** `POST …/release {device_key}`: this phone no longer records the session, so the server offers it for recovery now. */
-    private suspend fun releaseQuietly(sid: String) = quietly {
-        val body = buildJsonObject { put("device_key", platform.deviceKey) }
-        app.api.send(
-            ApiRequest.json("POST", ApiPath.streamingRelease(sid), body)
-                .copy(timeoutSeconds = LiveVoiceBackend.RELEASE_TIMEOUT_SECONDS),
-        )
+    private suspend fun discardQuietly(sid: String) = quietly {
+        app.api.send(ApiRequest("DELETE", ApiPath.streamingDiscard(sid), query = listOf("device_key" to platform.deviceKey)))
     }
 
     private suspend fun quietly(block: suspend () -> Unit) {

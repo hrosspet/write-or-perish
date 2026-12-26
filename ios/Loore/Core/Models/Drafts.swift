@@ -14,6 +14,32 @@ struct ChosenSettings: Equatable, Sendable {
         ChosenSettings(privacy: privacy ?? before?.privacy, aiUsage: aiUsage ?? before?.aiUsage)
     }
 
+    /// Those of these that `other` has none of.
+    func whereMissing(in other: ChosenSettings) -> ChosenSettings {
+        ChosenSettings(privacy: other.privacy == nil ? privacy : nil, aiUsage: other.aiUsage == nil ? aiUsage : nil)
+    }
+
+    /// Those of these that `other` has one of too.
+    func whereGiven(in other: ChosenSettings) -> ChosenSettings {
+        ChosenSettings(privacy: other.privacy == nil ? nil : privacy, aiUsage: other.aiUsage == nil ? nil : aiUsage)
+    }
+
+    /// Of each setting the stricter value of the two; where one has none, the other's.
+    func strictest(with other: ChosenSettings?) -> ChosenSettings {
+        func strictest<Level>(_ one: Level?, _ other: Level?, _ openness: (Level) -> Int) -> Level? {
+            guard let one, let other else { return one ?? other }
+            return openness(other) < openness(one) ? other : one
+        }
+        return ChosenSettings(privacy: strictest(privacy, other?.privacy, \.openness),
+                              aiUsage: strictest(aiUsage, other?.aiUsage, \.openness))
+    }
+
+    /// Those of these that `other` hasn't, nil for the others.
+    func without(_ other: ChosenSettings) -> ChosenSettings {
+        ChosenSettings(privacy: privacy == other.privacy ? nil : privacy,
+                       aiUsage: aiUsage == other.aiUsage ? nil : aiUsage)
+    }
+
     /// Those of these that are stricter than what a text has, nil for the others.
     func stricter(than has: ChosenSettings) -> ChosenSettings {
         func kept<Level>(_ own: Level?, _ has: Level?, _ openness: (Level) -> Int) -> Level? {
@@ -25,8 +51,19 @@ struct ChosenSettings: Equatable, Sendable {
     }
 }
 
-/// `GET/POST /api/drafts/` (typed-text autosave). A draft from an unfinished
-/// recording also carries `sessionId` + `hasStoredChunks` (run recovery).
+extension ChosenSettings: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case privacyLevel = "privacy_level"
+        case aiUsage = "ai_usage"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+    }
+}
+
+/// `GET/POST /api/drafts/` (typed-text autosave).
 struct Draft: Decodable, Identifiable, Sendable {
     var id: Int
     var content: String
@@ -36,38 +73,67 @@ struct Draft: Decodable, Identifiable, Sendable {
     var updatedAt: Date?
     var parentDeleted: Bool
     var warning: String?
+    /// The recording whose text this is: Send makes the entry of it, with its audio.
     var sessionId: String?
-    var hasStoredChunks: Bool
+    /// Nobody has ended that recording: its text is still to come, and the form
+    /// offers it (`recordingOnOffer`).
+    var isUnfinishedRecording: Bool { recordingOnOffer?.sessionId == sessionId && sessionId != nil }
+    /// A recording of this place that waits for the person: this one, else one beside
+    /// this text (#1027), else one that another tab or device holds (A.247).
+    var recordingOnOffer: InterruptedDraft?
+    /// What the server says about the recording: a part that came late, for one.
+    var note: String?
     /// Chosen for this text: of an older edit they belong to the offered text.
     var chosen: ChosenSettings
+    /// The server's name for the draft as it is now: this text with these settings
+    /// (docs/DRAFTS.md). nil: a server from before.
+    var version: String?
+    /// Both settings of the recording whose text this is, as they are now (A.247). nil: a typed text,
+    /// or an older server.
+    var recorded: ChosenSettings?
     /// An edit draft last saved before its entry changed (#761): not loaded in
     /// place of the entry's text.
     var olderThanEntry: Bool
     /// When the entry last changed (set with `olderThanEntry` or `olderDraft`).
     var entryUpdatedAt: Date?
-    /// An older edit kept beside this newer draft (#766): the person typed in
-    /// the entry's text while it was offered, and has not used or discarded it.
+    /// Another draft of the place, which lies under this one: an edit from before
+    /// (#766), what was typed before the recording that this is (#1027), a text of
+    /// another form (#1014).
     var olderDraft: OlderEdit?
 
-    /// An edit draft saved before its entry last changed (#761, #766).
+    /// A draft that is offered beside the form's text.
     struct OlderEdit: Decodable, Equatable, Sendable {
         var id: Int
         var content: String
         var updatedAt: Date?
         var chosen: ChosenSettings
+        var recorded: ChosenSettings?
+        /// The finished recording whose text this is, and what the server says about it.
+        var sessionId: String?
+        var note: String?
+        var version: String?
+        /// An edit written before the entry last changed.
+        var olderThanEntry: Bool
 
         enum CodingKeys: String, CodingKey {
-            case id, content
+            case id, content, version, note, recorded
             case updatedAt = "updated_at"
+            case sessionId = "session_id"
             case privacyLevel = "privacy_level"
             case aiUsage = "ai_usage"
+            case olderThanEntry = "older_than_entry"
         }
 
-        init(id: Int, content: String, updatedAt: Date?, chosen: ChosenSettings = ChosenSettings()) {
-            self.id = id
-            self.content = content
-            self.updatedAt = updatedAt
-            self.chosen = chosen
+        init(_ draft: Draft) {
+            id = draft.id
+            content = draft.content
+            updatedAt = draft.updatedAt
+            chosen = draft.chosen
+            recorded = draft.recorded
+            sessionId = draft.sessionId
+            note = draft.note
+            version = draft.version
+            olderThanEntry = draft.olderThanEntry
         }
 
         init(from decoder: Decoder) throws {
@@ -76,11 +142,17 @@ struct Draft: Decodable, Identifiable, Sendable {
             content = c.tolerant(.content, default: "")
             updatedAt = c.tolerant(.updatedAt)
             chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+            recorded = c.tolerant(.recorded)
+            sessionId = c.tolerant(.sessionId)
+            note = c.tolerant(.note)
+            version = c.tolerant(.version)
+            // A server from before offers no other edits.
+            olderThanEntry = c.tolerant(.olderThanEntry, default: version == nil)
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, content, warning
+        case id, content, warning, note, interrupted, version, recorded
         case nodeId = "node_id"
         case parentId = "parent_id"
         case createdAt = "created_at"
@@ -93,6 +165,7 @@ struct Draft: Decodable, Identifiable, Sendable {
         case olderThanEntry = "older_than_entry"
         case entryUpdatedAt = "entry_updated_at"
         case olderDraft = "older_draft"
+        case liveElsewhere = "live_elsewhere"
     }
 
     init(from decoder: Decoder) throws {
@@ -106,16 +179,36 @@ struct Draft: Decodable, Identifiable, Sendable {
         parentDeleted = c.tolerant(.parentDeleted, default: false)
         warning = c.tolerant(.warning)
         sessionId = c.tolerant(.sessionId)
-        hasStoredChunks = c.tolerant(.hasStoredChunks, default: false)
+        recordingOnOffer = sessionId != nil && c.tolerant(.hasStoredChunks, default: false)
+            ? try InterruptedDraft(from: decoder)
+            : c.tolerant(.interrupted) ?? InterruptedDraft(heldElsewhere: c.tolerant(.liveElsewhere))
+        note = c.tolerant(.note)
         chosen = ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+        version = c.tolerant(.version)
+        recorded = c.tolerant(.recorded)
         olderThanEntry = c.tolerant(.olderThanEntry, default: false)
         entryUpdatedAt = c.tolerant(.entryUpdatedAt)
         olderDraft = c.tolerant(.olderDraft)
     }
+
+    /// What was typed before a recording, as the draft of its place.
+    init(typed: OlderEdit) {
+        id = typed.id
+        content = typed.content
+        updatedAt = typed.updatedAt
+        parentDeleted = false
+        sessionId = typed.sessionId
+        note = typed.note
+        chosen = typed.chosen
+        version = typed.version
+        recorded = typed.recorded
+        olderThanEntry = false
+    }
 }
 
-/// An element of `GET /api/drafts/interrupted` (newest first).
-/// Resume at `max(chunk_index)+1` from `/status`, not at `chunkCount` (map B R3).
+/// A recording that waits for the person: an element of `GET /api/drafts/interrupted`
+/// (newest first), and the one of a writing form's place (`Draft.recordingOnOffer`).
+/// The claim names the number a continuation starts at, not `chunkCount`.
 struct InterruptedDraft: Decodable, Identifiable, Sendable {
     var id: Int
     var sessionId: String
@@ -123,6 +216,9 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
     var label: String?
     var content: String
     var chunkCount: Int
+    /// How long the recording is; its clock goes on from there (A.249). An
+    /// older server doesn't say: 15 s a chunk.
+    var recordedSeconds: Double
     var hasStoredChunks: Bool
     /// "audio/webm" | "audio/mp4" | nil
     var streamingMimeType: String?
@@ -130,18 +226,35 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
     var updatedAt: Date?
     var parentDeleted: Bool
     var warning: String?
+    /// Pieces of a recording that had no place in it any more (they came after
+    /// its end, for one), and why, for the person (A.247).
+    var note: String?
+    /// Another device still holds it, paused or without a connection. Taken up
+    /// here, it stops there.
+    var liveElsewhere: Bool
+    /// What it was spoken under, or what was chosen for it since. An older server names only what is
+    /// stricter than what a form starts with (A.245).
+    var chosen: ChosenSettings
 
     enum CodingKeys: String, CodingKey {
-        case id, label, content, warning
+        case id, label, content, warning, note, recorded
         case sessionId = "session_id"
         case parentId = "parent_id"
         case chunkCount = "chunk_count"
+        case recordedSeconds = "recorded_seconds"
         case hasStoredChunks = "has_stored_chunks"
         case streamingMimeType = "streaming_mime_type"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case parentDeleted = "parent_deleted"
+        case liveElsewhere = "live_elsewhere"
+        case privacyLevel = "privacy_level"
+        case aiUsage = "ai_usage"
     }
+
+    /// Whether this phone can go on recording it: a browser's WebM can't be
+    /// joined with what the phone records.
+    var canContinueHere: Bool { streamingMimeType == nil || streamingMimeType == "audio/mp4" }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -151,12 +264,25 @@ struct InterruptedDraft: Decodable, Identifiable, Sendable {
         label = c.tolerant(.label)
         content = c.tolerant(.content, default: "")
         chunkCount = c.tolerant(.chunkCount, default: 0)
+        recordedSeconds = c.tolerant(.recordedSeconds, default: Double(chunkCount) * 15)
         hasStoredChunks = c.tolerant(.hasStoredChunks, default: false)
         streamingMimeType = c.tolerant(.streamingMimeType)
         createdAt = c.tolerant(.createdAt)
         updatedAt = c.tolerant(.updatedAt)
         parentDeleted = c.tolerant(.parentDeleted, default: false)
         warning = c.tolerant(.warning)
+        note = c.tolerant(.note)
+        liveElsewhere = c.tolerant(.liveElsewhere, default: false)
+        chosen = c.tolerant(.recorded) ?? ChosenSettings(privacy: c.tolerant(.privacyLevel), aiUsage: c.tolerant(.aiUsage))
+    }
+
+    /// `live_elsewhere` in the answer about a writing form's place, also beside "No draft
+    /// found" (404): the recording itself, where the list above only marks it.
+    init?(heldElsewhere recording: JSONValue?) {
+        guard let recording, let data = try? JSONEncoder().encode(recording),
+              let held = try? APIClient.makeDecoder().decode(Self.self, from: data) else { return nil }
+        self = held
+        liveElsewhere = true
     }
 }
 
@@ -177,7 +303,8 @@ struct StreamingInitResponse: Decodable, Sendable {
 /// `POST /api/drafts/streaming/<sid>/claim` (200): this phone continues an
 /// interrupted recording and is its writer from now on (#388).
 struct StreamingClaimResponse: Decodable, Sendable {
-    /// One past the highest chunk the server has: the continuation starts here.
+    /// The first number of what is recorded from now on (A.247: 10,000 apart for each device
+    /// that goes on, so that no two share one; before that one past the highest it has).
     var nextChunkIndex: Int?
 
     enum CodingKeys: String, CodingKey {
@@ -245,9 +372,11 @@ struct StreamingSessionStatus: Decodable, Sendable {
     var warningCode: String?
     /// A device is recording it right now.
     var live: Bool
+    /// Both of its settings as they are now (A.247). nil: an older server.
+    var recorded: ChosenSettings?
 
     enum CodingKeys: String, CodingKey {
-        case chunks, content, warning, live
+        case chunks, content, warning, live, recorded
         case warningCode = "warning_code"
         case sessionId = "session_id"
         case draftId = "draft_id"
@@ -276,6 +405,7 @@ struct StreamingSessionStatus: Decodable, Sendable {
         warning = c.tolerant(.warning)
         warningCode = c.tolerant(.warningCode)
         live = c.tolerant(.live, default: false)
+        recorded = c.tolerant(.recorded)
     }
 
     /// Next chunk index to use when resuming (map B R3).

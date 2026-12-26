@@ -26,7 +26,8 @@ private fun JsonObject.flag(key: String) = this[key]?.jsonPrimitive?.boolean
 /**
  * A recorded entry in the writing form (ports of the recorded cases of
  * `SharedThreadTests` and `AutoReplyRefusalTests`, and of the form's
- * dictation hooks and recovered audio in `NodeFormModel.swift`).
+ * dictation hooks in `NodeFormModel.swift`). A recording that waits for the
+ * person: `LeftRecordingTest`.
  */
 class DictationFormTest : StubbedAppTest() {
     private var captured: NodeFormResult? = null
@@ -48,7 +49,6 @@ class DictationFormTest : StubbedAppTest() {
             } else {
                 null
             },
-            recoveryPoll = org.loore.core.net.Poller.Options(intervalMs = 20, maxDurationMs = 5_000, maxConsecutiveErrors = 1),
         ).also { it.onSuccess = { result -> captured = result } }
 
     /** Write New Entry with the stored Agentic Reply choice and Auto-generate on. */
@@ -94,20 +94,27 @@ class DictationFormTest : StubbedAppTest() {
         assertNull("AI usage None asks for no reply", sent["auto_generate"])
         assertEquals("hello", sent.str("content"))
         assertNull("sent once", model.streamingSessionId)
-        assertTrue(calls.contains("DELETE /api/drafts/"))
+        assertNotNull("whose text it is", sent.str("form_key"))
+        assertEquals("0", sent.str("revision"))
     }
 
     @Test
     fun textModeSavesARecordedEntryWithTheFormsSettings() = test {
         backend.stub { json(201, """{"id":31,"user_node_id":31}""") }
-        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.OFF, streamingSessionId = "s2"), app)
+        TextMode.submit(
+            NodeFormSubmission("hi", null, PrivacyLevel.PRIVATE, AIUsage.OFF, "k", streamingSessionId = "s2", formKey = "f", revision = 3), app,
+        )
         val plain = body("POST /api/drafts/streaming/s2/save-as-node")!!
+        assertEquals("f 3", "${plain.str("form_key")} ${plain.str("revision")}")
         assertEquals("private", plain.str("privacy_level"))
         assertEquals("none", plain.str("ai_usage"))
         assertNull(plain["agentic"])
         assertNull(plain["auto_generate"])
-        TextMode.submit(NodeFormSubmission("hi", null, PrivacyLevel.PUBLIC, AIUsage.TRAIN, streamingSessionId = "s3"), app)
+        TextMode.submit(
+            NodeFormSubmission("hi", null, PrivacyLevel.PUBLIC, AIUsage.TRAIN, "k", streamingSessionId = "s3", formKey = "f", revision = 4), app,
+        )
         val agentic = body("POST /api/drafts/streaming/s3/save-as-node")!!
+        assertEquals("f 4", "${agentic.str("form_key")} ${agentic.str("revision")}")
         assertEquals("public", agentic.str("privacy_level"))
         assertEquals("train", agentic.str("ai_usage"))
         assertEquals(true, agentic.flag("agentic"))
@@ -174,7 +181,7 @@ class DictationFormTest : StubbedAppTest() {
         model.streamingSessionId = "s1"
         model.submit()
         val sent = body(saveAsNode)!!
-        assertEquals(setOf("content", "privacy_level", "ai_usage"), sent.keys)
+        assertEquals(setOf("content", "privacy_level", "ai_usage", "send_key", "parent_id", "form_key", "revision"), sent.keys)
         assertEquals(40, captured?.id)
         assertEquals(PrivacyLevel.PRIVATE, captured?.privacy)
         assertFalse(calls.contains("POST /api/nodes/"))
@@ -331,13 +338,15 @@ class DictationFormTest : StubbedAppTest() {
 
     /**
      * Text mode's form outlives its screen; when Text mode leaves the stacks
-     * its recording is left for recovery and takes its live text with it.
+     * its recording is left, takes its live text with it and is offered at the
+     * next visit.
      */
     @Test
     fun aRecordingLeftByItsFormTakesItsTextAndKeepsWhatWasTyped() = test {
         backend.stub { r ->
             when (r.call) {
                 "POST /api/drafts/streaming/init" -> json(201, """{"session_id":"s1"}""")
+                "GET /api/drafts/" -> json(200, """{"id":5,"content":"Typed.","interrupted":{"id":6,"session_id":"s1"}}""")
                 else -> json(200, "{}")
             }
         }
@@ -353,78 +362,32 @@ class DictationFormTest : StubbedAppTest() {
         assertFalse(model.isRecording)
         assertNull(model.streamingSessionId)
         assertTrue(recorder.calls.contains("leave"))
-        assertTrue("released for the Voice page's recovery", eventually { calls.contains("POST /api/drafts/streaming/s1/release") })
-        assertFalse(calls.any { it.endsWith("/finalize") })
-    }
+        assertFalse(calls.any { it.endsWith("/finalize") || it.endsWith("/discard") })
+        assertNull(model.offer)
 
-    // Recovered audio
-
-    @Test
-    fun aRecoveredRecordingIsTranscribedIntoTheForm() = test {
-        backend.stub { r ->
-            when (r.call) {
-                "GET /api/drafts/" ->
-                    json(200, """{"id":12,"content":"","session_id":"r1","has_stored_chunks":true,"updated_at":"2026-12-11T09:00:00Z"}""")
-                "POST /api/drafts/streaming/r1/transcribe-remaining" -> json(200, """{"message":"ok"}""")
-                "GET /api/drafts/streaming/r1/status" ->
-                    json(200, """{"session_id":"r1","streaming_status":"completed","content":"words kept on the server","chunks":[]}""")
-                else -> json(200, """{"id":12,"content":"x","updated_at":"2026-12-11T10:00:00Z"}""")
-            }
-        }
-        val model = form(NodeFormConfig(parentId = null))
-        model.start()
-        assertEquals("words kept on the server", model.content)
-        assertEquals("r1", model.streamingSessionId)
-        assertTrue(model.hasDraft)
-        assertFalse(model.isRecoveringAudio)
-        val transcribe = calls.indexOf("POST /api/drafts/streaming/r1/transcribe-remaining")
-        assertTrue(transcribe >= 0 && transcribe < calls.indexOf("GET /api/drafts/streaming/r1/status"))
-        assertTrue("the text is saved in the draft", eventually { calls.contains("POST /api/drafts/") })
+        model.formAppeared()
+        assertTrue(eventually { model.offer != null })
+        assertEquals("Typed.", model.content)
+        assertNull(model.streamingSessionId)
     }
 
     /** What is written after "Discard draft" is no recording's text: it goes the way of a typed entry. */
     @Test
     fun afterDiscardDraftTheNextTextIsSentAsTyped() = test {
-        suspend fun discardsAndWrites(model: NodeFormModel, sent: String) {
-            backend.seen.clear()
-            model.discardDraft()
-            assertNull(model.streamingSessionId)
-            model.contentChanged("", "Typed.")
-            model.submit()
-            assertEquals("Typed.", body(sent)?.str("content"))
-            assertFalse("$calls", calls.any { it.endsWith("/save-as-node") })
-        }
         backend.stub { r ->
             when (r.call) {
-                "GET /api/drafts/" ->
-                    json(200, """{"id":12,"content":"","session_id":"r1","has_stored_chunks":true,"updated_at":"2026-12-11T09:00:00Z"}""")
-                "POST /api/drafts/streaming/r1/transcribe-remaining" -> json(500, """{"error":"boom"}""")
                 "POST /api/textmode/start" -> json(202, """{"conversation_id":1,"user_node_id":2,"llm_node_id":3}""")
-                "POST /api/nodes/" -> json(201, """{"id":20}""")
                 else -> json(200, """{"id":12,"content":"x","updated_at":"2026-12-11T10:00:00Z"}""")
             }
         }
-        val dictated = writeNewEntry(agentic = true)
-        dictated.dictationStarted()
-        dictated.dictationFinished("s1", "Said aloud.")
-        discardsAndWrites(dictated, "POST /api/textmode/start")
-
-        val recovered = form(NodeFormConfig(parentId = null))
-        recovered.start()
-        assertFalse("its text did not come", recovered.isRecoveringAudio)
-        discardsAndWrites(recovered, "POST /api/nodes/")
-    }
-
-    @Test
-    fun aDraftWithoutStoredChunksIsNotRecovered() = test {
-        backend.stub { r ->
-            if (r.call == "GET /api/drafts/") json(200, """{"id":12,"content":"typed","session_id":"r1","has_stored_chunks":false}""")
-            else json(200, "{}")
-        }
-        val model = form(NodeFormConfig(parentId = null))
-        model.start()
-        assertEquals("typed", model.content)
+        val model = writeNewEntry(agentic = true)
+        model.dictationStarted()
+        model.dictationFinished("s1", "Said aloud.")
+        model.discardDraft()
         assertNull(model.streamingSessionId)
-        assertFalse(calls.any { it.contains("/streaming/") })
+        model.contentChanged("", "Typed.")
+        model.submit()
+        assertEquals("Typed.", body("POST /api/textmode/start")?.str("content"))
+        assertFalse("$calls", calls.contains(saveAsNode))
     }
 }

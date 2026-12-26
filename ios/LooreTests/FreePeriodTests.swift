@@ -73,7 +73,7 @@ final class FreePeriodTests: StubbedAppTestCase {
         final class Box: @unchecked Sendable { var events: [APIEvent] = [] }
         let box = Box()
         let client = makeStubbedClient()
-        client.setEventHandler { box.events.append($0) }
+        client.setEventHandler { event, _ in box.events.append(event) }
         StubURLProtocol.install { _ in .json(402, body) }
         do {
             let _: EmptyResponse = try await client.get("/api/log")

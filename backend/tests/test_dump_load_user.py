@@ -81,7 +81,10 @@ def _seed_source():
     db.session.add(p1)
     db.session.flush()
     p2 = UserProfile(user_id=alice.id, generated_by="m", generation_type="iterative",
-                     parent_profile_id=p1.id, source_tokens_used=20)
+                     parent_profile_id=p1.id, source_tokens_used=20,
+                     # 999: a version that is gone.
+                     merged_profile_ids=[p1.id],
+                     waiting_profile_ids=[p1.id, 999])
     p2.set_content("profile v2")
     db.session.add(p2)
     db.session.flush()
@@ -137,6 +140,10 @@ def test_round_trip_remaps_links_and_respects_privacy(app, tmp_path):
     profiles = UserProfile.query.filter_by(user_id=bob.id).order_by(UserProfile.id).all()
     assert [p.get_content() for p in profiles] == ["profile v1", "profile v2"]
     assert profiles[1].parent_profile_id == profiles[0].id
+    # What was merged and what still waits (#619).
+    assert profiles[1].merged_profile_ids == [profiles[0].id]
+    assert profiles[1].waiting_profile_ids == [profiles[0].id]
+    assert profiles[0].merged_profile_ids is None
     assert profiles[0].source_origin_stats == {"twitter": 10}
     assert profiles[0].content.startswith(encryption.ENCRYPTED_PREFIX_V2)  # re-encrypted here
     rc = UserRecentContext.query.filter_by(user_id=bob.id).one()

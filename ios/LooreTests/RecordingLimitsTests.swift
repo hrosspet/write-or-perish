@@ -3,9 +3,9 @@ import XCTest
 
 /// The server's limits on one recording (`backend/utils/recording_limits.py`):
 /// past the length one recording may have transcribed, the rest of a dictation
-/// is kept as audio without its text. The transcription stream says so with a
-/// `chunk_error` carrying a code; the phone says it once, with no error sound,
-/// and keeps recording. A start refused while other recordings are in progress
+/// is kept as audio without its text. The phone says it once, when the recording
+/// is that long or when the transcription stream says so with a `chunk_error`
+/// carrying a code, and keeps recording. A start refused while other recordings are in progress
 /// is shown in the server's words (`APIError.userMessage`, no change here).
 final class RecordingLimitsTests: StubbedAppTestCase {
     func testChunkErrorCarriesTheCode() {
@@ -111,7 +111,10 @@ final class RecordingLimitsTests: StubbedAppTestCase {
             let outcome = await uploader.settle(sessionId: "s")
             XCTAssertEqual(outcome.failed.sorted(), [3, 4], "status \(status)")
             XCTAssertLessThanOrEqual(attempts, 4, "status \(status): one attempt each, one more at Stop")
-            XCTAssertEqual(said, [words], "status \(status)")
+            // The server's words name only the reason; the audio is kept (#755).
+            let sentence = words + " What you recorded is kept on this phone, and Loore tries again later."
+            XCTAssertEqual(said, [sentence], "status \(status)")
+            XCTAssertEqual(outcome.refusal, sentence, "status \(status): what Stop says (#755)")
             let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("s").path)
             XCTAssertTrue(kept.count > 1, "the audio stays on the phone")
         }

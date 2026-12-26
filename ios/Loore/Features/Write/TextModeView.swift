@@ -80,13 +80,14 @@ struct TextModeView: View {
             if let sid = s.streamingSessionId {
                 let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object([
                     "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
-                    "ai_usage": .string(s.aiUsage.rawString),
+                    "ai_usage": .string(s.aiUsage.rawString), "send_key": .optional(s.sendKey),
+                    "form_key": .optional(s.formKey), "revision": .optional(s.revision),
                 ]))
                 return NodeFormResult(id: answer.id)
             }
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
-                "ai_usage": .string(s.aiUsage.rawString),
+                "ai_usage": .string(s.aiUsage.rawString), "send_key": .optional(s.sendKey),
             ]))
             app.signals.post(.nodeCreated(created.id))
             return NodeFormResult(id: created.id)
@@ -98,6 +99,7 @@ struct TextModeView: View {
             var body: [String: JSONValue] = [
                 "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
                 "ai_usage": .string(s.aiUsage.rawString), "agentic": .bool(true), "auto_generate": .bool(autoGenerate),
+                "send_key": .optional(s.sendKey), "form_key": .optional(s.formKey), "revision": .optional(s.revision),
             ]
             if glean { body["entry"] = .string("glean") }
             let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid),
@@ -113,6 +115,7 @@ struct TextModeView: View {
         var body: [String: JSONValue] = [
             "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
             "ai_usage": .string(s.aiUsage.rawString), "auto_generate": .bool(autoGenerate),
+            "send_key": .optional(s.sendKey),
         ]
         if glean { body["entry"] = .string("glean") }
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeStart, json: .object(body))
@@ -182,7 +185,9 @@ struct WriteNewEntrySheet: View {
     }
 
     var body: some View {
-        NodeFormSheet(title: "Write New Entry", config: Self.config(craftMode: craftMode)) { result in
+        NodeFormSheet(title: "Write New Entry", config: Self.config(craftMode: craftMode), onSavedMeanwhile: { result in
+            if let id = result.entryId ?? result.id { app.signals.post(.nodeCreated(id)) }
+        }) { result in
             dismiss()
             guard let id = result.id else { return }
             app.signals.post(.nodeCreated(id))

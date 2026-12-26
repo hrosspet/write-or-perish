@@ -124,8 +124,9 @@ final class AccountModel {
             emailSaving = false
         }
         do {
-            let state: EmailState = try await app.api.post(APIPath.email, json: ["email": .string(value)])
-            app.applyEmailState(state)
+            let _: EmailState = try await app.forThisSignIn({
+                try await app.api.post(APIPath.email, json: ["email": .string(value)])
+            }, take: app.applyEmailState)
             emailInput = ""
             if resend {
                 emailMessage = Message(kind: .success, text: "New link sent. The earlier one no longer works.")
@@ -148,8 +149,8 @@ final class AccountModel {
             emailSaving = false
         }
         do {
-            let state: EmailState = try await app.api.delete(APIPath.emailPending)
-            app.applyEmailState(state)
+            let _: EmailState = try await app.forThisSignIn({ try await app.api.delete(APIPath.emailPending) },
+                                                            take: app.applyEmailState)
         } catch {
             emailMessage = Message(kind: .error, text: "Could not cancel the pending change.")
         }
@@ -166,8 +167,8 @@ final class AccountModel {
             emailSaving = false
         }
         do {
-            let state: EmailState = try await app.api.delete(APIPath.email)
-            app.applyEmailState(state)
+            let _: EmailState = try await app.forThisSignIn({ try await app.api.delete(APIPath.email) },
+                                                            take: app.applyEmailState)
             emailMessage = Message(kind: .success, text: "Email removed. You sign in with X.")
         } catch let error as APIError {
             emailMessage = Message(kind: .error, text: error.userMessage(fallback: "Could not remove the email."))
@@ -215,9 +216,8 @@ final class AccountModel {
         guard !xSaving else { return }
         xSaving = true
         xMessage = nil
-        if let status: DataDeletionStatus = try? await app.api.get(APIPath.accountData) {
-            app.applyDataDeletion(status)
-        }
+        let _: DataDeletionStatus? = try? await app.forThisSignIn({ try await app.api.get(APIPath.accountData) },
+                                                                  take: app.applyDataDeletion)
         xSaving = false
         if user?.dataDeletion?.xConnected == true {
             disconnectXAsked = true
@@ -238,8 +238,8 @@ final class AccountModel {
             let request = endBookmarkSync
                 ? APIRequest.json(.delete, APIPath.disconnectX, .object(["end_bookmark_sync": .bool(true)]))
                 : APIRequest(.delete, APIPath.disconnectX)
-            let answer: DisconnectXAnswer = try await app.api.send(request)
-            app.markXDisconnected(bookmarkSync: answer.bookmarkSync)
+            let answer: DisconnectXAnswer = try await app.forThisSignIn({ try await app.api.send(request) },
+                                                                        take: { app.markXDisconnected(bookmarkSync: $0.bookmarkSync) })
             disconnectXAsked = false
             xMessage = Message(kind: .success, text: Self.disconnectXMessage(answer))
         } catch let error as APIError {

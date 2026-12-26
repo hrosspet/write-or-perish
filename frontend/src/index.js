@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import "./index.css";
 import { sentryPrivacyOptions } from "./sentryPrivacy";
 import App from "./App";
+import UnsentAudio from "./components/UnsentAudio";
 import { UserProvider } from "./contexts/UserContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
@@ -38,6 +39,7 @@ root.render(
         <UserProvider>
           <ToastProvider>
             <App />
+            <UnsentAudio />
           </ToastProvider>
         </UserProvider>
       </ThemeProvider>

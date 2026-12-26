@@ -8,7 +8,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import kotlinx.coroutines.CoroutineScope
 import org.loore.core.audio.DictationPermissions
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,6 +46,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -61,10 +67,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -79,16 +87,19 @@ import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.DialogButtons
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
 import org.loore.app.state.SessionModels
+import org.loore.core.audio.RecordingOffer
 import org.loore.core.feature.DraftAutosaver
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormModel
 import org.loore.core.feature.NodeFormResult
 import org.loore.core.model.AIUsage
 import org.loore.core.model.AccountAI
+import org.loore.core.model.ChosenSettings
 import org.loore.core.model.NODE_CHAR_CAP
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.SharedThread
@@ -96,7 +107,7 @@ import org.loore.core.state.AppState
 import org.loore.core.text.JsText
 
 /**
- * The writing form (port of `NodeFormView.swift`): the editor, an older edit
+ * The writing form (port of `NodeFormView.swift`): the editor, an older draft
  * on offer, the privacy and AI usage selectors
  * ([NodeFormModel.showsSelectors]), Write New
  * Entry's toggles, the status lines, Send and Discard draft, the dictation
@@ -113,17 +124,27 @@ fun NodeForm(
     models: SessionModels,
     onSuccess: (NodeFormResult) -> Unit,
     modifier: Modifier = Modifier,
+    /** The entry is saved, and a form at the place stays open with what was changed since (#1014): the page stays, too. */
+    onSavedMeanwhile: (NodeFormResult) -> Unit = {},
 ) {
     val model = models.form(key) {
-        NodeFormModel(config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation)
+        NodeFormModel(
+            config, app, models.scope, openNode = models::openThread, makeDictation = models.makeDictation,
+            unsavedDrafts = models.unsavedDrafts,
+        )
     }
-    SideEffect { model.onSuccess = onSuccess }
+    SideEffect {
+        model.onSuccess = onSuccess
+        model.onSavedMeanwhile = onSavedMeanwhile
+    }
     DisposableEffect(model) {
         // Not tied to the composition: leaving the screen must not cancel the draft load.
         models.scope.launch { model.start() }
         model.formAppeared()
+        // A new entry starts with the account's defaults, which can have changed on another device.
+        if (config.edit == null && config.parentId == null) models.scope.launch { app.refreshAccountDefaults() }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) model.drafts.flushInBackground(models.scope)
+            if (event == Lifecycle.Event.ON_STOP) model.drafts.saveSoon()
         }
         val process = ProcessLifecycleOwner.get().lifecycle
         process.addObserver(observer)
@@ -190,7 +211,7 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         if (pinned) host?.pin(sendInView, actions)
         onDispose { host?.unpin(sendInView) }
     }
-    KeepSendInView(sendInView, host, pinned)
+    KeepSendInView(sendInView, host, pinned, saidAbove = s.savedMeanwhile != null)
     Column(
         modifier.fillMaxWidth().bringIntoViewRequester(sendInView.requester)
             .onGloballyPositioned {
@@ -198,15 +219,26 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
                 sendInView.formHeight = it.size.height
             },
     ) {
-        Editor(model, s.content, s.ready, tag, sendInView)
+        s.recordingNote?.let { note ->
+            Text(
+                note, style = LooreType.sans(13.6f), color = c.textSecondary,
+                modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("nodeForm.recordingNote"),
+            )
+        }
+        Editor(model, s.content, s.ready, s.isRecoveringAudio, tag, sendInView)
+        if (drafts.notChecked) FormLine(AnnotatedString(NodeFormModel.DRAFT_NOT_CHECKED), "nodeForm.notChecked")
         s.olderDraft?.let { older ->
             Column(
                 Modifier.padding(top = 10.dp).fillMaxWidth()
                     .border(1.dp, c.border, RoundedCornerShape(LooreRadius.small)).padding(12.dp)
-                    .semantics { contentDescription = "Your unsaved edit" },
+                    .semantics { contentDescription = if (config.isEdit) "Your unsaved edit" else "Older draft" },
             ) {
                 Text(
-                    NodeFormModel.olderDraftNotice(older, s.entryChangedAt, formShowsNewerText = s.content != s.base),
+                    NodeFormModel.olderDraftNotice(
+                        older, s.entryChangedAt, config.isEdit, formShowsNewerText = s.content != s.base,
+                        shown = ChosenSettings(s.privacy, s.aiUsage),
+                    ),
                     style = LooreType.sans(13f), color = c.textMuted,
                 )
                 Text(older.content, style = LooreType.sans(14f), color = c.textSecondary, maxLines = 8, modifier = Modifier.padding(top = 6.dp))
@@ -250,12 +282,12 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
         }
         // Status lines.
         Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            s.offer?.let { RecordingOfferBox(it, model, enabled = !s.isDiscardingRecording) }
             if (s.isRecoveringAudio) {
-                Text(
-                    "Transcribing recovered audio...", style = LooreType.sans(13.6f), color = c.textSecondary,
-                    modifier = Modifier.fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp))
-                        .border(1.dp, c.border, RoundedCornerShape(6.dp)).padding(vertical = 8.dp, horizontal = 12.dp),
-                )
+                Text(NodeFormModel.RECOVERING, style = LooreType.sans(13.6f), color = c.textSecondary, modifier = Modifier.statusBox())
+            }
+            s.offerProblem?.let {
+                Text(it, style = LooreType.sans(13.6f), color = c.error, modifier = Modifier.testTag("nodeForm.recording.problem"))
             }
             if (!online) Text("You're offline", style = LooreType.sans(13.6f), color = c.textMuted)
             s.error?.let { error ->
@@ -288,9 +320,54 @@ private fun NodeFormBody(model: NodeFormModel, app: AppState, modifier: Modifier
     FormDialogs(model, s)
 }
 
+/** A line about the text's draft (below it) or about what was sent (above Send). */
+@Composable
+private fun FormLine(text: AnnotatedString, tag: String) {
+    Text(
+        text, style = LooreType.sans(13.6f), color = Loore.colors.textPrimary,
+        modifier = Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag(tag),
+    )
+}
+
+/** What was sent is saved, and the form stays open with what was changed since. "an entry" leads to it. */
+@Composable
+private fun savedMeanwhile(saved: NodeFormModel.SavedMeanwhile, model: NodeFormModel): AnnotatedString {
+    if (model.config.isEdit) return AnnotatedString(NodeFormModel.EDIT_SAVED)
+    val link = TextLinkStyles(SpanStyle(color = Loore.colors.accent))
+    return buildAnnotatedString {
+        append(NodeFormModel.SAVED_AS)
+        withLink(LinkAnnotation.Clickable("entry", link) { saved.entryId?.let(model::open) }) { append(NodeFormModel.AN_ENTRY) }
+        append(NodeFormModel.SENDS_A_NEW_ONE)
+    }
+}
+
+/** A box of its own among the form's status lines. */
+@Composable
+private fun Modifier.statusBox(): Modifier {
+    val c = Loore.colors
+    return fillMaxWidth().background(c.bgSurface, RoundedCornerShape(6.dp)).border(1.dp, c.border, RoundedCornerShape(6.dp))
+        .padding(vertical = 8.dp, horizontal = 12.dp)
+}
+
+/** A recording that waits in this place (#389, A.247): the person is asked before its text comes into the box. */
+@Composable
+private fun RecordingOfferBox(offer: RecordingOffer, model: NodeFormModel, enabled: Boolean) {
+    val c = Loore.colors
+    Column(Modifier.statusBox(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(offer.title, style = LooreType.serif(16f, FontWeight.Light, italic = true), color = c.textSecondary,
+            modifier = Modifier.testTag("nodeForm.recording"))
+        offer.note?.let { Text(it, style = LooreType.sans(13.6f), color = c.textMuted, modifier = Modifier.testTag("nodeForm.recording.note")) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LooreButton(offer.goOn, model::takeRecording, enabled = enabled, modifier = Modifier.testTag("nodeForm.recording.take"))
+            LooreButton(offer.dismiss, model::dismissRecording, enabled = enabled, modifier = Modifier.testTag("nodeForm.recording.dismiss"))
+        }
+    }
+}
+
 /**
- * The notice above Send, a recording's notices and the row with Send, in the
- * form or pinned above the keyboard ([PinnedFormActions]); its height goes to
+ * What became of the text sent before (A.246), the notice above Send, a
+ * recording's notices and the row with Send, in the form or pinned above the
+ * keyboard ([PinnedFormActions]); its height goes to
  * [SendInView.blockHeight] wherever it is drawn.
  */
 @Composable
@@ -306,6 +383,8 @@ private fun FormActions(
     val s by model.state.collectAsState()
     val online by app.online.collectAsState()
     Column(Modifier.fillMaxWidth().onSizeChanged { sendInView.blockHeight = it.height }) {
+        // The person is typing when it comes: under the text the keyboard's row would cover it.
+        s.savedMeanwhile?.let { FormLine(savedMeanwhile(it, model), "nodeForm.savedMeanwhile") }
         // Without the selectors a new entry that will be public says so (Peter, 2026-12-11), also when that
         // changes while the form is on screen (its draft arrives, or is discarded).
         remember(s) { model.hiddenPrivacyNotice }?.let { notice ->
@@ -327,14 +406,26 @@ private fun FormActions(
                 model.sendLabel,
                 model::launchSubmit,
                 kind = ButtonKind.FILLED,
-                enabled = model.canSubmit && s.ready,
+                // `online` is part of `canSubmit`, but only a value read here redraws the row (an edit has no microphone that reads it).
+                enabled = online && model.canSubmit && s.ready,
                 modifier = Modifier.testTag("nodeForm.send.$tag"),
             )
-            if (s.hasDraft) {
-                LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading,
-                    modifier = Modifier.testTag("nodeForm.discard.$tag"))
-            }
             if (dictation != null) DictationButtons(model, dictation, online, permissions, scope)
+            // Last in the row, so that its appearing moves no other button:
+            // a press aimed at Record must not land on it (A.241).
+            if (s.hasDraft) {
+                Box(
+                    Modifier
+                        .size(width = 44.dp, height = 40.dp)
+                        .border(1.dp, c.border, RoundedCornerShape(LooreRadius.control))
+                        .clickable(enabled = !s.loading && !s.isRecoveringAudio, role = Role.Button, onClick = model::discardPressed)
+                        .semantics { contentDescription = "Discard draft" }
+                        .testTag("nodeForm.discard.$tag"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LooreGlyphs.trash, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 }
@@ -348,10 +439,10 @@ private fun FormActions(
  * ([pinned]) unless the whole form fits above it or TalkBack runs.
  *
  * When the keyboard opens or changes, the text gains focus or its height
- * changes, the row is pinned or unpinned, or the caret moves to the end (never
- * when only a status line comes or goes), the form asks its container to show
- * ([keepInView]): the whole form when it fits (the row is then in view with
- * it); with the row pinned, the caret's line (with the caret at the end, the
+ * changes, the row is pinned or unpinned, what was sent is said above Send, or
+ * the caret moves to the end (never when only a status line comes or goes),
+ * the form asks its container to show ([keepInView]): the whole form when it
+ * fits (the row is then in view with it); with the row pinned, the caret's line (with the caret at the end, the
  * text's last [KEPT_LINES] lines); otherwise, with the caret at the end, the
  * last lines down to the row with Send. Moving the caret within the text,
  * typing within a line and the person's own scrolling ask nothing, so a
@@ -503,12 +594,13 @@ internal class SendInView {
 
 /** Asks for [SendInView]'s target once the keyboard has settled (a small scope: the keyboard's size changes every frame). */
 @Composable
-private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean) {
+private fun KeepSendInView(sendInView: SendInView, host: PinnedFormActions?, pinned: Boolean, saidAbove: Boolean) {
     val density = LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
     // Not the form's height: a status line that comes or goes must not undo the person's own scrolling
-    // (the iPhone's rule: the keyboard, focus, the text's height).
-    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned) {
+    // (the iPhone's rule: the keyboard, focus, the text's height). [saidAbove]: the sentence about the text
+    // sent makes the pinned row higher, over the line that is being typed.
+    LaunchedEffect(sendInView, sendInView.focused, sendInView.caretAtEnd, sendInView.editorHeight, imeBottom, pinned, saidAbove) {
         if (!sendInView.focused || imeBottom == 0) return@LaunchedEffect
         delay(SendInView.SETTLE_MILLIS)
         val target = with(density) {
@@ -535,7 +627,7 @@ fun rememberCopier(): (String) -> Unit {
 }
 
 @Composable
-private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: String, sendInView: SendInView) {
+private fun Editor(model: NodeFormModel, content: String, ready: Boolean, recovering: Boolean, tag: String, sendInView: SendInView) {
     val c = Loore.colors
     val config = model.config
     val placeholder = config.placeholder ?: "What's present for you right now..."
@@ -547,15 +639,16 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
     var field by remember(model) { mutableStateOf(TextFieldValue(content, TextRange(content.length))) }
     LaunchedEffect(content) {
         if (content != field.text && content == model.content) {
-            field = TextFieldValue(content, TextRange(content.length))
-            sendInView.caret = content.length
-            sendInView.caretAtEnd = true
+            field = TextFieldValue(content, caretIn(content, field))
+            sendInView.caret = field.selection.end
+            sendInView.caretAtEnd = field.selection.collapsed && field.selection.end == content.length
         }
     }
     BasicTextField(
         value = field,
-        onValueChange = { next ->
+        onValueChange = { typed ->
             val old = model.content
+            val next = typedInto(field, typed, old)
             if (next.text != old) model.contentChanged(old, next.text)
             val now = model.content
             field = if (now == next.text) next else TextFieldValue(now, TextRange(now.length))
@@ -568,6 +661,8 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
         },
         // An edit form waits until it has read the entry (#799 review).
         enabled = ready,
+        // A recording's words are the person's own once all of them are here, with its settings (A.247).
+        readOnly = recovering,
         minLines = if (config.compact) 3 else 6,
         maxLines = if (config.compact) 12 else 18,
         textStyle = LooreType.sans(16.8f).copy(color = c.textPrimary),
@@ -594,6 +689,63 @@ private fun Editor(model: NodeFormModel, content: String, ready: Boolean, tag: S
             }
         },
     )
+}
+
+/**
+ * Where the caret goes in a [text] that comes into the [field] from the model: to its end, but it stays at its letter
+ * where the person is writing further up, while a recording's words come in around it (A.247).
+ */
+internal fun caretIn(text: String, field: TextFieldValue): TextRange {
+    if (field.selection.max < field.text.length) {
+        val start = placeIn(text, field.text, field.selection.start)
+        val end = placeIn(text, field.text, field.selection.end)
+        if (start != null && end != null) return TextRange(start, end)
+    }
+    return TextRange(text.length)
+}
+
+/**
+ * What the person has [typed] into a [field] that doesn't show yet which words of a recording have come into the form's
+ * [text]: with those, so that neither is lost.
+ */
+internal fun typedInto(field: TextFieldValue, typed: TextFieldValue, text: String): TextFieldValue {
+    val old = field.text
+    if (text == old) return typed
+    // One piece of the old text was replaced, maybe an empty one.
+    val before = old.commonPrefixWith(typed.text).length
+    val after = old.substring(before).commonSuffixWith(typed.text.substring(before)).length
+    val start = placeIn(text, old, before) ?: return typed
+    val end = placeIn(text, old, old.length - after) ?: return typed
+    if (start > end || text.substring(start, end) != old.substring(before, old.length - after)) return typed
+    val longer = typed.text.length - old.length
+    fun place(at: Int): Int = when {
+        at < before -> placeIn(text, old, at) ?: start
+        at <= typed.text.length - after -> start + at - before
+        else -> (placeIn(text, old, at - longer) ?: end) + longer
+    }
+    fun places(range: TextRange) = TextRange(place(range.start), place(range.end))
+    return typed.copy(
+        text = text.substring(0, start) + typed.text.substring(before, typed.text.length - after) + text.substring(end),
+        selection = places(typed.selection), composition = typed.composition?.let(::places),
+    )
+}
+
+/**
+ * Where a [place] in the [old] text is in [text], which has more before it, after it or both; null: another text.
+ * Words of a recording come in between paragraphs, so the paragraph around the place is in both.
+ */
+private fun placeIn(text: String, old: String, place: Int): Int? {
+    // HEURISTIC (as the web's NEXT_TO_IT): 40 letters to each side tell it from others, if they stand in the text once.
+    val from = maxOf(place - 40, old.lastIndexOf("\n\n", place - 2).let { if (it < 0) 0 else it + 2 })
+    val to = minOf(place + 40, old.indexOf("\n\n", maxOf(from, place - 1)).let { if (it < 0) old.length else maxOf(it, place) })
+    val paragraph = old.substring(from, to)
+    val found = text.indexOf(paragraph)
+    return when {
+        paragraph.isNotEmpty() && found >= 0 && text.indexOf(paragraph, found + 1) < 0 -> found + place - from
+        text.startsWith(old.substring(0, place)) && (place > 0 || text.startsWith(paragraph)) -> place
+        text.endsWith(old.substring(place)) && (place < old.length || text.endsWith(paragraph)) -> text.length - (old.length - place)
+        else -> null
+    }
 }
 
 /** "PRIVACY LEVEL" and "AI USAGE" selects (port of `PrivacySelectorView`). */
@@ -824,6 +976,11 @@ private fun FormDialogs(model: NodeFormModel, s: NodeFormModel.State) {
                 )
             }
             DialogButtons { LooreButton("OK", model::cancelDialog, kind = ButtonKind.PRIMARY) }
+        }
+        NodeFormModel.Dialog.Discard -> LooreDialog("Discard this text?", model::cancelDialog) {
+            DialogBodyText("It can't be brought back.")
+            ChoiceButton("Discard", accent = true, onClick = model::answerDiscard)
+            ChoiceButton("Keep it", onClick = model::cancelDialog)
         }
         null -> {}
     }

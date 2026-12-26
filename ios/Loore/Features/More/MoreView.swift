@@ -13,8 +13,8 @@ struct MoreView: View {
     @State private var exportFile: ExportFile?
     @State private var exportOnDisk: URL?
     @State private var confirmLogout = false
-    /// Logout would delete recorded audio that has not reached Loore (#763).
-    @State private var logoutDeletesAudio = false
+    /// What Logout asks when it would lose recorded audio (#763, #768).
+    @State private var logoutQuestion: SignOutQuestion?
 
     var body: some View {
         let caps = app.capabilities
@@ -71,7 +71,7 @@ struct MoreView: View {
 
                 MenuGroup {
                     MenuRow(title: "Logout") {
-                        logoutDeletesAudio = app.signOutDeletesUnsentAudio
+                        logoutQuestion = app.logoutQuestion
                         confirmLogout = true
                     }
                         .accessibilityIdentifier("more.logout")
@@ -98,11 +98,10 @@ struct MoreView: View {
                 onCancel: { craftDialog = false })
         }
         .confirmationDialog("Log out of Loore?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            let words = SignOutQuestion.logOut
-            Button(logoutDeletesAudio ? words.confirm : "Logout", role: .destructive) { Task { await app.signOut() } }
-            Button(logoutDeletesAudio ? words.cancel : "Cancel", role: .cancel) {}
+            Button(logoutQuestion?.confirm ?? "Logout", role: .destructive) { Task { await app.signOut() } }
+            Button(logoutQuestion?.cancel ?? "Cancel", role: .cancel) {}
         } message: {
-            if logoutDeletesAudio { Text(SignOutQuestion.logOut.message) }
+            if let logoutQuestion { Text(logoutQuestion.message) }
         }
         .sheet(item: $exportFile, onDismiss: removeExport) { file in
             ShareSheet(items: [file.url]) {
@@ -169,7 +168,7 @@ struct MoreView: View {
         Task {
             defer { exporting = false }
             do {
-                let target = try await DataExport.download(app.api)
+                guard let target = try await DataExport.download(app) else { return }
                 exportFile = ExportFile(url: target)
                 exportOnDisk = target
             } catch {
@@ -321,22 +320,24 @@ struct CraftModeDialog: View {
 /// The account's data as one file: `GET /api/export/threads` to a temporary
 /// file named as the web names it. The More menu's "Export data", the Terms
 /// screen, where a person who doesn't accept new Terms can take their writing
-/// with them (#440), and the not-let-in screen's "Download your data" (#438;
+/// with them (#440), and the not-let-in screens' "Download your data" (#438;
 /// Peter, 2026-11-13: "yes, Ben should be able to export"). The caller shares
 /// it, then removes it.
 enum DataExport {
     static let failedMessage = "Export failed. Please try again."
 
+    /// Nil: the person signed out while the export was on its way
+    /// (`AppState.fileOfThisSignIn`); nothing stays then.
     @MainActor
-    static func download(_ api: APIClient) async throws -> URL {
+    static func download(_ app: AppState) async throws -> URL? {
         var request = APIRequest(.get, APIPath.exportThreads)
         request.accept = "text/plain,*/*"
         request.timeout = 120
-        let (tempURL, _) = try await api.download(request)
+        guard let file = try await app.fileOfThisSignIn({ try await app.api.download(request).0 }) else { return nil }
         let day = LooreDateFormat.ymd(Date()).replacingOccurrences(of: "/", with: "-")
         let target = FileManager.default.temporaryDirectory.appendingPathComponent("loore-export-\(day).txt")
         try? FileManager.default.removeItem(at: target)
-        try FileManager.default.moveItem(at: tempURL, to: target)
+        try FileManager.default.moveItem(at: file, to: target)
         return target
     }
 }

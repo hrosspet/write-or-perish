@@ -12,7 +12,7 @@ Audio reaches the server in two ways:
 
 The lengths are Peter's (2026-11-21): one recording is turned into text up
 to two hours (MAX_TRANSCRIBED_SECONDS) and takes audio up to four
-(MAX_STREAMING_CHUNKS), and an uploaded file is turned into text up to four
+(MAX_RECORDED_SECONDS), and an uploaded file is turned into text up to four
 hours (MAX_UPLOAD_TRANSCRIBED_SECONDS); a long recording reaches them. Every
 other number below is far above what the web and iPhone apps send, so a
 real recording never meets one. Each is checked by the routes and tasks
@@ -35,17 +35,22 @@ limits apply:
 
 - One recording is transcribed up to MAX_TRANSCRIBED_SECONDS of audio, as
   the server counts it (see the end of this note), the same measure the
-  cost is recorded with. The
+  cost is recorded with; the batch in which it is reached is transcribed
+  whole. The
   audio past it is still stored and kept with the recording; its chunks
   end ``failed`` with NOT_TRANSCRIBED_TEXT, so the finalize waits for them
   no longer, and the recording's text ends with a note
   (untranscribed_note).
-- Its audio is refused from chunk index MAX_STREAMING_CHUNKS on (four
-  hours at 15 s a chunk), and past bounds no recording made in the apps
-  reaches: a chunk over MAX_STREAMING_CHUNK_BYTES, or more than
-  MAX_STREAMING_SESSION_BYTES in all. Audio accepted before stays; the
-  apps then stop, say it in the server's words, and finalize with the
-  chunks the server took.
+- It takes MAX_RECORDED_SECONDS of audio (four hours; length_refusal),
+  however short its chunks are: a page sent to the background, a pause and
+  a resume cut some. An app that sends each chunk's digest is told so with
+  the chunk that fills it, stops, sends the rest (CHUNKS_AFTER_FULL) and
+  finalizes; what comes beyond that is kept as a recording of its own
+  (utils/recording_pieces). An older app gets the refusal's words, stops,
+  and finalizes with the chunks the server took.
+- Its audio is refused past bounds no recording made in the apps reaches:
+  a chunk over MAX_STREAMING_CHUNK_BYTES, or more than
+  MAX_STREAMING_SESSION_BYTES in all. Audio accepted before stays.
 
 An account holds at most MAX_OPEN_RECORDINGS open recordings that hold
 audio (open_recordings); a new start beyond them is refused. A recording
@@ -90,6 +95,7 @@ A recording's audio counts at least STREAMING_CHUNK_SECONDS a chunk.
 import os
 from datetime import datetime, timedelta
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -102,6 +108,17 @@ STREAMING_CHUNK_SECONDS = 15
 # holds at most this many parts (a part per resume), the bound the task
 # keeps (MAX_PARTS_PER_BATCH in tasks/streaming_transcription).
 BATCH_CHUNKS = 20
+
+
+def request_timeout(seconds):
+    """How long the provider has to turn *seconds* of audio into text.
+
+    INTRODUCED HEURISTIC (A.249): half a minute and a quarter of the audio's
+    length, four times what it needs. Measured (#371): 16 s of audio in 2 s,
+    40 s in 4 s, 84 s in 6 s, four minutes in 16 s. (Without it the
+    provider's library decides: ten minutes, three times.)"""
+    return httpx.Timeout(30 + seconds / 4, connect=5.0)
+
 
 # The rate the byte limits allow for: 192 kbps, 1.5 times the web app's
 # (Chrome's default MediaRecorder target is 128 kbps, measured at 16.2 KB a
@@ -116,26 +133,36 @@ MAX_STREAMING_CHUNK_BYTES = 8 * 1024 * 1024
 
 # Peter's decision (2026-11-21, "make it 2"; it was six hours): the most
 # audio of one recording that is turned into text, two hours. It bounds what
-# one recording costs to transcribe. The audio past it is stored without its
-# text, the apps say so once while recording, and the entry ends with a
-# note. The apps also warn at 59 minutes (#127).
+# one recording costs to transcribe. What begins before it is transcribed
+# whole (a batch, five minutes): the apps' chunks are a little longer than
+# 15 s, so a batch that had to fit in ended the text at 1:55. The audio past
+# it is stored without its text, the apps say so once while recording, and
+# the entry ends with a note. The apps also warn at 59 minutes (#127).
 MAX_TRANSCRIBED_SECONDS = 2 * 60 * 60
 
 # Peter's decision (2026-11-21, "make the limit 4 hours"; it was twelve):
-# chunks one recording may have (a chunk_index must be below it), twice the
-# chunks of the longest transcribed recording: 960, four hours at 15 s a
-# chunk. The shorter chunks that pausing, a locked phone or a resume cut
-# count too, so a recording with many of them reaches it a little before
-# four hours of audio.
-MAX_STREAMING_CHUNKS = 2 * MAX_TRANSCRIBED_SECONDS // STREAMING_CHUNK_SECONDS
+# the audio one recording takes (recorded_seconds, length_refusal).
+MAX_RECORDED_SECONDS = 2 * MAX_TRANSCRIBED_SECONDS
 
-# INTRODUCED HEURISTIC (derived): audio bytes one recording may store: all
-# its chunks (four hours) at BOUND_BYTES_PER_SECOND, about 346 MB. Peter
+# INTRODUCED HEURISTIC: the most chunks one recording takes, however short:
+# ten times the 960 of four hours at 15 s, and fewer than the 10000 numbers
+# of a stretch (utils/recording_pieces). No recording made in the apps comes
+# near it: over four hours, a chunk every 1.5 s.
+MOST_STREAMING_CHUNKS = 10 * MAX_RECORDED_SECONDS // STREAMING_CHUNK_SECONDS
+
+# INTRODUCED HEURISTIC: what a full recording still takes from an app that
+# learns with each chunk's answer that it is full: a batch, five minutes. The
+# app stops then, and what it has not sent yet belongs to the recording: the
+# sentence being spoken, and the chunks cut while the answer was on its way.
+# Without it every recording of four hours left a second one of some seconds.
+CHUNKS_AFTER_FULL = BATCH_CHUNKS
+
+# INTRODUCED HEURISTIC (derived): audio bytes one recording may store: four
+# hours at BOUND_BYTES_PER_SECOND, about 346 MB. Peter
 # (2026-11-21) found 1 GB too much and left the size open; it follows from
 # the four hours rather than being a number of its own. Four hours from the
 # web app are about 230 MB, from the iPhone about 115 MB.
-MAX_STREAMING_SESSION_BYTES = (
-    MAX_STREAMING_CHUNKS * STREAMING_CHUNK_SECONDS * BOUND_BYTES_PER_SECOND)
+MAX_STREAMING_SESSION_BYTES = MAX_RECORDED_SECONDS * BOUND_BYTES_PER_SECOND
 
 # INTRODUCED HEURISTIC: the largest piece of an uploaded file accepted. Both
 # apps send 5 MB pieces (utils/chunkedUpload.js, NodeFormModel), the last one
@@ -147,19 +174,14 @@ MAX_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 # announce 40 for a 200 MB file.
 MAX_UPLOAD_CHUNKS = 200
 
-# The words for a chunk from MAX_STREAMING_CHUNKS on (``chunk_index_out_of_range``,
+# The words for a chunk past MAX_RECORDED_SECONDS (LONGEST_RECORDING_CODE,
 # routes/drafts and the older node path): the apps stop there, show these
-# words and finalize with the chunks taken. The bound counts chunks, and
-# pauses cut shorter ones, so "about" four hours.
+# words and finalize with the chunks taken. A chunk is counted as 15 s until
+# it is measured, so "about" four hours.
 LONGEST_RECORDING_TEXT = ("This recording has reached the longest Loore "
                           "takes, about four hours, and has stopped. "
                           "Everything before this is saved.")
-# The words for a chunk past the count a finalizing recording announced
-# (``chunk_not_announced``): the recording was finished without it. The apps
-# finalize only after their uploads settled, so they do not send one; its
-# own code keeps it apart from the four-hour bound.
-NOT_ANNOUNCED_TEXT = ("This recording was already finished, so this part "
-                      "was not added to it.")
+LONGEST_RECORDING_CODE = "chunk_index_out_of_range"
 
 # Room for the multipart form around a chunk (its fields and boundaries)
 # when a request's Content-Length is checked before the form is read.
@@ -312,6 +334,12 @@ NOTE_UNREADABLE = ("*Note: Part of this recording could not be read, so it "
                    "was not turned into text. Its audio is saved.*")
 NOTE_INVALID = ("*Note: Part of this recording is not valid audio, so it "
                 "was not turned into text. Its audio is saved.*")
+# Part of the recording has no text for another reason: it never came, so
+# there is no audio either; or its transcription failed.
+NOTE_MISSING = ("*Note: Part of this recording did not reach Loore, so its "
+                "text is missing here.*")
+NOTE_FAILED = ("*Note: Part of this recording could not be turned into text. "
+               "Its audio is saved.*")
 
 
 def body_too_large(max_bytes):
@@ -349,6 +377,46 @@ def int_in_range(value, low, high):
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value if low <= value <= high else None
+
+
+def recorded(session_id):
+    """(seconds of audio, chunks) a recording holds: the seconds as the
+    transcription task measured them (NodeTranscriptChunk.pending_seconds),
+    STREAMING_CHUNK_SECONDS for a chunk it has not measured."""
+    from backend.extensions import db
+    from backend.models import NodeTranscriptChunk
+    seconds, chunks = db.session.query(
+        db.func.sum(db.func.coalesce(NodeTranscriptChunk.pending_seconds,
+                                     float(STREAMING_CHUNK_SECONDS))),
+        db.func.count(NodeTranscriptChunk.id),
+    ).filter(NodeTranscriptChunk.session_id == session_id).one()
+    return float(seconds or 0), chunks
+
+
+def length_refusal(draft, now=None, more_chunks=0):
+    """None while the recording *draft* is not full, else (words, code): it
+    holds MAX_RECORDED_SECONDS (or MOST_STREAMING_CHUNKS), or as much as
+    *more_chunks* besides. Asked once for each new chunk, with the draft's
+    row locked.
+
+    A recording holds no more audio than time has passed since it began, so
+    one whose short chunks still wait to be measured is not ended early.
+    (One made of a phone's late chunks is younger than its audio; there
+    MAX_STREAMING_SESSION_BYTES is the bound.)"""
+    seconds, chunks = recorded(draft.session_id)
+    age = (now or datetime.utcnow()) - draft.created_at
+    if (min(seconds, age.total_seconds())
+            < MAX_RECORDED_SECONDS + more_chunks * STREAMING_CHUNK_SECONDS
+            and chunks < MOST_STREAMING_CHUNKS + more_chunks):
+        return None
+    return LONGEST_RECORDING_TEXT, LONGEST_RECORDING_CODE
+
+
+def piece_message(draft):
+    """A sentence for the person with the answer to a chunk that was stored
+    in *draft*, or None: what they should know of the recording's length
+    while it goes on. Nothing yet."""
+    return None
 
 
 def _since(now, delta):
@@ -463,40 +531,62 @@ def remove_empty_recordings(now=None, limit=None, root=None):
     screen opened and left, makes one.
 
     Never touches a recording that holds audio: a row with a chunk row, a
-    session folder that holds a file, or text in the draft is left alone.
-    The draft's text is compared as stored (an empty draft is stored
-    empty), so nothing is decrypted. Returns how many were removed."""
+    session folder that holds a file, or text in the draft is left alone,
+    asked again with the row locked, so a first chunk that arrives in the
+    same moment is either stored before (and the recording stays) or finds
+    it gone and gets a recording of its own (utils/recording_pieces). A
+    first chunk that comes later does too. The draft's text is compared as
+    stored (an empty draft is stored empty), so nothing is decrypted.
+    Returns how many were removed."""
     import pathlib
     from backend.extensions import db
     from backend.models import Draft
+    from backend.utils import recording_pieces
     from backend.utils.audio_storage import AUDIO_STORAGE_ROOT, storage_path
+    from backend.utils.recording_device import SessionBusy
     now = now or datetime.utcnow()
     limit = limit or EMPTY_SESSIONS_REMOVED_PER_RUN
     root = AUDIO_STORAGE_ROOT if root is None else pathlib.Path(root)
-    candidates = Draft.query.filter(
+    empty = db.and_(
         Draft.session_id.isnot(None),
         Draft.streaming_status == "recording",
         ~_has_audio(),
         db.or_(Draft.content.is_(None), Draft.content == ""),
         Draft.created_at < now - EMPTY_SESSION_REMOVED_AFTER,
-    ).order_by(Draft.id).limit(limit).all()
+    )
+    candidates = [i for (i,) in db.session.query(Draft.id).filter(
+        empty).order_by(Draft.id).limit(limit)]
     removed = 0
-    for draft in candidates:
+    for draft_id in candidates:
         try:
-            folder = storage_path(root, "drafts", draft.user_id,
-                                  draft.session_id)
-            if folder.is_symlink():
+            recording_pieces.locked_draft(draft_id)
+        except SessionBusy:
+            continue
+        draft = Draft.query.filter(Draft.id == draft_id, empty).first()
+        try:
+            if draft is None or not _remove_empty_folder(storage_path(
+                    root, "drafts", draft.user_id, draft.session_id)):
+                db.session.rollback()
                 continue
-            if folder.exists():
-                if any(folder.iterdir()):
-                    continue    # it holds a file: left alone
-                folder.rmdir()
         except (ValueError, OSError):
+            db.session.rollback()
             continue
         db.session.delete(draft)
+        db.session.commit()
         removed += 1
-    db.session.commit()
     return removed
+
+
+def _remove_empty_folder(folder):
+    """Remove a session's folder; False when it is a link or holds a
+    file."""
+    if folder.is_symlink():
+        return False
+    if folder.exists():
+        if any(folder.iterdir()):
+            return False
+        folder.rmdir()
+    return True
 
 
 class RecordingsBusy(Exception):
@@ -800,12 +890,6 @@ def transcribed_seconds(session_id=None, node_id=None):
     else:
         q = q.filter(NodeTranscriptChunk.node_id == node_id)
     return float(q.scalar() or 0.0)
-
-
-def too_long(done_seconds, next_seconds):
-    """True when the next *next_seconds* of a recording would take what is
-    transcribed of it past MAX_TRANSCRIBED_SECONDS."""
-    return done_seconds + next_seconds > MAX_TRANSCRIBED_SECONDS
 
 
 def mark_untranscribed(chunks, reason=TOO_LONG):

@@ -32,6 +32,9 @@ enum SpokenRefusal: String, CaseIterable, Equatable, Sendable {
     case paymentFailed = "subscription_required_past_due"
     case freeMonthEnded = "subscription_required_free_month"
     case noSubscription = "subscription_required_none"
+    /// The recording didn't start because Loore gave no answer, or can't answer now (#1032). Not a
+    /// code of the server's, and there is no clip of it: the device says it.
+    case notReached = "not_reached"
 
     /// The refusal a server code names (a recording's `warning_code`), or nil.
     init?(code: String?) {
@@ -77,9 +80,12 @@ enum SpokenRefusal: String, CaseIterable, Equatable, Sendable {
             return "Your free month has ended, so Loore doesn't reply. Your recording is saved."
         case .noSubscription:
             return "Loore doesn't reply on an account without a subscription. Your recording is saved."
+        case .notReached:
+            return "Recording didn't start. Loore can't be reached."
         }
     }
 
+    var hasClip: Bool { self != .notReached }
     var clipPath: String { APIPath.voiceRefusalClip(rawValue) }
 
     /// INTRODUCED HEURISTIC: the longest a refusal waits for its clip before the
@@ -116,7 +122,7 @@ final class RefusalVoice {
         stopClip()
         stopDevice()
         var data = clips[refusal]
-        if data == nil {
+        if data == nil, refusal.hasClip {
             data = await fetch(refusal)
             if let data { clips[refusal] = data }
         }

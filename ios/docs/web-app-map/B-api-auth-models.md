@@ -670,6 +670,8 @@ Draft `streaming_status` values: `"recording"` → `"finalizing"` → `"complete
 
 #### 2.3.1 Drafts (typed-text autosave)
 
+Since A.246 (2026-12-25) these routes also take and answer `form_key`, `revision`, `version` and more: `docs/DRAFTS.md`.
+
 A "draft" is the server copy of unsent form text, keyed by `(user, node_id)` when editing a node, or `(user, parent_id)` / `(user, top-level)` when composing. Drafts that belong to agent proposals (labels `todo_pending`, `github_issue_pending`, `feedback_pending`, `share_pending`) are never returned or touched by these three routes.
 
 ##### `GET /api/drafts/`
@@ -1214,7 +1216,8 @@ LatestProfile = {                      // newest UserProfile row (including pipe
   "source_origin_stats": object | null, // {origin_or_"loore": {"nodes": int, "tokens": int}}
   "source_data_cutoff": iso | null,
   "generation_type": string | null,    // "initial" | "update" | "iterative" | "revert" | "integration" | null ...
-  "has_tts": bool                      // TTS audio exists; drives the "regenerate audio?" prompt on edit
+  "has_tts": bool,                     // TTS audio exists; drives the "regenerate audio?" prompt on edit
+  "edits_waiting": bool                // an edit the user saved is not in this text yet (#619); absent on an older server
 }
 ```
 - Errors: 401 unauthenticated. No other error paths.

@@ -3,8 +3,10 @@ package org.loore.core.audio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -70,11 +72,15 @@ class VoiceRecorderTest {
     private val sources = mutableListOf<FeedSource>()
     private val encoders = mutableListOf<FrameEncoder>()
     private val sent = mutableListOf<Pair<Int, Boolean>>() // index, starts with ftyp
+    private val released = mutableListOf<String>()
 
     private fun setup(online: Boolean = true): Pair<ChunkUploader, VoiceRecorder> {
-        val uploader = ChunkUploader(root, "KEY", scope).apply { retryDelay = { 1L } }
+        val uploader = ChunkUploader(root, "KEY", scope).apply {
+            retryDelay = { 1L }
+            release = { released += it; true }
+        }
         uploader.transport = { r ->
-            val body = r.body.readBytes()
+            val body = r.body
             val text = body.toString(Charsets.ISO_8859_1)
             val marker = "name=\"chunk_index\"\r\n\r\n"
             val index = text.substring(text.indexOf(marker) + marker.length).takeWhile { it.isDigit() }.toInt()
@@ -113,6 +119,32 @@ class VoiceRecorderTest {
         uploader.onStorageFull!!.invoke("s7")
         assertEquals(listOf(ChunkUploader.STORAGE_FULL_MESSAGE), limits)
         recorder.stop()
+    }
+
+    /** #755: the server refuses the first piece. The recorder hears it at once, and Stop has the server's words. */
+    @Test
+    fun aRefusedFirstPieceIsHeardAtOnceAndStaysOnThePhone() = test {
+        val words = "You have several recordings that are not finished."
+        val (uploader, recorder) = setup()
+        uploader.transport = { ChunkUploader.UploadAnswer(429, """{"error":"$words","code":"too_many_recordings"}""".toByteArray()) }
+        val toasts = mutableListOf<String>()
+        uploader.onRefused = { _, m -> toasts += m }
+        var refused = 0
+        recorder.onRefused = { refused += 1 }
+        recorder.start("s8", "http://x/c", 0, 0.0)
+        sources.last().feed(1.5)
+        repeat(200) { if (refused == 0) kotlinx.coroutines.delay(5) }
+        assertEquals("heard while it still records", 1, refused)
+        assertTrue(recorder.isRecording)
+
+        val outcome = recorder.stop()
+
+        // The server's words name only the reason; the audio is kept.
+        assertEquals("$words What you recorded is kept on this phone, and Loore tries again later.", outcome.refusal)
+        assertEquals(listOf(0, 1), outcome.failed)
+        assertEquals("the recording's screen says it, once", emptyList<String>(), toasts)
+        assertEquals(1, refused)
+        assertTrue(uploader.holdsUnsentAudio(null))
     }
 
     @Test
@@ -188,23 +220,24 @@ class VoiceRecorderTest {
         val discarded = mutableListOf<String>()
         recorder.start("s7", "http://x/c", 0, 0.0)
         sources.last().feed(0.6)
-        val left = recorder.leave(release = { error("not released") }, discard = { discarded += it }).await()
+        val left = recorder.leave(discard = { discarded += it }).await()
         assertEquals(RecordingLeft.Empty("s7"), left)
         assertEquals(listOf("s7"), discarded)
         assertFalse(File(root, "s7").exists())
+        assertTrue(released.isEmpty())
     }
 
     @Test
     fun leavingAfterSpeakingQueuesTheRestAndReleasesOnceStored() = test {
         val (_, recorder) = setup()
-        val released = mutableListOf<String>()
         recorder.start("s8", "http://x/c", 0, 0.0)
         sources.last().feed(2.4)
-        val leaving = recorder.leave(release = { released += it }, discard = { error("not discarded") })
+        val leaving = recorder.leave(discard = { error("not discarded") })
         assertFalse("free for a new recording at once", recorder.isRecording)
         assertEquals(RecordingLeft.Stored("s8"), leaving.await())
         assertEquals(listOf("s8"), released)
         assertEquals("the unfinished segment was queued too", listOf(0, 1, 2), sent.map { it.first })
+        assertFalse("nothing of it stays here", File(root, "s8").exists())
     }
 
     @Test
@@ -212,9 +245,10 @@ class VoiceRecorderTest {
         val (_, recorder) = setup(online = false)
         recorder.start("s9", "http://x/c", 0, 0.0)
         sources.last().feed(2.4)
-        val left = recorder.leave(release = { error("not released") }, discard = { error("not discarded") }).await()
+        val left = recorder.leave(discard = { error("not discarded") }).await()
         assertEquals(RecordingLeft.Pending("s9"), left)
         assertTrue(File(root, "s9/chunk_0.body").exists())
+        assertTrue("released once they are sent", released.isEmpty())
     }
 
     @Test
@@ -222,10 +256,62 @@ class VoiceRecorderTest {
         val (_, recorder) = setup()
         recorder.start("s10", "http://x/c", 0, 0.0)
         sources.last().feed(2.4)
-        val leaving = recorder.leave(release = { error("not released") }, discard = { error("not discarded") })
+        val leaving = recorder.leave(discard = { error("not discarded") })
         recorder.start("s10", "http://x/c", firstChunkIndex = 3, elapsedOffset = 45.0)
         assertEquals(RecordingLeft.Reopened("s10"), leaving.await())
+        assertTrue("it is being recorded", released.isEmpty())
         recorder.cancel()
+    }
+
+    /** The next recording begins while the last one's Stop still sends: it is this recorder's as any other. */
+    @Test
+    fun aRecordingBegunWhileTheLastStopStillSendsIsNotTakenForThatOne() = test {
+        val (uploader, recorder) = setup()
+        val send = uploader.transport
+        uploader.transport = { r -> if ("/a" in r.url) delay(60); send(r) }
+        val refused = mutableListOf<String>()
+        recorder.onRefused = { refused += "refused" }
+        recorder.start("a", "http://x/a", 0, 0.0)
+        sources.last().feed(0.4)
+        val stopping = scope.async { recorder.stop() }
+        delay(10)
+        recorder.start("b", "http://x/b", 0, 0.0)
+        sources.last().feed(1.4)
+        assertEquals(1, stopping.await().stored)
+        assertTrue(recorder.isRecording)
+        assertEquals("its recorder says it", true, uploader.onRefusedRecording?.invoke("b"))
+        assertEquals(1, refused.size)
+        assertEquals(RecordingLeft.Stored("b"), recorder.leave(discard = { error("not discarded") }).await())
+        assertEquals(listOf("b"), released)
+    }
+
+    /** A.247: the server is told that this phone still holds the recording, from its beginning to its end. */
+    @Test
+    fun aPauseAndAResumeAreSignsOfLife() = test {
+        val (uploader, _) = setup()
+        val said = mutableListOf<String>()
+        val signs = SignsOfLife(uploader, scope, MutableStateFlow(true), everyMs = 60_000) { sid, resumed, asleep ->
+            said += sid + (if (resumed) " resumed" else "") + (if (asleep) " asleep" else "")
+            SignsOfLife.Answer(RecordingState.OPEN, null, 60_000)
+        }
+        val recorder = VoiceRecorder(uploader, scope, { FeedSource().also { sources += it } }, { FrameEncoder() }, segmentSeconds = 1.0, signs = signs)
+        // Held until its claim is answered: till then it is not this phone's.
+        recorder.startHoldingChunks("s14", "http://x/c", 2, 30.0)
+        recorder.pause()
+        delay(20)
+        assertTrue(said.isEmpty())
+        recorder.releaseHeldChunks(2)
+        delay(20)
+        assertEquals("it is paused", listOf("s14"), said)
+        recorder.resume()
+        delay(20)
+        recorder.interrupt()
+        delay(20)
+        assertEquals(listOf("s14", "s14 resumed", "s14"), said)
+        recorder.stop()
+        signs.paused()
+        delay(20)
+        assertEquals("nothing more after Stop", 3, said.size)
     }
 
     @Test
@@ -233,7 +319,7 @@ class VoiceRecorderTest {
         val (_, recorder) = setup()
         recorder.startHoldingChunks("s11", "http://x/c", 2, 30.0)
         sources.last().feed(2.4)
-        assertEquals(RecordingLeft.Nothing, recorder.leave(release = { }, discard = { }).await())
+        assertEquals(RecordingLeft.Nothing, recorder.leave(discard = { }).await())
         delay(30)
         assertEquals(emptyList<Pair<Int, Boolean>>(), sent)
     }
@@ -245,7 +331,7 @@ class VoiceRecorderTest {
         sources.last().feed(2.4)
         recorder.stop() // three chunks left on the phone
         uploader.transport = { r ->
-            val text = r.body.readBytes().toString(Charsets.ISO_8859_1)
+            val text = r.body.toString(Charsets.ISO_8859_1)
             val marker = "name=\"chunk_index\"\r\n\r\n"
             sent += text.substring(text.indexOf(marker) + marker.length).takeWhile { it.isDigit() }.toInt() to false
             ChunkUploader.UploadAnswer(202, "{}".toByteArray())

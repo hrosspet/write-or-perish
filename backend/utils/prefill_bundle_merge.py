@@ -304,7 +304,7 @@ def _merge_once(load):
     if current.generated_by == models.merge:
         raise MergeStop("current")       # already this account's merge model
     plan = pw.merge_plan(user, state, redo_final=True)
-    inputs = pw.final_inputs_to_send(plan)
+    inputs = pw.final_inputs_to_send(user, plan)
     if not inputs:
         raise MergeStop("not_mergeable")
     keys = get_api_keys_for_usage(current_app.config, "chat")
@@ -354,9 +354,9 @@ def _merge_once(load):
         source_data_cutoff=tip.source_data_cutoff,
         generation_type="integration", parent_profile_id=tip.id,
         source_origin_stats=tip.source_origin_stats,
-        merged_profile_id=(plan.user_version.id
-                           if plan.user_version is not None else None),
-        window_set=set_id)
+        merged_profile_id=(plan.user_versions[-1] if plan.user_versions
+                           else None),
+        merged_profile_ids=plan.stands_for, window_set=set_id)
     db.session.commit()
     logger.info("Pre-fill bundle load %s: final merge of set %s (%d inputs) "
                 "by %s saved for user %s", load.id, set_id, len(inputs),

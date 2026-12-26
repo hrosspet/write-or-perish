@@ -431,9 +431,9 @@ def test_an_edit_saved_while_the_integration_runs_is_not_buried(app, monkeypatch
 def test_an_edit_saved_during_a_rebuilds_first_chunk_is_merged(app, monkeypatch):
     """A from-scratch first chunk reads no earlier version, so an edit saved
     while it runs does not stop it (base_moved has no base to compare).
-    The save drops the pending merge of the older edit (the route), and
-    the chunk plans the merge again before it is saved: the newer edit is
-    merged at its date (review of #414, 2026-10-20, finding 1)."""
+    The chunk notes what waits as it is saved: the newer edit, which holds
+    the older one, is merged at its date (review of #414, 2026-10-20,
+    finding 1)."""
     import backend.tasks.exports as exports
     user = _user("scratchrace", profile_needs_full_regen=True)
     _tip, integration = _finished_chain(user)
@@ -444,8 +444,6 @@ def test_an_edit_saved_during_a_rebuilds_first_chunk_is_merged(app, monkeypatch)
 
     def edit_during_chunk_1():
         newer.append(_edit(user, first, "SECOND EDIT"))
-        user.profile_pending_merge_id = None     # what the route does
-        _db.session.commit()
         return "REBUILT 1"
     monkeypatch.setattr(exports, "should_continue_chain",
                         lambda user, profile: True)
@@ -472,6 +470,17 @@ def _texts(messages):
     return [m["content"][0]["text"] for m in messages]
 
 
+def _rounds(version):
+    """The rounds of the user's edits a version contains, by id."""
+    from backend.utils.profile_edits import Versions
+    return Versions(version.user_id).rounds(version.id)
+
+
+def _waiting(user):
+    from backend.utils.profile_edits import waiting_ids
+    return waiting_ids(user)
+
+
 def _writing(user, units=90_000, at=JUN):
     """Enough stored units for a from-scratch build to start."""
     node = Node(user_id=user.id, node_type="user", ai_usage="chat",
@@ -492,7 +501,10 @@ def test_a_full_rebuild_merges_the_users_version_at_its_date(app, monkeypatch):
     import backend.tasks.exports as exports
     user = _user("archive", profile_needs_full_regen=True)
     _tip, integration = _finished_chain(user)
-    edit = _edit(user, integration, "### SURFACE MAP\nMY CORRECTION")
+    # Not "now": the rebuilt versions are, and the base is the newest one, so
+    # a clock set back between the two would make the edit the newest.
+    edit = _edit(user, integration, "### SURFACE MAP\nMY CORRECTION",
+                 created_at=MAY + timedelta(days=1))
     _writing(user)
     monkeypatch.setattr(exports, "should_continue_chain",
                         lambda user, profile: True)
@@ -584,7 +596,7 @@ def test_a_main_era_hand_written_profile_is_merged_not_replaced(app, monkeypatch
     assert newest.generation_type == "initial"        # the run's final version
     assert "BUILT, WITH MY WORDS" in newest.get_content()
     # The next ladder step carries the same version again.
-    assert exports.carried_user_version(newest).id == own.id
+    assert _rounds(newest) == [own.id]
 
 
 def test_a_re_tip_merges_an_edit_made_after_the_re_tip_point(app, monkeypatch):
@@ -670,9 +682,7 @@ def test_a_revert_past_the_edit_is_not_undone_by_a_rebuild(app):
     _db.session.commit()
 
     assert exports.profile_update_base(user.id).id == revert.id
-    assert exports.plan_user_version_merge(
-        user, exports.profile_update_base(user.id)) is None
-    assert user.profile_pending_merge_id is None
+    assert _rounds(revert) == [] and _waiting(user) == []
 
 
 def test_a_version_saved_during_the_merge_is_not_buried(app, monkeypatch):
@@ -808,7 +818,8 @@ def test_a_ladder_build_that_stops_before_its_first_chunk_is_retried_from_scratc
         exports._do_initial_generation(MagicMock(), user, "gpt-5.5",
                                        32_000, {})
     user = User.query.get(user.id)
-    assert user.profile_pending_merge_id == own.id
+    # Their profile is still the one in use.
+    assert exports.profile_update_base(user.id).id == own.id
     assert user.profile_needs_full_regen is True
 
     triggered.clear()
@@ -837,7 +848,7 @@ def test_a_base_that_holds_the_pending_version_merges_nothing(app, monkeypatch):
         MagicMock(), user, "gpt-5.5", own.id, 200_000, 32_000, {})
 
     assert seen == []
-    assert User.query.get(user.id).profile_pending_merge_id is None
+    assert _waiting(user) == []
     assert APICostLog.query.filter_by(user_id=user.id).count() == 0
 
 
@@ -1028,7 +1039,7 @@ def test_421_a_full_rebuild_merges_every_edit_at_its_date(app, monkeypatch):
     import backend.tasks.exports as exports
     user = _user("everyedit", profile_needs_full_regen=True)
     first, second = _two_edit_rounds(user)
-    assert exports.carried_user_versions(second) == [first.id, second.id]
+    assert _rounds(second) == [first.id, second.id]
     _writing(user)
     monkeypatch.setattr(exports, "should_continue_chain",
                         lambda user, profile: True)
@@ -1079,7 +1090,6 @@ def test_421_saves_with_no_model_step_between_are_one_merge(app):
     """Two saves in a row (the second an edit of the first), and an edit of
     the version a rebuild's merge saved: the later save holds the earlier
     text as the user left it, so only the latest is merged."""
-    import backend.tasks.exports as exports
     user = _user("twosaves")
     _tip, integration = _finished_chain(user)
     now = datetime.utcnow()
@@ -1088,9 +1098,7 @@ def test_421_saves_with_no_model_step_between_are_one_merge(app):
     second = _edit(user, first, "SECOND SAVE",
                    created_at=now - timedelta(hours=2))
 
-    assert exports.carried_user_versions(second) == [second.id]
-    assert [v.id for v in exports.user_versions_to_merge(second, None)] == [
-        second.id]
+    assert _rounds(second) == [second.id]
 
     rebuilt = UserProfile(user_id=user.id, generated_by="gpt-5.5",
                           tokens_used=0, generation_type="initial",
@@ -1111,8 +1119,8 @@ def test_421_saves_with_no_model_step_between_are_one_merge(app):
     _db.session.commit()
     edit_of_merge = _edit(user, merge, "THIRD SAVE")
 
-    assert exports.carried_user_versions(merge) == [second.id]
-    assert exports.carried_user_versions(edit_of_merge) == [edit_of_merge.id]
+    assert _rounds(merge) == [second.id]
+    assert _rounds(edit_of_merge) == [edit_of_merge.id]
 
 
 def test_421_a_re_tip_between_the_edits_merges_only_the_later_one(app):
@@ -1129,8 +1137,7 @@ def test_421_a_re_tip_between_the_edits_merges_only_the_later_one(app):
 
     assert action == "revert" and copy.parent_profile_id == first.id
     assert User.query.get(user.id).profile_pending_merge_id == second.id
-    assert [v.id for v in exports.user_versions_to_merge(second, copy)] == [
-        second.id]
+    assert _waiting(user) == [second.id]
 
 
 def test_421_a_re_tip_before_both_edits_merges_each_at_its_date(
@@ -1219,9 +1226,7 @@ def test_421_a_revert_past_the_second_edit_keeps_the_first(app):
     _db.session.commit()
 
     assert exports.profile_update_base(user.id).id == revert.id
-    assert exports.plan_user_version_merge(user, revert).id == first.id
-    assert [v.id for v in exports.user_versions_to_merge(first, None)] == [
-        first.id]
+    assert _rounds(revert) == [first.id]
 
 
 # ── #421, option (c): an older round only for the lines no newer one changed
@@ -1398,11 +1403,10 @@ def test_421c_three_rounds(app):
         ("edit", C_FIRST), ("update", C_UPDATE, MAY),
         ("edit", second_text), ("update", update2, JUN),
         ("edit", update2.replace("Avoids crowds.", "Seeks small gatherings."))])
-    assert exports.carried_user_versions(third) == [
-        first.id, second.id, third.id]
+    assert _rounds(third) == [first.id, second.id, third.id]
 
-    one = exports.user_merge_input(first, third)
-    two = exports.user_merge_input(second, third)
+    one = exports.user_merge_input(user, first)
+    two = exports.user_merge_input(user, second)
 
     assert isinstance(one, exports.ReducedUserVersion) and one.id == first.id
     assert one.get_content() == ("### SURFACE MAP\nLikes long walks.\n"
@@ -1411,7 +1415,7 @@ def test_421c_three_rounds(app):
     assert two.id == second.id
     assert "Avoids crowds." not in two.get_content()
     assert "Right guess, in the update's words." in two.get_content()
-    assert exports.user_merge_input(third, third) is third
+    assert exports.user_merge_input(user, third) is third
     # Nothing is changed in the versions themselves.
     assert first.get_content() == C_FIRST
 
@@ -1422,7 +1426,7 @@ def test_421c_a_round_untouched_by_newer_ones_is_read_whole(app):
     first, second = _old_chain(user, [
         ("edit", C_FIRST), ("update", C_UPDATE, MAY),
         ("edit", f"{C_UPDATE}\nA NEW LAST LINE")])
-    assert exports.user_merge_input(first, second) is first
+    assert exports.user_merge_input(user, first) is first
 
 
 def test_421c_an_older_whitespace_only_round_is_not_merged(app):
@@ -1434,7 +1438,7 @@ def test_421c_an_older_whitespace_only_round_is_not_merged(app):
         ("edit", C_BASE.replace("Likes long walks.", "Likes  long   walks.")),
         ("update", C_BASE, MAY),
         ("edit", C_BASE.replace("Avoids crowds.", "Avoids large crowds."))])
-    assert exports.user_merge_input(first, second) is None
+    assert exports.user_merge_input(user, first) is None
 
 
 def test_421c_a_merged_round_an_edit_replaced_still_counts_as_newer(app):
@@ -1468,7 +1472,5 @@ def test_421c_a_merged_round_an_edit_replaced_still_counts_as_newer(app):
     merge_two = step("MERGED, THE MODEL'S WORDS", merge_one, second, 3)
     edit = _edit(user, merge_two, "MERGED, THE MODEL'S WORDS\nMY NEW LINE")
 
-    assert exports.carried_user_versions(edit) == [first.id, edit.id]
-    assert exports._user_rounds(edit) == [(first.id, []),
-                                          (edit.id, [second.id])]
-    assert exports.user_merge_input(first, edit) is None
+    assert _rounds(edit) == [first.id, edit.id]
+    assert exports.user_merge_input(user, first) is None

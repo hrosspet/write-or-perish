@@ -14,6 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.loore.core.TestBackend
+import org.loore.core.audio.RecordingState
+import org.loore.core.audio.SignsOfLife
 import org.loore.core.json.int
 import org.loore.core.json.obj
 import org.loore.core.json.string
@@ -181,20 +183,54 @@ class LiveVoiceBackendTest {
     }
 
     @Test
-    fun discardAndReleaseNeverThrow() = runBlocking {
+    fun discardAndTimingNeverThrow() = runBlocking {
         backend.stub { backend.json(500, """{"error":"boom"}""") }
         voice.discard("s-1")
-        voice.release("s-1")
         voice.postTiming(101, mapOf("rec_stop" to 1.0), 2.0, 3.0)
-        assertEquals(
-            listOf("DELETE /api/drafts/streaming/s-1/discard", "POST /api/drafts/streaming/s-1/release", "POST /api/voice/timing"),
-            backend.calls,
-        )
-        assertEquals("device-1", backend.body("POST /api/drafts/streaming/s-1/release")?.string("device_key"))
+        assertEquals(listOf("DELETE /api/drafts/streaming/s-1/discard", "POST /api/voice/timing"), backend.calls)
+        assertEquals("device_key=device-1", backend.seen.first().query)
         val timing = backend.body("POST /api/voice/timing")!!
         assertEquals(101, timing.int("node_id"))
         assertEquals("1.0", timing.obj("marks")?.get("rec_stop")?.jsonPrimitive?.content)
-        assertEquals(LiveVoiceBackend.RELEASE_TIMEOUT_SECONDS, voice.streamingRelease("s-1").timeoutSeconds)
+    }
+
+    // A.247: a recording this phone let go of is told until the server has answered for good.
+    @Test
+    fun aReleaseIsSettledByAnAnswerNotByAFailure() = runBlocking {
+        for ((status, settled) in listOf(200 to true, 409 to true, 404 to true, 401 to false, 500 to false, 503 to false)) {
+            backend.stub { backend.json(status, "{}") }
+            assertEquals("$status", settled, voice.release("s-1"))
+        }
+        assertEquals("device-1", backend.body("POST /api/drafts/streaming/s-1/release")?.string("device_key"))
+        backend.close()
+        assertFalse("no connection", voice.release("s-1"))
+    }
+
+    // A.247: "Continue here" says so, and a claim of a recording nobody holds does not.
+    @Test
+    fun aClaimTakesOverOnlyWhenAsked() = runBlocking {
+        backend.stub { backend.json(200, """{"next_chunk_index":10000}""") }
+        assertEquals(10_000, voice.claimSession("s-1", takeOver = false).nextChunkIndex)
+        assertEquals("""{"device_key":"device-1"}""", backend.seen.last().body)
+        voice.claimSession("s-1", takeOver = true)
+        assertEquals("""{"device_key":"device-1","take_over":true}""", backend.seen.last().body)
+    }
+
+    // A.247: a sign of life, and what the server says about the recording.
+    @Test
+    fun aSignOfLifeIsAnswered() = runBlocking {
+        backend.stub { backend.json(200, """{"recording":"open","again_in":60}""") }
+        assertEquals(SignsOfLife.Answer(RecordingState.OPEN, null, 60_000), voice.alive("s-1", resumed = false, asleep = false))
+        assertEquals("""{"device_key":"device-1"}""", backend.body("POST /api/drafts/streaming/s-1/alive").toString())
+        voice.alive("s-1", resumed = true, asleep = true)
+        assertEquals("""{"device_key":"device-1","resumed":true,"asleep":true}""", backend.body("POST /api/drafts/streaming/s-1/alive").toString())
+        backend.stub { backend.json(200, """{"recording":"continued_elsewhere","message":"It goes on elsewhere.","again_in":null}""") }
+        assertEquals(
+            SignsOfLife.Answer(RecordingState.CONTINUED, "It goes on elsewhere.", null),
+            voice.alive("s-1", resumed = false, asleep = false),
+        )
+        backend.stub { backend.json(404, "<html></html>") }
+        assertNull("a server from before", voice.alive("s-1", resumed = false, asleep = false))
     }
 
     @Test
@@ -240,6 +276,7 @@ class LiveVoiceBackendTest {
         assertEquals(VoiceAIBlock(VoiceAIBlock.Scope.THREAD), voice.availability(12)?.block)
         assertEquals("parent=12", backend.seen.last().query)
         assertEquals(listOf("old"), voice.interruptedDrafts().map { it.sessionId })
+        assertEquals("this app knows those another device holds", "device_key=device-1", backend.seen.last().query)
 
         backend.stub { backend.json(503, """{"error":"busy"}""") }
         assertNull("no answer is not a block", voice.availability(12))

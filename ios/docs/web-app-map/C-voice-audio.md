@@ -76,10 +76,10 @@ Client side is `useVoiceSession` + `useStreamingTranscription` + `useStreamingMe
 3. **Every 15 s** `ondataavailable` → `POST /api/drafts/streaming/<sid>/audio-chunk` multipart (§2.3). The server stores the chunk; every 20 stored chunks (5 min) it queues `transcribe_chunk_batch`.
 4. **Stop tap** → `handleStop`: `voiceTiming.startTurn()` (mark `rec_stop`); `isStopping=true`; non-iOS: `audio.warmup()`; `stopStreaming({parent_id, model})`:
    - `sessionState=finalizing`; `recorder.stop()` → final `ondataavailable` (upload enqueued) → `onstop`;
-   - `await Promise.allSettled(pendingUploads)`;
+   - the sender (`utils/recordingSender`, A.249) has every chunk confirmed;
    - `POST /api/drafts/streaming/<sid>/finalize {total_chunks, label:'Voice', parent_id?, model?}` (timeout 120 s) → 202;
    - `.finally`: mark `finalize_acked`; `stopSilentAudio()`. **From here on nothing keeps an iOS page alive.**
-   - [Server `finalize_draft_streaming`: optional Anthropic cache prewarm; transcribes the remaining stored chunks as one batch (`gpt-4o-transcribe`); polls chunk rows every 0.25 s (max 600 s); builds the transcript; `_start_server_side_llm_chain` creates system node (fresh thread) → user node (transcript, `created_at = recording start`, audio moved to `data/audio/nodes/<uid>/<user_node_id>/`) → LLM placeholder with `tts_task_status='pending'`; sets `draft.llm_node_id` and `streaming_status='completed'` in one commit; enqueues `generate_llm_response(..., source_mode='voice')`.]
+   - [Server `finalize_draft_streaming`: optional Anthropic cache prewarm; transcribes the remaining stored chunks as one batch (`gpt-4o-transcribe`); polls chunk rows every 0.25 s for up to 5 s, then ends and is queued again every 1 to 5 s until every chunk is done (`utils/recording_finish`); builds the transcript; `_start_server_side_llm_chain` creates system node (fresh thread) → user node (transcript, `created_at = recording start`, audio moved to `data/audio/nodes/<uid>/<user_node_id>/`) → LLM placeholder with `tts_task_status='pending'`; sets `draft.llm_node_id` and `streaming_status='completed'` in one commit; enqueues `generate_llm_response(..., source_mode='voice')`.]
 5. **Reply node known**: draft SSE `all_complete {content, draft_id, llm_node_id, warning?}` or, as a fallback, `GET /api/drafts/streaming/<sid>/status` polled every 5 s (first poll 5 s after entering `finalizing`, and immediately on `visibilitychange→visible`). `onComplete` → `phase=processing`, `audio.stop()` (clears stale audio from other pages), then:
    - empty transcript → `ready`; `warning` (spend cap, bad `{user_export}` placeholder) → toast, `ready`;
    - `llm_node_id` present (normal) → `setLlmNodeId(id)`; mark `llm_node_known`;
@@ -100,7 +100,7 @@ Client side is `useVoiceSession` + `useStreamingTranscription` + `useStreamingMe
 | Recorder timeslice (chunk length) | 15 000 ms | `useStreamingTranscription` default, `useStreamingMediaRecorder` |
 | Recording duration tick | 1 s | `useStreamingMediaRecorder` |
 | Lock-screen title refresh while recording | 1 s | `useMediaSession` |
-| Chunk upload retries | 4 retries (5 attempts), delays 2/4/8/16 s; per-attempt timeout 600 s | `uploadChunkWithRetry` |
+| Chunk upload retries (A.249) | until Loore has the chunk: after 2/4/8/16 s, then every 30 s, and at once on `online` or a return to the page; per-attempt timeout 60 s + 1 s per 2 KB | `utils/recordingSender`, `utils/recordingPiece` |
 | Finalize request timeout | 120 s | `stopStreaming` |
 | Draft status poll during `finalizing` | first at 5 s, then every 5 s; immediate on foreground | `useStreamingTranscription` |
 | Draft SSE stale check | no event for 45 s (checked every 10 s) → reconnect with `?last_chunk=` | `useDraftTranscriptionSSE` |
@@ -115,8 +115,8 @@ Client side is `useVoiceSession` + `useStreamingTranscription` + `useStreamingMe
 | Chunk duration probe | 3 s timeout, fallback 300 s | `preloadChunkDurations` |
 | Replay-from-end threshold | within 0.5 s of end → seek 0, play after 50 ms | `VoicePage` |
 | Interruption toast | 24 h (cleared on resume/stop) | `useStreamingTranscription` |
-| Text-mode long-recording chime | at 59 min (text mode only, not voice) | `StreamingMicButton` |
-| Server: finalize chunk poll | 0.25 s, max 600 s | `FINALIZE_POLL_SECS` |
+| Long-recording chime (A.249) | at 59 min and when the text ends at 2 h, in text mode and voice | `useLongRecordingWarning` |
+| Server: finalize chunk poll | 0.25 s for 5 s, then a run every 1 to 5 s | `FINALIZE_POLL_SECS`, `WAIT_IN_PLACE_SECS`, `next_look_in` |
 | Server: SSE DB poll | 1 s (tts, draft), 0.5 s (llm-stream); heartbeat 15 s | `routes/sse.py` |
 | Server: SSE max lifetime | tts-stream 1800 s, llm-stream 1800 s, draft stream 7200 s, node transcription stream 600 s → `event: close` | `routes/sse.py` |
 | Server: partial reply text write | every 0.5 s | `PARTIAL_WRITE_INTERVAL_SECS` |
@@ -162,7 +162,7 @@ Responses:
 - `400` missing file / bad index / unsupported mime / `mime_mismatch` / `init_parse_failed` / "Streaming session is not active" (draft not `recording` or `finalizing`).
 - `404` session or its directory not found.
 
-Ordering: uploads run concurrently (each chunk fires its own request). Order is not enforced by the server, but it matters: a 20-chunk batch that forms before chunk 0 is stored has no init segment and fails. Retries: 4 with exponential backoff; a non-fatal final failure is kept in memory and retried on the browser `online` event. `init_parse_failed` is fatal: the recorder is reset and the turn ends with a toast. When the page is hidden, each upload is also sent once by `navigator.sendBeacon` (survives page death; the server dedupes).
+Ordering (A.249): one chunk at a time, in order, each until the server's answer names the digest of that very audio (`sha256`); until then it is kept in the browser's IndexedDB too, and a later page sends what an earlier one left. A 20-chunk batch that forms before chunk 0 is stored has no init segment and fails. `init_parse_failed` ends the recording with a toast; its audio stays in the browser and is offered as a file. When the page is hidden, each upload is also sent once by `navigator.sendBeacon` (survives page death; the server dedupes).
 
 Finalize: `POST /api/drafts/streaming/<sid>/finalize {total_chunks, label, parent_id?, model?}` → `202 {message, task_id, draft_id, total_chunks}`. `400` if the draft is no longer in `recording` (a retried finalize after a lost response gets this). `total_chunks` is the number of chunks the recorder produced, including failed uploads; **the server then waits up to 600 s for chunks that never arrive** (see §10).
 
