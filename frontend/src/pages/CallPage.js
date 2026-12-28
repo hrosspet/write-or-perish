@@ -74,14 +74,7 @@ function Before({ call, onStart, question }) {
             )}
           </>
         ) : (
-          <>
-            <div className="call-text call-explained">
-              <p>Speak as you would on the phone. When you pause, Loore answers aloud.</p>
-              <p>You can speak over it at any time: it stops and listens.</p>
-              <p>Headphones work best. What you both say is saved as a thread.</p>
-            </div>
-            <h1 className="call-title">{question}</h1>
-          </>
+          <h1 className="call-title">{question}</h1>
         )}
       </Above>
       <div className="call-sound">
@@ -244,7 +237,7 @@ function Call({ nodeId }) {
   beginRef.current = begin;
 
   // Come from "Start a call": the press was the start, except the first
-  // time, when a call is explained first.
+  // time, when the page waits for its own button.
   useEffect(() => {
     const press = takePress();
     if (!press) return;
