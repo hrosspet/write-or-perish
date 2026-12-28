@@ -109,13 +109,13 @@ final class CallUITests: XCTestCase {
 
     // MARK: The walks
 
-    /// The whole conversation: the first explanation, every state once, End, the thread, the Log.
+    /// The whole conversation: the first wait for a press, every state once, End, the thread, the Log.
     func testWholeCall() throws {
         try launch(explained: false)
         XCTAssertTrue(element("voice.startCall").waitForExistence(timeout: 20))
         snapshot("voice")
         try startFromVoice()
-        XCTAssertTrue(element("call.start").waitForExistence(timeout: 5), "the first time a call is explained")
+        XCTAssertTrue(element("call.start").waitForExistence(timeout: 5), "the first time the call waits for a press")
         pass(1)
         snapshot("before")
         element("call.start").tap()

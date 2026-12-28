@@ -167,16 +167,6 @@ private struct CallBefore: View {
                 .buttonStyle(CallLinkStyle())
             }
         } else {
-            VStack(spacing: 5) {
-                Text("Speak as you would on the phone. When you pause, Loore answers aloud.").callText()
-                Text("You can speak over it at any time: it stops and listens.").callText()
-                Text("Headphones work best. What you both say is saved as a thread.").callText()
-            }
-            .padding(.bottom, 8)
-            // It goes when the call starts, and leaves its room.
-            .opacity(call.phase == .starting ? 0 : 1)
-            .animation(.easeOut(duration: 0.4), value: call.phase)
-            .accessibilityHidden(call.phase == .starting)
             Text(question).callTitle()
         }
     }

@@ -2,7 +2,7 @@
 // iPhone lets it play sound later on its own, only after a press; so the
 // audio context is made inside the press. "Start a call" on the Voice page
 // is such a press too: it is kept for the call's page, which then begins at
-// once. The first time that page explains a call before it starts.
+// once. The first time that page waits for its own button.
 
 const EXPLAINED = 'loore_call_explained';
 // A press is for the page it leads to, not for a visit minutes later.
