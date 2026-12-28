@@ -79,11 +79,13 @@ beforeEach(() => {
 });
 afterEach(() => { delete window.AudioContext; jest.restoreAllMocks(); });
 
-test('before the call: what happens, and nothing is asked for yet', () => {
+test('before the call: the question and the button, and nothing is asked for yet', () => {
   open();
-  expect(screen.getByText(/When you pause, Loore answers aloud/)).toBeInTheDocument();
-  expect(screen.getByText(/You can speak over it/)).toBeInTheDocument();
-  expect(screen.getByText(/Headphones work best/)).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start the call' })).toBeInTheDocument();
+  expect(screen.queryByText(/When you pause, Loore answers aloud/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/You can speak over it/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Headphones work best/)).not.toBeInTheDocument();
   expect(getUserMedia).not.toHaveBeenCalled();
   expect(mockPost).not.toHaveBeenCalled();
 });
@@ -248,7 +250,7 @@ test('the server refuses: its sentence, and the settings for AI usage None', asy
   await waitFor(() => expect(stop).toHaveBeenCalled());
 });
 
-test('come from "Start a call": begins at once, but the first time it is explained', async () => {
+test('come from "Start a call": begins at once, but the first time it waits', async () => {
   keepPress();
   const first = open();
   expect(screen.getByRole('button', { name: 'Start the call' })).toBeInTheDocument();
