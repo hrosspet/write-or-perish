@@ -8,7 +8,6 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -338,18 +337,6 @@ private fun CallBefore(state: CallScreenState, question: String, actions: CallAc
             CallProblem.Help.NONE -> Unit
         }
         return
-    }
-    val isStarting = state.phase == Phase.STARTING
-    // It goes when the call starts, and leaves its room.
-    val shown by animateFloatAsState(if (isStarting) 0f else 1f, tween(400), label = "explanation")
-    Column(
-        Modifier.padding(bottom = 8.dp).alpha(shown).then(if (isStarting) Modifier.clearAndSetSemantics { } else Modifier),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        CallText("Speak as you would on the phone. When you pause, Loore answers aloud.")
-        CallText("You can speak over it at any time: it stops and listens.")
-        CallText("Headphones work best. What you both say is saved as a thread.")
     }
     CallTitle(question)
 }

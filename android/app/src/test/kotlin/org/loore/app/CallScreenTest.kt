@@ -61,9 +61,11 @@ class CallScreenTest {
     private fun live(picture: CallPicture, held: String? = null) = CallScreenState(Phase.LIVE, picture, held = held)
 
     @Test
-    fun beforeACallItIsExplained() {
+    fun beforeACallTheQuestionAndTheButton() {
         show(CallScreenState())
-        compose.onNodeWithText("Speak as you would on the phone. When you pause, Loore answers aloud.").assertIsDisplayed()
+        listOf("Speak as you would", "speak over it", "Headphones work best").forEach {
+            compose.onNodeWithText(it, substring = true).assertDoesNotExist()
+        }
         compose.onNodeWithText("What's on your mind?").assertIsDisplayed()
         compose.onNodeWithTag("nav.back").assertIsDisplayed()
         compose.onNodeWithTag("call.start").assertIsEnabled().performClick()
