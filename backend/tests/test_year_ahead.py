@@ -9,6 +9,7 @@ import pytest
 
 from backend.llm_providers import ProviderAccountError
 from backend.models import APICostLog, YearReview
+from backend.routes.terms import CURRENT_TERMS_VERSION
 from backend.tasks import year as task
 from backend.tests.test_sign_in_links import real_app, _db, User  # noqa: F401
 from backend.tests.test_your_year import (  # noqa: F401
@@ -45,7 +46,6 @@ def sent(monkeypatch):
 @pytest.fixture
 def ready(app, ines, redis, clock, sent):  # noqa: F811
     """Everything a making of Loore's own needs; returns the account."""
-    from backend.routes.dashboard import CURRENT_TERMS_VERSION
     ines.accepted_terms_version = CURRENT_TERMS_VERSION
     _db.session.commit()
     return ines
@@ -55,7 +55,8 @@ def person(name, entries=ENTRIES, **columns):
     user = User(username=name, twitter_id=f"t-{name}", **{
         **dict(approved=True, plan="alpha", timezone="Europe/Berlin",
                default_ai_usage="train", preferred_model="claude-opus-5.5",
-               accepted_terms_at=datetime.utcnow()), **columns})
+               accepted_terms_at=datetime.utcnow(),
+               accepted_terms_version=CURRENT_TERMS_VERSION), **columns})
     _db.session.add(user)
     _db.session.commit()
     for at, text in entries:
@@ -217,12 +218,26 @@ def test_without_redis_an_opening_begins_nothing(
     assert sent == []
 
 
-def test_nothing_begins_before_the_terms_are_accepted(
-        app, ready, client, sent):  # noqa: F811
-    ready.accepted_terms_version = "an older one"
+@pytest.mark.parametrize("accepted", ["an older one", None])
+def test_nothing_begins_before_the_current_terms_are_accepted(
+        app, ready, client, sent, monkeypatch, accepted):  # noqa: F811
+    """Not by the command, not at an opening, not by a message that lay
+    in the queue. Once they have accepted, an opening begins it."""
+    late = person("late")
+    ready.accepted_terms_version = accepted
+    _db.session.commit()
+    assert ya.why_not(ready, 2026) == "terms"
+    assert ya.next_one(2026)[0] == late.id
+    assert rows(ready) == []
+    whats_new(client)
+    assert sent == [] and task.ahead(ready.id, 2026) == "terms"
+    out = app.test_cli_runner().invoke(args=["make-years", "2026", "--look"])
+    assert "Left out: 1 (have not accepted the current terms" in out.output
+    ready.accepted_terms_version = CURRENT_TERMS_VERSION
     _db.session.commit()
     whats_new(client)
-    assert sent == []
+    Script(monkeypatch, draft(), verdict())
+    assert task.ahead(*sent.pop()[1:]) == "done"
 
 
 def test_loore_opens_when_the_queue_is_gone(

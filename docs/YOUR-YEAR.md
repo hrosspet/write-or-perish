@@ -33,7 +33,7 @@ Once a year is over, Loore makes the look back by itself (`utils/year_ahead.py`)
 
 Not before 1 January where the person is, because days would be missing. The command passes over whoever is still in the old year; theirs comes when they open Loore.
 
-**The gates** are those of the profile Loore builds by itself: an approved account on a plan with profiles (`User.profile_eligible_query`), its AI usage, no deletion under way, `PROFILE_UPDATES_PAUSED` off, no import running or just ended (`import_settling`), under its usage limit, and a key for the person's own model and provider. Which entries are read is `may_be_read`'s, as at the button.
+**The gates** (`why_not`, the same for the command, an opening and a task in the queue) are those of background work: the current terms accepted, an approved account on a plan with profiles (`User.profile_eligible_query`), its AI usage, no deletion under way, `PROFILE_UPDATES_PAUSED` off, no import running or just ended (`import_settling`), under its usage limit, and a key for the person's own model and provider. Whoever hasn't accepted the current terms gets theirs when they have and open Loore. Which entries are read is `may_be_read`'s, as at the button.
 
 **The cost is Loore's.** The rows (`request_type` "year_review", `request_ref` "year:2026") go to the system account `loore-years`, as those of poll drafts go to `loore-polls`: they count toward nobody's usage or limit, and the admin sees them as that account's. A look back the person makes at the button is booked on them. The profile's own background work is booked on the person today; this is not, because nobody turned it on or asked for it.
 

@@ -8,9 +8,10 @@ Once a year is over, Loore makes it by itself for whoever has a whole one
   ``flask make-years <year>`` (backend/year_cli.py), one after the other;
 * everybody else, when they next open Loore (``on_open``).
 
-Both go through ``why_not``, the gates of the profile Loore builds by
-itself: the account's access, its AI usage, the pause switch, a running
-import, the usage limit, and the person's own model and provider. Which
+Both go through ``why_not``, the gates of work in the background: the
+account's access, the current terms accepted, its AI usage, the pause
+switch, a running import, the usage limit, and the person's own model and
+provider. Which
 entries are read is year_entries.may_be_read's, as at the person's press.
 
 Such a making has ``YearReview.by_itself``. Its cost goes to a system
@@ -87,6 +88,7 @@ def why_not(user, year, look=False):
     """Why Loore does not make *year* for *user* by itself at this moment:
     a key of WHY, or None when it does. With *look* nothing is written: a
     making whose worker died counts as under way."""
+    from backend.routes.dashboard import _terms_up_to_date
     from backend.tasks.profile_batch import import_settling
     from backend.utils.spend import refresh_spend_carry
     from backend.utils.year_making import YearFailed, models_for
@@ -102,6 +104,8 @@ def why_not(user, year, look=False):
         return "no_access"
     if ye.span(user, year)["kind"] != "year":
         return "no_year"
+    if not _terms_up_to_date(user):
+        return "terms"      # asked for first when they open Loore
     if import_settling(user):
         return "importing"
     if not look:
@@ -250,6 +254,8 @@ WHY = {
     "under_way": "one is being made right now",
     "failed": "failed twice, not tried again",
     "later": "failed once, tried again later",
+    "terms": "have not accepted the current terms; theirs is made when "
+             "they have, and open Loore",
     "importing": "an import is running or has just ended",
     "capped": "have reached their usage limit",
     "no_model": "their model is not available",
