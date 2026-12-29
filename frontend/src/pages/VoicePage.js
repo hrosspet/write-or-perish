@@ -1,7 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
-import { FiPhone } from 'react-icons/fi';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
@@ -13,7 +12,6 @@ import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import EcgAnimation from '../components/EcgAnimation';
-import LooreTooltip from '../components/LooreTooltip';
 import OfflineBanner from '../components/OfflineBanner';
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
@@ -33,8 +31,7 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
-import { isExplained, keepPress } from '../call/press';
-import '../call/call.css';
+import CallScreen from '../call/CallScreen';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -503,7 +500,7 @@ function VoiceSession({
 
   const {
     interruptedDraft, checked: recoveryChecked,
-    handleDiscard, clearInterrupted,
+    handleDiscard, clearInterrupted, checkInterrupted,
   } = recovery;
   const finishRefusal = useFinishRefusal(blocked ? interruptedDraft : null, parentId);
 
@@ -597,7 +594,7 @@ function VoiceSession({
   const {
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
-    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId,
+    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId, liveCall,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -651,6 +648,17 @@ function VoiceSession({
     // The server refused a recording: a change waits here (one this page
     // had not seen, e.g. made on another device).
     onApprovalPending: () => refreshApprovals(threadTip(), { open: true }),
+    // Every recording is a live conversation (LIVE_CALL_V1,
+    // docs/LIVE-CALL.md). Stop's answer comes as after any recording.
+    live: !!user?.live_call,
+    craftMode: !!user?.craft_mode,
+    onLiveNode: (nodeId) => { lastLlmNodeIdRef.current = nodeId; },
+    onLiveOver: ({ node }) => {
+      if (!node) return;
+      setReflectionKey(node);
+      setGleanAnchor(node);
+    },
+    onInterruptedLeft: checkInterrupted,
   });
 
   setThreadParentIdRef.current = setThreadParentId;
@@ -910,25 +918,6 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
-  // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
-  // one. This press starts it, once a call has been explained.
-  const callButton = user?.live_call ? (
-    <LooreTooltip text="Start a call" describe={false} wrap>
-      <button
-        type="button"
-        className="start-a-call"
-        aria-label="Start a call"
-        disabled={!canRecord}
-        onClick={() => {
-          const tip = threadTip();
-          if (isExplained()) keepPress();
-          navigate(tip ? `/call?node=${tip}` : '/call');
-        }}
-      >
-        <FiPhone aria-hidden="true" />
-      </button>
-    </LooreTooltip>
-  ) : null;
   const recordTitle = recordBlocked
     ? 'Approve or reject the waiting change first' : undefined;
 
@@ -1018,6 +1007,21 @@ function VoiceSession({
     let question = entryQuestion(user);
     if (gleanAsks) question = GLEAN_QUESTION;
     else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
+    if (phase === 'recording' && user?.live_call) {
+      return (
+        <CallScreen
+          live={liveCall}
+          question={question}
+          time={formatDuration(streaming.duration || 0)}
+          isStopping={isStopping}
+          isPaused={streaming.isPaused}
+          onStop={handleStop}
+          onResume={handleResumeRecording}
+        >
+          {textModeButton}
+        </CallScreen>
+      );
+    }
     return (
       <div style={containerStyle}>
         {textModeButton}
@@ -1152,8 +1156,6 @@ function VoiceSession({
         {phase === 'ready' && waitingLine}
 
         {phase === 'ready' && gleanButton}
-
-        {phase === 'ready' && callButton}
 
         {phase === 'recording' && (
           streaming.isPaused && !isStopping ? (

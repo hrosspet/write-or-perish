@@ -21,6 +21,7 @@ jest.mock('../api', () => ({
 }));
 let mockSessionOptions;
 let mockPhase;
+let mockLiveCall;
 const mockUseVoiceSession = jest.fn();
 const mockHandleStart = jest.fn();
 const mockHandleResumeSession = jest.fn();
@@ -35,7 +36,7 @@ jest.mock('../hooks/useVoiceSession', () => ({
       handleStart: mockHandleStart, handleStop: jest.fn(),
       handleContinue: jest.fn(), handleResumeSession: mockHandleResumeSession,
       handleCancelProcessing: jest.fn(), setThreadParentId: jest.fn(),
-      handleResumeRecording: jest.fn(),
+      handleResumeRecording: jest.fn(), liveCall: mockLiveCall,
     };
   },
 }));
@@ -44,9 +45,7 @@ jest.mock('../components/ProposalInline', () => () => null);
 
 import React from 'react';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
-import {
-  MemoryRouter, Route, Routes, useLocation,
-} from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
 import VoicePage, { VOICE_NEEDS_AI_TEXT, FINISH_WITHOUT_REPLY_TEXT } from './VoicePage';
 import { WELCOME_QUESTION } from '../utils/entryPrompt';
 
@@ -113,44 +112,47 @@ test('a fresh thread on a chat account records', async () => {
   expect(screen.queryByText('Voice mode needs AI')).not.toBeInTheDocument();
 });
 
-test('"Start a call" only for those who have live calls; it goes on in the thread', async () => {
-  const At = () => {
-    const { pathname, search } = useLocation();
-    return <p>{`at ${pathname}${search}`}</p>;
-  };
-  const open = (path, user) => {
-    mockUserCtx = {
-      user: { username: 'alice', default_ai_usage: 'chat', ...user },
-      markHasOwnEntries: mockMarkHasOwnEntries,
-    };
-    return render(
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/voice" element={<VoicePage />} />
-          <Route path="*" element={<At />} />
-        </Routes>
-      </MemoryRouter>,
-    );
-  };
-  const without = open('/voice', {});
-  expect(await screen.findByRole('button', { name: 'Record' })).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Start a call' })).not.toBeInTheDocument();
-  without.unmount();
+test('one way to speak: Record is the same for those who have live calls', async () => {
+  const { container, unmount } = renderAt('/voice', { default_ai_usage: 'chat' });
+  await screen.findByRole('button', { name: 'Record' });
+  const { innerHTML } = container;
+  expect(mockSessionOptions.live).toBe(false);
+  unmount();
 
-  const fresh = open('/voice', { live_call: true });
-  const handset = await screen.findByRole('button', { name: 'Start a call' });
-  // An icon; its name is in a tooltip.
-  expect(screen.queryByText('Start a call')).not.toBeInTheDocument();
-  fireEvent.mouseEnter(handset.parentElement);
-  expect(await screen.findByRole('tooltip')).toHaveTextContent('Start a call');
-  fireEvent.click(handset);
-  expect(screen.getByText('at /call')).toBeInTheDocument();
-  fresh.unmount();
+  const live = renderAt('/voice', { default_ai_usage: 'chat', live_call: true, craft_mode: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Record' }));
+  expect(mockHandleStart).toHaveBeenCalled();
+  expect(live.container.innerHTML).toBe(innerHTML);
+  expect(mockSessionOptions).toMatchObject({ live: true, craftMode: true });
+});
 
-  answerGets({ availability: { 7: { allowed: true } } });
-  open('/voice?parent=7', { live_call: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Start a call' }));
-  expect(screen.getByText('at /call?node=7')).toBeInTheDocument();
+test('while it records, they see the conversation; everybody else the page as it was', async () => {
+  // The line is drawn on a canvas, which jsdom doesn't have.
+  jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  mockPhase = 'recording';
+  mockLiveCall = {
+    phase: 'live', wave: null, alone: null, muted: false, mute: jest.fn(),
+    view: { state: 'speaking', loore: 'What did you do with it?' },
+  };
+  const { unmount } = renderAt('/voice', { default_ai_usage: 'chat', live_call: true });
+  expect(await screen.findByText('What did you do with it?')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+  expect(screen.getByText('Text Mode')).toBeInTheDocument();
+  unmount();
+
+  renderAt('/voice', { default_ai_usage: 'chat' });
+  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Mute' })).not.toBeInTheDocument();
+});
+
+test('what a conversation leaves in an interrupted recording is offered at once', async () => {
+  renderAt('/voice', { default_ai_usage: 'chat', live_call: true });
+  await screen.findByRole('button', { name: 'Record' });
+  const asked = () => mockGet.mock.calls.filter(([url]) => url === '/drafts/interrupted').length;
+  expect(asked()).toBe(1);
+  await act(async () => { await mockSessionOptions.onInterruptedLeft(); });
+  expect(asked()).toBe(2);
 });
 
 test('a thread set to None explains, with the way back to it', async () => {

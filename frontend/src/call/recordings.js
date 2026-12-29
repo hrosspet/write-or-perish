@@ -1,7 +1,7 @@
 // The sound of a call's entries. Kept in the page until the entry is
 // complete, then sent after its turn, one at a time, so that it delays
 // nothing. The words are saved already: a recording that cannot be sent is
-// given up quietly. Sending goes on after the call's page was left, as long
+// given up quietly. Sending goes on after the Voice page was left, as long
 // as Loore stays open.
 
 import { RATE } from './voice';
@@ -105,7 +105,10 @@ export async function transcribeRecording(recording, { wantsReply = () => true }
       });
       // 202: the transcript takes longer. Asked again, the server waits on.
       if (data.code !== 'still_transcribing') {
-        return { replyId: data.reply_id, text: data.text || null, error: data.error || null };
+        return {
+          replyId: data.reply_id, text: data.text || null, error: data.error || null,
+          then: data.then || null,
+        };
       }
       if (i >= RETRY_MS.length) return { error: null };
     } catch (error) {

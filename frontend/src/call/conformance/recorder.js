@@ -24,7 +24,6 @@ export const recording = { calls: [], words: {}, detectors: [], gates: [], level
 //                                  it wasn't asked); commands: left out
 //                                  when there are none
 //   ['view', position, view]       the view, when it is not the one before
-//   ['unheard', true]
 export function recordedEngine(createEngine) {
   return (options) => {
     const call = {
@@ -67,11 +66,6 @@ export function recordedEngine(createEngine) {
         return commands;
       },
       view,
-      hasUnheard() {
-        const answer = engine.hasUnheard();
-        call.steps.push(['unheard', answer]);
-        return answer;
-      },
     };
   };
 }

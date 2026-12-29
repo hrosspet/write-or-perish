@@ -21,24 +21,46 @@ from backend.utils import encryption, live_call_reply, live_call_turns
 from backend.utils.live_call import Call
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, ListeningGate, call_note, heard_value,
-    joined_words, nearest_sentence_end, new_words, with_heard_line,
-    without_marker)
+    joined_words, new_words, with_heard_line, without_marker)
+from backend.utils.markdown_cut import cut_markdown
 
 TEXT = "One is here. Two follows it. Three ends."
+# An answer of one sentence, as many are in a call.
+ONE = ("That's a hard thing to see about yourself, and it probably told him "
+       "more than you meant it to.")
 
 
 # ── The text rules ───────────────────────────────────────────────────────
 
 class TestHeard:
-    @pytest.mark.parametrize("at, place", [
-        (0, 0), (3, 0), (7, 12), (12, 12), (20, 12), (21, 28), (39, 40),
-        (40, 40), (999, 40), (-5, 0)])
-    def test_the_nearest_end_of_a_sentence(self, at, place):
-        assert nearest_sentence_end(TEXT, at) == place
+    @pytest.mark.parametrize("at, said, rest", [
+        (22, "That's a hard thing to", "see about yourself, and it probably "
+         "told him more than you meant it to."),
+        (40, "That's a hard thing to see about yourself,",
+         "and it probably told him more than you meant it to."),
+        (60, "That's a hard thing to see about yourself, and it probably",
+         "told him more than you meant it to."),
+        (80, "That's a hard thing to see about yourself, and it probably told "
+         "him more than you", "meant it to.")])
+    def test_in_the_middle_of_a_sentence(self, at, said, rest):
+        """The model reads the place that people see."""
+        assert heard_value(ONE, at, cut=False) == at
+        assert with_heard_line(ONE, at) == f"{said}\n{HEARD_LINE}\n{rest}"
+        assert cut_markdown(ONE, at) == (said, rest)
 
-    def test_no_sentence_ends(self):
-        assert nearest_sentence_end("words without an end", 9) == 0
-        assert nearest_sentence_end("", 9) == 0
+    @pytest.mark.parametrize("marked, said, rest", [
+        ("Read *about the ‖old bridge* now.",
+         "Read *about the", "old bridge* now."),
+        ("Read [the whole ‖story](https://a.b/c) now.",
+         "Read [the whole", "story](https://a.b/c) now."),
+        # No cut for people inside a code span: the same place here.
+        ("Use `a code span‖ here` now.", "Use `a code span here`", "now."),
+        ("- one two\n- three ‖four\n- five",
+         "- one two\n- three", "four\n- five")])
+    def test_in_marks_the_text_is_cut_as_it_is(self, marked, said, rest):
+        at = marked.index("‖")
+        assert with_heard_line(marked.replace("‖", ""), at) \
+            == f"{said}\n{HEARD_LINE}\n{rest}"
 
     def test_the_line(self):
         assert with_heard_line(TEXT, 14) == (
@@ -56,6 +78,14 @@ class TestHeard:
         assert heard_value(TEXT, 40, cut=False) is None
         assert heard_value(TEXT, 38, cut=False) is None
         assert heard_value(TEXT, 14, cut=False) == 14
+        # The place is an estimate: the last word may be missing, no more.
+        assert heard_value(TEXT, TEXT.index("ends"), cut=False) is None
+        assert heard_value(TEXT, 28, cut=False) == 28
+        assert heard_value(ONE, ONE.index("to."), cut=False) is None
+        assert heard_value(ONE, ONE.index("it to."), cut=False) == 88
+        # Of one word nothing was heard, or all of it.
+        assert heard_value("Yes.", 0, cut=False) == 0
+        assert heard_value("Yes.", 4, cut=False) is None
         # It would have gone on: heard to where it was cut.
         assert heard_value(TEXT, 40, cut=True) == 40
         assert heard_value(TEXT, 999, cut=True) == 40
@@ -84,6 +114,38 @@ class TestGate:
                 passed += gate.feed(text[i:i + size])
             assert " ".join((passed + gate.close()).split()) == said
             assert not gate.listening
+
+    @pytest.mark.parametrize("text", [
+        "[silent until stop]", "\n[Silent until STOP] I am here.",
+        "[2026-12-29 10:00 CET] [silent until stop]"])
+    def test_until_they_press_stop(self, text):
+        for size in (1, 4, len(text)):
+            gate, passed = ListeningGate(), ""
+            for i in range(0, len(text), size):
+                passed += gate.feed(text[i:i + size])
+            assert passed == gate.close() == ""
+            assert gate.until_stop and not gate.promised
+
+    @pytest.mark.parametrize("text", [
+        "[at stop] I'll prepare it when you press Stop.",
+        "[At stop]\nI'll prepare it when you press Stop."])
+    def test_a_promised_change_is_said_without_its_mark(self, text):
+        for size in (1, 4, len(text)):
+            gate, passed = ListeningGate(), ""
+            for i in range(0, len(text), size):
+                passed += gate.feed(text[i:i + size])
+            assert (passed + gate.close()).strip() == (
+                "I'll prepare it when you press Stop.")
+            assert gate.promised
+            assert not gate.listening and not gate.until_stop
+
+    def test_later_in_an_answer_a_mark_is_only_left_out(self):
+        gate = ListeningGate()
+        said = gate.feed("Yes. [silent until stop] And [at stop] more.")
+        assert " ".join((said + gate.close()).split()) == "Yes. And more."
+        # A promise is one wherever it stands.
+        assert gate.promised and not gate.until_stop
+        assert without_marker("[at stop] Go on.") == "Go on."
 
     def test_without_marker(self):
         assert without_marker("Go on. [Listening]") == "Go on."
@@ -235,8 +297,15 @@ class TestJoinedWords:
 
 def test_the_note_is_in_brackets_and_never_changes():
     note = call_note()
-    assert note.startswith("[Mode: Live call. ") and note.endswith("]")
-    assert "[listening]" in note and call_note() is note
+    assert note.startswith("[Mode: Live conversation. ")
+    assert note.endswith("]")
+    assert "[listening]" in note and "[silent until stop]" in note
+    assert "[at stop]" in note and call_note() is note
+    # Where there are no tools, nothing is promised.
+    without = call_note(tools=False)
+    assert without is call_note(tools=False)
+    assert "[at stop]" not in without and "press Stop, and get" in without
+    assert "{" not in note + without
 
 
 # ── The providers' events ────────────────────────────────────────────────

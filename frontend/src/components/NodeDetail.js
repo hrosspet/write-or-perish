@@ -32,6 +32,7 @@ import NodeFormModal from "./NodeFormModal";
 import Bubble from "./Bubble";
 import BubbleKebabMenu from "./BubbleKebabMenu";
 import QuotedContent from "./QuotedContent";
+import InterruptedAnswer from "./InterruptedAnswer";
 import FeedPicks from "./FeedPicks";
 import GleanSourceGroup from "./GleanSourceGroup";
 import ToolActionsTaken from "./ToolActionsTaken";
@@ -276,7 +277,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       if (fresh && fresh.id === target.id) {
         current = { ...target, ...fresh };
         setNode((prev) => (prev && prev.id === fresh.id && prev.content !== fresh.content
-          ? { ...prev, content: fresh.content } : prev));
+          ? { ...prev, content: fresh.content, interrupted: fresh.interrupted } : prev));
       }
     } catch (err) {
       console.error('Could not read the entry before editing:', err);
@@ -537,6 +538,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           setNode(prev => prev ? {
             ...prev,
             content: llmData.content ?? prev.content,
+            interrupted: llmData.interrupted,
             tool_calls_meta: llmData.tool_calls_meta ?? prev.tool_calls_meta,
             llm_task_status: 'completed',
           } : prev);
@@ -556,6 +558,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         setNode(prev => prev ? {
           ...prev,
           content: llmData.content ?? prev.content,
+          interrupted: llmData.interrupted,
           tool_calls_meta: llmData.tool_calls_meta ?? prev.tool_calls_meta,
           feed_picks_count: llmData.feed_picks_count ?? prev.feed_picks_count,
           llm_task_status: 'completed',
@@ -1493,6 +1496,23 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const displayChecklist = displayOffset >= 0
     ? { checklistText: node.content, checklistOffset: displayOffset }
     : {};
+  // The entry's finished text, or a part of it, with its quotes and picks.
+  const answerText = (text, extra = {}) => (
+    <QuotedContent
+      content={text}
+      quotes={quotes}
+      externalQuotes={externalQuotes}
+      nodeId={node.id}
+      onExternalReadChange={handleExternalReadChange}
+      onExternalFeedbackChange={handleExternalFeedbackChange}
+      onExternalIntroVerdictChange={handleExternalIntroVerdictChange}
+      showRecommendationFeedback={isLlmNode}
+      referenceBackLabel={isReadReply ? GLEANINGS_TITLE : undefined}
+      contextArtifacts={node.context_artifacts || null}
+      onQuoteClick={handleBubbleClick}
+      {...extra}
+    />
+  );
   // Inline input is always available to any viewer (reply + branch from
   // someone else's public node → new thread owned by the replier). The
   // only way to add a child text node since "Add Text" was removed. On
@@ -1951,22 +1971,18 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         ) : (
           (!showProposal || displayContent) && (
             <div className={isReadReply ? 'read-reply-body' : undefined}>
-              <QuotedContent
-                content={displayContent}
-                quotes={quotes}
-                externalQuotes={externalQuotes}
-                nodeId={node.id}
-                onExternalReadChange={handleExternalReadChange}
-                onExternalFeedbackChange={handleExternalFeedbackChange}
-                onExternalIntroVerdictChange={handleExternalIntroVerdictChange}
-                showRecommendationFeedback={isLlmNode}
-                referenceBackLabel={isReadReply ? GLEANINGS_TITLE : undefined}
-                contextArtifacts={node.context_artifacts || null}
-                onQuoteClick={handleBubbleClick}
-                onCheckboxToggle={isOwner ? handleCheckboxToggle : undefined}
-                onAddTask={isOwner ? handleTaskInsert : undefined}
-                {...displayChecklist}
-              />
+              {node.interrupted && !showProposal ? (
+                // The person spoke over this answer. Its two parts are
+                // texts of their own, so nothing in them is ticked.
+                <InterruptedAnswer
+                  parts={node.interrupted}
+                  render={(text) => answerText(text)}
+                />
+              ) : answerText(displayContent, {
+                onCheckboxToggle: isOwner ? handleCheckboxToggle : undefined,
+                onAddTask: isOwner ? handleTaskInsert : undefined,
+                ...displayChecklist,
+              })}
             </div>
           )
         )}
@@ -1993,19 +2009,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         )}
         {showProposal && proposalAfter && (
           <div style={{ marginTop: '20px' }}>
-            <QuotedContent
-              content={proposalAfter}
-              quotes={quotes}
-              externalQuotes={externalQuotes}
-              nodeId={node.id}
-              onExternalReadChange={handleExternalReadChange}
-              onExternalFeedbackChange={handleExternalFeedbackChange}
-              onExternalIntroVerdictChange={handleExternalIntroVerdictChange}
-              showRecommendationFeedback={isLlmNode}
-              referenceBackLabel={isReadReply ? GLEANINGS_TITLE : undefined}
-              contextArtifacts={node.context_artifacts || null}
-              onQuoteClick={handleBubbleClick}
-            />
+            {answerText(proposalAfter)}
           </div>
         )}
         {isReadReply && node.llm_task_status === 'cancelled' && (

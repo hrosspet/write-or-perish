@@ -20,7 +20,8 @@ from backend.extensions import db
 from backend.models import APICostLog, Node
 from backend.utils.live_call import (
     CALL_MARKER, RUNNING, _mark_removed, _others_under, drop_speech,
-    lock_reply, outcome_of, purge_removed, set_outcome, stop_requested, wake,
+    lock_reply, outcome_of, promise_change, purge_removed, set_outcome,
+    stop_requested, wake,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,13 +59,17 @@ CALL_MODE = "call"
 
 class CallStopped(BaseException):
     """The reply is over before its end: ``stopped`` (or removed) by the
-    person, or ``listening``: the model has nothing to say yet. Not an
-    Exception, so that nothing that handles failures (a retry, the mark
+    person, or the model has nothing to say yet (``listening``) or until
+    they press Stop (``until_stop``). Not an Exception, so that nothing that handles failures (a retry, the mark
     "failed", the note of a cut-off reply) takes it for one."""
 
     def __init__(self, reason="stopped"):
         super().__init__(reason)
         self.reason = reason
+
+
+# The reasons of the model's own.
+NOTHING_TO_SAY = ("listening", "until_stop")
 
 
 class _Left(BaseException):
@@ -264,7 +269,8 @@ def first_clause_after(app):
 
 class CallReply:
     """A call's reply in the task that writes it. *settings*: the task's
-    ``call`` argument, ``{"started": iso, "silent": bool}``."""
+    ``call`` argument, ``{"started": iso, "silent": bool}``, and "then":
+    what follows this answer (utils/reflection_live)."""
 
     def __init__(self, app, llm_node, user_id, model_id, settings):
         from backend.utils.encryption import dek_of, new_dek
@@ -275,6 +281,7 @@ class CallReply:
         self.model_id = model_id
         self.started = datetime.fromisoformat(settings["started"])
         self.silent = bool(settings.get("silent"))
+        self.then = settings.get("then")
         self.effort = call_effort(app.config, model_id)
         # The call's data key, from the row the web server made.
         self.dek = dek_of(llm_node.content) or new_dek()
@@ -292,6 +299,10 @@ class CallReply:
         self._marker = get_tool_meta_entry(llm_node, CALL_MARKER)
         self._removed = []
         self._stopped = False
+        # Whether the thread's prompt has any tools (the first reflection's
+        # has none). Set by the task, before the model is asked.
+        self.tools = True
+        self._promised = False
         self._looked = 0.0
         self._calls = []
 
@@ -356,6 +367,14 @@ class CallReply:
         """Tell the page's stream that something was committed."""
         wake(self.reply_id)
 
+    def promise(self):
+        """The answer says that Loore prepares a change at Stop. Known
+        before its first word reaches the page. Without tools there is no
+        change to prepare: the mark is only left out."""
+        if self.tools and not self._promised:
+            self._promised = True
+            promise_change(self.reply_id)
+
     def sleep(self, seconds):
         until = time.monotonic() + seconds
         while time.monotonic() < until:
@@ -393,7 +412,7 @@ class CallReply:
         stamp = local_stamp(self.started.replace(tzinfo=timezone.utc),
                             user_tz)
         return {"role": "user", "content": [
-            {"type": "text", "text": f"{stamp} {call_note()}"}]}
+            {"type": "text", "text": f"{stamp} {call_note(self.tools)}"}]}
 
     def tool_meta(self, node, entries):
         """*entries* for *node*'s tool record, with the mark of the call
@@ -457,7 +476,8 @@ class CallReply:
                 if kind == "restart":
                     value.put(answer)
         except CallStopped as stop:
-            patience = PATIENCE_SECONDS if stop.reason == "listening" else 0
+            patience = (PATIENCE_SECONDS if stop.reason in NOTHING_TO_SAY
+                        else 0)
             raise
         finally:
             if running is not None:
@@ -487,15 +507,15 @@ class CallReply:
         """The reply ended early: the task's result. The rest is done once
         the speech has stopped (``clean_up``)."""
         db.session.rollback()
-        if stop.reason == "listening":
-            self._nothing_said(speech_turn)
+        if stop.reason in NOTHING_TO_SAY:
+            self._nothing_said(speech_turn, stop.reason)
         logger.info("Live call: reply %s ended early (%s)", self.reply_id,
                     stop.reason)
         return {"llm_node_id": self.reply_id, "status": "cancelled",
                 "reason": stop.reason}
 
-    def _nothing_said(self, speech_turn):
-        """The model waits for more ("[listening]"): the node that would
+    def _nothing_said(self, speech_turn, reason):
+        """The model waits for more, or until Stop: the node that would
         hold the answer goes. It is the whole reply, or, after a step that
         looked something up, only what would have come after it."""
         nodes = lock_reply(self.reply_id, self.user_id)
@@ -518,7 +538,7 @@ class CallReply:
         if len(nodes) > 1:
             nodes[-2].continuation_node_id = None
         else:
-            set_outcome(self.reply_id, self.user_id, "listening")
+            set_outcome(self.reply_id, self.user_id, reason)
         db.session.commit()
         self.wake()
 

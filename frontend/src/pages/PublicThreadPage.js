@@ -3,6 +3,7 @@ import { useParams, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import MarkdownBody from '../components/MarkdownBody';
+import InterruptedAnswer from '../components/InterruptedAnswer';
 import { formatDate } from '../utils/date';
 import { here, signInPath } from '../utils/destination';
 import NotSharedNotice from '../components/NotSharedNotice';
@@ -70,7 +71,14 @@ function ThreadNode({ node, focusId, isRoot, pieceAuthor }) {
         }}>
           {/* A reply by someone other than the piece's author: search
               engines do not follow its links. */}
-          <MarkdownBody guestLinks={node.username !== pieceAuthor}>{node.content}</MarkdownBody>
+          {node.interrupted ? (
+            <InterruptedAnswer
+              parts={node.interrupted}
+              render={(text) => (
+                <MarkdownBody guestLinks={node.username !== pieceAuthor}>{text}</MarkdownBody>
+              )}
+            />
+          ) : <MarkdownBody guestLinks={node.username !== pieceAuthor}>{node.content}</MarkdownBody>}
         </div>
         <div style={{
           fontFamily: 'var(--sans)',
