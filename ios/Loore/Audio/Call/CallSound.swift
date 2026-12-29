@@ -19,6 +19,8 @@ protocol CallSound: AnyObject {
     var onGaveUp: (() -> Void)? { get set }
     /// The microphone has brought sound for a while.
     var hasWorked: Bool { get }
+    /// After `onLost` it goes on trying by itself, until `onBack` or `onGaveUp`.
+    var triesOn: Bool { get }
     func start(_ mixer: CallMixer) throws
     func mute(_ on: Bool)
     /// Another app has the sound (a phone call); and it is over.
@@ -34,6 +36,7 @@ protocol CallSound: AnyObject {
 extension CallSound {
     var onGaveUp: (() -> Void)? { get { nil } set {} }
     var hasWorked: Bool { true }
+    var triesOn: Bool { false }
 }
 
 /// Hands the microphone's buffers (one channel) to the recording, on the tap's
@@ -49,6 +52,7 @@ final class CallOutlet: @unchecked Sendable {
     private var kept: [AVAudioPCMBuffer] = []
     private var secondsKept = 0.0
     private var isKeeping = true
+    private var isMuted = false
 
     func set(_ take: ((AVAudioPCMBuffer) -> Void)?) {
         // What comes in meanwhile waits for the lock, so that the order stays.
@@ -56,6 +60,14 @@ final class CallOutlet: @unchecked Sendable {
         defer { lock.unlock() }
         if let take { kept.forEach(take) }
         (kept, isKeeping, taker) = ([], false, take)
+    }
+
+    /// Muted before the recording was open: nothing of that time is kept. Later the
+    /// recorder sees to it.
+    func mute(_ on: Bool) {
+        lock.lock()
+        isMuted = on
+        lock.unlock()
     }
 
     /// What is kept, for another taker than the recording.
@@ -68,7 +80,7 @@ final class CallOutlet: @unchecked Sendable {
     func give(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         let take = taker
-        if take == nil, isKeeping, secondsKept < Self.longestKept {
+        if take == nil, isKeeping, !isMuted, secondsKept < Self.longestKept {
             kept.append(buffer)
             secondsKept += Double(buffer.frameLength) / buffer.format.sampleRate
         }
@@ -338,6 +350,7 @@ final class PhoneCallSound: CallSound {
     private var startedAt = 0.0
     private var hasSound = false // from this start of the engine
     private(set) var hasWorked = false
+    let triesOn = true
     /// What was tried since the microphone last worked, and since when.
     private var again = 0
     private var fresh = 0
@@ -499,6 +512,8 @@ final class PhoneCallSound: CallSound {
         troubleSince = troubleSince ?? time.now
         do {
             try startEngine()
+            // Its own start stops it once more: it is started again like the first one.
+            again = 0
             // Muted, no frame may come to say so.
             if isMuted { back() }
         } catch {

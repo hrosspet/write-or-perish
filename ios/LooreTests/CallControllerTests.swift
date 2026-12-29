@@ -797,6 +797,84 @@ final class CallControllerTests: XCTestCase {
         XCTAssertEqual(how, [.finalize])
     }
 
+    /// Two sentences before the opening. Of the second one's sound, which has the first one's
+    /// again before it, only the repeated words come, and then the transcription says nothing
+    /// more: the turn has to say that words are missing, or its recording is let go of.
+    func testATranscriptionThatFallsSilentWhileItCatchesUp() {
+        var now = 10_000.0
+        var turns: [CallTurn] = []
+        let engine = CallEngine(clock: { now })
+        func handle(_ event: CallEvent) {
+            for case .turn(let turn) in engine.handle(event) { turns.append(turn) }
+        }
+        func wait(_ ms: Double) {
+            for _ in 0..<Int(ms / 100) {
+                now += 100
+                handle(.tick(dip: 0))
+            }
+        }
+        engine.heard(since: now - 500)
+        for _ in 0..<2 {
+            handle(.sound(since: 0))
+            wait(1500)
+            handle(.silence(since: 0))
+            wait(700)
+            engine.nothingIsLate()
+        }
+        XCTAssertEqual(turns, [])
+        wait(500)
+        handle(.words(segment: 1, text: "I called my sister.", final: true))
+        wait(200)
+        handle(.words(segment: 2, text: "I called my sister."))
+        wait(4000)
+        XCTAssertEqual(turns.first?.segments, [1, 2])
+        XCTAssertEqual(turns.first?.missing, true)
+    }
+
+    /// Muted while the server still opens the recording: nothing of that time is kept, for
+    /// the recording or for the conversation.
+    func testMuteBeforeTheRecordingIsOpen() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        var heard: [AVAudioFrameCount] = []
+        microphone.onBuffer = { heard.append($0.frameLength) }
+        networks[0].sentences = ["I called my sister this morning."]
+        sounds[0].outlet.give(try buffer(1))
+        try hear(voice: true, 1500)
+        call.mute(true)
+        sounds[0].outlet.give(try buffer(2))
+        try hear(voice: true, 2000)
+        call.mute(false)
+        sounds[0].outlet.give(try buffer(3))
+        try hear(voice: false, 500)
+        along = Along("recording", microphone)
+        try microphone.start()
+        XCTAssertEqual(heard, [1, 3])
+        call.open(along: along, nodeId: 7, entry: nil)
+        time.pass(1500)
+        XCTAssertLessThan(Double(networks[0].sent), 2500 / CallVoice.frameMs)
+        XCTAssertEqual(networks[0].arrived.filter { $0.path == CallPath.turn }.map(\.text),
+                       ["I called my sister this morning."])
+    }
+
+    /// The start is refused, and the conversation's sound brings nothing either: nobody is
+    /// alarmed while it goes through its tries, and the ordinary microphone takes over.
+    func testARefusedStartAndNoSound() throws {
+        engines = []
+        isSlow = true
+        let microphone = try XCTUnwrap(call.press(nodeId: nil))
+        networks[0].refusal = CallFailure()
+        along = Along("recording", microphone)
+        try microphone.start()
+        call.open(along: along, nodeId: nil, entry: nil)
+        var hasFailed = false
+        call.onMicrophoneFailed = { hasFailed = true }
+        networks[0].goesOn?()
+        XCTAssertFalse(call.isOn)
+        time.pass(6000)
+        XCTAssertFalse(hasFailed)
+        XCTAssertEqual(microphones.map(\.isOn), [true])
+    }
+
     /// It never opens it: the microphone goes off, and nothing of it is kept for the next.
     func testARecordingThatNeverOpensLeavesNothing() throws {
         let microphone = try XCTUnwrap(call.press(nodeId: nil))

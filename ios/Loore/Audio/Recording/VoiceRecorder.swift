@@ -327,7 +327,10 @@ final class VoiceRecorder: VoiceRecording {
             let outcome = await uploader.settle(sessionId: left.sessionId)
             guard Self.owners[left.sessionId] == left.token else { return }
             Self.owners[left.sessionId] = nil
-            if outcome.failed.isEmpty || outcome.fatalMessage != nil { uploader.forget(sessionId: left.sessionId) }
+            // Ended by Stop's answer before its last piece came: the words are in the thread.
+            if outcome.failed.isEmpty || outcome.fatalMessage != nil || outcome.isEnded {
+                uploader.forget(sessionId: left.sessionId)
+            }
         }
     }
 

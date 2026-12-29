@@ -397,12 +397,37 @@ final class PhoneCallSoundTests: XCTestCase {
             if engines.last!.isRunning { change() }
         }
         XCTAssertLessThan(waited, 3000)
-        XCTAssertEqual(engines.map(\.timesAgain), [2, 0])
+        XCTAssertEqual(engines.map(\.timesAgain), [2, 2])
         XCTAssertFalse(engines.contains { $0.isRunning }, "the ordinary microphone can have it")
         XCTAssertFalse(sound.hasWorked)
         time.pass(60_000)
         XCTAssertEqual(engines.count, 2)
         XCTAssertEqual(said.filter { $0 == "gave up" }.count, 1)
+    }
+
+    /// Two silent seconds in a conversation that works, on a phone that stops every new engine
+    /// 100 ms after its start.
+    func testAfterASilentStretchTheNewEngineIsStartedAgainToo() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        time.pass(100)
+        change()
+        for _ in 0..<30 {
+            time.pass(100)
+            hear(engines[0])
+        }
+        time.pass(3000)
+        XCTAssertEqual(engines.count, 2)
+        time.pass(100)
+        hear(engines[1])
+        change()
+        XCTAssertEqual(engines[1].timesAgain, 1)
+        for _ in 0..<30 {
+            time.pass(100)
+            hear(engines[1])
+        }
+        XCTAssertEqual(said, ["lost", "back"])
+        XCTAssertEqual(engines.count, 2)
     }
 
     /// Engines that run and bring nothing.

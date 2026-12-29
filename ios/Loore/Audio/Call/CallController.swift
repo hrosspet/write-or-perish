@@ -163,7 +163,7 @@ final class CallController: VoiceLive {
                 if let self, let sound, self.sound === sound { self.takeOrdinaryMicrophone() }
             }
             sound.onFrame = { [weak self] in
-                guard let self, Double(self.early.count) * CallVoice.frameMs < CallOutlet.longestKept * 1000 else { return }
+                guard let self, !self.isMuted, Double(self.early.count) * CallVoice.frameMs < CallOutlet.longestKept * 1000 else { return }
                 self.early.append(CallHeard(at: self.time.now, samples: $0))
             }
             if let chosen, debugFolder == nil, audio.callPlaces().contains(chosen) { audio.apply(chosen) }
@@ -338,7 +338,8 @@ final class CallController: VoiceLive {
         guard session == nil, let sound else { return }
         // Not even the ordinary microphone started, before anybody could hear of it.
         if isOrdinary, sound.isLost { onMicrophoneFailed?() }
-        guard !sound.isLost else { return }
+        // One that goes on trying ends with the ordinary microphone: only that one can fail.
+        guard !sound.isLost, !sound.triesOn else { return }
         sound.onLost = { [weak self] in self?.onMicrophoneFailed?() }
     }
 
@@ -381,6 +382,7 @@ final class CallController: VoiceLive {
         isMuted = on
         session?.mute(on)
         sound?.mute(on)
+        sound?.outlet.mute(on)
         onChange?()
     }
 
