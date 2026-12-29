@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.loore.app.call.AndroidCallPhone
 import org.loore.app.call.CallSpeech
 import org.loore.app.call.MainCallTime
@@ -356,8 +357,11 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
     fun signedOut() {
-        if (hasCall) call.signedOut()
-        controller?.tearDown()
+        if (controller?.signedOut() == true) scope.launch {
+            // The end of the sign-in clears the messages: after that.
+            yield()
+            toast(VoiceTurnController.SAID_WHILE_SIGNED_OUT_MESSAGE, 8.0)
+        }
         activeDictation?.signedOut()
         dictationCopies(context).deleteRecursively()
         listen.reset()

@@ -53,9 +53,13 @@ class FakeVoiceBackend(private val now: () -> Double) : VoiceBackend {
     /** Seconds `startSession` takes (cancellable, as a request is). */
     var startDelay = 0.0
 
+    /** What the app does before the caller has the answer to its start (a 401 ends the sign-in first). */
+    var beforeStartAnswers: () -> Unit = {}
+
     override suspend fun startSession(parentId: Int?, aiUsage: String): StreamingInitResponse {
         log += "init parent=${parentId ?: "nil"} ai=$aiUsage"
         if (startDelay > 0) delay(millis(startDelay))
+        beforeStartAnswers()
         return startResult.getOrThrow()
     }
 
@@ -508,6 +512,13 @@ class FakeLive : VoiceLive {
     /** What was heard before the recording was open. */
     var kept: PcmSource? = null
     override fun takeKept(): PcmSource? = kept?.also { calls += "take kept" }
+
+    override fun signedOut() {
+        calls += "signed out"
+        kept = null
+        isOn = false
+        hasMicrophone = false
+    }
 
     override fun stop(): Boolean {
         if (isOn) calls += "stop"

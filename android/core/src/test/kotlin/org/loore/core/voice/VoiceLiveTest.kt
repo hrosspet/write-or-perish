@@ -304,7 +304,7 @@ class VoiceLiveTest : VoiceTurnTestBase() {
             val kept = CallControllerTest.Microphone()
             live.kept = kept
             val waiting = mutableListOf<Triple<PcmSource, Int?, String>>()
-            turn.onLeftUnopened = { sound, parentId, usage -> waiting += Triple(sound, parentId, usage) }
+            turn.onLeftUnopened = { sound, parentId, usage -> waiting.add(Triple(sound, parentId, usage)) }
             backend.startDelay = 4.0
             backend.startResult = Result.failure(error)
             turn.live = live
@@ -555,7 +555,7 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         val kept = CallControllerTest.Microphone()
         live.kept = kept
         val left = mutableListOf<Triple<PcmSource, Int?, String>>()
-        turn.onLeftUnopened = { sound, parentId, usage -> left += Triple(sound, parentId, usage) }
+        turn.onLeftUnopened = { sound, parentId, usage -> left.add(Triple(sound, parentId, usage)) }
         turn.live = live
         turn.start()
         delay(1000)

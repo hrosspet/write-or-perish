@@ -409,8 +409,11 @@ class VoiceTurnController(
     /** Something that was said is only in an interrupted recording: the owner looks for it, to offer it. */
     var onInterruptedLeft: (() -> Unit)? = null
 
-    /** Left before the server had opened the recording, or it could not be reached: what was heard, the node it goes under, and the AI usage. */
-    var onLeftUnopened: ((PcmSource, Int?, String) -> Unit)? = null
+    /** Left before the server had opened the recording, or it could not be reached: what was heard, the node it goes under, and the AI usage. Whether it is kept. */
+    var onLeftUnopened: ((PcmSource, Int?, String) -> Boolean)? = null
+
+    /** The account's AI usage at the press on Record: at the end of the sign-in there is none to ask. */
+    private var usageAtStart = "none"
 
     /** Whether the app is in the foreground; the glean wait counts its limits only then. */
     var appIsActive: () -> Boolean = { true }
@@ -694,6 +697,7 @@ class VoiceTurnController(
         audio.refreshNowPlaying()
         // A recording that is gone on with is today's: there is no conversation it belongs to.
         val live = live?.takeIf { draft == null && it.isOffered }
+        usageAtStart = aiUsage()
         try {
             if (live != null) {
                 audio.activateForLive()
@@ -713,7 +717,7 @@ class VoiceTurnController(
                 sid = draft.sessionId
             } else {
                 val parentId = threadParentId
-                val usage = aiUsage()
+                val usage = usageAtStart
                 // Its own job: leaving the screen cancels this flow, and a
                 // cancelled request could leave a session on the server whose id
                 // never arrives here, so it would never be discarded.
@@ -996,11 +1000,11 @@ class VoiceTurnController(
             }
             else -> {
                 // The microphone was on already: what was said is not lost with a server that can't be reached.
-                val kept = if (UnopenedRecordings.isRefusal(error)) null else live?.takeKept()
-                kept?.let { onLeftUnopened?.invoke(it, parentId, usage) }
+                val said = if (UnopenedRecordings.isRefusal(error)) null else live?.takeKept()
+                val isKept = said != null && onLeftUnopened?.invoke(said, parentId, usage) == true
                 failStart(
                     when {
-                        kept == null -> (error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE
+                        !isKept -> (error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE
                         (error as? ApiError)?.status == 401 -> SAID_WHILE_SIGNED_OUT_MESSAGE
                         else -> SAID_IS_KEPT_MESSAGE
                     },
@@ -2391,6 +2395,28 @@ class VoiceTurnController(
         audio.refreshNowPlaying()
     }
 
+    /**
+     * The server has not opened the recording: what was said waits on the phone for one. The
+     * start flow discards the session that may still come. Whether anything is kept.
+     */
+    private fun keepUnopened(): Boolean {
+        if (!isLive || state != State.STARTING) return false
+        val said = live?.takeKept() ?: return false
+        return onLeftUnopened?.invoke(said, threadParentId, usageAtStart) == true
+    }
+
+    /**
+     * The sign-in is over, by the person or by the server (401; also as the answer to the
+     * start, before that has failed here). First what the server has no recording for: the
+     * conversation lets go of it. Whether it is kept, for the account that said it.
+     */
+    fun signedOut(): Boolean {
+        val isKept = keepUnopened()
+        live?.signedOut()
+        tearDown()
+        return isKept
+    }
+
     /** Leaving the Voice screen (the web's unmount cleanup). */
     fun tearDown() {
         timing.endTurn()
@@ -2405,11 +2431,7 @@ class VoiceTurnController(
         // continued session waiting for its claim, which sends nothing (#388);
         // `sessionId` may still name the last turn's session, and a new session
         // created meanwhile is discarded by the start flow.
-        if (isLive && state == State.STARTING) {
-            // The server has not opened the recording: what was said waits on the phone for
-            // one. The start flow discards the session that may still come.
-            live?.takeKept()?.let { onLeftUnopened?.invoke(it, threadParentId, aiUsage()) }
-        }
+        keepUnopened()
         if (isLive) {
             // It ends the recording, and the server says whether something of it is left to offer.
             isLeaving = true

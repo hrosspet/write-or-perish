@@ -426,7 +426,7 @@ class CallController(
     }
 
     /** Signed out: nothing more can be sent for this account. */
-    fun signedOut() {
+    override fun signedOut() {
         pressed = null
         val calls = (leaving.mapNotNull { it.session } + listOfNotNull(session)).distinct()
         session = null

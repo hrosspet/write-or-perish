@@ -2,8 +2,10 @@ package org.loore.core.audio
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -104,23 +106,34 @@ class UnopenedRecordings(
         speaker = uploader.account
     }
 
-    /** [sound] was heard for a recording under [parentId] that the server has not opened yet. */
-    fun keep(sound: PcmSource, parentId: Int?, aiUsage: String) {
-        val account = speaker ?: return
+    /**
+     * [sound] was heard for a recording under [parentId] that the server has not opened yet.
+     * False: the person has signed out themselves, and nothing is kept.
+     */
+    fun keep(sound: PcmSource, parentId: Int?, aiUsage: String): Boolean {
+        val account = speaker ?: return false
         val name = UUID.randomUUID().toString()
-        attempt(name) {
-            withContext(storage) {
-                Recording(account, parentId, aiUsage, now(), pieces(sound))
-            }.also {
-                try {
-                    withContext(storage) { write(name, it) }
-                } catch (_: IOException) {
-                    notes.note("unopened recording: the storage is full, kept in memory")
-                    unwritten[name] = it
-                    folder(name).deleteRecursively()
+        // The sign-in may end at any moment, also before this begins: first the words are on the phone.
+        attempt(name, CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                val (recording, isWritten) = withContext(storage) {
+                    val recording = Recording(account, parentId, aiUsage, now(), pieces(sound))
+                    recording to try {
+                        write(name, recording)
+                        true
+                    } catch (_: IOException) {
+                        folder(name).deleteRecursively()
+                        false
+                    }
                 }
+                if (!isWritten) {
+                    notes.note("unopened recording: the storage is full, kept in memory")
+                    unwritten[name] = recording
+                }
+                recording
             }
         }
+        return true
     }
 
     /** Whatever waits on this phone for the account signed in now. */
@@ -183,8 +196,8 @@ class UnopenedRecordings(
         }
     }
 
-    private fun attempt(name: String, load: suspend () -> Recording?) {
-        val job = scope.launch {
+    private fun attempt(name: String, start: CoroutineStart = CoroutineStart.DEFAULT, load: suspend () -> Recording?) {
+        val job = scope.launch(start = start) {
             val recording = load() ?: return@launch
             for (wait in WAITS_SECONDS) {
                 delay((wait * 1000).toLong())

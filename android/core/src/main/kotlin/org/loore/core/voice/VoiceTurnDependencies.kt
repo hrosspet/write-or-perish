@@ -219,6 +219,9 @@ interface VoiceLive {
     /** Stop was pressed just as Loore began to speak: the microphone is off, and this answer is said to its end. */
     val isSayingLast: Boolean
 
+    /** The sign-in is over: nothing more is sent for this account, and what [takeKept] did not take is gone. */
+    fun signedOut()
+
     /** That answer is over, and something is still to be answered ([onOver] follows). */
     var onSaidLast: (() -> Unit)?
 

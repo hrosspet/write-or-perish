@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -25,6 +26,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
 /** Voice was left before the server had opened the recording: what was said is not lost. */
@@ -38,7 +40,7 @@ class UnopenedRecordingsTest {
         folder.deleteRecursively()
     }
 
-    private class Encoder : AacEncoder {
+    internal class Encoder : AacEncoder {
         private var held = 0
         override var failed = false
         override fun encode(pcm: ShortArray, count: Int): List<ByteArray> {
@@ -83,6 +85,7 @@ class UnopenedRecordingsTest {
     /** The app, as it is after a start with [account] signed in. */
     private fun TestScope.app(
         account: Int? = 5, scope: CoroutineScope = this, isOnline: Boolean = true, notes: RecordingNotes = RecordingNotes { },
+        storage: CoroutineContext = EmptyCoroutineContext, encoding: () -> Unit = {},
     ): Pair<ChunkUploader, UnopenedRecordings> {
         val uploader = ChunkUploader(File(folder, "queue"), "KEY", scope)
         uploader.transport = { r ->
@@ -94,7 +97,7 @@ class UnopenedRecordingsTest {
         }
         if (account != null) uploader.resumePending(account)
         val unopened = UnopenedRecordings(
-            root, uploader, scope, server, { Encoder() }, notes, segmentSeconds = 1.0, storage = EmptyCoroutineContext, now = { clock },
+            root, uploader, scope, server, { Encoder().also { encoding() } }, notes, segmentSeconds = 1.0, storage = storage, now = { clock },
         )
         unopened.onOffered = { offered += 1 }
         unopened.onIdle = { idle += 1 }
@@ -467,6 +470,39 @@ class UnopenedRecordingsTest {
         advanceUntilIdle()
         assertEquals("offered after signing in again", 1, offered)
         assertEquals(0, waiting)
+    }
+
+    /** The sign-in ends before, while and after the words are written: they are on the phone each time. */
+    @Test
+    fun aSignInThatEndsAroundTheWriting() = runTest {
+        for (moment in listOf("before", "while", "after")) for (byThePerson in listOf(false, true)) {
+            val case = "$moment, by the person: $byThePerson"
+            server.answers.clear()
+            server.answers += offline
+            offered = 0
+            lateinit var both: Pair<ChunkUploader, UnopenedRecordings>
+            val end = {
+                if (byThePerson) both.second.delete(5) else both.second.hold()
+                if (byThePerson) both.first.reset(5) else both.first.hold()
+            }
+            both = app(storage = StandardTestDispatcher(testScheduler), encoding = { if (moment == "while") end() })
+            val (uploader, unopened) = both
+            unopened.say(7)
+            if (moment == "after") runCurrent()
+            if (moment != "while") end()
+            advanceUntilIdle()
+            assertEquals(case, if (byThePerson) 0 else 1, waiting)
+            assertFalse(case, unopened.isSaving)
+            assertTrue(case, unopened.waiting.value.isEmpty())
+
+            server.answers.clear()
+            server.answers += opens
+            uploader.resumePending(5)
+            unopened.sendAll()
+            advanceUntilIdle()
+            assertEquals("$case: offered after signing in again", if (byThePerson) 0 else 1, offered)
+            assertEquals(case, 0, waiting)
+        }
     }
 
     /** Another account signs in between two tries: the next one is not made under it. */
