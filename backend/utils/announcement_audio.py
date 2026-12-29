@@ -9,7 +9,8 @@ this clip after the reply's last chunk while the reply's calls wait
 (GET /api/voice/approval-announcement), and drop it once they are decided.
 
 The sentence is fixed, so there are two clips (one change / several),
-made once with the reply's TTS model and voice and kept on disk:
+made once with the reply's TTS model and voice (the one the person chose,
+A.259, so a set of clips for each voice somebody uses) and kept on disk:
 ``<AUDIO_STORAGE_PATH>/shared/announcements/<variant>-<key>.mp3`` with a
 ``.json`` holding its duration. *key* hashes the TTS model, the voice and
 the text, so a change of any of them makes a new clip on the next request
@@ -28,6 +29,7 @@ voice (``refusal-<code>-<key>.mp3`` beside the announcements), served by
 GET /api/voice/refusal/<code>.mp3 and played by the clients when a turn
 is refused, never as part of a reply's audio.
 """
+import functools
 import hashlib
 import json
 import logging
@@ -82,18 +84,18 @@ class Clip:
                 f"?v={self.key}")
 
 
-def _tts_settings():
+def _tts_settings(voice=""):
     """The reply's TTS model and voice: the configured engine's
-    (tasks/tts.speech_settings, #848). With the Speech API engine these
-    are what they always were, so its clips keep their keys; the realtime
-    engine's model and voice make new keys, so each clip is made once
-    more with the new voice."""
+    (tasks/tts.speech_settings, #848), or the *voice* the person chose.
+    With the Speech API engine these are what they always were, so its
+    clips keep their keys; another engine's model and voice make new keys,
+    so each clip is made once more with the new voice."""
     from backend.tasks.tts import speech_settings
-    _engine, model, voice = speech_settings()
+    _engine, model, voice = speech_settings(voice=voice)
     return model, voice
 
 
-def _synthesize(text, path, user_id):
+def _synthesize(text, path, user_id, voice=""):
     """The clip made into *path* by the configured speech engine, as the
     reply's chunks are made; returns the audio's seconds. The engine
     records the cost, billed to *user_id*. Raises when there is no TTS
@@ -103,7 +105,7 @@ def _synthesize(text, path, user_id):
     api_key = get_speech_key(current_app.config)
     if not api_key:
         raise RuntimeError("no TTS key")
-    engine = open_speech_engine(api_key, user_id)
+    engine = open_speech_engine(api_key, user_id, voice=voice)
     try:
         segment = engine.synthesize(text, path)
     finally:
@@ -117,30 +119,24 @@ def _clip_dir():
     return root / "shared" / "announcements"
 
 
-def clip_key(variant, kind=ANNOUNCEMENT):
-    model, voice = _tts_settings()
+def clip_key(variant, kind=ANNOUNCEMENT, voice=""):
+    model, voice = _tts_settings(voice)
     raw = "\x00".join([kind, model, voice, _texts(kind)[variant]])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def ensure_clip(variant, user_id, kind=ANNOUNCEMENT, make=True):
-    """The cached clip of *variant*, made now if there is none yet; None
-    when it can't be made (logged). *make* False: only a clip already on
-    disk, never a speech request (an account whose Default AI usage is
-    None sends nothing to a provider; serving a stored file is not a
-    request)."""
-    texts = _texts(kind)
-    if variant not in texts:
-        return None
-    key = clip_key(variant, kind)
+def _file_name(variant, kind, key):
     # The announcements keep the file names they had before the refusals.
-    if kind == ANNOUNCEMENT:
-        name = f"{variant}-{key}"
-    else:
-        name = f"refusal-{variant}-{key}"
-    folder = _clip_dir()
-    path = folder / f"{name}.mp3"
-    meta = folder / f"{name}.json"
+    return (f"{variant}-{key}" if kind == ANNOUNCEMENT
+            else f"refusal-{variant}-{key}")
+
+
+def _stored_clip(variant, kind, voice):
+    """The clip on disk in this voice, or None."""
+    key = clip_key(variant, kind, voice)
+    name = _file_name(variant, kind, key)
+    path = _clip_dir() / f"{name}.mp3"
+    meta = _clip_dir() / f"{name}.json"
     if path.exists() and meta.exists():
         try:
             duration = float(json.loads(meta.read_text())["duration"])
@@ -148,19 +144,46 @@ def ensure_clip(variant, user_id, kind=ANNOUNCEMENT, make=True):
         except (ValueError, KeyError, TypeError, OSError):
             logger.warning("Spoken clip %s: unreadable duration; making it "
                            "again", path.name)
-    if not make:
+    return None
+
+
+def ensure_clip(variant, user_id, kind=ANNOUNCEMENT, make=True):
+    """The cached clip of *variant* in the voice *user_id* hears, made now
+    if there is none yet; None when it can't be made (logged). *make*
+    False: only a clip already on disk, never a speech request (an account
+    whose Default AI usage is None sends nothing to a provider; serving a
+    stored file is not a request).
+
+    Where a chosen voice (A.259) has no clip and none can be made, the one
+    in the server's voice is given, if it is there."""
+    from backend.utils.speech_voices import reading_voice
+    texts = _texts(kind)
+    if variant not in texts:
         return None
+    voice = reading_voice(user_id)
+    clip = _stored_clip(variant, kind, voice)
+    if clip is not None:
+        return clip
+    in_default = functools.partial(
+        _stored_clip, variant, kind, "") if voice else lambda: None
+    if not make:
+        return in_default()
+    key = clip_key(variant, kind, voice)
+    name = _file_name(variant, kind, key)
+    folder = _clip_dir()
+    path = folder / f"{name}.mp3"
+    meta = folder / f"{name}.json"
     folder.mkdir(parents=True, exist_ok=True)
     # Written aside and moved in place: two first requests at once each
     # make a whole file, and a reader never sees half of one.
     tmp = folder / f".{name}-{uuid.uuid4().hex}.mp3"
     try:
-        duration = _synthesize(texts[variant], tmp, user_id)
+        duration = _synthesize(texts[variant], tmp, user_id, voice)
     except Exception as e:  # noqa: BLE001 - the reply plays alone
         tmp.unlink(missing_ok=True)
         logger.warning("Spoken clip %s (%s) could not be made: %s",
                        variant, kind, type(e).__name__)
-        return None
+        return in_default()
     meta.write_text(json.dumps({"duration": duration}))
     os.replace(tmp, path)
     return Clip(variant, key, path, duration, kind)

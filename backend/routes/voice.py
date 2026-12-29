@@ -543,7 +543,11 @@ def approval_announcement_audio(variant):
                        make=account_allows_ai(current_user))
     if clip is None:
         return jsonify({"error": "The announcement is not available."}), 503
-    return send_file(str(clip.path), mimetype="audio/mpeg", max_age=86400)
+    # Not kept under an address that names another clip: the person chose
+    # another voice since they were given it (A.259).
+    asked = request.args.get("v")
+    return send_file(str(clip.path), mimetype="audio/mpeg",
+                     max_age=86400 if asked in (None, clip.key) else 0)
 
 
 # ── A refused Voice turn, said aloud (#651) ──────────────────────────────

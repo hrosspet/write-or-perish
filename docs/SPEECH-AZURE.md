@@ -120,6 +120,26 @@ Heard were two such texts, Czech and English, read by Seraphina. Not heard: the 
 
 Not found: a title of one or two words, and other short passages without a frequent word. The model that writes the reply can mark those (`feat/voice-language-marks`).
 
+## Each person's voice (A.259)
+
+People choose the voice they hear on the web's Account page; `TTS_AZURE_VOICE` is the default. Nothing of it is there while another engine speaks.
+
+**The list** is `backend/utils/speech_voices.json`: 115 of Microsoft's released voices, 55 standard and 60 HD, each with the id the account stores, Microsoft's name, the name shown, woman or man, home and kind. All say every language the text finder knows. Not on it: voices of one language, previews, and the two old ones that say 42 (Jenny and Ryan; Jenny's HD voice is there). Microsoft doesn't say whether Fable is a woman or a man (`sex` is null). Five HD names stand twice, for two different voices: Ava, Andrew, Brian, Emma, Phoebe. A voice Microsoft takes away is removed from the file: whoever chose it hears the default, and the page says so.
+
+**The setting** is `User.speech_voice`, an id or NULL. NULL is the default, also after the default changes. `PUT /api/dashboard/user {"speech_voice": id or null}` takes ids of the list only.
+
+**Whose voice:** that of the person who has something read, also when the text is someone else's. It is asked once: when a job starts, when a Voice turn starts, for a clip. So a reading under way is finished in its voice, and the next one has the new voice. What was read before keeps its sound. A reading that failed and is asked for again after a change is made anew from its first part, so that one audio has one voice. A chosen voice reads all languages; `TTS_AZURE_VOICES` belongs to the default only.
+
+**When Microsoft refuses a chosen voice** (HTTP 400, 403 or 404 to the first text of a job), the default reads that text instead, and the rest of the job. An audio can have two voices in one rare case: a reading failed after its first parts, and when it is asked for again Microsoft refuses the voice; the parts already made stay. If the default is refused too, the text was the reason and the job fails as before. Each such job costs one refused request, and Sentry gets the voice's name: then it is time to take it off the list.
+
+**Clips** (the approval announcement, a refused turn) are kept for each voice, made when somebody with that voice first needs one. Where none may or can be made, the default's clip is played if there is one.
+
+**Samples:** each voice reads the same three sentences once, through this engine, so all are equally loud. `flask voice-samples` says what is missing and what it costs, `flask voice-samples --make` makes it (0.42 dollars for all by its count of the text; about 0.48 are billed with the marks around it). The files are in `<AUDIO_STORAGE_PATH>/shared/voice-samples`; listening asks nobody for speech. Without samples there is no choice.
+
+`GET /api/voices` answers `{"current", "default", "text", "voices": [{"id", "name", "sex", "home", "kind", "sample", "volume", "seconds"}]}`, or 404 while there is no choice (another engine, no samples, a default that isn't on the list). `current` can be an id that isn't among the voices: it was taken off the list.
+
+An HD voice costs 22 instead of 15 dollars for a million characters, so with one a person reaches their spending limit sooner. The page doesn't say so.
+
 ## The name
 
 "Loore" is said differently by each voice. It is sent as the word "lore" would be written: "Lore" in English and by default, "Lór" in Czech and Slovak, "Lohr" in German, "ロア" in Japanese (`say_name`). **Nobody has heard these yet.**
@@ -190,5 +210,5 @@ Not tried in any way: an HD voice with raw sound; the voices of one language wit
 ## Left out
 
 - Playing a part before it is complete.
-- A voice of the person's choice (the next step, `feat/voice-choice`); an engine per account.
+- An engine per account.
 - Speed, mood and pauses by SSML.

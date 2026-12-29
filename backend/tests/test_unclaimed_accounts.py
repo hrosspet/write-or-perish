@@ -203,6 +203,8 @@ SIGNALS = {
     "read the updates": lambda u: _add(ChangelogReadState(user_id=u.id,
                                                           section_id="s1")),
     "a draft": lambda u: _add(Draft(user_id=u.id, content="d")),
+    "chose a voice": lambda u: setattr(
+        u, "speech_voice", "en-GB-AdaMultilingualNeural"),
     "saved the profile": lambda u: _add(UserProfile(
         user_id=u.id, content="mine", generated_by="user")),
     "read a notification": lambda u: _add(UserNotification(
