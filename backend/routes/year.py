@@ -64,8 +64,15 @@ def _session_json(row):
     return {"open": _open_paths(tip, root)} if tip is not None else None
 
 
+def _model_name(model_id):
+    """The name the apps show for a model, also one no longer offered."""
+    return (current_app.config["SUPPORTED_MODELS"].get(model_id)
+            or {}).get("display_name", model_id)
+
+
 def _review_json(row, latest):
     return {"id": row.id, "made_at": iso_utc(row.finished_at),
+            "model": _model_name(row.model_id),
             "latest": latest, "session": _session_json(row),
             **yp.shown(current_user, row)}
 
@@ -84,8 +91,7 @@ def _page(year, version=None):
     model, chosen = None, False
     try:
         model_id = models_for(current_user)[0]
-        model = current_app.config["SUPPORTED_MODELS"][
-            model_id].get("display_name")
+        model = _model_name(model_id)
         chosen = current_user.preferred_model == model_id
     except YearFailed:
         pass
@@ -269,16 +275,3 @@ def start_session(row_id):
     if session is None:
         raise yp.YearBusy()
     return jsonify({"mode": mode, **session}), 200
-
-
-@year_bp.route("/line", methods=["PUT"])
-@_on
-def line():
-    """Home's line: {"closed": true} closes it for good, false (Undo)
-    brings it back."""
-    from datetime import datetime
-    closed = (request.get_json(silent=True) or {}).get("closed") is True
-    with yp.changing(current_user.id):
-        current_user.year_line_closed_at = (
-            datetime.utcnow() if closed else None)
-    return jsonify(yp.user_fields(current_user)), 200

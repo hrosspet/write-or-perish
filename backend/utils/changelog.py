@@ -12,6 +12,10 @@ before the day its free period started, and none before the start
 (not_in_yet); an alpha account on the Beta's waiting list is shown none
 (counts_from, A.225).
 
+A section can say what somebody must have to be shown it, in a comment
+above its heading: ``<!-- needs: year 2026 -->`` (needs_met). It then lies
+in the file unseen until that is there.
+
 Parsed results are cached on (mtime, size) so the file is only re-read
 when it changes.
 """
@@ -26,6 +30,7 @@ CHANGELOG_PATH = os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "user_changelog.md")
 
 _ID_COMMENT_RE = re.compile(r"<!--\s*id:\s*([a-zA-Z0-9_-]+)\s*-->")
+_NEEDS_COMMENT_RE = re.compile(r"<!--\s*needs:\s*(.*?)\s*-->")
 _HEADING_RE = re.compile(
     r"^##\s+(?:(\d{4}-\d{2}-\d{2})\s*[—–-]\s*)?(.+?)\s*$")
 
@@ -50,12 +55,12 @@ def _parse_date(date_str, line):
 
 
 def _scan_sections(text):
-    """One pass over the file: skip HTML comments EXCEPT id comments (the
-    authoring-notes block at the top must not leak into any body), collect
-    heading + body lines per section."""
+    """One pass over the file: skip HTML comments EXCEPT id and needs
+    comments (the authoring-notes block at the top must not leak into any
+    body), collect heading + body lines per section."""
     sections = []
     current = None
-    pending_id = None
+    pending_id = pending_needs = None
     in_comment = False
     for line in text.splitlines():
         if in_comment:
@@ -65,6 +70,10 @@ def _scan_sections(text):
         id_match = _ID_COMMENT_RE.match(line.strip())
         if id_match:
             pending_id = id_match.group(1)
+            continue
+        needs_match = _NEEDS_COMMENT_RE.match(line.strip())
+        if needs_match:
+            pending_needs = needs_match.group(1)
             continue
         if line.lstrip().startswith("<!--"):
             if "-->" not in line:
@@ -77,10 +86,11 @@ def _scan_sections(text):
                 "id": pending_id or _slugify(title),
                 "title": title,
                 "date": _parse_date(date_str, line),
+                "needs": pending_needs,
                 "body_lines": [],
             }
             sections.append(current)
-            pending_id = None
+            pending_id = pending_needs = None
             continue
         if current is not None:
             current["body_lines"].append(line)
@@ -89,7 +99,8 @@ def _scan_sections(text):
 
 def parse_changelog(path=None):
     """Return the changelog as a list of section dicts, file order (newest
-    first by convention): {id, title, date (datetime.date|None), body}.
+    first by convention): {id, title, date (datetime.date|None), needs
+    (str|None), body}.
 
     Missing file -> empty list (the feature simply has nothing to show).
     """
@@ -118,6 +129,7 @@ def parse_changelog(path=None):
             "id": s["id"],
             "title": s["title"],
             "date": s["date"],
+            "needs": s["needs"],
             "body": "\n".join(s["body_lines"]).strip(),
         })
 
@@ -203,6 +215,27 @@ def not_in_yet(user):
             and not own_access(user) and not free_run_used(user))
 
 
+def needs_met(needs, user):
+    """Whether *user* has what a section's ``needs`` comment asks for.
+
+    ``year <year>``: a finished look back on that year (YEAR_V1; off, nobody
+    has one), and a browser to open it in. The phone apps have no such page
+    and lead its link to their Home, so the section stays away there and
+    waits, unread, for the person's next visit on the web.
+
+    Anything else is a mistake in the file: nobody is shown the section."""
+    if needs is None:
+        return True
+    what, _, year = needs.partition(" ")
+    if what == "year" and year.isdigit():
+        from backend.utils import year_page
+        from backend.utils.client_platform import WEB, request_client
+        return request_client() == WEB and year_page.is_ready(
+            user.id, int(year))
+    logger.warning("user_changelog.md: unknown needs %r", needs)
+    return False
+
+
 def unread_sections_for(user, read_states, path=None):
     """Sections the user should see: not marked 'read', and not dated
     before the day they count from (counts_from: the signup, or the day
@@ -212,7 +245,8 @@ def unread_sections_for(user, read_states, path=None):
     list (A.225) is shown none: it is not in the Beta yet, and it is
     told so in its own sentence (utils/alpha_waiting_list); once an
     invitation lets it in, it counts from that acceptance. Nor is an
-    account that has never used Loore (not_in_yet).
+    account that has never used Loore (not_in_yet). A section that needs
+    something is left out for whoever does not have it (needs_met).
 
     read_states: iterable of ChangelogReadState for this user.
     """
@@ -227,6 +261,8 @@ def unread_sections_for(user, read_states, path=None):
             continue
         if (signup_date and section["date"]
                 and section["date"] < signup_date):
+            continue
+        if not needs_met(section["needs"], user):
             continue
         unread.append(section)
     return unread

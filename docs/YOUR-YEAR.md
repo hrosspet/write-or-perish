@@ -1,17 +1,18 @@
 # Your year
 
-Loore looks back at a calendar year with a person, in their own words. Setting `YEAR_V1`, off by default: every route answers 404, no key in the user payload, nothing on Home or in the menu. Roadmap number A.232.
+Loore looks back at a calendar year with a person, in their own words. Setting `YEAR_V1`, off by default: every route answers 404, no entry among the artifacts, and nobody is shown the section in What's new. Roadmap number A.232.
 
 ## What the person meets
 
-1. **Home**, between 26 December and 15 January (their time zone): one line, "Look back on 2026", for somebody who has a year to look back on. A small cross closes it for good; an Undo stands in its place until they leave Home. The menu keeps "Your year".
-2. **The page** `/year/2026`. Before anything is made it says what Loore reads and what it does not, which model does it, that it counts toward their usage. It starts when they press "Look back on 2026", takes a few minutes, and goes on when they leave.
-3. **Three parts.**
+1. **What's new** has a section "Your look back on 2026" with a link to the page. It lies in `backend/user_changelog.md` with the mark `<!-- needs: year 2026 -->`, and somebody is shown it once their look back on 2026 is finished (`utils/changelog.needs_met`): nobody is sent to an empty page, and somebody without one never sees it. Only on the web, see "What the phone apps need". Nothing about it stands on Home or in the menu.
+2. **Artifacts** is its lasting place: "Your 2026" in the row, after the built-in artifacts, for everybody with a year or part of a year to look back on (`year_page.years_in_artifacts`). Every finished look back keeps its entry, so in December 2027 "Your 2026" stands beside "Your 2027". It is a page and a table of its own and no artifact: an artifact's text is read as it is stored.
+3. **The page** `/year/2026`. A finished look back is there at once, and its end says what was read and what was not, and which model wrote it. Without one the page says the same before anything is made, and that it counts toward their usage; it starts when they press "Look back on 2026", takes a few minutes, and goes on when they leave.
+4. **Three parts.**
    - *What you wanted*: their own sentence with its day, what came of it (it happened, it became something else, you let it go, still open), and the entries that show it.
    - *What you may not have noticed*: at most three pairs, a wish and a day on which something of it was already true, next to each other. Often there is none; then the part is not there.
    - *What kept coming back*: one question, person or thing from at least three entries of different months.
-4. **One question**, which they answer by voice or in text. That opens an ordinary session about what they want in the next year. What they want goes into their Intentions only after they say yes, in their words.
-5. **One sentence as a picture**, only if they want it: chosen by them, drawn in the browser, saved or shared by them.
+5. **One question**, which they answer by voice or in text. That opens an ordinary session about what they want in the next year. What they want goes into their Intentions only after they say yes, in their words.
+6. **One sentence as a picture**, only if they want it: chosen by them, drawn in the browser, saved or shared by them.
 
 Every passage has "That's not how it was", also a wish that stands without a word of Loore's: they write how it was, or take it out. Their version stands in place of Loore's words, stays when the year is made again, and what they took out stays out, in every part a quote of it could come back in. While they write, the page keeps the version they write under; a newer one is shown once they have saved or closed the field. What they save under the older version goes on into the newer one, to the passage with the same quotes and not the one with the same number (`year_making.carried_over`). What they put back while a new version is being made is in that version as it stood (`year_page.finish`), although the writer was told to leave it alone. Everything can be deleted for good.
 
@@ -54,15 +55,17 @@ The two requests of steps 2 and 4 begin with the same bytes, so the second one r
 
 ## Numbers somebody chose
 
-In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry; 5 imported files of one day. In `year_making.py`: 120,000 tokens of the chat model read directly, windows of 25,000 and 1.5 million in all (both by Loore's own estimate, characters divided by four), at most 40 wishes taken into the second reading by the small model, the first ten from the start of the year and the rest spread over it, an answer for at least half of the passages, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. In `tasks/year.py`: a making that finds another one's lock asks again every 20 seconds, for at most two hours. In `year_page.py`: a request waits at most 5 seconds for another change of the same person's years, prepares its own again for at most 10 seconds and a finished making for at most 5 minutes; a making that still waits after 10 minutes is sent again, at most once in 10 minutes. Home's line: 26 December to 15 January.
+In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry; 5 imported files of one day. In `year_making.py`: 120,000 tokens of the chat model read directly, windows of 25,000 and 1.5 million in all (both by Loore's own estimate, characters divided by four), at most 40 wishes taken into the second reading by the small model, the first ten from the start of the year and the rest spread over it, an answer for at least half of the passages, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. In `tasks/year.py`: a making that finds another one's lock asks again every 20 seconds, for at most two hours. In `year_page.py`: a request waits at most 5 seconds for another change of the same person's years, prepares its own again for at most 10 seconds and a finished making for at most 5 minutes; a making that still waits after 10 minutes is sent again, at most once in 10 minutes.
 
 ## What the phone apps need
 
-Not built. Both apps read the same routes:
+Not built. An app without the page leads a link to `/year/2026` to its own Home, so the section in What's new is only given to a browser (`needs_met`, by `client_platform.request_client`); it stays unread and is shown at the person's next visit on the web. An app that has the page has to say so with its request, and `needs_met` has to hear it.
 
-- `GET /api/dashboard`: `year_v1_enabled`, `year_line` (`{year, made}` or null). `PUT /api/year/line {closed}`.
+Both apps read the same routes:
+
+- `GET /api/artifacts/`: `years`, newest first (no key while the setting is off), one entry "Your <year>" each.
 - `GET /api/year` gives the year, `GET /api/year/<year>[?version=]` the page, `POST /api/year/<year>/start` (409 with a sentence while another year is being made), `DELETE /api/year/<year>`, `DELETE /api/year/<year>/failed` (closes the message of a failed making), `PUT /api/year/reviews/<id>/passages/<passage>` with `{own}` or `{out}`, `POST /api/year/reviews/<id>/session {mode}`.
-- Screens: Home's line, an entry in the menu, the page (one column as on the web at phone width; a day opens the entry's thread), correcting a passage, the question. `session.open.text` and `.voice` are web paths; the node ids in them open the app's own Text and Voice.
+- Screens: the entry in the row of artifacts, the page (one column as on the web at phone width; a day opens the entry's thread), correcting a passage, the question. `session.open.text` and `.voice` are web paths; the node ids in them open the app's own Text and Voice.
 - The picture: drawn on the device, handed to the system's share sheet. Nothing is sent to Loore.
 - While a year is being made: ask again every 4 seconds while the page is open, and once when the app comes to the front. No notification when it is done.
 - While a field is open in which the person corrects a passage, keep the version on the screen and save to its id.

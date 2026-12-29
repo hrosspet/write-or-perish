@@ -411,19 +411,9 @@ def period_text(user, year):
     return (f"{first.day} {first:%B} to {last.day} {last:%B %Y}")
 
 
-def line_window(user, now=None):
-    """The year Home's line is about today, or None outside 26 December to
-    15 January (local dates)."""
-    today = now_local(user, now).date()
-    if today.month == 12 and today.day >= 26:
-        return today.year
-    if today.month == 1 and today.day <= 15:
-        return today.year - 1
-    return None
-
-
 __all__ = [
     "Entry", "as_they_are_now", "bounds", "collect", "current_year",
-    "files_left_out", "fingerprint", "line_window", "local", "locate", "may_be_read", "own_entries", "period_text", "readable",
+    "files_left_out", "fingerprint", "local", "locate", "may_be_read",
+    "own_entries", "period_text", "readable",
     "render_entries", "span", "zone_of",
 ]

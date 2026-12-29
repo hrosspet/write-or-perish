@@ -737,8 +737,9 @@ class Config:
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
     # --- Your year (A.232, docs/YOUR-YEAR.md) ---
-    # Dark, default off. Off: every /api/year route answers 404, Home has
-    # no line about it and the menu no item.
+    # Dark, default off. Off: every /api/year route answers 404, the row of
+    # artifacts has no entry for it, and nobody is shown its section in
+    # What's new.
     YEAR_V1 = os.environ.get(
         "YEAR_V1", "false").lower() in ("1", "true", "yes")
 

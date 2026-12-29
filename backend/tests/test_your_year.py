@@ -823,7 +823,7 @@ def test_a_run_whose_ground_is_gone_sends_and_saves_nothing_more(
     assert YearReview.query.filter_by(state="done").count() == 0
 
 
-# ── Routes, Home, the session ───────────────────────────────────────────
+# ── Routes, What's new, the session ───────────────────────────────────────────
 
 @pytest.fixture
 def client(app, ines, monkeypatch):
@@ -851,14 +851,12 @@ def queue(monkeypatch):
     return queued
 
 
-def test_off_means_404_and_no_field(app, ines, client, monkeypatch):
+def test_off_means_404(app, ines, client, monkeypatch):
     monkeypatch.setitem(app.config, "YEAR_V1", False)
     for verb, path in (("get", "/api/year"), ("get", "/api/year/2026"),
                        ("post", "/api/year/2026/start"),
-                       ("delete", "/api/year/2026"),
-                       ("put", "/api/year/line")):
+                       ("delete", "/api/year/2026")):
         assert getattr(client, verb)(path, json={}).status_code == 404
-    assert yp.user_fields(ines) == {}
 
 
 def test_nothing_starts_before_the_press(app, ines, client, queue):
@@ -927,22 +925,78 @@ def test_somebody_elses_thread_gets_no_note(app, ines, monkeypatch):
     assert yp.session_note(other, root) is None
 
 
-@pytest.mark.parametrize("now, shows", [
-    (datetime(2026, 12, 25, 12), False), (datetime(2026, 12, 26, 12), True),
-    (datetime(2027, 1, 15, 12), True), (datetime(2027, 1, 16, 12), False)])
-def test_homes_line_has_its_days(app, ines, now, shows):
-    line = yp.user_fields(ines, now)["year_line"]
-    assert line == ({"year": 2026, "made": False} if shows else None)
+WEB = {"User-Agent": "Mozilla/5.0 (Macintosh)"}
+IPHONE = {"User-Agent": "Loore/14 CFNetwork/1568 Darwin/24.0"}
+ANDROID = {"User-Agent": "Loore/3 (Android)", "X-Loore-Client": "android"}
 
 
-def test_a_closed_line_stays_closed(app, ines, client):
-    client.put("/api/year/line", json={"closed": True})
-    _db.session.refresh(ines)
-    now = datetime(2027, 12, 27, 12)
-    assert yp.user_fields(ines, now)["year_line"] is None
-    client.put("/api/year/line", json={"closed": False})
-    _db.session.refresh(ines)
-    assert ines.year_line_closed_at is None
+def whats_new(client, headers=WEB):
+    return [s["id"] for s in client.get(
+        "/api/updates", headers=headers).get_json()["changelog"]]
+
+
+def test_whats_new_shows_the_year_once_it_is_ready(
+        app, ines, client, monkeypatch):
+    """The section that lies in the file from the start: for nobody without
+    a finished look back on that year, for nobody while the setting is
+    off, and until it is read."""
+    assert "year-2026" not in whats_new(client)
+    run_of(ines, state="running")
+    run_of(ines, state="failed")
+    run_of(ines, year=2025, state="done")
+    assert "year-2026" not in whats_new(client)
+    made(app, ines, monkeypatch)
+    # Somebody who signed up after it was written is shown it too.
+    assert "year-2026" in whats_new(client)
+    monkeypatch.setitem(app.config, "YEAR_V1", False)
+    assert "year-2026" not in whats_new(client)
+    monkeypatch.setitem(app.config, "YEAR_V1", True)
+    client.post("/api/updates/changelog/year-2026/read")
+    assert "year-2026" not in whats_new(client)
+
+
+@pytest.mark.parametrize("headers", [IPHONE, ANDROID])
+def test_the_phone_apps_are_not_led_to_a_page_they_dont_have(
+        app, ines, client, monkeypatch, headers):
+    made(app, ines, monkeypatch)
+    assert "year-2026" not in whats_new(client, headers)
+    assert "year-2026" in whats_new(client)
+
+
+def test_the_year_stands_among_the_artifacts(
+        app, ines, client, monkeypatch):
+    monkeypatch.setattr(ye, "current_year", lambda _user, now=None: 2026)
+
+    def years():
+        return client.get("/api/artifacts/").get_json().get("years")
+    assert years() == [2026]        # there is something to look back at
+    run_of(ines, year=2025, state="done")
+    run_of(ines, year=2024, state="failed")
+    assert years() == [2026, 2025]
+    # A year that was made stays, also when its entries are gone.
+    run_of(ines, state="done")
+    Node.query.delete()
+    _db.session.commit()
+    assert years() == [2026, 2025]
+    YearReview.query.delete()
+    _db.session.commit()
+    assert years() == []
+    monkeypatch.setitem(app.config, "YEAR_V1", False)
+    assert years() is None
+
+
+def test_the_page_names_the_model_that_wrote_the_year(
+        app, ines, client, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    model = "Opus 5.5"
+    assert client.get("/api/year/2026").get_json()["review"]["model"] == model
+    ines.preferred_model = "claude-opus-5"
+    _db.session.commit()
+    assert client.get("/api/year/2026").get_json()["review"]["model"] == model
+    row.model_id = "a-model-of-before"
+    _db.session.commit()
+    assert client.get("/api/year/2026").get_json()["review"][
+        "model"] == "a-model-of-before"
 
 
 def test_somebody_who_came_in_november_has_no_year(app):
@@ -955,8 +1009,6 @@ def test_somebody_who_came_in_november_has_no_year(app):
         entry(user, f"2026-11-{day:02d}T10:00", "A day in November.",
               "chat")
     assert ye.span(user, 2026)["kind"] == "part"
-    assert yp.user_fields(user, datetime(2026, 12, 28, 12)
-                          )["year_line"] is None
 
 
 def test_the_year_can_be_deleted_and_the_entries_stay(
@@ -1390,7 +1442,6 @@ def test_nothing_else_is_waited_for_while_a_row_is_held(
     assert task.make(second.id) == "done"
     ask("put", f"reviews/{first.id}/passages/w2", out=True)
     ask("post", f"reviews/{second.id}/session", mode="text")
-    ask("put", "line", closed=True)
     run_of(ines, state="running", started_at=datetime.utcnow())
     assert ask("get", "2026")["run"]["state"] == "failed"
     run_of(ines, state="running", started_at=datetime.utcnow())

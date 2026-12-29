@@ -202,11 +202,6 @@ class User(db.Model, UserMixin):
     # Preferred AI model for craft-mode operations
     preferred_model = db.Column(db.String(64), nullable=True)
 
-    # Your year (YEAR_V1, A.232): when the person closed Home's line "Look
-    # back on 2026" for good. NULL = never closed. The page stays in the
-    # menu.
-    year_line_closed_at = db.Column(db.DateTime, nullable=True)
-
     # IANA timezone name (e.g. "Europe/Prague") captured from the browser via
     # Intl.DateTimeFormat().resolvedOptions().timeZone. Used to render absolute
     # local-time stamps in the LLM context (#130). Defaults to "UTC" when the

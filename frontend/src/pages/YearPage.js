@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import api from '../api';
-import { useUser } from '../contexts/UserContext';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import YearPicture from '../components/YearPicture';
 import { formatDateTime } from '../utils/date';
@@ -12,7 +11,7 @@ import '../year.css';
  * year with the person, in their own words. What stands here is what the
  * server says may be shown at this moment: it looks at every quoted entry
  * again at each request, so the page asks again when it comes back to the
- * front. Nothing starts without a press.
+ * front. Without a finished look back the page starts nothing by itself.
  */
 const POLL_MS = 4000;
 const BECAME = {
@@ -337,8 +336,12 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
   return (
     <section className="year-foot">
       <p className="year-small">
-        Loore wrote this on {formatDateTime(review.made_at)} from your entries. Each quote is looked
-        up in its entry whenever you open this page. Only you can see it.
+        {review.model || 'Loore'} wrote this on {formatDateTime(review.made_at)}, from what you
+        wrote and said in {page.year}, your imported posts, notes and documents among it. It did not
+        read entries whose AI usage is None, or what others wrote. {filesLeftOut(page)}
+      </p>
+      <p className="year-small">
+        Each quote is looked up in its entry whenever you open this page. No other user can read it.
       </p>
       {review.in_part && (
         <p className="year-small">
@@ -357,8 +360,7 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
           <summary>Look back again</summary>
           <p className="year-small">
             Loore reads the year once more and writes a new version. What you corrected stays as you
-            wrote it, and what you took out stays out. It counts toward your usage
-            again. {filesLeftOut(page)}
+            wrote it, and what you took out stays out. This counts toward your usage.
           </p>
           <div className="year-buttons">
             <button type="button" className="year-button" disabled={busy} onClick={onStart}>Look back again</button>
@@ -475,7 +477,6 @@ export function YearRedirect() {
 export default function YearPage() {
   const { year } = useParams();
   const { search } = useLocation();
-  const { user } = useUser();
   const version = new URLSearchParams(search).get('version');
   const [page, setPage] = useState(null);
   const [missing, setMissing] = useState(false);
@@ -575,7 +576,7 @@ export default function YearPage() {
   };
   const onClose = () => act(() => api.delete(`/year/${year}/failed`));
 
-  if (missing || !/^\d{4}$/.test(year) || (user && !user.year_v1_enabled)) {
+  if (missing || !/^\d{4}$/.test(year)) {
     return <Navigate to="/" replace />;
   }
   const review = page && page.review;

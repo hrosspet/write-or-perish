@@ -2,18 +2,14 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import YearPage, { dayOf } from './YearPage';
-import YearLine from '../components/YearLine';
 import YearPicture, { linesOf } from '../components/YearPicture';
 import api from '../api';
 import { ThemeProvider } from '../contexts/ThemeContext';
-import { ToastProvider } from '../contexts/ToastContext';
-import { useUser } from '../contexts/UserContext';
 
 jest.mock('../api', () => ({
   __esModule: true,
   default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
 }));
-jest.mock('../contexts/UserContext', () => ({ useUser: jest.fn() }));
 
 const WISH = { node_id: 3, words: 'Somebody else has a key.', date: '2026-01-03' };
 const DAY = { node_id: 90, words: 'It was already running.', date: '2026-10-10' };
@@ -23,7 +19,7 @@ const passage = (over) => ({
 });
 const FIND = passage({ id: 'n1', part: 'unnoticed', shown: [DAY], said: 'On 10 October it ran.', became: null });
 const review = (over) => ({
-  id: 7, made_at: '2026-12-29T09:20:00Z', latest: true, session: null, passages: [passage(), FIND],
+  id: 7, made_at: '2027-01-02T09:20:00Z', model: 'Claude Opus 5.5', latest: true, session: null, passages: [passage(), FIND],
   question: 'What shall it be?', something_gone: false, left_out: false, in_part: false, ...over,
 });
 const page = (over) => ({
@@ -36,26 +32,26 @@ function Where() {
   return <p data-testid="where">{pathname + search}</p>;
 }
 
-async function open(data, at = '/year/2026') {
+const at = (path) => (
+  <ThemeProvider>
+    <MemoryRouter initialEntries={[path]}>
+      <Where />
+      <Routes>
+        <Route path="/year/:year" element={<YearPage />} />
+        <Route path="*" element={<p>elsewhere</p>} />
+      </Routes>
+    </MemoryRouter>
+  </ThemeProvider>
+);
+
+async function open(data, path = '/year/2026') {
   api.get.mockResolvedValue({ data });
-  await act(async () => {
-    render(
-      <ThemeProvider>
-        <MemoryRouter initialEntries={[at]}>
-          <Where />
-          <Routes>
-            <Route path="/year/:year" element={<YearPage />} />
-            <Route path="*" element={<p>elsewhere</p>} />
-          </Routes>
-        </MemoryRouter>
-      </ThemeProvider>);
-  });
+  await act(async () => { render(at(path)); });
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
   window.scrollTo = jest.fn();
-  useUser.mockReturnValue({ user: { id: 1, year_v1_enabled: true }, setUser: jest.fn() });
 });
 
 test('says what is read and starts only at the press', async () => {
@@ -91,6 +87,19 @@ test('every quote has its day and leads to its entry', async () => {
   expect(screen.getAllByRole('link', { name: '3 January' })).toHaveLength(2);
   expect(screen.getByText('It was already running.')).toBeInTheDocument();
   expect(screen.getByText('Still open')).toBeInTheDocument();
+});
+
+test('a finished look back opens at once, and its end says what was read and by which model', async () => {
+  await open(page({ review: review(), files_left_out: 40 }));
+  expect(screen.getByText('What you wanted')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Look back on 2026' })).toBeNull();
+  const end = screen.getByText(/Claude Opus 5.5 wrote this on/);
+  expect(end).toHaveTextContent(/your imported posts, notes and documents among it/);
+  expect(end).toHaveTextContent(/did not read entries whose AI usage is None, or what others wrote/);
+  expect(end).toHaveTextContent(/does not read 40 of your imported files/);
+  expect(screen.getByText(/No other user can read it/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Look back again', hidden: true })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Delete', hidden: true })).toBeInTheDocument();
 });
 
 test('a part with nothing in it is not there', async () => {
@@ -308,27 +317,9 @@ test('a run that stopped says why; the page is read again when it comes to the f
 });
 
 test('switched off, the page goes Home', async () => {
-  useUser.mockReturnValue({ user: { id: 1 }, setUser: jest.fn() });
-  await open(page());
+  api.get.mockRejectedValue({ response: { status: 404 } });
+  await act(async () => { render(at('/year/2026')); });
   expect(screen.getByText('elsewhere')).toBeInTheDocument();
-});
-
-test("Home's line closes for good, with an Undo", async () => {
-  const user = { id: 1, year_v1_enabled: true, year_line: { year: 2026, made: false } };
-  const setUser = jest.fn((change) => { user.year_line = change(user).year_line; });
-  useUser.mockImplementation(() => ({ user, setUser }));
-  render(<ToastProvider><MemoryRouter><YearLine /></MemoryRouter></ToastProvider>);
-  expect(screen.getByRole('link', { name: 'Look back on 2026' })).toHaveAttribute('href', '/year/2026');
-  const wait = later();
-  api.put.mockReturnValue(wait.promise);
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /for good/ })); });
-  expect(screen.getByRole('button', { name: /for good/ })).toBeDisabled();
-  await act(async () => { wait.resolve({ data: { year_line: null } }); });
-  expect(api.put).toHaveBeenCalledWith('/year/line', { closed: true });
-  expect(screen.queryByRole('link')).toBeNull();
-  api.put.mockResolvedValue({ data: { year_line: { year: 2026, made: false } } });
-  await act(async () => { fireEvent.click(screen.getByText('Undo')); });
-  expect(screen.getByRole('link', { name: 'Look back on 2026' })).toBeInTheDocument();
 });
 
 test('a sentence is set in lines that fit', () => {

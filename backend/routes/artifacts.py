@@ -97,8 +97,13 @@ def list_artifacts():
     they don't exist yet (so the UI can always render memory/scratchpad).
 
     ``deleted_kinds``: the user's kinds that were deleted and not made
-    again (#603), so a link to one says it was deleted."""
+    again (#603), so a link to one says it was deleted.
+
+    ``years`` (YEAR_V1; no key while it is off): the years with an entry of
+    their own in the web's row, "Your 2026". They are no artifacts: each
+    leads to its page (/year/2026; utils/year_page.years_in_artifacts)."""
     from backend.utils.artifact_deletion import deleted_kinds
+    from backend.utils.year_page import years_in_artifacts
     latest = UserArtifact.latest_per_kind(current_user.id)
     items = []
     for kind, title in UserArtifact.DEFAULT_KINDS.items():
@@ -115,9 +120,11 @@ def list_artifacts():
         })
     for kind in sorted(latest):
         items.append(_serialize(latest[kind]))
+    years = years_in_artifacts(current_user)
     return jsonify({
         "artifacts": items,
         "deleted_kinds": deleted_kinds(current_user.id),
+        **({} if years is None else {"years": years}),
     }), 200
 
 

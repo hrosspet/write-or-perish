@@ -759,19 +759,25 @@ def make_session(row, user, mode):
     return reply
 
 
-# ── Home and the menu ───────────────────────────────────────────────────
+# ── What's new and the row of artifacts ─────────────────────────────────
 
-def user_fields(user, now=None):
-    """The current-user payload's fields; no key while YEAR_V1 is off.
-    ``year_line``: what Home's line is about, only from 26 December to 15
-    January, only for somebody who has a year, never once it was closed
-    ({"year", "made"}), else null."""
-    from backend.utils.privacy import account_allows_ai
+def is_ready(user_id, year):
+    """Whether *user_id* has a finished look back on *year* to open: what
+    the section in What's new needs (utils/changelog.needs_met)."""
+    return enabled() and _newest_done(user_id, year).with_entities(
+        YearReview.id).first() is not None
+
+
+def years_in_artifacts(user):
+    """The years with an entry in the row of artifacts ("Your 2026"),
+    newest first: each with a finished look back, and the one the page
+    opens at when there is something to look back at. None while YEAR_V1 is
+    off."""
     if not enabled():
-        return {}
-    year, line = ye.line_window(user, now), None
-    if year and user.year_line_closed_at is None and account_allows_ai(user):
-        made = latest_done(user.id, year) is not None
-        if made or ye.span(user, year)["kind"] == "year":
-            line = {"year": year, "made": made}
-    return {"year_v1_enabled": True, "year_line": line}
+        return None
+    years = {year for (year,) in db.session.query(YearReview.year).filter_by(
+        user_id=user.id, state="done").distinct()}
+    now = ye.current_year(user)
+    if now not in years and ye.span(user, now)["kind"] != "nothing":
+        years.add(now)
+    return sorted(years, reverse=True)
