@@ -7,7 +7,8 @@ import XCTest
 /// is pretended (`CallControllerTests` have the real one).
 @MainActor
 final class VoiceLiveTests: XCTestCase {
-    private final class Microphone: PCMSource {
+    private final class Microphone: PCMSource, EarlySound {
+        func takeKept() -> [AVAudioPCMBuffer] { [AVAudioPCMBuffer()] }
         var onBuffer: ((AVAudioPCMBuffer) -> Void)?
         var onEnd: (() -> Void)?
         func start() throws {}
@@ -50,6 +51,14 @@ final class VoiceLiveTests: XCTestCase {
         }
     }
 
+    private final class Kept: KeepsUnopened {
+        var log: [String] = []
+        func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) {
+            log.append("\(sound.count) under \(parentId ?? 0) \(aiUsage)")
+        }
+    }
+
+    private let kept = Kept()
     private var backend: FakeVoiceBackend!
     private var recorder: FakeRecorder!
     private var audio: FakeAudio!
@@ -66,6 +75,7 @@ final class VoiceLiveTests: XCTestCase {
         live = Live()
         turn = VoiceTurnController(backend: backend, recorder: recorder, audio: audio, notices: notices, parentId: 50)
         turn.live = live
+        turn.unopened = kept
         turn.timings = .init(statusPoll: 0.01, statusGiveUp: 5, llmPoll: 0.01, llmGiveUp: 5, reconcile: 0.05,
                              triggerWatchdog: 0.2, catchUpGrace: 0.05, errorDot: 0.05, tick: 0.01,
                              longRecording: 59 * 60, errorSound: 0.05)
@@ -138,6 +148,27 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(live.log, ["press 50", "stopEarly", "open sid-1 50", "stop"])
         live.over(.answered(replyId: 101, entryId: 100), node: 101)
         XCTAssertEqual(turn.state, .awaitingAudio)
+    }
+
+    /// Voice is left, with or without Stop, before the server has opened the recording.
+    func testLeavingBeforeTheRecordingIsOpenKeepsWhatWasSaid() async throws {
+        backend.startDelay = 0.2
+        turn.start()
+        turn.stop()
+        turn.tearDown()
+        XCTAssertEqual(kept.log, ["1 under 50 none"])
+        XCTAssertFalse(live.isOn)
+        await wait("the session that comes too late is given back") { backend.log.contains("discard") }
+        XCTAssertFalse(recorder.calls.contains { $0.hasPrefix("start") })
+
+        // Open already: it is left as ever.
+        backend.startDelay = 0
+        turn = VoiceTurnController(backend: backend, recorder: recorder, audio: audio, notices: notices, parentId: 50)
+        turn.live = live
+        turn.unopened = kept
+        await record()
+        turn.tearDown()
+        XCTAssertEqual(kept.log.count, 1)
     }
 
     func testStopAndTheRecordingNeverOpens() async {

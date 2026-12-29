@@ -113,6 +113,7 @@ final class CallRecordingQueue {
     private let time: CallTime
     private var waiting: [(upload: CallUpload, isSaved: CallLater<Bool>)] = []
     private var isSending = false
+    private var isDropped = false
     /// Called when the last one is saved or given up.
     var onEmpty: (() -> Void)?
     var isEmpty: Bool { !isSending && waiting.isEmpty }
@@ -126,9 +127,18 @@ final class CallRecordingQueue {
     @discardableResult
     func send(_ upload: CallUpload) -> CallLater<Bool> {
         let isSaved = CallLater<Bool>()
+        guard !isDropped else { isSaved.set(false); return isSaved }
         waiting.append((upload, isSaved))
         if !isSending { next() }
         return isSaved
+    }
+
+    /// Signed out: what still waits would go out with the next account's sign-in.
+    func drop() {
+        isDropped = true
+        waiting = []
+        isSending = false
+        onEmpty?()
     }
 
     private func next() {
@@ -143,6 +153,7 @@ final class CallRecordingQueue {
     }
 
     private func attempt(_ upload: CallUpload, _ isSaved: CallLater<Bool>, _ i: Int) {
+        guard !isDropped else { return }
         network.upload(upload) { answer in
             switch answer {
             case .failure(let failure) where failure.mayPass && i < Self.retry.count:
@@ -170,6 +181,7 @@ final class CallRecordingQueue {
     func transcribe(_ upload: CallUpload, wantsReply: @escaping @MainActor () -> Bool,
                     _ done: @escaping @MainActor (Heard) -> Void) {
         func attempt(_ i: Int) {
+            guard !isDropped else { return }
             var upload = upload
             upload.transcribe = true
             upload.reply = wantsReply()

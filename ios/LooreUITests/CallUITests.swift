@@ -65,7 +65,7 @@ final class CallUITests: XCTestCase {
 
     private func launch(route: String = "/voice", liveCall: Bool = true) throws {
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
-                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0])
+                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "offers": false])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -282,6 +282,27 @@ final class CallUITests: XCTestCase {
         try wait("the usual reply", 40) { self.element("voice.continue").exists }
         snapshot("slow-reply")
         XCTAssertGreaterThan(try happened("turn").count + happened("finalize").count, before, "what was said has its answer")
+    }
+
+    /// Voice is left while the server still opens the recording: what was said is offered as
+    /// unfinished.
+    func testLeavingBeforeTheRecordingIsOpen() throws {
+        try launch()
+        try server(["openAfter": 6000, "offers": true])
+        try record()
+        pass(4)
+        XCTAssertEqual(state, "Starting")
+        element("voice.stop").tap()
+        app.tabBars.buttons["Log"].tap()
+        pass(1)
+        snapshot("left")
+        try server(["openAfter": 0])
+        try wait("it is on the server", 40) { try self.happened("release").count == 1 }
+        XCTAssertEqual(try happened("finalize").count, 0)
+        app.tabBars.buttons["Voice"].tap()
+        XCTAssertTrue(app.buttons["Continue recording"].waitForExistence(timeout: 20))
+        pass(1)
+        snapshot("left-offered")
     }
 
     /// "Just listen": from then on Loore only listens (a folder whose answer to the words

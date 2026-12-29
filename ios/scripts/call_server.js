@@ -45,6 +45,7 @@ const mode = {
   liveCall: true,
   firstWord: 900, // ms until a reply begins
   openAfter: 0, // ms until a recording is open
+  offers: false, // recordings that were left are offered as unfinished
 };
 const events = [];
 const unsent = []; // words that were understood, and are in no entry
@@ -315,7 +316,10 @@ function route(method, url, body, headers) {
   if (at === '/api/updates') return [200, fixture('updates_empty')];
   if (at === '/api/log') return [200, { nodes: log(), has_more: false, next_cursor: null }];
   if (at === '/api/nodes/models') return [200, fixture('models')];
-  if (at === '/api/drafts/interrupted') return [200, []];
+  if (at === '/api/drafts/interrupted') {
+    const left = [...recordings].filter(([, r]) => mode.offers && r.isLeft && !r.isOver && r.chunks.length);
+    return [200, left.map(([session, r], id) => ({ id, session_id: session, label: 'Voice', content: '', has_stored_chunks: true, parent_deleted: false, chunk_count: r.chunks.length, parent_id: r.under, streaming_mime_type: 'audio/mp4', created_at: new Date(t0).toISOString() }))];
+  }
   if (at === '/api/drafts') return [404, { error: 'No draft' }];
   if (at === '/api/voice/timing/clock') return [200, { t: Date.now() / 1000 }];
   if (at === '/api/voice/timing') { note('timing', { reply: body.node_id, marks: body.marks, offset: body.offset_ms, rtt: body.rtt_ms }); return [200, {}]; }
@@ -387,6 +391,8 @@ function route(method, url, body, headers) {
     }
     if (what === 'status') return [200, { session_id: session, streaming_status: recording.isOver ? 'completed' : 'recording', content: recording.text || '', chunks: [], user_node_id: recording.entry, llm_node_id: recording.reply }];
     note(what, { session });
+    if (what === 'release') recording.isLeft = true;
+    if (what === 'discard') recordings.delete(session);
     return [200, {}];
   }
   const id = Number(at.split('/').find((x) => /^\d+$/.test(x)));

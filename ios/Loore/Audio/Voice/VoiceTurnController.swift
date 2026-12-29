@@ -227,6 +227,9 @@ final class VoiceTurnController {
     /// Stop was pressed while the server still opened the recording. The microphone has
     /// heard everything since the press on Record: Stop follows as soon as it is open.
     private var isStopWaiting = false
+    /// What was said into a recording that isn't open yet, when the screen is left.
+    @ObservationIgnored var unopened: KeepsUnopened?
+    @ObservationIgnored private var early: (sound: EarlySound, parentId: Int?, aiUsage: String)?
     var isActive: Bool { state != .idle && state != .done }
 
     // MARK: Configuration
@@ -474,6 +477,8 @@ final class VoiceTurnController {
         let nodeId = threadParentId
         if draft != nil { live?.reset() }
         let microphone = draft == nil ? live?.press(nodeId: nodeId) : nil
+        // As they are now: a sign-out clears the account first.
+        early = (microphone as? EarlySound).map { ($0, nodeId, aiUsage()) }
         if microphone == nil {
             do {
                 try audio.activateForRecording()
@@ -561,6 +566,7 @@ final class VoiceTurnController {
                                                          firstChunkIndex: draft.chunkCount,
                                                          elapsedOffset: Double(draft.chunkCount) * 15)
                 } else if let microphone {
+                    self.early = nil
                     try self.recorder.startAlong(sessionId: sid, uploadURL: uploadURL, source: microphone)
                 } else {
                     try self.recorder.start(sessionId: sid, uploadURL: uploadURL, firstChunkIndex: 0,
@@ -868,6 +874,9 @@ final class VoiceTurnController {
             await self.waitForTranscript(sid, gen, ranAlong: ranAlong)
         }
     }
+
+    /// One is on the server that was left before it was open: it is offered.
+    func unfinishedRecordingArrived() { interruptedLeft += 1 }
 
     // MARK: How a live conversation goes on
 
@@ -2115,6 +2124,12 @@ final class VoiceTurnController {
         // for a continued session waiting for its claim, which sends nothing
         // (#388); `sessionId` may still name the last turn's session, and a
         // new session created meanwhile is discarded by the start flow.
+        // What was said before that, into a live conversation's microphone, is kept, and
+        // a session of its own is opened for it.
+        if state == .starting, let early {
+            unopened?.keep(early.sound.takeKept(), parentId: early.parentId, aiUsage: early.aiUsage)
+        }
+        early = nil
         // A live conversation sends its last words by itself; the request that answers
         // Stop outlives the screen.
         live?.reset()

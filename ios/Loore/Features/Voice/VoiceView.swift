@@ -112,6 +112,7 @@ struct VoiceView: View {
         .onAppear(perform: appear)
         .onDisappear(perform: disappear)
         .task {
+            app.audio.unopened.send()
             await checkAvailability()
             await checkInterrupted()
         }

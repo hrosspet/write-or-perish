@@ -110,6 +110,8 @@ final class CallController: VoiceLive {
     @ObservationIgnored private var session: CallSession?
     /// Every conversation that still has something to send, the one that is on included.
     @ObservationIgnored private var unsettled: [(session: CallSession, network: CallPhoneNetwork)] = []
+    /// They send the entries' recordings, also when the conversation is over and settled.
+    @ObservationIgnored private var queues: [CallRecordingQueue] = []
     @ObservationIgnored private var sound: CallSound?
     /// Its microphone is off, and Loore's voice fades out.
     @ObservationIgnored private var fading: CallSound?
@@ -211,6 +213,7 @@ final class CallController: VoiceLive {
         self.pressed = nil
         let (network, time) = (pressed.network, time)
         let queue = CallRecordingQueue(network: network, time: time)
+        queues = queues.filter { !$0.isEmpty } + [queue]
         let player = CallPlayer(time: time, mixer: pressed.mixer) { url, done in
             Task { done(await network.loadSound(url)) }
         }
@@ -555,6 +558,8 @@ final class CallController: VoiceLive {
         forgetSession()
         unsettled.forEach { $0.session.drop() }
         unsettled = []
+        queues.forEach { $0.drop() }
+        queues = []
         secrets = CallSecretKept()
         reset()
     }

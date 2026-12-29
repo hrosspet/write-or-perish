@@ -108,6 +108,9 @@ final class ChunkUploader: NSObject {
         /// restore). nil while the account is not known to be deleted, and in
         /// manifests from earlier builds.
         var accountDeletedOn: Date?
+        /// No session yet: `sessionId` is a name of the phone's own, and nothing is sent
+        /// until the server has opened one (`opened`). nil for all others.
+        var unopened: Unopened?
 
         var isDead: Bool { chunks.values.contains { $0.status == .fatal } }
 
@@ -120,6 +123,13 @@ final class ChunkUploader: NSObject {
             let held = serverHeld ?? firstIndex
             return held - chunks.keys.filter { $0 < held }.count
         }
+    }
+
+    /// What was said before the server had opened the recording, when the screen was left
+    /// (`UnopenedRecordings`): how to open one for it.
+    struct Unopened: Codable, Equatable {
+        var parentId: Int?
+        var aiUsage: String
     }
 
     /// What `settle` reports before finalize.
@@ -341,6 +351,38 @@ final class ChunkUploader: NSObject {
         startWorker(sessionId)
     }
 
+    /// A recording the server hasn't opened yet: its chunks are kept like all others, under
+    /// the account signed in now, and wait. The name it has until then.
+    func openLater(_ unopened: Unopened) -> String {
+        let name = "unopened-\(UUID().uuidString)"
+        open(sessionId: name, uploadURL: URL(string: "about:blank")!)
+        manifests[name]?.unopened = unopened
+        persist(name)
+        return name
+    }
+
+    /// Those of the account signed in now that are complete.
+    func unopened() -> [(name: String, about: Unopened)] {
+        guard !isHeld else { return [] }
+        return manifests.values.filter { $0.closed && $0.account == account }
+            .compactMap { manifest in manifest.unopened.map { (manifest.sessionId, $0) } }
+            .sorted { $0.0 < $1.0 }
+    }
+
+    /// The server has opened a session for it: it is one like all others now. False when it
+    /// isn't there any more (signed out).
+    func opened(_ name: String, as sessionId: String, uploadURL: URL) -> Bool {
+        guard !isHeld, var manifest = manifests[name], manifest.unopened != nil, manifest.account == account,
+              (try? fileManager.moveItem(at: directory(for: name), to: directory(for: sessionId))) != nil
+        else { return false }
+        manifests[name] = nil
+        (manifest.sessionId, manifest.uploadURL, manifest.unopened) = (sessionId, uploadURL, nil)
+        manifests[sessionId] = manifest
+        persist(sessionId)
+        startWorker(sessionId)
+        return true
+    }
+
     /// No more chunks for this session.
     func close(sessionId: String) {
         manifests[sessionId]?.closed = true
@@ -442,6 +484,10 @@ final class ChunkUploader: NSObject {
                 continue
             }
             if manifests[manifest.sessionId] != nil { continue }
+            // The app ended between the two steps of `opened`: back to the first.
+            if manifest.unopened != nil, dir.lastPathComponent != manifest.sessionId {
+                try? fileManager.moveItem(at: dir, to: directory(for: manifest.sessionId))
+            }
             // A dead session (fatal answer) is never resumed (M2). It holds no audio.
             if manifest.isDead {
                 try? fileManager.removeItem(at: dir)
@@ -605,7 +651,7 @@ final class ChunkUploader: NSObject {
 
     /// Only the signed-in account's sessions upload, and nothing while held (#763).
     private func mayUpload(_ sessionId: String) -> Bool {
-        guard !isHeld, let manifest = manifests[sessionId] else { return false }
+        guard !isHeld, let manifest = manifests[sessionId], manifest.unopened == nil else { return false }
         return manifest.account == account
     }
 

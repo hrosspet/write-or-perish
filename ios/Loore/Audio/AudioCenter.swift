@@ -204,6 +204,15 @@ final class AudioCenter {
 
     // MARK: Voice conversation
 
+    /// What was said into a recording that was left before the server had opened it.
+    @ObservationIgnored private(set) lazy var unopened: UnopenedRecordings = {
+        let store = UnopenedRecordings(uploader: uploader, backend: LiveVoiceBackend(
+            api: { [weak self] in self!.app!.api }, sse: { [weak self] in self!.app!.sse }))
+        store.onOffered = { [weak self] in self?.voiceController?.unfinishedRecordingArrived() }
+        store.onRefused = { [weak self] in self?.app?.toasts.show($0, duration: 8) }
+        return store
+    }()
+
     /// The voice conversation (created on first use; one per app, like the web page's hook).
     var voice: VoiceTurnController {
         if let voiceController { return voiceController }
@@ -233,6 +242,7 @@ final class AudioCenter {
             model.update(items, autoOpen: false)
         }
         controller.live = call
+        controller.unopened = unopened
         voiceController = controller
         return controller
     }
@@ -866,6 +876,7 @@ extension AudioCenter {
     func didSignIn(account: Int) {
         releaseAbandonedRecordings(uploader.resumePending(account: account,
                                                           releaseMargin: AudioCenter.releaseTimeout))
+        unopened.send()
         #if DEBUG
         // `-LooreDebugListenNode <id>`: play a node's audio in the global player
         // at launch (the speaker icon's path) until the thread view lands (M2).

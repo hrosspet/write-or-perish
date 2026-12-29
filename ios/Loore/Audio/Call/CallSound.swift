@@ -58,6 +58,13 @@ final class CallOutlet: @unchecked Sendable {
         (kept, isKeeping, taker) = ([], false, take)
     }
 
+    /// What is kept, for another taker than the recording.
+    func takeKept() -> [AVAudioPCMBuffer] {
+        lock.lock()
+        defer { (kept, isKeeping) = ([], false); lock.unlock() }
+        return kept
+    }
+
     func give(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         let take = taker
@@ -72,7 +79,7 @@ final class CallOutlet: @unchecked Sendable {
 
 /// The call's microphone as the recording's (`VoiceRecorder`): it runs since the
 /// press on Record, and goes on when the live conversation does not.
-final class CallMicrophone: PCMSource {
+final class CallMicrophone: PCMSource, EarlySound {
     var onBuffer: ((AVAudioPCMBuffer) -> Void)?
     var onEnd: (() -> Void)?
     private let outlet: CallOutlet
@@ -89,6 +96,7 @@ final class CallMicrophone: PCMSource {
     }
 
     func start() throws { outlet.set(onBuffer) }
+    func takeKept() -> [AVAudioPCMBuffer] { outlet.takeKept() }
     func pause() { MainActor.assumeIsolated { hold() } }
     func resume() throws { try MainActor.assumeIsolated { try goOn() } }
 

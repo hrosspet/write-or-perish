@@ -306,7 +306,7 @@ enum LocalNotice: String {
 
 /// `VoiceBackend` over the app's `APIClient` and `SSEClient`.
 @MainActor
-final class LiveVoiceBackend: VoiceBackend {
+final class LiveVoiceBackend: VoiceBackend, UnopenedBackend {
     private let api: () -> APIClient
     private let sse: () -> SSEClient
 

@@ -198,8 +198,12 @@ final class CallControllerTests: XCTestCase {
             if isOnline { arrived.append((path, body["text"]?.stringValue ?? "")) }
         }
 
+        /// The server takes no entry's sound for now.
+        var takesSound = true
+        var uploads = 0
         func upload(_ upload: CallUpload, _ done: @escaping @MainActor (CallAnswer) -> Void) {
-            time.after(100) { done(self.isOnline ? .success([:]) : .failure(CallFailure())) }
+            uploads += 1
+            time.after(100) { done(self.isOnline && self.takesSound ? .success([:]) : .failure(CallFailure())) }
         }
 
         func follow(_ replyId: Int, _ news: @escaping @MainActor (CallStreamNews) -> Void) -> CallStream {
@@ -418,6 +422,24 @@ final class CallControllerTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.willTerminateNotification, object: nil)
         XCTAssertTrue(networks[0].appCloses)
         XCTAssertEqual(networks[0].timesArrived(to: CallPath.end), 1)
+    }
+
+    /// The recording of an entry waits for its next try, the conversation is long over:
+    /// it must not go out with the next account's sign-in.
+    func testAfterSigningOutNoSoundIsSent() async throws {
+        try start(in: 7)
+        networks[0].takesSound = false
+        try await sayASentenceAndLetLooreSpeak()
+        networks[0].sentences = ["And my brother?"]
+        try hear(voice: true, 1000)
+        XCTAssertTrue(call.stop())
+        time.pass(3000)
+        XCTAssertEqual(overs.count, 1)
+        let before = networks[0].uploads
+        XCTAssertGreaterThan(before, 0)
+        call.signedOut()
+        time.pass(200_000)
+        XCTAssertEqual(networks[0].uploads, before)
     }
 
     func testAfterSigningOutNothingOfItStays() async throws {
@@ -823,6 +845,35 @@ final class CallControllerTests: XCTestCase {
         XCTAssertEqual(overs.count, 1)
         guard case .answered? = overs.first?.how else { return XCTFail("\(overs)") }
         XCTAssertEqual(networks[0].timesArrived("I called my sister this morning."), 1)
+    }
+
+    /// A phone call comes and ends while the server still opens it.
+    func testAPhoneCallBeforeTheOpening() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        try hear(voice: true, 1000)
+        call.interruptionBegan()
+        XCTAssertFalse(sounds[0].isOn)
+        time.pass(4000)
+        call.interruptionEnded(shouldResume: true)
+        XCTAssertTrue(sounds[0].isOn)
+        XCTAssertFalse(call.isHeld)
+        try hear(voice: true, 1000)
+        along = Along("recording", microphone)
+        call.open(along: along, nodeId: 7, entry: nil)
+        time.pass(500)
+        XCTAssertEqual(call.picture?.state, .listening)
+        XCTAssertNil(call.picture?.blocked)
+
+        // With Stop before it: the microphone stays off.
+        call.reset()
+        _ = try XCTUnwrap(call.press(nodeId: 7))
+        try hear(voice: true, 1000)
+        call.stopEarly()
+        call.interruptionBegan()
+        time.pass(1000)
+        call.interruptionEnded(shouldResume: true)
+        XCTAssertFalse(sounds[1].isOn)
+        XCTAssertFalse(call.isHeld)
     }
 
     func testTheKeptSoundHasALimit() throws {
