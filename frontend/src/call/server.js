@@ -15,25 +15,29 @@ const lasting = (body) => (new Blob([JSON.stringify(body)]).size < 60000 ? LASTI
 // an hour. Every press on Record is a call, so the next one uses the last
 // one's secret again while it is good.
 // INTRODUCED HEURISTIC: this long, so that a connection can still be opened.
+// Another tab may have signed out and somebody else in: the server is told
+// which call it came with, and gives another account its own.
 export const SECRET_KEPT_MS = 3 * 60 * 1000;
 let kept = null;
 
-const keepSecret = (secret) => {
-  kept = secret ? { ...secret, since: Date.now() } : null;
+const keepSecret = (secret, callId) => {
+  kept = secret ? { ...secret, since: Date.now(), callId } : null;
   return kept;
 };
 
 export const startCall = async (nodeId) => {
-  const have = !!kept && Date.now() - kept.since < SECRET_KEPT_MS;
+  const have = kept && Date.now() - kept.since < SECRET_KEPT_MS ? kept : null;
   const { data } = await api.post('/call/start', {
-    ...(nodeId ? { node_id: nodeId } : {}), ...(have ? { have_secret: true } : {}),
+    ...(nodeId ? { node_id: nodeId } : {}),
+    ...(have ? { have_secret: true, secret_of: have.callId } : {}),
   });
-  return { ...data, transcription: data.transcription ? keepSecret(data.transcription) : kept };
+  const given = data.transcription;
+  return { ...data, transcription: given ? keepSecret(given, data.call_id) : have };
 };
 
 export const freshSecret = (callId) => (
   api.post('/call/secret', { call_id: callId })
-    .then((res) => keepSecret(res.data.transcription || res.data)));
+    .then((res) => keepSecret(res.data.transcription || res.data, callId)));
 
 // What the running recording *session* holds from before its chunk *before*
 // was said in *entryId*, which is answered: what comes now belongs under

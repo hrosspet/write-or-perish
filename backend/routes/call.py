@@ -138,7 +138,9 @@ def start():
     codes. No node is made.
 
     ``have_secret`` true: the page still holds a good secret from a start a
-    few minutes ago; ``transcription`` is null then, and none is counted."""
+    few minutes ago; ``transcription`` is null then, and none is counted.
+    ``secret_of``: the call it came with. Another account's (a tab that stayed
+    open while somebody else signed in): this one gets its own."""
     data = _json()
     try:
         node_id = _id(data.get("node_id"))
@@ -167,7 +169,9 @@ def start():
     from backend.utils import reflection_live
     call, token = new_call(user.id, root=reflection_live.bound_to(user))
     given = None
-    if data.get("have_secret") is not True:
+    if data.get("have_secret") is not True or (
+            "secret_of" in data
+            and read_call(data["secret_of"], user.id) is None):
         given, refused = _secret(call)
         if refused is not None:
             return _say(refused)
