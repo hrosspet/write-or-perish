@@ -53,6 +53,8 @@ class UnopenedRecordings(
 ) {
     private class Recording(
         val account: Int?, val parentId: Int?, val aiUsage: String, val saidAt: Instant, val pieces: List<RecordedChunk>,
+        /** The one the server opened for it, when the app ended before the usual queue had every piece. */
+        val session: String? = null,
     )
 
     /** One of them on the Voice screen. */
@@ -200,6 +202,10 @@ class UnopenedRecordings(
 
     /** False: the server could not be reached, or could not do it now. True: it has it, or trying again at once won't help. */
     private suspend fun send(name: String, recording: Recording): Boolean {
+        if (recording.session != null) {
+            handOver(name, recording, recording.session)
+            return true
+        }
         var answer = runCatching { backend.startSession(recording.parentId, recording.aiUsage) }
         if (recording.parentId != null && (answer.exceptionOrNull() as? ApiError)?.isNotFound == true) {
             // The entry it was said under is deleted: the words don't go with it.
@@ -217,6 +223,14 @@ class UnopenedRecordings(
             return true
         }
         val sid = answer.getOrThrow().sessionId
+        // Before the queue has the first piece: an app that ends in between goes on with this one, not with a second.
+        withContext(storage) { runCatching { writeAbout(folder(name), recording, sid) } }
+        handOver(name, recording, sid)
+        return true
+    }
+
+    /** The usual queue sends it to the recording [sid]; a piece it knows already is not sent twice. */
+    private suspend fun handOver(name: String, recording: Recording, sid: String) {
         notes.note("unopened recording: session ${sid.take(8)}, ${recording.pieces.size} pieces")
         uploader.open(sid, backend.uploadUrl(sid))
         recording.pieces.forEach { uploader.enqueue(sid, it) }
@@ -228,7 +242,6 @@ class UnopenedRecordings(
             runCatching { backend.release(sid) }
         }
         onOffered()
-        return true
     }
 
     private fun pieces(sound: PcmSource): List<RecordedChunk> {
@@ -256,15 +269,23 @@ class UnopenedRecordings(
         val folder = folder(name)
         folder.mkdirs()
         for (piece in recording.pieces) File(folder, "${piece.index}$PIECE").writeBytes(piece.data)
-        File(folder, ABOUT).writeText(
+        writeAbout(folder, recording)
+    }
+
+    /** In one step: a half-written one would lose the words. */
+    private fun writeAbout(folder: File, recording: Recording, session: String? = null) {
+        val next = File(folder, "$ABOUT.next")
+        next.writeText(
             buildJsonObject {
                 recording.account?.let { put("account", it) }
                 recording.parentId?.let { put("parentId", it) }
                 put("aiUsage", recording.aiUsage)
                 put("saidAt", recording.saidAt.toEpochMilli())
                 put("seconds", recording.pieces.joinToString(" ") { it.duration.toString() })
+                session?.let { put("session", it) }
             }.toString(),
         )
+        if (!next.renameTo(File(folder, ABOUT))) throw IOException("not renamed")
     }
 
     private fun read(folder: File): Recording? {
@@ -276,7 +297,7 @@ class UnopenedRecordings(
         }
         return Recording(
             about.int("account"), about.int("parentId"), about.string("aiUsage") ?: return null,
-            Instant.ofEpochMilli(about.long("saidAt") ?: folder.lastModified()), pieces,
+            Instant.ofEpochMilli(about.long("saidAt") ?: folder.lastModified()), pieces, about.string("session"),
         )
     }
 

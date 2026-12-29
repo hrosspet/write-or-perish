@@ -2674,8 +2674,8 @@ class VoiceTurnController(
         const val START_FAILED_MESSAGE = "Could not start recording. Please try again."
 
         /** In its place when the microphone had heard something before the start failed. */
-        const val SAID_WHILE_SIGNED_OUT_MESSAGE = "You're signed out. What you said is kept and is offered when you sign in again."
         const val SAID_IS_KEPT_MESSAGE = "Loore can't be reached right now. What you said is kept and will be sent later."
+        const val SAID_WHILE_SIGNED_OUT_MESSAGE = "You're signed out. What you said is kept and is offered when you sign in again."
         const val MICROPHONE_FAILED_MESSAGE =
             "The microphone could not start. Close other apps using it (calls, voice memos) and try again."
         const val OTHER_FORMAT_MESSAGE = "This recording was started in a browser that records in another format, " +

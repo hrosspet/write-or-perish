@@ -1,6 +1,9 @@
 package org.loore.core.audio
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -73,9 +76,12 @@ class UnopenedRecordingsTest {
         Result.failure<StreamingInitResponse>(ApiError.from(status, "application/json", body))
 
     /** The app, as it is after a start with [account] signed in. */
-    private fun TestScope.app(account: Int? = 5): Pair<ChunkUploader, UnopenedRecordings> {
-        val uploader = ChunkUploader(File(folder, "queue"), "KEY", this)
+    private fun TestScope.app(
+        account: Int? = 5, scope: CoroutineScope = this, isOnline: Boolean = true, notes: RecordingNotes = RecordingNotes { },
+    ): Pair<ChunkUploader, UnopenedRecordings> {
+        val uploader = ChunkUploader(File(folder, "queue"), "KEY", scope)
         uploader.transport = { r ->
+            if (!isOnline) throw ApiError.Transport(ApiError.TransportKind.OFFLINE, "offline")
             val text = r.readBody().toString(Charsets.ISO_8859_1)
             val start = text.indexOf("\r\n\r\n") + 4
             sent += r.url to (text.substring(start + 4, start + 8) == "ftyp")
@@ -83,7 +89,7 @@ class UnopenedRecordingsTest {
         }
         if (account != null) uploader.resumePending(account)
         val unopened = UnopenedRecordings(
-            root, uploader, this, server, { Encoder() }, segmentSeconds = 1.0, storage = EmptyCoroutineContext, now = { clock },
+            root, uploader, scope, server, { Encoder() }, notes, segmentSeconds = 1.0, storage = EmptyCoroutineContext, now = { clock },
         )
         unopened.onOffered = { offered += 1 }
         unopened.onIdle = { idle += 1 }
@@ -336,6 +342,31 @@ class UnopenedRecordingsTest {
         unopened.sendAll()
         advanceUntilIdle()
         assertEquals(1, offered)
+        assertEquals(0, waiting)
+    }
+
+    /** The app ends while the usual queue takes the pieces over: the next start goes on with the same recording. */
+    @Test
+    fun anAppThatEndsWhileItHandsOverSendsNothingTwice() = runTest {
+        server.answers += opens
+        val died = CoroutineScope(coroutineContext + Job())
+        val asItWas = File(folder, "as it was")
+        val (_, before) = app(scope = died, isOnline = false, notes = { if ("session" in it) root.copyRecursively(asItWas) })
+        before.say(7)
+        runCurrent()
+        died.cancel()
+        assertTrue("some pieces are in the queue", File(folder, "queue/sid-9").exists())
+        root.deleteRecursively()
+        asItWas.copyRecursively(root)
+
+        val (_, after) = app()
+        after.sendAll()
+        advanceUntilIdle()
+        assertEquals("no second recording", 1, server.asked.size)
+        assertEquals(1, offered)
+        assertEquals("each piece once", listOf(true) + List(sent.size - 1) { false }, sent.map { it.second })
+        assertTrue("${sent.size} pieces", sent.size in 4..5)
+        assertEquals(listOf("sid-9"), server.released)
         assertEquals(0, waiting)
     }
 
