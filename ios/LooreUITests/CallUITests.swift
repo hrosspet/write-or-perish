@@ -165,8 +165,9 @@ final class CallUITests: XCTestCase {
         snapshot("log")
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "I")).firstMatch.tap()
         XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 15))
-        for _ in 0..<6 where !element("answer.neverSaid").exists {
-            app.swipeUp()
+        // Above the newest answer, where the thread opens.
+        for _ in 0..<12 where !element("answer.neverSaid").exists || !element("answer.neverSaid").isHittable {
+            app.swipeDown()
             pass(0.5)
         }
         snapshot("thread")
@@ -293,13 +294,14 @@ final class CallUITests: XCTestCase {
         pass(4)
         XCTAssertEqual(state, "Starting")
         element("voice.stop").tap()
-        app.tabBars.buttons["Log"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         pass(1)
         snapshot("left")
         try server(["openAfter": 0])
         try wait("it is on the server", 40) { try self.happened("release").count == 1 }
         XCTAssertEqual(try happened("finalize").count, 0)
-        app.tabBars.buttons["Voice"].tap()
+        let voice = element("home.voice")
+        (voice.exists ? voice : element("home.reflect")).tap()
         XCTAssertTrue(app.buttons["Continue recording"].waitForExistence(timeout: 20))
         pass(1)
         snapshot("left-offered")

@@ -295,6 +295,7 @@ const REFUSALS = {
   none: [403, { code: 'ai_usage_none', error: 'AI usage is set to None, so Loore can’t listen or answer. You can change it in Account.' }],
   hour: [429, { code: 'too_many_secrets', error: 'Too many calls were started in the last hour. You can call again in 12 minutes.', retry_after: 700 }],
   limit: [402, { code: 'spend_cap', error: 'You’ve reached this month’s limit.' }],
+  trouble: [502, { error: 'Bad gateway' }],
   thread: [409, { code: 'thread_too_long', error: 'This thread is too long for another reply. Start a new one.' }],
 };
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../LooreTests/Fixtures/${name}.json`)));
@@ -436,8 +437,17 @@ const server = http.createServer((req, res) => {
     if (mode.down) return req.socket.destroy();
     if (mode.signedOut) return say(401, { error: 'Unauthorized' });
     if (url.pathname.startsWith('/media/voice/')) {
-      res.writeHead(200, { 'content-type': 'audio/wav' });
-      return res.end(fs.readFileSync(path.join(folder, 'voice', path.basename(url.pathname))));
+      // AVPlayer asks for parts of a file, and plays none that comes without them.
+      const data = fs.readFileSync(path.join(folder, 'voice', path.basename(url.pathname)));
+      const headers = { 'content-type': 'audio/wav', 'accept-ranges': 'bytes' };
+      const [, from, to] = (req.headers.range || '').match(/^bytes=(\d+)-(\d*)$/) || [];
+      if (from === undefined) {
+        res.writeHead(200, { ...headers, 'content-length': data.length });
+        return res.end(data);
+      }
+      const part = data.subarray(Number(from), to ? Number(to) + 1 : undefined);
+      res.writeHead(206, { ...headers, 'content-length': part.length, 'content-range': `bytes ${from}-${Number(from) + part.length - 1}/${data.length}` });
+      return res.end(part);
     }
     const follow = url.pathname.match(/^\/api\/call\/reply\/(\d+)$/);
     if (follow) {
