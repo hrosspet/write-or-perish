@@ -176,6 +176,13 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   const ttsAttemptAtRef = useRef(null);
   const sseDeliveredForNodeRef = useRef(null);
   const restDeliveredForNodeRef = useRef(null);
+  // The reply that Continue or Cancel left. The press can come between a
+  // drawing of the page and its effects, which then still know that reply:
+  // they asked for its speech again, and it was played from its beginning
+  // over the new recording.
+  const leftNodeRef = useRef(null);
+  const llmNodeIdRef = useRef(null);
+  llmNodeIdRef.current = llmNodeId;
   // Bumped by the recovery watchdog to re-run the TTS-trigger effect after
   // it re-arms ttsTriggeredForNodeRef (llm-status polling has already
   // stopped on 'completed', so no other dep will change).
@@ -727,6 +734,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     enabled: ttsGenerating,
     reconnectOnReturn: true,
     onChunkReady: async (data) => {
+      const turn = turnRef.current;
       console.log('[VoiceSession] TTS chunk ready:', { audio_url: data.audio_url, chunk_index: data.chunk_index, firstChunk: firstChunkRef.current });
       // #242: this node's audio already landed whole via REST recovery —
       // a late-waking SSE stream must not append it again. (Same-URL
@@ -758,6 +766,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
           [data.duration],
           { onPlaying: voiceTiming.markPlaying }
         );
+        if (turn !== turnRef.current) return; // left while it was loading
         audio.setGeneratingTTS(true);
         // Show playback UI as soon as first chunk arrives.
         // Autoplay may or may not work (iOS blocks it); the playback UI
@@ -872,8 +881,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // the UI there while the appended audio plays.
       awaitingNextNodeRef.current = false;
       queueLengthRef.current += 1;
+      const turn = turnRef.current;
       audio.appendChunkToQueue(ttsUrl, null, takeChapterTitle())
-        .then(() => setPhase('playback'));
+        .then(() => { if (turn === turnRef.current) setPhase('playback'); });
     } else {
       firstChunkRef.current = false;
       queueLengthRef.current = 1;
@@ -919,6 +929,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // now; the completion effect below then only does the turn's bookkeeping.
   useEffect(() => {
     if (!llmNodeId || !llmData || llmData.node_id !== llmNodeId) return;
+    if (leftNodeRef.current === llmNodeId) return;
     if (['completed', 'failed', 'cancelled'].includes(llmStatus)) return;
     if (!llmData.tts_streaming) return;
     if (ttsTriggeredForNodeRef.current === llmNodeId) return;
@@ -932,7 +943,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   }, [llmNodeId, llmData, llmStatus]);
 
   useEffect(() => {
-    if (!llmNodeId) return;
+    if (!llmNodeId || leftNodeRef.current === llmNodeId) return;
     // NOTE: deliberately not gated on llmData.content being non-empty — a
     // completed node with EMPTY content must still resolve the phase (the
     // skip-TTS branch below), otherwise the turn hangs on "Thinking...".
@@ -1014,6 +1025,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // Await the TTS POST before enabling SSE to avoid the race where
       // the EventSource connects before tts_task_status is set to 'pending'.
       api.post(`/nodes/${llmNodeId}/tts`).then((res) => {
+        if (turn !== turnRef.current) return; // the reply was left meanwhile
         if (res.status === 200 && res.data.tts_url) {
           // TTS was already fully generated — no SSE. Deliver queue-style
           // so a chain can still append/advance (loadAudio broke the chain
@@ -1180,7 +1192,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       if (ttsGenerating) {
         try {
           const res = await api.get(`/nodes/${llmNodeId}/tts-status`, { timeout: 10000 });
-          if (cancelled) return;
+          if (cancelled || turn !== turnRef.current) return;
           if (res.data.status === 'completed' && res.data.node?.audio_tts_url) {
             if (completedSeenAt == null) completedSeenAt = Date.now();
             const waited = Date.now() - completedSeenAt;
@@ -1392,6 +1404,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     audio.stop();
     ttsSSE.disconnect();
     ttsSSE.reset();
+    leftNodeRef.current = llmNodeIdRef.current;
     setLlmNodeId(null);
     ttsTriggeredForNodeRef.current = null;
     completionHandledForNodeRef.current = null;
@@ -1447,6 +1460,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     ttsSSE.disconnect();
     ttsSSE.reset();
     setPhase('ready');
+    leftNodeRef.current = llmNodeIdRef.current;
     setLlmNodeId(null);
     ttsTriggeredForNodeRef.current = null;
     completionHandledForNodeRef.current = null;
