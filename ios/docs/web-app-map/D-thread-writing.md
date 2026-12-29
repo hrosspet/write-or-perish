@@ -178,9 +178,10 @@ Inside the card:
 | read_todo | "Read [todo list]" (link `/todo`); the tool before #218, in older replies |
 | semantic_search | "Searched archive & references — “<query>”" |
 | read_full | external: "Read in full — [@handle's post]" (url) or "Read a saved reference in full"; node: "Read in full — [entry #<ref_id>]"; failed: "Read in full (failed)" |
+| read_recent | "Read your recent conversations" |
 | other | the raw tool name |
 
-  These labels are the reply's owner's (the user who asked for it). Anyone else gets only each entry's `name` and `status` from the server (`/nodes/<id>`, `/llm-status`, `/textmode/from-node`), and each row names the action without details or links: "Searched archive & references", "Read in full", "Wrote an artifact", "Read an artifact", "Read the todo list", "Todo changes confirmed", "Share saved as a draft", and the proposal / apply labels without their apply state (`sharedToolLabel` on the web, `ToolCallMeta.sharedLabel` on iOS).
+  These labels are the reply's owner's (the user who asked for it). Anyone else gets only each entry's `name` and `status` from the server (`/nodes/<id>`, `/llm-status`, `/textmode/from-node`), and each row names the action without details or links: "Searched archive & references", "Read in full", "Read recent conversations", "Wrote an artifact", "Read an artifact", "Read the todo list", "Todo changes confirmed", "Share saved as a draft", and the proposal / apply labels without their apply state (`sharedToolLabel` on the web, `ToolCallMeta.sharedLabel` on iOS).
 | any with `error` | " — <error>" in accent color |
 
 Below the card:

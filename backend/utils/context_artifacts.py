@@ -7,6 +7,9 @@ from backend.models import (
     UserArtifact, UserPrompt,
 )
 from backend.utils.privacy import AI_ALLOWED
+from backend.utils.recent_entries import (
+    RAW_WINDOW_PIN, has_recent_markers, starts_without_memory,
+)
 
 # Mapping from placeholder name to artifact_type in NodeContextArtifact.
 # ai_preferences folded into the UserArtifact model (#158 Slice 5), so its
@@ -52,7 +55,10 @@ def attach_context_artifacts(node_id, user_id, prompt_record=None):
     Pins the prompt row itself (if *prompt_record* supplied) plus one row
     per artifact type the prompt content actually references via
     placeholders — a pin means "this exact version is embedded in this
-    node's context". Types the agent pulls on demand are NOT pinned here:
+    node's context", and RAW_WINDOW_PIN, which has no version, that the
+    thread's prompt carries the raw window of recent entries, because the
+    thread started without a memory (utils/recent_entries). Types the
+    agent pulls on demand are NOT pinned here:
     the todo (#158 Slice 3) and non-inline artifacts, both read with
     read_artifact (#218), get pinned by the retrieval loop on the node
     whose turn fetched them.
@@ -100,6 +106,8 @@ def sync_context_artifacts(node_id, user_id, content, old_content=None):
     None, for a new node: every pin no placeholder needs is removed.
     """
     needed = _placeholder_types(content)
+    if has_recent_markers(content) and starts_without_memory(user_id):
+        needed.add(RAW_WINDOW_PIN)
 
     # Get existing non-prompt artifacts. 'user_artifact' is a multi-row
     # type (one row per artifact kind), so collect rows in lists.
@@ -133,6 +141,10 @@ def sync_context_artifacts(node_id, user_id, content, old_content=None):
                         artifact_type='user_artifact',
                         artifact_id=artifact.id,
                     ))
+            continue
+        if artifact_type == RAW_WINDOW_PIN:
+            db.session.add(NodeContextArtifact(
+                node_id=node_id, artifact_type=artifact_type, artifact_id=0))
             continue
         artifact_id = _resolve_latest_artifact(
             artifact_type, user_id

@@ -141,6 +141,7 @@ final class ModelDecodingTests: XCTestCase {
          "tool_calls_meta": [{"name": "semantic_search", "status": "success"},
                              {"name": "read_full", "status": "success"},
                              {"name": "read_full", "status": "error"},
+                             {"name": "read_recent", "status": "success"},
                              {"name": "update_artifact", "status": "success"},
                              {"name": "read_artifact", "status": "success"},
                              {"name": "read_todo", "status": "success"},
@@ -152,15 +153,16 @@ final class ModelDecodingTests: XCTestCase {
         """#
         let node = try decode(NodeDetail.self, json)
         let meta = try XCTUnwrap(node.toolCallsMeta)
-        XCTAssertEqual(meta.count, 11)
+        XCTAssertEqual(meta.count, 12)
         XCTAssertEqual(meta.map(\.sharedLabel), [
             "Searched archive & references", "Read in full", "Read in full (failed)",
+            "Read recent conversations",
             "Wrote an artifact", "Read an artifact", "Read the todo list",
             "Todo changes confirmed", "Share saved as a draft", "Todo update proposed",
             "_mode", "some_new_tool",
         ])
-        XCTAssertNil(meta[9].status)
-        XCTAssertTrue(meta[9].isInternal)
+        XCTAssertNil(meta[10].status)
+        XCTAssertTrue(meta[10].isInternal)
     }
 
     // MARK: Deep reply trees (review M6)

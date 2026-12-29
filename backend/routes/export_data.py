@@ -30,6 +30,7 @@ from bisect import bisect_left, bisect_right
 from collections import namedtuple
 from datetime import datetime
 from operator import attrgetter, itemgetter
+from typing import Callable, NamedTuple
 import re
 import secrets
 import time
@@ -112,6 +113,24 @@ TOMBSTONE_UNITS = approximate_token_count(TOMBSTONE_TEXT)
 # "Delete all my content" waits out its 30 days, every row of the
 # account is deleted. INTRODUCED CONSTANT.
 MAX_WINDOW_DELETED_ROWS = 2000
+# What a budgeted window keeps free of entries, for its header and footer.
+WINDOW_RESERVE_TOKENS = 100
+
+
+class ChosenWindow(NamedTuple):
+    """The rows of a budgeted window, chosen by the caller (the read_recent
+    tool, utils/read_recent) and not the newest that fit, for
+    build_user_export_content with ``omit_artifacts``. Its threads come by
+    their newest entry, newest first; inside a thread the order is the
+    usual one.
+
+    ids: the entries, and the system prompts right above them, which hold
+        their place and neither render nor cost anything.
+    quote_tokens, quote_note: how far a quoted text is shown
+        (ExportQuoteResolver)."""
+    ids: list
+    quote_tokens: int
+    quote_note: Callable[[int, int], str]
 
 
 def _alive_units(model):
@@ -1627,13 +1646,14 @@ def _connecting_tombstones(rows, places):
     return connecting
 
 
-def _window_blocks(kept, places):
+def _window_blocks(kept, places, newest_first=False):
     """The blocks a budgeted window renders from the rows the resolver
     kept (#525). A kept row starts a block when the row it renders under
     is not kept. A block with no alive row is left out (§5a).
 
     Returns (starts, continued_from, shown): the rows that start a
-    block, oldest first; {start id: the thread root's created_at} for
+    block, oldest first (*newest_first*: by the newest entry of each
+    block, newest first); {start id: the thread root's created_at} for
     the blocks that continue an earlier thread; and the ids of the rows
     the blocks show.
     """
@@ -1659,6 +1679,10 @@ def _window_blocks(kept, places):
          if any(r.deleted_at is None for r in rows)),
         key=lambda n: (n.created_at, n.id),
     )
+    if newest_first:
+        starts.sort(reverse=True, key=lambda s: max(
+            (r.created_at, r.id) for r in rows_of[s.id]
+            if r.deleted_at is None))
     continued_from = {s.id: places[s.id][1] for s in starts
                       if s.parent_id is not None}
     shown = {r.id for s in starts for r in rows_of[s.id]}
@@ -1722,7 +1746,7 @@ def _foreign_thread_node_ids(user_id):
 
 def _preselect_node_ids(user_id, budget, filter_ai_usage=False,
                         created_before=None, created_after=None,
-                        chronological_order=False):
+                        chronological_order=False, conditions=()):
     """Select node IDs that fit within a token budget using a SQL window function.
 
     Covers the user's thread trees — their own nodes plus other authors'
@@ -1732,7 +1756,8 @@ def _preselect_node_ids(user_id, budget, filter_ai_usage=False,
     are loaded or decrypted. A deleted node costs the budget nothing
     (_alive_units): the window shows it only where it holds an entry's
     place, as one placeholder line (#525). The selection passes at most
-    MAX_WINDOW_DELETED_ROWS deleted nodes.
+    MAX_WINDOW_DELETED_ROWS deleted nodes. *conditions*: more SQL
+    conditions on the rows.
     """
     foreign_ids = sorted(_foreign_thread_node_ids(user_id))
     sort_order = (
@@ -1757,6 +1782,7 @@ def _preselect_node_ids(user_id, budget, filter_ai_usage=False,
         # Includes soft-deleted user-owned nodes so they can render as
         # tombstones in the export tree (§5a).
         _export_visible_filter(Node, user_id),
+        *conditions,
     )
     if filter_ai_usage:
         inner = inner.filter(Node.ai_usage.in_(AI_ALLOWED),
@@ -1802,7 +1828,7 @@ def get_raw_data_date_range(user_id, max_tokens=10000, created_before=None):
     Runs only the SQL window function — no nodes are loaded or decrypted.
     Returns (earliest, latest, total_tokens) or (None, None, 0).
     """
-    budget = max_tokens - 100  # header/footer reserve
+    budget = max_tokens - WINDOW_RESERVE_TOKENS
     selected_ids = _preselect_node_ids(
         user_id, budget, filter_ai_usage=True,
         created_before=created_before, chronological_order=False,
@@ -2443,6 +2469,7 @@ def build_user_export_content(
     scope=None,
     hold_others_markers=False,
     reference_titles=None,
+    window=None,
 ):
     """
     Core export logic: Build a human-readable text export of threads for a user.
@@ -2563,6 +2590,9 @@ def build_user_export_content(
                raw window of a call with tools (Peter, voice review
                2026-11-12); None, for the data download, {user_export}
                and the background jobs, keeps the text.
+        window: Optional ChosenWindow (the read_recent tool): the rows
+               the budgeted window is made of. Needs max_tokens,
+               omit_artifacts and the "authored_threads" scope.
 
     Returns:
         str or dict: Formatted export content (or None if no threads found).
@@ -2650,9 +2680,8 @@ def build_user_export_content(
         # top-level node and running the per-thread alive check on each
         # (61k rows, 61k queries) OOM-killed the 512 MB worker on a large
         # imported archive before the 10k-token budget was even consulted.
-        header_footer_tokens = 100
-        budget = max_tokens - header_footer_tokens
-        selected_ids = _preselect_node_ids(
+        budget = max_tokens - WINDOW_RESERVE_TOKENS
+        selected_ids = window.ids if window else _preselect_node_ids(
             user.id, budget, filter_ai_usage=filter_ai_usage,
             created_before=created_before, created_after=created_after,
             chronological_order=chronological_order,
@@ -2697,10 +2726,16 @@ def build_user_export_content(
             chronological=chronological_order,
             with_preamble=not collapse_artifacts,
             inside=quotes_inside(user.id),
+            quote_tokens=window.quote_tokens if window else None,
+            quote_note=window.quote_note if window else None,
         )
 
         # Add only the pre-selected nodes to the resolver (decrypts here)
+        prompt_ids = set()
         for node in selected_nodes:
+            if window and _is_system_prompt_node(node):
+                prompt_ids.add(node.id)
+                continue
             if node.deleted_at is not None:
                 # Its text is never read. Shown as its placeholder line
                 # only where it holds an entry's place.
@@ -2748,11 +2783,17 @@ def build_user_export_content(
 
         # Get the results
         included_ids, embedded_quotes, ai_blocked_ids = resolver.get_resolution_result()
+        if window:
+            # The entries that fit, not those only quoted in them: such a
+            # one would come back whole here, past the budget.
+            included_ids = prompt_ids | {
+                e.node_id for e in resolver.get_included_entries()}
 
         # Every row in the window renders, also in a thread whose start
         # is older than the window (#525), oldest block first.
         top_level_nodes, continued_from, shown_ids = _window_blocks(
-            [n for n in selected_nodes if n.id in included_ids], places)
+            [n for n in selected_nodes if n.id in included_ids], places,
+            newest_first=window is not None)
     else:
         # §5a per-thread skip: drop fully-deleted threads so the export
         # doesn't show a chain of `[Node deleted by author]` placeholders

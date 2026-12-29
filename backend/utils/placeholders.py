@@ -9,6 +9,8 @@ import logging
 import re
 from urllib.parse import parse_qs
 
+from backend.utils.recent_entries import RECENT_MARKER_NAME
+
 # Pattern for detecting {user_export} with optional URL-style params.
 #
 # Syntax: {user_export} or {user_export?param=value&param2=value2}
@@ -46,14 +48,15 @@ USER_EXPORT_PATTERN = re.compile(r"\{user_export(\?[^}]*)?\}")
 # Every token the prompt layer acts on when it reads a prompt for a reply
 # starts with "{" and one of these names: the personal placeholders
 # ({user_profile}, {user_export?…}, …), the Community Archive's
-# ({ca_tweets…}), quotes ({quote:…}, {quote_ext:…}) and the guidance
-# texts ({share_guidance}, {external_content_guidance}). Text that someone
+# ({ca_tweets…}), quotes ({quote:…}, {quote_ext:…}), the guidance
+# texts ({share_guidance}, {external_content_guidance}) and the recent
+# entries' markers (utils/recent_entries). Text that someone
 # other than the prompt's owner wrote, put into a prompt (the first
 # letters' question for a private reflection), goes through make_inert
 # first, so none of it is ever expanded. tests/test_prompt_inert.py checks
 # that every token the prompt layer defines starts with one of these.
 PROMPT_TOKEN_NAMES = ("user_", "ca_tweets", "quote", "share_guidance",
-                      "external_content_guidance")
+                      "external_content_guidance", RECENT_MARKER_NAME)
 _PROMPT_TOKEN_START = re.compile(
     r"\{(?=\s*(?:" + "|".join(re.escape(n) for n in PROMPT_TOKEN_NAMES)
     + r"))", re.IGNORECASE)

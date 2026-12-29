@@ -717,6 +717,12 @@ def has_quotes(content: str) -> bool:
 # =============================================================================
 
 
+# Less room than this for a quoted text: the quote names its author and
+# time and no more (ExportQuoteResolver's quote_tokens). INTRODUCED
+# CONSTANT.
+MIN_QUOTE_TOKENS = 50
+
+
 @dataclass
 class NodeEntry:
     """
@@ -769,7 +775,9 @@ class ExportQuoteResolver:
                  filter_ai_usage: bool = False,
                  chronological: bool = False,
                  with_preamble: bool = True,
-                 inside=None):
+                 inside=None,
+                 quote_tokens: Optional[int] = None,
+                 quote_note: Optional[Callable[[int, int], str]] = None):
         """
         Initialize the resolver.
 
@@ -795,9 +803,20 @@ class ExportQuoteResolver:
                    write, a quote is embedded only when it passes the
                    test of the text it is in (resolve_quotes_for_export
                    renders by the same rule).
+            quote_tokens: None: a quoted text is embedded whole, and an
+                   entry that doesn't fit the budget with its quotes is
+                   left out. A number (the read_recent tool): the texts
+                   one entry quotes take at most this much together, and
+                   never more than the budget has room for beside the
+                   entry's own text, so no entry is left out for what it
+                   quotes. A longer text is cut there.
+            quote_note: (quoted node id, its tokens) -> the text after a
+                   quote that was cut.
         """
         self.user_id = user_id
         self.inside = inside
+        self.quote_tokens = quote_tokens
+        self.quote_note = quote_note
         self.max_tokens = max_tokens
         self.filter_ai_usage = filter_ai_usage
         self.chronological = chronological
@@ -1082,6 +1101,26 @@ class ExportQuoteResolver:
         self._node_cache[node_id] = metadata
         return metadata
 
+    def _within_quote_tokens(self, entry, quoted_id, metadata):
+        """*metadata* of a node *entry* quotes, its text cut to the room
+        *entry* has left for quotes (quote_tokens), or None when that is
+        too little to embed anything."""
+        room = (min(self.quote_tokens, self.max_tokens - entry.base_tokens)
+                - entry.embedded_tokens)
+        if metadata['tokens'] <= room:
+            return metadata
+        if room < MIN_QUOTE_TOKENS:
+            return None
+        text = metadata['content'][:room * 4]
+        # Not inside a word, which also keeps a marker whole.
+        if any(c.isspace() for c in text[-200:]):
+            text = text.rsplit(None, 1)[0]
+        return {
+            'tokens': room,
+            'quote_ids': find_quote_ids(text),
+            'content': text + self.quote_note(quoted_id, metadata['tokens']),
+        }
+
     def resolve(self):
         """
         Run the quote resolution algorithm.
@@ -1122,8 +1161,13 @@ class ExportQuoteResolver:
 
                     # Need to embed this quote
                     metadata = self._get_node_metadata(quoted_id)
+                    if (metadata is not None
+                            and self.quote_tokens is not None):
+                        metadata = self._within_quote_tokens(
+                            entry, quoted_id, metadata)
                     if metadata is None:
-                        # Node not accessible - remove from quote_ids
+                        # Node not accessible (or no room for its text) -
+                        # remove from quote_ids
                         entry.quote_ids.remove(quoted_id)
                         continue
 

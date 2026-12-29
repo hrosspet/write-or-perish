@@ -34,9 +34,10 @@ from backend.tests.test_world_risks_glean import (  # noqa: F401
 )
 from backend.tests.test_read_context import _prompt_node, _user_node
 from backend.models import (
-    Node, UserArtifact, UserProfile, UserRecentContext,
+    Node, NodeContextArtifact, UserArtifact, UserProfile, UserRecentContext,
 )
 from backend.utils import news_glean, world_risks
+from backend.utils.recent_entries import RAW_WINDOW_PIN
 from backend.utils.session_helpers import (
     chain_has_agentic_prompt, strip_agentic_prompts,
 )
@@ -98,10 +99,14 @@ def _seed_context(user):
 
 
 def _voice_thread(user):
-    """voice prompt -> user message -> AI reply; returns the AI reply."""
+    """voice prompt -> user message -> AI reply; returns the AI reply. The
+    prompt carries the raw window too, as in a thread that started before
+    the memory was written (utils/recent_entries)."""
     llm_user = (_db.session.query(type(user)).filter_by(username="gpt-5")
                 .first() or _mk_user("gpt-5", twitter_id="llm-gpt-5"))
     voice = _prompt_node(user, "voice")
+    _db.session.add(NodeContextArtifact(
+        node_id=voice.id, artifact_type=RAW_WINDOW_PIN, artifact_id=0))
     message = _user_node(user, voice.id, f"This morning: {EARLIER_USER}")
     reply = Node(user_id=llm_user.id, human_owner_id=user.id,
                  parent_id=message.id, node_type="llm", llm_model="gpt-5",
