@@ -561,6 +561,11 @@ def language_of(text):
 # and how far ahead a language must be of a relative the text is in. A
 # sentence taken for the relative's is the most frequent error, and one read
 # as the relative's is still understood.
+#
+# The voice reads one sentence in one language (azure_speech.ssml), so a
+# passage is one or more whole sentences, or a quotation, which is then read
+# as a sentence. A foreign word in a sentence stays in the sentence's: people
+# say "fresh start" in Czech, and not as in English (Peter, 2026-12-29).
 AHEAD_OF_RELATIVE = 2.0
 _RELATIVES = tuple(map(frozenset, (
     ("da", "nb", "sv"), ("id", "ms"), ("nl", "af"),
@@ -582,6 +587,7 @@ _SIGNS = re.compile(r"([^\w\s]+)(?=(\s*))|\n")
 _ENDS_BEFORE_A_SPACE = re.compile("[.!?…։۔।]")
 _ENDS_ANYWHERE = re.compile("[。！？｡]+[」』”’]*")
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+_SIGNS_AFTER = re.compile(r".[,;:.!?…)\]]*")
 
 
 def _language(locale):
@@ -701,7 +707,8 @@ def _before_each(shown):
 def _of_line(line, around):
     """([the locale of each sign of *line*], [the locale each of its
     sentences shows clearly, or None]). A quotation is looked at apart from
-    its sentence, first as a whole, then as a line of its own."""
+    its sentence, first as a whole, then as a line of its own; its marks
+    belong to it."""
     quotations, without = _quotations(line)
     sentences = list(_sentences(without))
     shown = [_clearly(without[start:end], around) for start, end in sentences]
@@ -720,7 +727,10 @@ def _of_line(line, around):
     for start, end in quotations:
         inside = line[start:end]
         whole = _clearly(_quotations(inside)[1], out[start])
-        out[start:end] = _of_line(inside, whole or out[start])[0]
+        its = _of_line(inside, whole or out[start])[0]
+        # What follows it without a space (”, or ”.) belongs to it too.
+        until = _SIGNS_AFTER.match(line, end).end()
+        out[start - 1:until] = its[:1] + its + its[-1:] * (until - end)
     return out, shown
 
 
@@ -749,6 +759,42 @@ def passages(text, locale):
                 pieces.append((line[start:end], of_signs[start]))
                 start = end
     return joined(pieces)
+
+
+# "5. Mai", "J. Novák", "Dr. Smith".
+_NO_END = re.compile(
+    r"(?<!\w)(?:\d+|[^\W\d_]|Dr|Mr|Mrs|Ms|St|Prof|Ing|Mgr|Nr|vs|sv|bzw)\.$")
+
+
+def _surely_ends(line, end):
+    """Whether a sentence ends at *end*, one of _ends, also for the voice:
+    not at a colon, before a small letter, after a number, an initial or a
+    title, or where a quotation goes on without a space (「…。」と)."""
+    before = line[:end]
+    said = before.rstrip()
+    following = _LETTER_OR_DIGIT.search(line, end, end + 40)
+    return bool(
+        following and not following.group().islower()
+        and not said.endswith(":") and not _NO_END.search(said[-8:])
+        and not (said == before and said.endswith(tuple("」』”’"))))
+
+
+def sentences(text):
+    """The sentences of *text*, for a request that has to name each. In
+    doubt two stay one: a sentence that is torn is heard."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        start = 0
+        ends = [end for end in _ends(line) if _surely_ends(line, end)]
+        for end in ends + [len(line)]:
+            one, start = line[start:end], end
+            if out and not _LETTER_OR_DIGIT.search(one):
+                out[-1] += one
+            elif out and not _LETTER_OR_DIGIT.search(out[-1]):
+                out[-1] += one
+            elif one:
+                out.append(one)
+    return out
 
 
 def joined(pieces):

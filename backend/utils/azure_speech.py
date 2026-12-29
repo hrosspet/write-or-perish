@@ -17,7 +17,8 @@ joins parts sees a difference between the engines. What is Azure's own:
   the whole reply; then of the parts before; then of what stands before
   the reply in its thread. Only when none of them says it does the voice
   guess. A sentence or a quotation in another language than its part has
-  its own ``<lang>``, all in one request and one reading.
+  its own ``<lang>``, all in one request and one reading. The voice reads
+  one sentence in one language, so there each sentence is an ``<s>``.
 - **One voice for all languages** (90 locales), so a reply never changes
   its voice. A setting can name another voice for a language; then the
   reply's language decides once, and a part keeps that voice as long as it
@@ -48,7 +49,7 @@ from backend.utils.speech_parts import (
     QUIET_AFTER_SECS, QUIET_BEFORE_SECS, SAMPLE_RATE, Reading, SpeechGivenUp,
     Timeouts, _voiced_db, finish, plain_text)
 from backend.utils.text_language import (
-    joined, language_around_quotations, language_of, passages)
+    joined, language_around_quotations, language_of, passages, sentences)
 
 logger = logging.getLogger(__name__)
 
@@ -191,12 +192,21 @@ def ssml(said, voice, locale):
 
     The body's own language is the text's, and English when none was found:
     so the listening tests asked, also Seraphina, whose home is German. A
-    voice of one language gets its own."""
+    voice of one language gets its own.
+
+    Where the language changes every sentence is an ``<s>``: without it the
+    words before a Czech quotation were read in Czech too (heard on
+    2026-12-29)."""
     if _multilingual(voice):
         whole = locale or "en-US"
-        inner = "".join(
-            f"<lang xml:lang='{its}'>{xml_text(piece)}</lang>" if its
-            else xml_text(piece) for piece, its in said)
+        if len(said) > 1:
+            inner = "".join(
+                f"<s><lang xml:lang='{its}'>{xml_text(one.strip())}</lang></s>"
+                for piece, its in said for one in sentences(piece))
+        else:
+            inner = "".join(
+                f"<lang xml:lang='{its}'>{xml_text(piece)}</lang>" if its
+                else xml_text(piece) for piece, its in said)
     else:
         whole = "-".join(voice.split("-")[:2])
         inner = xml_text("".join(piece for piece, _its in said))
