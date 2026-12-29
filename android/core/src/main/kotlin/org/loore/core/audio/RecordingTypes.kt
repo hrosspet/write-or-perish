@@ -41,6 +41,8 @@ data class UploadOutcome(
     val prior: Int = 0,
     /** Chunks refused as past what one recording may hold: never sent, and not counted at finalize. */
     val beyond: Int = 0,
+    /** The server has ended the recording and took no more: [failed] will never arrive. */
+    val isOver: Boolean = false,
 ) {
     /**
      * `total_chunks` for finalize: the session's chunk count, counting only the

@@ -826,8 +826,10 @@ class VoiceTurnController(
         val sid = sessionId ?: return
         val stop = stopRecorder()
         launch {
-            // What has not reached the server stays on the phone, and is sent on.
-            if (stop.await().failed.isEmpty()) recorder.forget(sid)
+            // What has not reached the server stays on the phone, and is sent on, unless
+            // the server has ended the recording: it takes no more of it then.
+            val outcome = stop.await()
+            if (outcome.failed.isEmpty() || outcome.isOver) recorder.forget(sid)
         }
     }
 
@@ -1200,7 +1202,11 @@ class VoiceTurnController(
                 finishQuietly()
                 return@launch
             }
-            if (outcome.failed.isNotEmpty() && fatal == null) {
+            // Stop of a live conversation was answered, and that answer never came here: the
+            // server refuses the last pieces, but the entry has their words. Its status, asked
+            // for below, names the reply.
+            val isAnswered = wasLive && outcome.isOver
+            if (outcome.failed.isNotEmpty() && fatal == null && !isAnswered) {
                 // Finalizing now would leave those chunks out of the transcript
                 // (B1). They stay queued on the phone; the draft stays on the server.
                 endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)

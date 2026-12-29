@@ -252,6 +252,52 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertTrue("forget" in recorder.calls)
     }
 
+    /**
+     * The answer to Stop and the last piece are both lost on the way. The server has ended the
+     * recording, whose row is still there: it refuses the piece when it is sent again.
+     */
+    @Test
+    fun stopWasAnsweredAndTheLastPieceIsRefused() = test {
+        aReplyComes()
+        recorder.stopDelay = 1.0
+        recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1), isOver = true)
+        backend.finalizeError = apiError(400, """{"error":"Streaming session is not in recording state"}""")
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100, content = ""))
+        record()
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 50)
+        wait("the reply is spoken as usual") { backend.streams[101] != null }
+        assertTrue("nothing is missing", notices.toasts.isEmpty())
+        assertEquals(0, errorSounds)
+        assertTrue(turn.hasRecordedMessage)
+        assertTrue("the piece doesn't wait on the phone", "forget" in recorder.calls)
+    }
+
+    /** Only the last piece was late: the server takes no more, and it doesn't wait on the phone. */
+    @Test
+    fun aPieceRefusedAfterStopWasAnswered() = test {
+        aReplyComes()
+        recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1), isOver = true)
+        record()
+        turn.stop()
+        live.over(CallOver.Answered(replyId = 101, entryId = 100), node = 100)
+        wait("forgotten") { "forget" in recorder.calls }
+        assertTrue(notices.toasts.isEmpty())
+    }
+
+    /** A piece that is only late can still arrive: said, and kept. */
+    @Test
+    fun aPieceThatDidNotArriveIsStillSaid() = test {
+        recorder.outcome = UploadOutcome(produced = 2, stored = 1, failed = listOf(1))
+        record()
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 50)
+        wait("said") { turn.hasError }
+        assertEquals(listOf(VoiceTurnController.MISSING_CHUNKS_MESSAGE), notices.toasts)
+        assertFalse(isFinalized())
+        assertFalse("forget" in recorder.calls)
+    }
+
     @Test
     fun aRecordingThatWasNeverLiveIsMissedAsBefore() = test {
         live.isOffered = false

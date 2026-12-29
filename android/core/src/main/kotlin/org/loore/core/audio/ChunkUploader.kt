@@ -92,6 +92,9 @@ class ChunkUploader(
         val LIMIT_CODES = setOf("chunk_index_out_of_range", "recording_too_large", "chunk_too_large")
         const val NOT_ANNOUNCED_CODE = "chunk_not_announced"
         const val SESSION_NOT_FOUND_CODE = "session_not_found"
+
+        /** 400: the recording is over on the server (completed or failed), and takes no more. */
+        const val SESSION_NOT_ACTIVE_CODE = "session_not_active"
         const val LONGEST_RECORDING_MESSAGE =
             "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."
         const val LIMIT_MESSAGE = "This recording is larger than Loore accepts. Everything before this part is saved."
@@ -130,6 +133,7 @@ class ChunkUploader(
                     )
                 }
                 if (code == NOT_ANNOUNCED_CODE) return AttemptResult.Dropped
+                if (status == 400 && code == SESSION_NOT_ACTIVE_CODE) return AttemptResult.Over
             }
             // Keyed on the code: a 404 without it (a proxy, a moved route) is not the recording being gone.
             if (status == 404 && code == SESSION_NOT_FOUND_CODE) return AttemptResult.NotFound
@@ -252,6 +256,9 @@ class ChunkUploader(
         data class Limit(val message: String) : AttemptResult
         data object Dropped : AttemptResult
 
+        /** 400 `session_not_active`: given up like [GiveUp], and [UploadOutcome.isOver] says why. */
+        data object Over : AttemptResult
+
         /** 404 `session_not_found`: the signed-in account has no such recording. */
         data object NotFound : AttemptResult
     }
@@ -295,6 +302,9 @@ class ChunkUploader(
     private val heldSessions = mutableSetOf<String>()
     private val refusalsSaid = mutableSetOf<String>()
     private val limitsSaid = mutableSetOf<String>()
+
+    /** Sessions that the server has ended ([AttemptResult.Over]). */
+    private val overSessions = mutableSetOf<String>()
     private val manifests = mutableMapOf<String, Manifest>()
     private val workers = mutableMapOf<String, Job>()
     private val fatalMessages = mutableMapOf<String, String>()
@@ -411,6 +421,7 @@ class ChunkUploader(
             fatalMessage = if (fatal) fatalMessages[sessionId] else null,
             prior = manifests[sessionId]?.priorCount ?: 0,
             beyond = chunks.count { it.status == ChunkStatus.BEYOND },
+            isOver = sessionId in overSessions,
         )
     }
 
@@ -428,6 +439,7 @@ class ChunkUploader(
         fatalMessages.remove(sessionId)
         degraded.remove(sessionId)
         limitsSaid.remove(sessionId)
+        overSessions.remove(sessionId)
         heldSessions.remove(sessionId)
     }
 
@@ -510,6 +522,7 @@ class ChunkUploader(
         fatalMessages.clear()
         refusalsSaid.clear()
         limitsSaid.clear()
+        overSessions.clear()
         degraded.clear()
         heldSessions.clear()
         account = null
@@ -614,7 +627,7 @@ class ChunkUploader(
                 AttemptResult.Dropped -> drop(sessionId, index)
                 AttemptResult.NotFound -> if (sessionNotFound(sessionId, index)) return true
                 is AttemptResult.Refused -> sayRefusal(sessionId, result.message)
-                AttemptResult.GiveUp, AttemptResult.Retry -> Unit
+                AttemptResult.GiveUp, AttemptResult.Over, AttemptResult.Retry -> Unit
             }
             // Nothing overtakes the init segment.
             if (index == m.firstIndex && manifests[sessionId]?.chunks?.get(index)?.status != ChunkStatus.STORED) break
@@ -677,6 +690,7 @@ class ChunkUploader(
                 AttemptResult.Stored -> { stored(sessionId, index); return }
                 is AttemptResult.Fatal -> { failFatally(sessionId, index, result.message); return }
                 AttemptResult.GiveUp -> { mark(sessionId, index, ChunkStatus.FAILED); return }
+                AttemptResult.Over -> { refusedAsOver(sessionId, index); return }
                 is AttemptResult.Refused -> { mark(sessionId, index, ChunkStatus.FAILED); sayRefusal(sessionId, result.message); return }
                 is AttemptResult.Limit -> { reachedLimit(sessionId, index, result.message); return }
                 AttemptResult.Dropped -> { drop(sessionId, index); return }
@@ -724,6 +738,11 @@ class ChunkUploader(
         persist(sessionId)
         if (!limitsSaid.add(sessionId)) return
         onLimit?.invoke(sessionId, message)
+    }
+
+    private fun refusedAsOver(sessionId: String, index: Int) {
+        overSessions += sessionId
+        mark(sessionId, index, ChunkStatus.FAILED)
     }
 
     private fun drop(sessionId: String, index: Int) {
@@ -775,6 +794,10 @@ class ChunkUploader(
                 is AttemptResult.Limit -> reachedLimit(sessionId, index, result.message)
                 AttemptResult.Dropped -> drop(sessionId, index)
                 AttemptResult.NotFound -> if (sessionNotFound(sessionId, index) || isInit) return
+                AttemptResult.Over -> {
+                    refusedAsOver(sessionId, index)
+                    if (isInit) return
+                }
                 AttemptResult.GiveUp, AttemptResult.Retry, is AttemptResult.Refused -> {
                     mark(sessionId, index, ChunkStatus.FAILED)
                     if (isInit) return
