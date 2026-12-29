@@ -520,6 +520,11 @@ Account → Voice → "Sound while Loore thinks" on Soft.
       *No network* in the middle of a sentence, for a minute: the state says "Recording",
       and the reply after Stop knows everything that was said. (f) "Just listen": nothing is
       said until Stop, also after long pauses. (g) *Heat and battery* after 30 minutes.
+      (h) *Stop as Loore begins*, within its first second: the orange dot goes off, and the
+      answer goes on to its end. How long is the gap, and is it as loud as before? Stop
+      once more: silence. (i) *No network from the start.* Airplane mode, Record, speak for
+      five seconds: "What you said is kept" on the screen and aloud, and below Record.
+      Airplane mode off, open Voice again: it is offered as unfinished.
 - [ ] **Lock-screen controls in each phase.** Recording (Live Activity ‖ / ▶ and ■;
       with Live Activities off in Settings → Loore: Now Playing play/pause/⏭), thinking
       (Now Playing shows "Voice…" with every button greyed out; ideally the ±10 s

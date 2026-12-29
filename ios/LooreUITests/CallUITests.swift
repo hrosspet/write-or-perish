@@ -59,11 +59,16 @@ final class CallUITests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(body)) as? [String: Any])
     }
 
+    /// Since this test began: a walk of several has one server.
     private func happened(_ what: String) throws -> [[String: Any]] {
-        (try server()["events"] as? [[String: Any]] ?? []).filter { $0["what"] as? String == what }
+        let events = try server()["events"] as? [[String: Any]] ?? []
+        if earlier == nil { earlier = events.count }
+        return events.dropFirst(earlier ?? 0).filter { $0["what"] as? String == what }
     }
+    private var earlier: Int?
 
     private func launch(route: String = "/voice", liveCall: Bool = true) throws {
+        _ = try happened("")
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
                     "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "offers": false, "firstWord": 900])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
@@ -111,6 +116,20 @@ final class CallUITests: XCTestCase {
         element("voice.stop").tap()
         try wait("the usual reply", 30) { self.element("voice.continue").exists }
         XCTAssertEqual(state, "")
+    }
+
+    /// Where Loore has answered everything already, there is no reply after Stop. What stands
+    /// there then: "Continue" under a reply, or Record.
+    private func stopAndWait(_ name: String? = nil) throws -> XCUIElement {
+        element("voice.stop").tap()
+        if let name {
+            pass(0.5)
+            snapshot(name)
+        }
+        try wait("the usual reply, or Record", 45) {
+            self.element("voice.continue").exists || self.element("voice.record").exists
+        }
+        return element("voice.continue").exists ? element("voice.continue") : element("voice.record")
     }
 
     private func openLog() {
@@ -229,7 +248,7 @@ final class CallUITests: XCTestCase {
         try wait("Muted", 40) { self.state == "Muted" }
         snapshot("muted")
         element("call.mute").tap()
-        try stopAndHearTheReply()
+        _ = try stopAndWait()
     }
 
     /// Whatever happens to the conversation, the recording has every word, and nobody is
@@ -279,10 +298,11 @@ final class CallUITests: XCTestCase {
         snapshot("slow-words")
         try wait("Loore answers them", 60) { self.state == "Speaking" }
         XCTAssertTrue((try happened("turn").first?["text"] as? String ?? "").hasPrefix("Hi."), "from the first word on")
-        try stopAndHearTheReply()
+        // As Loore begins: this answer is said to its end.
+        let next = try stopAndWait("slow-last-answer")
 
         let before = try happened("turn").count + happened("finalize").count
-        element("voice.continue").tap()
+        next.tap()
         pass(4)
         XCTAssertEqual(state, "Starting")
         element("voice.stop").tap()
