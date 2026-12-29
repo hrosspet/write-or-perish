@@ -1054,7 +1054,7 @@ OpenAI for reading aloud).
 
    ```bash
    flask voice-samples          # what is missing, and the price
-   flask voice-samples --make   # about 0.42 dollars, 115 requests
+   flask voice-samples --make   # 0.42 dollars, about 0.48 billed; 115 requests
    ```
 
    `Azure refused the voice ...` in the log or in Sentry later on: Microsoft
