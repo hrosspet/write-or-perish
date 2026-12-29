@@ -69,6 +69,8 @@ data class MarkdownStyle(
     val paragraphMargin: Float = 0.5f,
     /** Single newlines flow (authored docs) instead of breaking the line (node content). */
     val flowText: Boolean = false,
+    /** The part of an answer that Loore never said ([SpokenOverAnswer]). */
+    val neverSaid: Boolean = false,
 ) {
     companion object {
         val focal = MarkdownStyle()
@@ -297,7 +299,7 @@ private fun baseStyle(style: MarkdownStyle, c: LooreColors) = TextStyle(
     fontFamily = LooreFonts.sans,
     fontSize = style.fontSize.sp,
     fontWeight = style.weight,
-    color = if (style.secondary) c.textSecondary else c.textPrimary,
+    color = if (style.neverSaid) c.textNeverSaid else if (style.secondary) c.textSecondary else c.textPrimary,
     lineHeight = (style.fontSize * style.lineHeight).sp,
 )
 

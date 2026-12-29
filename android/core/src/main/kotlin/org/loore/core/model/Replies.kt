@@ -32,6 +32,8 @@ data class LLMStatus(
     val ttsStreaming: Boolean = false,
     /** Present when status is completed or cancelled. */
     val content: String? = null,
+    /** The person spoke over it (`interrupted`). */
+    val spokenOver: SpokenOver? = null,
     val toolCallsMeta: List<ToolCallMeta>? = null,
     /** "batch" while a batch read waits at the provider. */
     val stage: String? = null,
@@ -53,6 +55,7 @@ data class LLMStatus(
             ttsTaskStatus = o.string("tts_task_status")?.let(::TaskStatus),
             ttsStreaming = o.bool("tts_streaming", false),
             content = o.string("content"),
+            spokenOver = SpokenOver.from(o.obj("interrupted")),
             toolCallsMeta = if (o["tool_calls_meta"] is JsonArray) o.list("tool_calls_meta", ToolCallMeta::from) else null,
             stage = o.string("stage"),
             feedPicksCount = o.int("feed_picks_count"),

@@ -65,6 +65,8 @@ data class AncestorNode(
      */
     val byLoore: Boolean = false,
     val content: String? = null,
+    /** The person spoke over it (`interrupted`). */
+    val spokenOver: SpokenOver? = null,
     val preview: String? = null,
     val nodeType: NodeType = NodeType.USER,
     val childCount: Int = 0,
@@ -85,6 +87,7 @@ data class AncestorNode(
             llmModel = o.string("llm_model"),
             byLoore = o.bool("by_loore", false),
             content = o.string("content"),
+            spokenOver = SpokenOver.from(o.obj("interrupted")),
             preview = o.string("preview"),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
             childCount = o.int("child_count", 0),
@@ -110,6 +113,8 @@ class TreeNode(
     val deleted: Boolean = false,
     val inaccessible: Boolean = false,
     val content: String? = null,
+    /** The person spoke over it (`interrupted`). */
+    val spokenOver: SpokenOver? = null,
     val nodeType: NodeType = NodeType.USER,
     val childCount: Int = 0,
     val createdAt: Instant? = null,
@@ -141,6 +146,7 @@ class TreeNode(
             deleted = o.bool("deleted", false),
             inaccessible = o.bool("inaccessible", false),
             content = o.string("content"),
+            spokenOver = SpokenOver.from(o.obj("interrupted")),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
             childCount = o.int("child_count", 0),
             createdAt = o.instant("created_at"),
@@ -224,6 +230,8 @@ data class ToolCallMeta(val name: String, val raw: JsonObject) {
 data class NodeDetail(
     val id: Int,
     val content: String,
+    /** The person spoke over it (`interrupted`). */
+    val spokenOver: SpokenOver? = null,
     val nodeType: NodeType = NodeType.USER,
     val createdAt: Instant? = null,
     val updatedAt: Instant? = null,
@@ -281,6 +289,7 @@ data class NodeDetail(
         fun from(o: JsonObject, children: List<TreeNode>? = null) = NodeDetail(
             id = o.requireInt("id"),
             content = o.string("content", ""),
+            spokenOver = SpokenOver.from(o.obj("interrupted")),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
             createdAt = o.instant("created_at"),
             updatedAt = o.instant("updated_at"),

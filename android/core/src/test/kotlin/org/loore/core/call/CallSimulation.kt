@@ -830,7 +830,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         val session = CallSession(
             time = time, network = network, server = CallServer(network, time), along = tape,
             queue = CallRecordingQueue(network, time), player = player, timing = CallTiming(time) { _, _ -> },
-            starting = CallLater(Result.success(CallStart("c", CallSecret("s", "wss://x")))), nodeId = 5, callKey = "k",
+            starting = CallLater(kotlin.Result.success(CallStart("c", CallSecret("s", "wss://x")))), nodeId = 5, callKey = "k",
             onView = { view ->
                 val next = view.state.raw + (view.note?.let { " (${it.take(30)})" } ?: "")
                 if (next != state) note("state", next)

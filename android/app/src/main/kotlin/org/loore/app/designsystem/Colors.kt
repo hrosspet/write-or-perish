@@ -23,6 +23,8 @@ data class LooreColors(
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
+    /** What Loore wrote and never said, because the person spoke (`--text-never-said`). */
+    val textNeverSaid: Color,
     /** Amber: active items, primary outline buttons, links, error lines. */
     val accent: Color,
     val accentHover: Color,
@@ -61,6 +63,7 @@ val DarkLooreColors = LooreColors(
     textPrimary = hex(0xEDE8DD),
     textSecondary = hex(0xA89F91),
     textMuted = hex(0x736B5F),
+    textNeverSaid = hex(0x938A7C),
     accent = hex(0xC4956A),
     accentHover = hex(0xD4A574),
     accentDim = hex(0xA07A55),
@@ -86,6 +89,7 @@ val LightLooreColors = LooreColors(
     textPrimary = hex(0x1F1C17),
     textSecondary = hex(0x5D564A),
     textMuted = hex(0x857C6C),
+    textNeverSaid = hex(0x655D50),
     accent = hex(0xA87547),
     accentHover = hex(0x8A5D36),
     accentDim = hex(0xBB8C66),

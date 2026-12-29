@@ -141,6 +141,10 @@ class VoiceScreenModel(
     fun appear() {
         visible = true
         host.voiceScreenVisible(true)
+        // A live conversation that was left a moment ago: the server says only now that a part of it has no answer.
+        voice.onInterruptedLeft = {
+            if (visible && _screen.value.recoveryChecked && _screen.value.interrupted == null) scope.launch { checkInterrupted() }
+        }
         if (_screen.value.availabilityChecked && aiBlock() == null) applyRoute()
         openDueApprovalDialog()
         if (voice.approvalWaiting) scope.launch { voice.refreshApprovalsIfWaiting(openDialog = true) }
