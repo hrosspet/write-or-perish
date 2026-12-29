@@ -406,7 +406,7 @@ ALLOWED = {
         "updates_bp.decline_poll", "free_period_bp.dismiss_question",
         "cohort_bp.profile_seen", "letter_tracking_bp.letter_events",
         "letter_tracking_bp.reflection_signals", "voice.report_voice_timing",
-        "year.line", "year.correct",
+        "year.correct",
     },
     # Signing in and out, as for anyone.
     "sign-in": {

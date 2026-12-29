@@ -11,8 +11,8 @@ Once a year is over, Loore makes it by itself for whoever has a whole one
 Both go through ``why_not``, the gates of work in the background: the
 account's access, the current terms accepted, its AI usage, the pause
 switch, a running import, the usage limit, and the person's own model and
-provider. Which
-entries are read is year_entries.may_be_read's, as at the person's press.
+provider. Which entries are read is year_entries.may_be_read's, as at the
+person's press.
 
 Such a making has ``YearReview.by_itself``. Its cost goes to a system
 account (utils/system_accounts.YEARS_SYSTEM_USERNAME) and not to the
