@@ -5377,6 +5377,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
             toolless_session = (not is_agentic
                                 and chain_has_toolless_prompt(node_chain))
+            if call_reply is not None:
+                call_reply.tools = is_agentic
             # A first reflection before the free period starts, invited or
             # not: the reply's output ceiling (the model's room to think
             # plus the visible reply) and its visible length, ended at a
@@ -6119,8 +6121,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 for node in node_chain:
                     msg_start[node.id] = len(messages)
                     if call_from is not None and node.id == call_from:
-                        messages.append(call_reply.note(
-                            user_tz, tools=is_agentic))
+                        messages.append(call_reply.note(user_tz))
                     author = node.user.username if node.user else "Unknown"
                     is_llm_node = node.node_type == "llm" or (node.llm_model is not None)
                     time_prefix = local_stamp(node.updated_at or node.created_at, user_tz)

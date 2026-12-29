@@ -774,6 +774,55 @@ class TestListening:
             _Provider.sent[-1]["messages"], ensure_ascii=False)
         assert _Provider.sent[-1]["messages"][-1]["role"] == "user"
 
+    def test_the_first_reflection_has_no_tools_live_either(
+            self, call, monkeypatch):
+        """Neither the answers nor the one to Stop: nothing is looked up,
+        and nothing is promised, even when the model writes the mark."""
+        from backend.models import UserPrompt
+        from backend.utils import free_period
+        from backend.utils.live_call_stream import ReplyView
+        from backend.utils.live_call_text import PROMISED_LINE
+        monkeypatch.setattr(
+            free_period, "reflection_caps", lambda *a: types.SimpleNamespace(
+                output=4321, reply=2000))
+        alice, entry, reply = _turn()
+        root = _db.session.get(Node, entry.parent_id)
+        for row in (root, UserPrompt.query.get(
+                root.get_artifact("prompt").id)):
+            row.prompt_key = "cohort_first_reflection"
+        _db.session.commit()
+        said = "That sounds like a full week."
+        _Provider.reset([(["[at stop] ", said], _resp("[at stop] " + said))])
+        _run(entry, reply, alice)
+        sent = _Provider.sent[-1]
+        text = json.dumps(sent["messages"], ensure_ascii=False)
+        assert not sent.get("tools")
+        assert "[Mode: Live conversation." in text
+        for gone in ("look things up", "[at stop]", "prepare"):
+            assert gone not in text, gone
+        assert _fresh(reply.id).get_content() == said
+        assert not live_call.is_promised(reply.id)
+        assert not any("at_stop" in data for _, data, _ in ReplyView(
+            reply.id, alice.id).look())
+
+        # Stop: today's reply in that thread, whatever the page asked for.
+        final = Node(user_id=reply.user_id, human_owner_id=alice.id,
+                     parent_id=reply.id, node_type="llm", llm_model="gpt-5",
+                     llm_task_status="pending", privacy_level="private",
+                     ai_usage="chat")
+        final.set_content(PENDING)
+        _db.session.add(final)
+        _db.session.commit()
+        _Provider.reset([(["Rest well."], _resp("Rest well."))])
+        _llm_task_mod.generate_llm_response(
+            _FakeSelf(), reply.id, final.id, "gpt-5", alice.id,
+            source_mode="voice", promised=True)
+        sent = _Provider.sent[-1]
+        text = json.dumps(sent["messages"], ensure_ascii=False)
+        assert not sent.get("tools") and PROMISED_LINE not in text
+        assert _llm_task_mod.TOOLLESS_MODE_NOTES["voice"] in text
+        assert sent["max_tokens"] == 4321
+
     def test_an_answer_without_a_word_is_one_too(self, call):
         alice, entry, reply = _turn()
         _Provider.reset([([], _resp("  "))])

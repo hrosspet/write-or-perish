@@ -278,7 +278,8 @@ def _turn(call, state, key, data, received):
     text = text.strip() if isinstance(text, str) else ""
     recording = data.get("recording") is True
     final = data.get("final") is True
-    promised = final and data.get("promised") is True
+    promised = (final and data.get("promised") is True
+                and _has_tools(data.get("parent_id")))
     if len(text) > MAX_TURN_CHARS:
         return TOO_LONG
     if not text and not recording and not promised:
@@ -332,6 +333,21 @@ def _turn(call, state, key, data, received):
         return _final_reply(call, state, user, entry, session, marks,
                             promised)
     return _reply(call, state, user, entry, data.get("silent") is True, marks)
+
+
+def _has_tools(node_id):
+    """Whether Loore can prepare a change in their thread of *node_id*: not
+    in a first reflection, before or after the free period's start."""
+    from backend.utils.session_helpers import chain_has_toolless_prompt
+    from backend.utils.thread_tree import thread_root_of
+    try:
+        node_id = _id(node_id)
+    except ValueError:
+        return False
+    root_id = thread_root_of([node_id]).get(node_id) if node_id else None
+    root = db.session.get(Node, root_id) if root_id else None
+    return (root is None or root.human_owner_id != current_user.id
+            or not chain_has_toolless_prompt([root]))
 
 
 def _goes_on(call, state, user, replaces):

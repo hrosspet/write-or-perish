@@ -299,6 +299,9 @@ class CallReply:
         self._marker = get_tool_meta_entry(llm_node, CALL_MARKER)
         self._removed = []
         self._stopped = False
+        # Whether the thread's prompt has any tools (the first reflection's
+        # has none). Set by the task, before the model is asked.
+        self.tools = True
         self._promised = False
         self._looked = 0.0
         self._calls = []
@@ -366,8 +369,9 @@ class CallReply:
 
     def promise(self):
         """The answer says that Loore prepares a change at Stop. Known
-        before its first word reaches the page."""
-        if not self._promised:
+        before its first word reaches the page. Without tools there is no
+        change to prepare: the mark is only left out."""
+        if self.tools and not self._promised:
             self._promised = True
             promise_change(self.reply_id)
 
@@ -399,16 +403,16 @@ class CallReply:
         return call_render_key(self.user_id, self.started,
                                root.context_artifacts)
 
-    def note(self, user_tz, tools=True):
+    def note(self, user_tz):
         """The call's note, dated at the call's start: the same bytes on
-        every turn of the call. *tools*: whether the thread has any."""
+        every turn of the call."""
         from datetime import timezone
         from backend.utils.live_call_text import call_note
         from backend.utils.timefmt import local_stamp
         stamp = local_stamp(self.started.replace(tzinfo=timezone.utc),
                             user_tz)
         return {"role": "user", "content": [
-            {"type": "text", "text": f"{stamp} {call_note(tools)}"}]}
+            {"type": "text", "text": f"{stamp} {call_note(self.tools)}"}]}
 
     def tool_meta(self, node, entries):
         """*entries* for *node*'s tool record, with the mark of the call
