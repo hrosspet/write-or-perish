@@ -97,6 +97,77 @@ protocol VoiceRecording: AnyObject {
                discard: @escaping @MainActor (String) async -> Void) -> Task<RecordingLeft, Never>
     /// The session is finished: forget its local upload state.
     func forget(sessionId: String)
+
+    // A live conversation (docs/LIVE-CALL.md) runs along with the recording.
+
+    /// As `start`, on the live conversation's microphone.
+    func startAlong(sessionId: String, uploadURL: URL, source: PCMSource) throws
+    /// The recording as the live conversation knows it; nil: none runs along.
+    var along: CallAlong? { get }
+    /// A live conversation runs along, or ran: Stop may have been answered in it.
+    var ranAlong: Bool { get }
+    /// Stop was pressed, and the conversation hasn't said yet how it goes on.
+    var isStoppedAlong: Bool { get }
+    /// The live conversation ended, and the recording goes on as any other.
+    func goOn()
+    /// It ended in the thread: nothing is finalized.
+    func over()
+    func mute(_ on: Bool)
+    /// What was recorded so far goes out now.
+    func flush()
+    /// The recording holds nothing, and the server could not be told.
+    var onDiscard: ((String) -> Void)? { get set }
+}
+
+/// Without a live conversation, as in most of the turn's tests.
+extension VoiceRecording {
+    func startAlong(sessionId: String, uploadURL: URL, source: PCMSource) throws {
+        try start(sessionId: sessionId, uploadURL: uploadURL, firstChunkIndex: 0, elapsedOffset: 0)
+    }
+    var along: CallAlong? { nil }
+    var ranAlong: Bool { false }
+    var isStoppedAlong: Bool { false }
+    func goOn() {}
+    func over() { cancel() }
+    func mute(_ on: Bool) {}
+    func flush() {}
+    var onDiscard: ((String) -> Void)? { get { nil } set {} }
+}
+
+/// The live conversation of a recording, as the turn sees it (live:
+/// `CallController`; docs/LIVE-CALL.md). The press on Record starts both. Whatever
+/// happens to the conversation, the recording goes on.
+@MainActor
+protocol VoiceLive: AnyObject {
+    /// It begins, goes on, or waits for Stop's answer.
+    var isOn: Bool { get }
+    var isMuted: Bool { get }
+    /// A phone call or another app has the sound.
+    var isHeld: Bool { get }
+    /// The press on Record, for a recording under `nodeId`: takes the microphone, and
+    /// asks the server. nil: there is no live conversation, and the recording is an
+    /// ordinary one.
+    func press(nodeId: Int?) -> PCMSource?
+    /// It records now: the conversation listens. `entry`: "glean" for a new thread
+    /// from the Glean card.
+    func open(along: CallAlong, nodeId: Int?, entry: String?)
+    /// Whether it takes this Stop (`onOver` says how it goes on). If not, Stop is the
+    /// recording's.
+    func stop() -> Bool
+    func mute(_ on: Bool)
+    /// "Continue" after a phone call.
+    @discardableResult func goOn() -> Bool
+    /// Nothing is live any more, and nothing records.
+    func reset()
+    /// The newest node of the thread has changed.
+    var onNode: ((Int) -> Void)? { get set }
+    var onOver: ((CallOutcome) -> Void)? { get set }
+    /// Something said is only in an interrupted recording: it can be offered.
+    var onLeft: (() -> Void)? { get set }
+    /// The conversation is over, and the recording's microphone brings nothing.
+    var onMicrophoneFailed: (() -> Void)? { get set }
+    /// What the lock screen shows has changed.
+    var onChange: (() -> Void)? { get set }
 }
 
 /// What became of a recording left mid-way (`VoiceRecording.leave()`, #753).

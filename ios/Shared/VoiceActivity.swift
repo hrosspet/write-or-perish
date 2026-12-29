@@ -28,6 +28,11 @@ struct VoiceActivityAttributes: ActivityAttributes {
             case finished
             /// A glean runs (#475): no buttons until the gleaning is in.
             case gleaning
+            // A live conversation (docs/LIVE-CALL.md): what happens in it, in a word.
+            // Nothing that is said, and no clock.
+            case listening, considering, speaking, reconnecting, noMicrophone
+            /// A phone call or another app has the sound: it waits.
+            case held
         }
 
         /// The labeled Glean button of a Glean-card conversation (#475), beside Record.
@@ -56,6 +61,8 @@ struct VoiceActivityAttributes: ActivityAttributes {
         /// recording"): no Record button, a line that says why instead. The
         /// reply's play/pause stays in the Now Playing controls.
         var approvalWaiting = false
+        /// A live conversation, and the person has muted the microphone.
+        var muted = false
 
         /// The card's line while a change waits, where Record would be.
         static let approvalWaitingLine = "Approve or reject the change in Loore"
@@ -73,7 +80,8 @@ enum VoiceActivityCommand: String, Sendable {
 }
 
 /// Pause from the lock screen. The microphone keeps running (samples are
-/// dropped), so Resume needs no new microphone start.
+/// dropped), so Resume needs no new microphone start. In a live conversation the
+/// two are Mute and Unmute, and Resume is "Continue" after a phone call.
 @available(iOS 18.0, *)
 struct PauseVoiceRecordingIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Pause Recording"

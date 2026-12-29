@@ -15,8 +15,10 @@ import os
 /// - At Stop: the still-active session switches to `.playback` / `.spokenAudio`
 ///   so the reply plays over A2DP rather than narrowband HFP.
 /// - Listening outside voice mode: `.playback` / `.spokenAudio`.
-/// - A live call: `.playAndRecord` / `.voiceChat` with voice processing (`call`),
-///   from its start to its end; nothing else gets the session meanwhile.
+/// - A live conversation: `.playAndRecord` / `.voiceChat` with voice processing
+///   (`call`), from the record tap to Stop, also when the recording goes on without
+///   it; nothing else gets the session meanwhile. Then `.playback`, as after any
+///   recording.
 /// - Deactivated with `.notifyOthersOnDeactivation` when audio ends.
 @MainActor
 final class AudioSessionController {
@@ -117,7 +119,7 @@ final class AudioSessionController {
         })
     }
 
-    // MARK: A live call (docs/LIVE-CALL.md, "iPhone")
+    // MARK: A live conversation (docs/LIVE-CALL.md, "iPhone")
 
     /// Something else asks for the session while a call has it.
     struct InCall: Error {}
@@ -182,12 +184,14 @@ final class AudioSessionController {
                       available: (session.availableInputs ?? []).map(AudioRoute.Port.init))
     }
 
-    /// After the call's last sound: nothing of its settings stays for a recording,
-    /// and music that played before goes on.
-    func deactivateCall() {
-        // `.inactive`: iOS has started its sound services anew during the call.
-        guard mode == .call || mode == .inactive else { return }
-        closeCallSession()
+    /// After the last sound of a live conversation: nothing of its settings stays. The
+    /// session stays active, for the reply, or for the sentence that says why there is
+    /// none (on a locked phone it could not be activated again).
+    func callToPlayback() {
+        guard mode == .call else { return }
+        try? session.overrideOutputAudioPort(.none)
+        mode = .recording
+        switchToPlaybackAfterRecording()
     }
 
     private func closeCallSession() {

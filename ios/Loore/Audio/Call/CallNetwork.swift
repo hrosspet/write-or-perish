@@ -125,7 +125,9 @@ struct CallSecret: Equatable {
 
 /// The last secret, for the next call. A secret opens connections for five
 /// minutes, and an account gets so many in an hour; every press on Record is a
-/// call, so the next one uses it again while it is good.
+/// call, so the next one uses it again while it is good. One for each sign-in
+/// (`CallController.signedOut`): an answer that comes after a sign-out must not
+/// leave its secret to the next account.
 @MainActor
 final class CallSecretKept {
     /// INTRODUCED HEURISTIC (the web's): this long, so that a connection can still be opened.
@@ -143,9 +145,6 @@ final class CallSecretKept {
         guard let since = secret?.since, now - since < Self.lasts else { return nil }
         return secret
     }
-
-    /// Signed out: the next account gets its own.
-    func forget() { secret = nil }
 }
 
 /// The end of a call as the server is told (the web's `endBody`).

@@ -13,6 +13,11 @@ import os
 ///
 /// Every async continuation checks `generation`: cancel and continue bump it,
 /// so late answers from an abandoned turn change nothing.
+///
+/// Where the account has it, a recording is a live conversation (`live`,
+/// docs/LIVE-CALL.md): the press on Record starts both, and Loore answers in the
+/// pauses. For this controller that is one long `.recording`; Stop is answered as it
+/// always was, and whatever breaks, the recording goes on as today's (`liveOver`).
 @MainActor
 @Observable
 final class VoiceTurnController {
@@ -60,6 +65,21 @@ final class VoiceTurnController {
     @ObservationIgnored private var speechToken = 0
     /// Between an interim node's audio and its continuation's first chunk.
     private(set) var awaitingNextNode = false
+
+    // MARK: The live conversation (docs/LIVE-CALL.md)
+
+    /// The live conversation of each recording; nil: there is none in this app.
+    @ObservationIgnored var live: VoiceLive? { didSet { listenToLive() } }
+    var isLive: Bool { live?.isOn == true }
+    /// The person muted the microphone (or paused from the lock screen).
+    var isMuted: Bool { isLive ? live?.isMuted == true : isPaused && !isInterrupted }
+    /// Counted up when something said is only in an interrupted recording, which can
+    /// be offered now.
+    private(set) var interruptedLeft = 0
+    @ObservationIgnored private var liveEntryNoted = false
+    /// How much of this recording was the live conversation's: answered, for the most
+    /// part, so its length is no reason for a warning.
+    @ObservationIgnored private var secondsLive: Double = 0
 
     // MARK: Glean (#435, #475)
 
@@ -329,6 +349,10 @@ final class VoiceTurnController {
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
+        recorder.onDiscard = { [weak self] sid in
+            self?.recorder.forget(sessionId: sid)
+            Task { [weak self] in await self?.backend.discard(sessionId: sid) }
+        }
     }
 
     // MARK: Record
@@ -438,12 +462,21 @@ final class VoiceTurnController {
         gleaningDone = false
         turnUserNodeId = nil
         elapsed = draft.map { Double($0.chunkCount) * 15 } ?? 0
+        liveEntryNoted = false
+        secondsLive = 0
         audio.refreshNowPlaying()
-        do {
-            try audio.activateForRecording()
-        } catch {
-            failStart("Could not start recording. Please try again.")
-            return
+        // The same press starts the live conversation, on the microphone they share.
+        // Without it (or where it can't start) the recording is all there is.
+        let nodeId = threadParentId
+        if draft != nil { live?.reset() }
+        let microphone = draft == nil ? live?.press(nodeId: nodeId) : nil
+        if microphone == nil {
+            do {
+                try audio.activateForRecording()
+            } catch {
+                failStart("Could not start recording. Please try again.")
+                return
+            }
         }
         flowTask = Task { [weak self] in
             guard let self else { return }
@@ -462,6 +495,7 @@ final class VoiceTurnController {
                     }.value.sessionId
                 } catch {
                     guard gen == self.generation else { return }
+                    self.live?.reset()
                     if SpendCap.isSpendCapError(error) {
                         self.notices.spendCapped()
                         self.notices.toast(SpendCap.toastMessage(.record), duration: 8)
@@ -522,6 +556,8 @@ final class VoiceTurnController {
                     try self.recorder.startHoldingChunks(sessionId: sid, uploadURL: uploadURL,
                                                          firstChunkIndex: draft.chunkCount,
                                                          elapsedOffset: Double(draft.chunkCount) * 15)
+                } else if let microphone {
+                    try self.recorder.startAlong(sessionId: sid, uploadURL: uploadURL, source: microphone)
                 } else {
                     try self.recorder.start(sessionId: sid, uploadURL: uploadURL, firstChunkIndex: 0,
                                             elapsedOffset: 0)
@@ -529,6 +565,7 @@ final class VoiceTurnController {
             } catch {
                 if draft == nil { await self.backend.discard(sessionId: sid) }
                 guard gen == self.generation else { return }
+                self.live?.reset()
                 self.failStart("The microphone could not start. Close other apps using it (calls, voice memos) and try again.")
                 return
             }
@@ -552,6 +589,9 @@ final class VoiceTurnController {
             }
             self.state = .recording
             self.startTicker(gen)
+            if microphone != nil, let along = self.recorder.along {
+                self.live?.open(along: along, nodeId: nodeId, entry: self.entry)
+            }
             self.audio.refreshNowPlaying()
         }
     }
@@ -565,7 +605,13 @@ final class VoiceTurnController {
     }
 
     /// Pause (lock screen or on-screen): the segment so far is flushed and uploaded.
+    /// During a live conversation it is the mute button.
     func pauseRecording() {
+        if state == .recording, isLive {
+            live?.mute(true)
+            recorder.mute(true)
+            return
+        }
         guard state == .recording, !isPaused else { return }
         recorder.pause()
         isPaused = true
@@ -575,14 +621,22 @@ final class VoiceTurnController {
     /// Resume after a pause or an interruption (web `handleResumeRecording`).
     /// From the lock screen a toast is not seen, so a failure also notifies.
     func resumeRecording() {
+        if state == .recording, let live, live.isOn {
+            if live.isHeld {
+                if live.goOn() { notices.withdraw(.resumeFailed) } else { sayResumeFailed() }
+            } else {
+                live.mute(false)
+                recorder.mute(false)
+            }
+            return
+        }
         guard state == .recording, isPaused else { return }
         do {
             if isInterrupted { try audio.reactivate() }
             try recorder.resume()
         } catch {
             log.error("resume failed: \(String(describing: error), privacy: .public)")
-            notices.toast("The microphone could not restart. Open Loore and press Resume.", duration: 8)
-            notices.notify(.resumeFailed)
+            sayResumeFailed()
             return
         }
         isPaused = false
@@ -591,8 +645,18 @@ final class VoiceTurnController {
         audio.refreshNowPlaying()
     }
 
+    private func sayResumeFailed() {
+        notices.toast("The microphone could not restart. Open Loore and press Resume.", duration: 8)
+        notices.notify(.resumeFailed)
+    }
+
     /// The OS took the microphone (call, Siri): flush, hold, tell the user (#245).
     func systemInterruptionBegan() {
+        if isLive {
+            // The conversation says so itself, and goes on when the sound is back.
+            recorder.flush()
+            return
+        }
         switch state {
         case .recording, .starting:
             holdForInterruption("Recording paused — another app took the microphone (phone call?). Everything up to the interruption is saved. Press Resume to continue.")
@@ -675,13 +739,15 @@ final class VoiceTurnController {
             var lastWhole = -1
             while let self, !Task.isCancelled, gen == self.generation, self.state == .recording || self.state == .starting {
                 self.elapsed = self.recorder.elapsed
-                if !self.longRecordingWarned && self.elapsed >= self.timings.longRecording {
+                // While Loore answers in the pauses, the recording holds little.
+                let held = self.isLive ? 0 : self.elapsed - self.secondsLive
+                if !self.longRecordingWarned && held >= self.timings.longRecording {
                     self.longRecordingWarned = true
                     self.audio.playLongRecordingWarning()
                     self.notices.toast(RecordingLimits.longRecordingWarning, duration: 10)
                     self.notices.notify(.longRecording)
                 }
-                if !self.untranscribedSaid && self.elapsed >= self.timings.untranscribed {
+                if !self.untranscribedSaid && held >= self.timings.untranscribed {
                     // Past two hours of audio the server keeps the rest without its
                     // text (#736). Voice does not read the transcription stream that
                     // says so in dictation and on the web, so it counts the audio
@@ -708,7 +774,14 @@ final class VoiceTurnController {
     /// (web `handleStop`).
     func stop() {
         guard state == .recording, let sid = sessionId else { return }
-        let gen = generation
+        beginStopping()
+        // A live conversation sends what has no answer yet, and says how it goes on
+        // (`liveOver`).
+        if live?.stop() == true { return }
+        finalizeRecording(sid)
+    }
+
+    private func beginStopping() {
         timing.startTurn()
         state = .stopping
         endInterruption()
@@ -717,6 +790,13 @@ final class VoiceTurnController {
         cueOn()
         audio.refreshNowPlaying()
         tickTask?.cancel()
+    }
+
+    private func finalizeRecording(_ sid: String) {
+        let gen = generation
+        // Its live conversation may have been given Stop, and the answer never have
+        // come here: the server has ended the recording then, and its status names it.
+        let ranAlong = recorder.ranAlong
         flowTask = Task { [weak self] in
             guard let self else { return }
             let outcome = await self.recorder.stop()
@@ -724,6 +804,13 @@ final class VoiceTurnController {
             guard gen == self.generation else { return }
             self.audio.switchToPlayback()
             self.elapsed = self.recorder.elapsed
+            if ranAlong, outcome.fatalMessage == ChunkUploader.sessionNotFoundMessage {
+                self.recorder.forget(sessionId: sid)
+                self.state = .transcribing
+                self.audio.refreshNowPlaying()
+                await self.waitForTranscript(sid, gen, ranAlong: true)
+                return
+            }
             if let fatal = outcome.fatalMessage {
                 // #388: see uploadFailedFatally.
                 if fatal == RecordingDevice.takenOverMessage { self.recorder.forget(sessionId: sid) }
@@ -754,6 +841,8 @@ final class VoiceTurnController {
                 guard gen == self.generation else { return }
                 self.endTurnWithError(RecordingDevice.takenOverMessage, sound: true)
                 return
+            } catch let error as APIError where ranAlong && [400, 404].contains(error.status) {
+                // Ended with its live conversation: the status says how.
             } catch {
                 guard gen == self.generation else { return }
                 self.endTurnWithError("Your recording could not be sent. It is kept on the server: open Voice again to continue or discard it.", sound: true)
@@ -763,9 +852,118 @@ final class VoiceTurnController {
             self.timing.mark("finalize_acked")
             self.state = .transcribing
             self.audio.refreshNowPlaying()
-            await self.waitForTranscript(sid, gen)
+            await self.waitForTranscript(sid, gen, ranAlong: ranAlong)
         }
     }
+
+    // MARK: How a live conversation goes on
+
+    private func listenToLive() {
+        live?.onNode = { [weak self] in self?.liveNode($0) }
+        live?.onOver = { [weak self] in self?.liveOver($0) }
+        live?.onLeft = { [weak self] in self?.interruptedLeft += 1 }
+        live?.onMicrophoneFailed = { [weak self] in self?.microphoneFailed() }
+        live?.onChange = { [weak self] in self?.audio.refreshNowPlaying() }
+    }
+
+    /// The thread's newest node during a live conversation: Text Mode opens there, and
+    /// the next turn hangs under it.
+    private func liveNode(_ node: Int) {
+        threadParentId = node
+        lastReplyNodeId = node
+        replyContent = nil
+        toolCallsMeta = nil
+        if !liveEntryNoted { entrySaved() }
+        liveEntryNoted = true
+    }
+
+    private func liveOver(_ outcome: CallOutcome) {
+        guard state == .recording || state == .stopping, let sid = sessionId else { return }
+        if case .recording(let why) = outcome.how {
+            // What was said since the last answer is in the recording, which belongs
+            // under that answer.
+            threadParentId = outcome.parentId
+            recorder.goOn()
+            guard why != .finalize else {
+                // Also when nobody pressed Stop: three minutes without a word.
+                if state == .recording { beginStopping() }
+                finalizeRecording(sid)
+                return
+            }
+            secondsLive = recorder.elapsed
+            if live?.isHeld == true {
+                holdForInterruption("Recording paused — another app took the microphone (phone call?). Everything up to the interruption is saved. Press Resume to continue.")
+            } else if live?.isMuted == true {
+                isPaused = true
+            }
+            audio.refreshNowPlaying()
+            return
+        }
+        tickTask?.cancel()
+        recorder.over()
+        sessionId = nil
+        if let node = outcome.node { threadParentId = node }
+        switch outcome.how {
+        case .answered(let replyId?, let entryId):
+            // As after a recording: the usual reply is on its way.
+            if state == .recording { beginStopping() }
+            audio.switchToPlayback()
+            turnUserNodeId = entryId ?? outcome.node
+            entrySaved()
+            timing.setTurnNode(replyId)
+            timing.mark("llm_node_known")
+            beginReply(replyId, generation)
+            return
+        case .refused(let message, let code, let entryId):
+            if entryId != nil { entrySaved() }
+            liveRefused(code: code, message: message)
+        case .finished(.refused, let message, let code):
+            liveRefused(code: code, message: message)
+        case .finished(.quiet, _, _):
+            finishQuietly()
+            notices.toast(Self.nobodySpokeMessage, duration: 8)
+            if !appIsActive() { notices.notify(.recordingStopped, body: Self.nobodySpokeMessage) }
+        case .finished(_, let message, _):
+            finishQuietly()
+            if let message { notices.toast(message, duration: 8) }
+        case .answered, .recording, .leave:
+            finishQuietly()
+        }
+        // No reply is to be waited for: Glean starts under what there is.
+        if let node = outcome.node { gleanAnchor = node }
+        audio.refreshNowPlaying()
+    }
+
+    /// There is no answer to what was said last: said and shown as after a recording
+    /// (`transcriptReady`).
+    private func liveRefused(code: String?, message: String?) {
+        if ThreadLength.isRefusal(code) {
+            threadTooLong(.threadTooLong(message: message))
+            return
+        }
+        if code == VoiceAIBlock.code {
+            aiBlock = VoiceAIBlock(scope: .thread)
+            refused(.aiUsage)
+            return
+        }
+        if code == "subscription_required" || code == "free_period_not_started" {
+            // Those two have a banner of their own.
+            if let refusal = SpokenRefusal(keptRecordingMessage: message) { refused(refusal) } else { finishQuietly() }
+            return
+        }
+        let refusal = SpokenRefusal(code: code)
+        if refusal == .usageLimit { notices.spendCapped() }
+        if let text = message ?? refusal?.text { notices.toast(text, duration: 8) }
+        if refusal == .approvalWaiting {
+            Task { [weak self] in await self?.refreshApprovals(openDialog: true) }
+        }
+        if let refusal { refused(refusal) } else { finishQuietly() }
+    }
+
+    /// The live conversation ended by itself (the web's words).
+    static let nobodySpokeMessage = "Loore stopped listening because nobody had spoken for three minutes."
+    /// Its recording is in the thread, and nothing answers it (the web's words).
+    static let savedWithoutReplyMessage = "What you said is saved, but Loore didn't answer it."
 
     /// "Continue recording" could not claim the session (#388) and the server
     /// gave no reason (no connection).
@@ -797,6 +995,7 @@ final class VoiceTurnController {
     private func uploadFailedFatally(_ message: String) {
         guard state == .recording || state == .starting else { return }
         generation += 1
+        live?.reset()
         recorder.cancel()
         // #388: the session is another device's now. Its upload state here (a
         // fatal chunk) would drop every chunk if this phone continues it later.
@@ -808,7 +1007,9 @@ final class VoiceTurnController {
 
     /// Polls `/status` (~1 s) after finalize; never the draft SSE in voice mode
     /// (it deletes the draft at `all_complete`, C §10.3).
-    private func waitForTranscript(_ sid: String, _ gen: Int) async {
+    /// - Parameter ranAlong: a live conversation ran along, and Stop may have been
+    ///   answered in it: the ids of its entry and answer count without a transcript.
+    private func waitForTranscript(_ sid: String, _ gen: Int, ranAlong: Bool) async {
         let deadline = Date().addingTimeInterval(timings.statusGiveUp)
         var notFound = 0
         while !Task.isCancelled, gen == generation, Date() < deadline {
@@ -818,7 +1019,7 @@ final class VoiceTurnController {
                 switch status.streamingStatus {
                 case .completed?:
                     recorder.forget(sessionId: sid)
-                    await transcriptReady(status, sid, gen)
+                    await transcriptReady(status, sid, gen, ranAlong: ranAlong)
                     return
                 case .failed?:
                     recorder.forget(sessionId: sid)
@@ -828,6 +1029,13 @@ final class VoiceTurnController {
                     break
                 }
             } catch let error as APIError where error.status == 404 {
+                guard gen == generation else { return }
+                let saved = error.body?.extra
+                if ranAlong, answeredLive(reply: saved?["llm_node_id"]?.intValue,
+                                          entry: saved?["user_node_id"]?.intValue) {
+                    recorder.forget(sessionId: sid)
+                    return
+                }
                 notFound += 1
                 if notFound >= 3 {
                     guard gen == generation else { return }
@@ -844,8 +1052,30 @@ final class VoiceTurnController {
         }
     }
 
-    private func transcriptReady(_ status: StreamingSessionStatus, _ sid: String, _ gen: Int) async {
-        if status.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    /// The recording has no transcript of its own, but its entry or its answer is in
+    /// the thread: Stop was answered in the live conversation. Whether that is so.
+    private func answeredLive(reply: Int?, entry: Int?) -> Bool {
+        guard reply != nil || entry != nil else { return false }
+        if entry != nil { turnUserNodeId = entry }
+        entrySaved()
+        if let reply {
+            timing.setTurnNode(reply)
+            timing.mark("llm_node_known")
+            beginReply(reply, generation)
+        } else {
+            notices.toast(Self.savedWithoutReplyMessage, duration: 8)
+            gleanAnchor = entry
+            finishQuietly()
+        }
+        return true
+    }
+
+    private func transcriptReady(_ status: StreamingSessionStatus, _ sid: String, _ gen: Int,
+                                 ranAlong: Bool) async {
+        let hasText = !status.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // After a live conversation there may be an answer without new words, or an
+        // entry that got none.
+        if !hasText, !(ranAlong && (status.llmNodeId != nil || status.userNodeId != nil)) {
             finishQuietly()
             return
         }
@@ -876,6 +1106,10 @@ final class VoiceTurnController {
             timing.setTurnNode(nodeId)
             timing.mark("llm_node_known")
             beginReply(nodeId, gen)
+            return
+        }
+        if !hasText {
+            _ = answeredLive(reply: nil, entry: status.userNodeId)
             return
         }
         // Legacy path: the server chain created no reply node.
@@ -1836,7 +2070,12 @@ final class VoiceTurnController {
         // for a continued session waiting for its claim, which sends nothing
         // (#388); `sessionId` may still name the last turn's session, and a
         // new session created meanwhile is discarded by the start flow.
-        if state == .recording || state == .starting {
+        // A live conversation sends its last words by itself; the request that answers
+        // Stop outlives the screen.
+        live?.reset()
+        if recorder.isStoppedAlong {
+            recorder.over()
+        } else if state == .recording || state == .starting {
             recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
                            discard: { [backend] sid in await backend.discard(sessionId: sid) })
         }

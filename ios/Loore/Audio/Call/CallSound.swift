@@ -7,6 +7,8 @@ import os
 protocol CallSound: AnyObject {
     /// 20 ms of the person's sound (`CallVoice.frame` samples at 24 kHz).
     var onFrame: (([Int16]) -> Void)? { get set }
+    /// The same sound for the recording that runs along.
+    var outlet: CallOutlet { get }
     /// The microphone is gone for the moment, and back.
     var onLost: (() -> Void)? { get set }
     var onBack: (() -> Void)? { get set }
@@ -20,6 +22,56 @@ protocol CallSound: AnyObject {
     /// The call ends: the microphone goes off at once, Loore's voice fades out.
     /// `then`: nothing of the phone's sound is in use any more.
     func stop(_ then: @escaping @MainActor () -> Void)
+    /// After `stop`: something else needs the phone's sound now. Loore's voice is cut.
+    func stopNow()
+}
+
+/// Hands the microphone's buffers (one channel) to the recording, on the tap's
+/// thread. What the recording keeps is the sound as it came, not the call's 24 kHz.
+final class CallOutlet: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taker: ((AVAudioPCMBuffer) -> Void)?
+
+    func set(_ take: ((AVAudioPCMBuffer) -> Void)?) {
+        lock.lock()
+        taker = take
+        lock.unlock()
+    }
+
+    func give(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let take = taker
+        lock.unlock()
+        take?(buffer)
+    }
+}
+
+/// The call's microphone as the recording's (`VoiceRecorder`): it runs since the
+/// press on Record, and goes on when the live conversation does not.
+final class CallMicrophone: PCMSource {
+    var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+    var onEnd: (() -> Void)?
+    private let outlet: CallOutlet
+    private let hold: @MainActor () -> Void
+    private let goOn: @MainActor () throws -> Void
+    private let end: @MainActor () -> Void
+
+    init(outlet: CallOutlet, hold: @escaping @MainActor () -> Void, goOn: @escaping @MainActor () throws -> Void,
+         end: @escaping @MainActor () -> Void) {
+        self.outlet = outlet
+        self.hold = hold
+        self.goOn = goOn
+        self.end = end
+    }
+
+    func start() throws { outlet.set(onBuffer) }
+    func pause() { MainActor.assumeIsolated { hold() } }
+    func resume() throws { try MainActor.assumeIsolated { try goOn() } }
+
+    func stop() {
+        outlet.set(nil)
+        MainActor.assumeIsolated { end() }
+    }
 }
 
 /// The parts of `AVAudioEngine` a call uses. A seam: the tests drive the
@@ -113,7 +165,10 @@ final class CallFrames {
     private var rest: [Int16] = []
 
     func take(_ buffer: AVAudioPCMBuffer) -> [[Int16]] {
-        guard let mono = Self.firstChannel(buffer) else { return [] }
+        Self.firstChannel(buffer).map(take(mono:)) ?? []
+    }
+
+    func take(mono: AVAudioPCMBuffer) -> [[Int16]] {
         if converter?.inputFormat != mono.format { converter = AVAudioConverter(from: mono.format, to: format) }
         let capacity = AVAudioFrameCount(Double(mono.frameLength) * CallMixer.rate / mono.format.sampleRate) + 64
         guard let converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return [] }
@@ -165,6 +220,7 @@ final class CallFrames {
 @MainActor
 final class PhoneCallSound: CallSound {
     var onFrame: (([Int16]) -> Void)?
+    let outlet = CallOutlet()
     var onLost: (() -> Void)?
     var onBack: (() -> Void)?
 
@@ -189,6 +245,7 @@ final class PhoneCallSound: CallSound {
     private var isMuted = false
     private var isHeld = false
     private var isStopped = false
+    private var whenStopped: (@MainActor () -> Void)?
     private(set) var isLost = false
     private var generation = 0 // of the engine: what an old one still sends is ignored
     private var retry: CallTimer?
@@ -230,8 +287,10 @@ final class PhoneCallSound: CallSound {
             MainActor.assumeIsolated { self?.changed(number) }
         }
         do {
-            try engine.start(render: { mixer.render($0, $1) }, tap: { [weak self] buffer in
-                let taken = frames.take(buffer)
+            try engine.start(render: { mixer.render($0, $1) }, tap: { [weak self, outlet] buffer in
+                guard let mono = CallFrames.firstChannel(buffer) else { return }
+                outlet.give(mono)
+                let taken = frames.take(mono: mono)
                 guard !taken.isEmpty else { return }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.take(taken, number) }
@@ -348,11 +407,16 @@ final class PhoneCallSound: CallSound {
         retry?.cancel()
         watch?.cancel()
         engine?.stopTap()
+        whenStopped = then
         // Loore's voice fades out first. Held strongly until then.
-        time.after(Self.fadeOut) {
-            self.stopEngine()
-            then()
-        }
+        time.after(Self.fadeOut) { self.stopNow() }
+    }
+
+    func stopNow() {
+        guard isStopped, let then = whenStopped else { return }
+        whenStopped = nil
+        stopEngine()
+        then()
     }
 }
 
@@ -368,6 +432,7 @@ final class PhoneCallSound: CallSound {
 @MainActor
 final class FileCallSound: CallSound {
     var onFrame: (([Int16]) -> Void)?
+    let outlet = CallOutlet()
     var onLost: (() -> Void)?
     var onBack: (() -> Void)?
 
@@ -389,6 +454,7 @@ final class FileCallSound: CallSound {
     private var at = 0
     private var isMuted = false
     private var isHeld = false
+    private var whenStopped: (@MainActor () -> Void)?
     var isLost: Bool { isHeld }
     private var clock = 0.0 // seconds
     private var quietSince = 0.0
@@ -455,7 +521,19 @@ final class FileCallSound: CallSound {
             heard.append(frame[i])
             heard.append(Int16(max(-1, min(1, loore[i])) * 32767))
         }
+        if let buffer = Self.buffer(frame) { outlet.give(buffer) }
         onFrame?(frame)
+    }
+
+    private static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: CallMixer.rate,
+                                              channels: 1, interleaved: true)!
+
+    private static func buffer(_ frame: [Int16]) -> AVAudioPCMBuffer? {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frame.count)),
+              let samples = buffer.int16ChannelData?[0] else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frame.count)
+        for i in frame.indices { samples[i] = frame[i] }
+        return buffer
     }
 
     func mute(_ on: Bool) { isMuted = on }
@@ -472,7 +550,14 @@ final class FileCallSound: CallSound {
         withUnsafeBytes(of: UInt32(CallVoice.rate * 4).littleEndian) { file.replaceSubrange(28..<32, with: $0) }
         file.replaceSubrange(32..<34, with: [4, 0])
         try? file.write(to: folder.appendingPathComponent("call.wav"))
-        time.after(0, then)
+        whenStopped = then
+        time.after(0) { self.stopNow() }
+    }
+
+    func stopNow() {
+        guard timer == nil, let then = whenStopped else { return }
+        whenStopped = nil
+        then()
     }
 }
 #endif

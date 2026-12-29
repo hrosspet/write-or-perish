@@ -22,6 +22,14 @@ final class VoiceLiveActivity {
     /// The activity went away by itself (swiped away, or ended by iOS).
     var onEnded: (() -> Void)?
 
+    /// What happens in a live conversation (docs/LIVE-CALL.md).
+    struct Live: Equatable {
+        var state: CallPicture.State
+        var muted = false
+        /// A phone call or another app has the sound.
+        var held = false
+    }
+
     private var activity: Activity<VoiceActivityAttributes>?
     private var last: State?
     private var updates: Task<Void, Never>?
@@ -35,11 +43,13 @@ final class VoiceLiveActivity {
     /// where Record shows (it is not offered while recording or thinking).
     /// `approvalWaiting`: a change in the thread waits for approval, so the card
     /// has no Record button where it would show (2026-11-12).
+    /// `live`: the recording is a live conversation.
     nonisolated static func state(turn: VoiceTurnController.State, isPaused: Bool, isInterrupted: Bool,
                                   awaitingNextNode: Bool, elapsed: Double, now: Date = Date(),
                                   glean: State.GleanButton? = nil, gleaning: Bool = false,
                                   gleanAccepted: Bool = false, gleaned: Bool = false,
-                                  approvalWaiting: Bool = false) -> State {
+                                  approvalWaiting: Bool = false, live: Live? = nil) -> State {
+        if turn == .recording, let live { return liveState(live) }
         if gleaning {
             var state = State(phase: .gleaning)
             state.gleanAccepted = gleanAccepted
@@ -55,6 +65,21 @@ final class VoiceLiveActivity {
         default:
             break
         }
+        return state
+    }
+
+    private nonisolated static func liveState(_ live: Live) -> State {
+        let phase: State.Phase
+        switch live.state {
+        case _ where live.held: phase = .held
+        case .listening, .muted, .ending, .ended: phase = .listening
+        case .thinking: phase = .considering
+        case .speaking: phase = .speaking
+        case .reconnecting: phase = .reconnecting
+        case .noMicrophone: phase = .noMicrophone
+        }
+        var state = State(phase: phase)
+        state.muted = live.muted
         return state
     }
 

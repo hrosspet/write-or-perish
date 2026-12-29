@@ -292,7 +292,10 @@ final class ChunkUploader: NSObject {
     }
 
     /// Writes the chunk to disk and schedules its upload.
-    func enqueue(sessionId: String, chunk: RecordedChunk) {
+    /// - Parameter storeOnly: a live conversation goes on, and has the words: the
+    ///   server keeps the sound and doesn't turn it into text (docs/LIVE-CALL.md,
+    ///   "The recording that runs along").
+    func enqueue(sessionId: String, chunk: RecordedChunk, storeOnly: Bool = false) {
         guard var manifest = manifests[sessionId] else {
             log.error("enqueue for an unknown session")
             return
@@ -319,6 +322,7 @@ final class ChunkUploader: NSObject {
         form.addField("chunk_index", String(chunk.index))
         form.addField("mime_type", "audio/mp4")
         form.addField("device_key", RecordingDevice.key)
+        if storeOnly { form.addField("store_only", "1") }
         let body = form.finalized()
         do {
             try directory(for: sessionId).createIfNeeded(fileManager)
@@ -353,6 +357,16 @@ final class ChunkUploader: NSObject {
         let result = outcome(sessionId)
         requeueMissing(sessionId)
         return result
+    }
+
+    /// Waits until every chunk queued so far is on the server or was given up for
+    /// now; the session goes on. Whether the server has them all.
+    func sent(sessionId: String) async -> Bool {
+        while let worker = workers[sessionId] {
+            await worker.value
+            if workers[sessionId] == worker { workers[sessionId] = nil }
+        }
+        return outcome(sessionId).failed.isEmpty
     }
 
     func outcome(_ sessionId: String) -> Outcome {

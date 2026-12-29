@@ -7,7 +7,6 @@ import os
 protocol CallPhoneNetwork: CallNetwork {
     /// iOS is closing the app: what is sent now has to be waited for.
     var appCloses: Bool { get set }
-    func ask(_ path: String, _ body: [String: JSONValue]) async -> CallAnswer
     func loadSound(_ url: String) async -> CallPlayer.Loaded
 }
 
@@ -52,10 +51,6 @@ final class LiveCallNetwork: CallPhoneNetwork {
             request.extraHeaders["Accept-Language"] = Self.languages()
         }
         return request
-    }
-
-    func ask(_ path: String, _ body: [String: JSONValue]) async -> CallAnswer {
-        await send(request(path, body, timeout: 60))
     }
 
     func post(_ path: String, _ body: [String: JSONValue], timeout: TimeInterval,

@@ -42,6 +42,9 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
     private let realTime: Bool
     private var pcmFramesIn: Int64 = 0
     private var framesSinceFlush: Int64 = 0
+    private let firstIndex: Int
+    /// Segments closed so far; their chunks may still be on their way out.
+    private var closed = 0
     private var finished = false
     private let onChunk: @Sendable (RecordedChunk) -> Void
     private let log = Logger(subsystem: "org.loore.app", category: "recorder")
@@ -55,6 +58,7 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
     init(firstChunkIndex: Int = 0, segmentSeconds: Double = 15, realTime: Bool = true,
          onChunk: @escaping @Sendable (RecordedChunk) -> Void) throws {
         packager = SegmentPackager(firstIndex: firstChunkIndex)
+        firstIndex = firstChunkIndex
         segmentFrames = Int64(segmentSeconds * Self.sampleRate)
         self.realTime = realTime
         self.onChunk = onChunk
@@ -130,6 +134,17 @@ final class FMP4SegmentWriter: NSObject, AVAssetWriterDelegate, @unchecked Senda
         guard !finished, framesSinceFlush > 0, writer.status == .writing else { return }
         writer.flushSegment()
         framesSinceFlush = 0
+        closed += 1
+    }
+
+    /// A cut (a live conversation's, docs/LIVE-CALL.md): what was said until now
+    /// ends with a chunk. The index of the one that begins; the chunks before it
+    /// still come through `onChunk`.
+    func cut() -> Int {
+        queue.sync {
+            flushLocked()
+            return firstIndex + closed + (finished && framesSinceFlush > 0 ? 1 : 0)
+        }
     }
 
     /// Ends the recording: drains the encoder; the last segment arrives through
