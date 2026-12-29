@@ -234,6 +234,26 @@ def test_a_quote_hidden_by_marks_is_found_before_publishing(texts):
     assert answer.status_code == 409
 
 
+@pytest.mark.parametrize("text", [
+    # So long that no mark is read before it is split.
+    lambda hidden: ("The river. " * 9 + "\n") * 11_000 + hidden,
+    # In a block of code, of which the entry's second part has only the end.
+    lambda hidden: "```\n" + "a = b\n" * 18_000 + hidden,
+    lambda hidden: f"`{hidden}`",
+])
+def test_no_text_hides_a_quote_from_the_check(texts, text):
+    """An entry is checked as a whole and stored in parts, in which a mark
+    can count that didn't before."""
+    app, _public, private, _reply = texts
+    before = Node.query.count()
+    answer = _client(app, "author").post("/api/nodes/", json={
+        "content": text(f"{{quo<lang cs></lang>te:{private}}}"),
+        "privacy_level": "public"})
+    assert answer.status_code == 409
+    assert answer.get_json()["quoted"][0]["id"] == private
+    assert Node.query.count() == before
+
+
 def test_the_download_has_the_marks_and_a_models_export_none(texts):
     from backend.routes.export_data import (
         build_user_export_content, iter_user_export)

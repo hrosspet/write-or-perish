@@ -2,7 +2,6 @@
 shown one, wherever the stream cuts it; the voice and the model's next turn
 have them. What the routes answer: test_language_marks_shown.py."""
 import copy
-import gc
 import itertools
 import random
 import re
@@ -11,6 +10,7 @@ import time
 import httpx
 import pytest
 
+from backend.tests.growth import grows_evenly
 from backend.tests.test_azure_speech import azure, speaker  # noqa: F401
 from backend.tests.test_live_streaming import (  # noqa: F401 (fixtures)
     _FakeAudio, _LiveProvider, _Tool, _build_chain, _db, _fresh,
@@ -131,6 +131,25 @@ def test_a_reply_that_breaks_off_shows_no_half_mark():
     ("You wrote: <lang=\"pt-BR\" Foi", "You wrote: Foi"),
     ("You wrote: <lang Někde u mostu.", "You wrote: Někde u mostu."),
     ("The river. <lang cs", "The river. "),
+    # Forgotten in the middle of a text: as if it were there. Without an end
+    # the passage has no mark, like every one that is never closed.
+    (f"You wrote: <lang cs {CS} And then you went home, as the rain began.",
+     f"You wrote: {CS} And then you went home, as the rain began."),
+    (f"You wrote: <lang=\"cs\" {CS}</lang> What next?",
+     f"You wrote: <lang cs>{CS}</lang> What next?"),
+    ("You wrote: <lang cs řeka\n\nWhat next?",
+     "You wrote: řeka\n\nWhat next?"),
+    ("<lang cs řeka <lang de>Fluss</lang> a most", "řeka <lang de>Fluss"
+     "</lang> a most"),
+    (f"<lang cs>řeka</lang {CS} <lang cs", f"<lang cs>řeka</lang>{CS} "),
+    # A later ">" isn't its own.
+    ("You wrote <lang cs řeka a most -> so it was.",
+     "You wrote řeka a most -> so it was."),
+    ("<lang cs>řeka</lang then> on", "<lang cs>řeka</lang>then> on"),
+    # A word of the passage is no language.
+    (f"<lang the river and all that was said about it. {CS}",
+     f"the river and all that was said about it. {CS}"),
+    ("a `b <lang cs řeka\nc", "a `b řeka\nc"),
 ])
 def test_a_models_wrong_marks_go_and_the_words_stay(written, stored):
     for pieces in ([written], list(written)):
@@ -142,7 +161,9 @@ def test_a_models_wrong_marks_go_and_the_words_stay(written, stored):
 NO_MARKS = [
     "a < b", "I <3 you", "x <", "<l ", "<language cs>", "<html lang=\"cs\">",
     "</html>", "< lan>", "<langs cs>", "", "<" * 50, "<lang" + "x" * 90 + ">",
-    "1 <2 <lan 3", "<lang cs\n>", "`", "``` ", "~~~\n<lang cs>a</lang>",
+    "1 <2 <lan 3", "`", "``` ", "~~~\n<lang cs>a</lang>",
+    f"`<lang cs {CS} {CS}`", f"```\n<lang cs {CS} {CS}\n```",
+    f"5 < lang {CS} {CS}", f"<language {CS} {CS}",
     "`<lang cs>a</lang>` \\", "> ```\n> <lang cs>a</lang>",
     "- ```\n  <lang cs>a</lang>\n  ```\n1. ``<lang cs>` ``"]
 
@@ -225,30 +246,12 @@ def _growing_runs(length):
     return "".join(out)
 
 
-def _grows_evenly(work, make, length):
-    """Four times the text takes about four times as long; sixteen times
-    would be the square. Compared, so that it holds on a slow machine, and
-    without the garbage collector, whose time goes by the whole process."""
-    def seconds(text):
-        times = []
-        for _ in range(3):
-            started = time.process_time()
-            work(text)
-            times.append(time.process_time() - started)
-        return min(times)
-    gc.collect()
-    gc.disable()
-    try:
-        short, long = seconds(make(length)), seconds(make(4 * length))
-    finally:
-        gc.enable()
-    assert long < 9 * max(short, 0.01), (short, long)
-
-
 LONG = {
     "<": lambda n: "<" * n,
     "opened only": lambda n: "<lang cs>a" * (n // 10),
     "beginnings": lambda n: "<lang " * (n // 6),
+    "unfinished": lambda n: "<lang cs a\n" * (n // 11),
+    "unfinished, long": lambda n: f"<lang cs {CS} {CS} " * (n // 88),
     "marks": lambda n: "<lang cs>a</lang> " * (n // 18),
     "around nothing": lambda n: "<lang cs></lang>" * (n // 16),
     "one mark that long": lambda n: "<lang" + " " * n,
@@ -290,7 +293,7 @@ def _change(text):
 @pytest.mark.parametrize("work", [_stream, _read, _change])
 @pytest.mark.parametrize("kind", LONG)
 def test_the_time_grows_with_the_text_and_no_faster(kind, work):
-    _grows_evenly(work, LONG[kind], 20_000)
+    grows_evenly(work, LONG[kind], 20_000)
 
 
 # ── A changed text keeps its marks ──────────────────────────────────────

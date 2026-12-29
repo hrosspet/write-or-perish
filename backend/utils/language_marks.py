@@ -72,17 +72,26 @@ _LANGUAGES = frozenset("""
     ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi
     vo wa wo xh yi yo za zh zu iw in fil yue wuu cmn grc""".split())
 
-# Also wrong ones: <lang>, <lang="cs">, < /LANG>. One line, a few signs.
-_MARK = re.compile(r"<[ \t]?(/?)[ \t]?lang(?![A-Za-z])([^<>\n`]{0,60})>",
-                   re.IGNORECASE)
+# Also wrong ones: <lang>, <lang="cs">, < /LANG>. One line, a few signs. Not
+# one with a word behind the language, or behind the end's "lang": that is one
+# without its ">", and the next ">" is another's.
+_MARK = re.compile(r"<[ \t]?(/?)[ \t]?lang(?![A-Za-z])"
+                   r"(?![ \t]*[^ \t<>\n`]+[ \t]+\w|(?<=/lang)[ \t]+\w)"
+                   r"([^<>\n`]{0,60})>", re.IGNORECASE)
 # The beginning of a mark whose rest may still come.
 _BEGINNING = re.compile(
     r"<[ \t]?/?[ \t]?(?:l(?:a(?:n(?:g(?:[^A-Za-z<>\n`][^<>\n`]{0,59})?)?)?)?)?",
     re.IGNORECASE)
 # One that never got its ">", up to the words behind it.
+_ITS_LANGUAGE = (
+    r"[ \t]*((?:[=:]?[ \t]*[\"']?(?:" + "|".join(sorted(_LANGUAGES))
+    + r")(?:[-_][a-z0-9]{2,8})*(?!\w)[\"']?[ \t]*)?)")
 _WITHOUT_ITS_END = re.compile(
-    r"<[ \t]?/?[ \t]?lang[ \t]*(?:[=:]?[ \t]*[\"']?"
-    r"[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*(?!\w)[\"']?[ \t]*)?", re.IGNORECASE)
+    r"<[ \t]?/?[ \t]?lang(?![A-Za-z])" + _ITS_LANGUAGE, re.IGNORECASE)
+# The same in the middle of a text, where it is certain that none comes: after
+# more signs than a mark has, or at one that a mark doesn't have.
+_UNFINISHED = (r"<(/?)lang(?![A-Za-z])"
+               r"(?=[^<>\n`]{0,60}[<>\n`]|[^<>\n`]{61})" + _ITS_LANGUAGE)
 # The only two forms that count in a stored text.
 _RIGHT = re.compile(
     r"</lang>|<lang +[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*>", re.IGNORECASE)
@@ -114,7 +123,8 @@ _FENCE_BEGINS = re.compile(
     r"[ \t>]{0,200}(?:(?:[-*+]|\d{1,9}[.)]?)(?:[ \t]{1,200}|$))?"
     r"(?:`{0,200}|~{0,200})")
 _FENCE_ENDS = re.compile(r"[ \t>]*(`{3,}|~{3,})[ \t]*")
-_MARK_OR_BACKTICKS = re.compile(_MARK.pattern + r"|(?<![\\`])`+",
+_ANY_MARK = re.compile(f"{_MARK.pattern}|{_UNFINISHED}", re.IGNORECASE)
+_MARK_OR_BACKTICKS = re.compile(_ANY_MARK.pattern + r"|(?<![\\`])`+",
                                 re.IGNORECASE)
 _ESCAPED = re.compile(r"(?:\\`*)?\Z")
 _BACKTICKS = re.compile("`+")
@@ -253,7 +263,7 @@ class _Scanner:
 
     def _first_mark(self, at):
         """Where the first mark after *at* begins, or what may become one."""
-        mark = _MARK.search(self._line, at)
+        mark = _ANY_MARK.search(self._line, at)
         if mark:
             return mark.start()
         begins = self._line.rfind("<", at)
@@ -289,8 +299,8 @@ def _parts(text):
     parts = scanner.feed(text) + scanner.close()
     waiting, begins, ends = [], {}, set()
     for n, (written, mark) in enumerate(parts):
-        if mark is None:
-            continue
+        if mark is None or mark.group(3) is not None:
+            continue            # words, or without its ">"
         right = _RIGHT.fullmatch(written)
         if not mark.group(1):
             waiting.append((n, _code(mark.group(2)) if right else None))
@@ -322,6 +332,13 @@ def visible(text):
     if not text or "</" not in text:
         return text
     return "".join(piece for piece, _code in _pieces(text))
+
+
+def without_any(text):
+    """*text* without everything that is written like a mark, also where
+    none counts (in code, without its pair, in a text over MOST_CHARS): for
+    a check that has to hold for the text's parts and after an edit too."""
+    return _RIGHT.sub("", text or "")
 
 
 def raw_place(raw, place):
@@ -585,9 +602,11 @@ class MarkReader:
                 plain.append(words)
                 spoken.append(self._heard(words))
                 self._read.append((words, tuple(self._open)))
-            elif not mark.group(1):
+            elif not (mark.group(1) or mark.group(3)):
+                # One without its ">" counts as if it had it.
                 if len(self._open) < DEEPEST:
-                    self._open.append(_Open(_code(mark.group(2))))
+                    self._open.append(_Open(_code(
+                        mark.group(2) or mark.group(4) or "")))
                 else:
                     self._deeper += 1
             elif self._deeper:
