@@ -1,0 +1,248 @@
+# Invented sentences as people and Loore write them, for the language of each
+# sentence (utils/text_language.passages, docs/SPEECH-AZURE.md). One a line.
+# The odd ones of each language set the first rules, the even ones measured
+# them; the rules of today were measured on texts of programs.
+[cs]
+Dneska jsem se vzbudila v pět a už neusnula.
+Nevím, jestli to má smysl.
+Někde u starého mostu mě přešel strach z odchodu.
+Zase jsem to odložil na zítra.
+Máma volala, že přijedou až v neděli.
+Co kdyby to prostě nevyšlo?
+Celý den pršelo a mně to vůbec nevadilo.
+Mám pocit, že se točím v kruhu.
+Pořád čekám, až mi někdo dá svolení.
+Bylo mi u nich dobře.
+Chtěla bych víc malovat a míň vysvětlovat.
+Táta o tom nikdy nemluvil.
+Ráno běh, potom kafe, potom ten zatracený dopis.
+Jsem unavený, ale klidný.
+Rozhodla jsem se, že tam v září nenastoupím.
+Proč mi to tak dlouho trvalo?
+Od té doby spolu mluvíme jinak.
+Ticho v bytě mi najednou nepřipadalo prázdné.
+Seděli jsme na schodech a jedli třešně.
+Byla to hloupost, přiznávám.
+Uklidit sklep, zavolat Heleně, koupit žárovky.
+Nejvíc mě mrzí, že jsem se neozval dřív.
+Tohle je poprvé, co jsem řekla ne.
+Stačí málo.
+Včera jsme se smáli tak, až nás bolelo břicho.
+Potřebuju si od toho odpočinout.
+Když píšu rukou, přemýšlím pomaleji.
+Ten kopec za vesnicí znám nazpaměť.
+Bojím se, že je zklamu.
+Šéf mi nabídl jiné místo, a já mlčela.
+Možná stačí jeden krok denně.
+Kniha leží na stole už od léta.
+Napsala jsi, že tě ten rozhovor uvolnil.
+Je v pořádku nevědět.
+Zkus dnes večer jen sedět a poslouchat.
+Babička říkávala, že spěch je špatný rádce.
+Dnes jsem nenapsal ani řádek.
+Mrzlo a cesta podél rybníka křupala.
+Konečně jsem dopsala třetí kapitolu.
+Všechno je hotové, jen já ne.
+Dneska jsem mela narocny den a jsem rada, ze je konec.
+Nevim, proc me to porad tak trapi.
+Vecer jsme sli pesky domu a skoro nemluvili.
+Zitra to zkusim znovu, tentokrat bez telefonu.
+Asi bych mel vic spat.
+Bylo to lepsi, nez jsem cekala.
+Kluci uz spi, konecne mam chvili pro sebe.
+Chci zmenit praci, ale nevim jak zacit.
+Ještě jednou a pořádně.
+Meeting se protáhl a feedback byl docela tvrdý.
+Projekt jsme nakonec odevzdali, i když s chybami.
+Cítím vděčnost i vztek zároveň.
+Nedokážu mu to říct do očí.
+Takhle to dál nejde.
+Prosím, neber si to osobně.
+U řeky bylo prázdno a voda skoro stála.
+Mám před sebou volný víkend a žádné plány.
+Učím se říkat, co opravdu chci.
+Nikdo se neptal, tak jsem nic neřekl.
+Děkuju, tohle jsem potřebovala slyšet.
+[sk]
+Dnes som sa zobudila o piatej a už som nezaspala.
+Neviem, či to má zmysel.
+Pri starom moste ma prešiel strach z odchodu.
+Zase som to odložil na zajtra.
+Mama volala, že prídu až v nedeľu.
+Čo ak to jednoducho nevyjde?
+Celý deň pršalo a mne to vôbec neprekážalo.
+Mám pocit, že sa točím v kruhu.
+Stále čakám, kým mi niekto dá povolenie.
+Bolo mi u nich dobre.
+Chcela by som viac maľovať a menej vysvetľovať.
+Otec o tom nikdy nehovoril.
+Ráno beh, potom káva, potom ten prekliaty list.
+Som unavený, ale pokojný.
+Rozhodla som sa, že tam v septembri nenastúpim.
+Prečo mi to tak dlho trvalo?
+Odvtedy sa spolu rozprávame inak.
+Ticho v byte mi zrazu nepripadalo prázdne.
+Sedeli sme na schodoch a jedli čerešne.
+Bola to hlúposť, priznávam.
+Upratať pivnicu, zavolať Helene, kúpiť žiarovky.
+Najviac ma mrzí, že som sa neozval skôr.
+Toto je prvýkrát, čo som povedala nie.
+Stačí málo.
+Včera sme sa smiali tak, až nás bolelo brucho.
+Potrebujem si od toho oddýchnuť.
+Keď píšem rukou, premýšľam pomalšie.
+Ten kopec za dedinou poznám naspamäť.
+Bojím sa, že ich sklamem.
+Šéf mi ponúkol iné miesto a ja som mlčala.
+Možno stačí jeden krok denne.
+Kniha leží na stole už od leta.
+Napísala si, že ťa ten rozhovor uvoľnil.
+Je v poriadku nevedieť.
+Skús dnes večer len sedieť a počúvať.
+Babka hovorievala, že náhlenie je zlý radca.
+Dnes som nenapísal ani riadok.
+Mrzlo a cesta popri rybníku chrumkala.
+Konečne som dopísala tretiu kapitolu.
+Všetko je hotové, len ja nie.
+Dnes som mala narocny den a som rada, ze je koniec.
+Neviem, preco ma to stale tak trapi.
+Vecer sme isli pesi domov a skoro sme nehovorili.
+Zajtra to skusim znova, tentoraz bez telefonu.
+Asi by som mal viac spat.
+Bolo to lepsie, ako som cakala.
+Chlapci uz spia, konecne mam chvilu pre seba.
+Chcem zmenit pracu, ale neviem ako zacat.
+Ešte raz a poriadne.
+Meeting sa natiahol a feedback bol dosť tvrdý.
+Projekt sme nakoniec odovzdali, aj keď s chybami.
+Cítim vďačnosť aj hnev zároveň.
+Nedokážem mu to povedať do očí.
+Takto to ďalej nejde.
+Prosím, neber si to osobne.
+Pri rieke bolo prázdno a voda skoro stála.
+Mám pred sebou voľný víkend a žiadne plány.
+Učím sa hovoriť, čo naozaj chcem.
+Nikto sa nepýtal, tak som nič nepovedal.
+Ďakujem, toto som potrebovala počuť.
+[en]
+I woke up at five and never got back to sleep.
+Not sure it makes sense.
+Somewhere by the old bridge I stopped being afraid of leaving.
+Put it off until tomorrow again.
+Mum called, they're not coming before Sunday.
+What if it just doesn't work out?
+It rained all day and I didn't mind at all.
+I keep going round in circles.
+Still waiting for somebody to give me permission.
+I felt good at their place.
+I'd like to paint more and explain less.
+Dad never talked about it.
+A run in the morning, then coffee, then that damned letter.
+Tired but calm.
+I decided I won't start there in September.
+Why did it take me so long?
+We talk differently since then.
+The silence in the flat suddenly didn't seem empty.
+We sat on the steps eating cherries.
+Stupid of me, I admit.
+Clean the cellar, call Helen, buy light bulbs.
+What I regret most is not calling sooner.
+This is the first time I said no.
+A little is enough.
+Yesterday we laughed until our stomachs hurt.
+Need a break from all this.
+Writing by hand slows my thinking down.
+That hill behind the village, I know it by heart.
+Afraid of letting them down.
+My boss offered me another role and I said nothing.
+Maybe one step a day will do.
+The book has been lying on the table since summer.
+You wrote that the conversation loosened something.
+It's okay not to know.
+Try just sitting and listening tonight.
+Grandma used to say that haste makes a poor adviser.
+Didn't write a single line today.
+Frost everywhere, the path along the pond crunching.
+Finally finished chapter three.
+Everything is done except me.
+Had a rough day, glad it's over.
+No idea why this still bothers me.
+Walked home in the evening, hardly talking.
+Trying again tomorrow, without the phone this time.
+Probably should sleep more.
+Better than expected.
+Kids asleep, finally a moment for myself.
+Want to change jobs but don't know where to begin.
+Once more, properly.
+The meeting dragged on and the feedback was harsh.
+We handed the project in, mistakes and all.
+Grateful and angry at the same time.
+Can't say it to his face.
+This can't go on.
+Please don't take it personally.
+Nobody at the river, the water almost still.
+A free weekend ahead and no plans.
+Learning to say what I really want.
+Nobody asked, so I didn't say anything.
+Thank you, I needed to hear that.
+[de]
+Ich bin um fünf aufgewacht und nicht mehr eingeschlafen.
+Keine Ahnung, ob das Sinn hat.
+Irgendwo bei der alten Brücke verging mir die Angst vor dem Weggehen.
+Wieder auf morgen verschoben.
+Mama hat angerufen, sie kommen erst am Sonntag.
+Was, wenn es einfach nicht klappt?
+Den ganzen Tag Regen, und es hat mich gar nicht gestört.
+Ich drehe mich im Kreis.
+Immer noch warte ich darauf, dass mir jemand die Erlaubnis gibt.
+Bei ihnen ging es mir gut.
+Mehr malen, weniger erklären.
+Papa hat nie darüber gesprochen.
+Morgens laufen, dann Kaffee, dann dieser verdammte Brief.
+Müde, aber ruhig.
+Ich habe beschlossen, dort im September nicht anzufangen.
+Warum hat das so lange gedauert?
+Seitdem reden wir anders miteinander.
+Die Stille in der Wohnung kam mir plötzlich nicht mehr leer vor.
+Wir saßen auf der Treppe und aßen Kirschen.
+Das war dumm, gebe ich zu.
+Keller aufräumen, Helene anrufen, Glühbirnen kaufen.
+Am meisten bereue ich, dass ich mich nicht früher gemeldet habe.
+Zum ersten Mal habe ich nein gesagt.
+Wenig genügt.
+Gestern haben wir gelacht, bis uns der Bauch wehtat.
+Davon brauche ich eine Pause.
+Wenn ich mit der Hand schreibe, denke ich langsamer.
+Den Hügel hinter dem Dorf kenne ich auswendig.
+Angst, sie zu enttäuschen.
+Mein Chef bot mir eine andere Stelle an, und ich schwieg.
+Vielleicht reicht ein Schritt am Tag.
+Das Buch liegt seit dem Sommer auf dem Tisch.
+Du schreibst, dass dich das Gespräch gelöst hat.
+Es ist in Ordnung, es nicht zu wissen.
+Versuch heute Abend einfach zu sitzen und zuzuhören.
+Oma sagte immer, Eile sei ein schlechter Ratgeber.
+Heute keine einzige Zeile geschrieben.
+Frost, und der Weg am Teich knirschte.
+Endlich das dritte Kapitel fertig.
+Alles ist fertig, nur ich nicht.
+Harter Tag heute, bin froh, dass er vorbei ist.
+Weiß nicht, warum mich das immer noch beschäftigt.
+Abends zu Fuß nach Hause, kaum geredet.
+Morgen versuche ich es noch einmal, diesmal ohne Handy.
+Ich sollte wohl mehr schlafen.
+Besser als erwartet.
+Die Kinder schlafen, endlich ein Moment für mich.
+Will den Job wechseln, weiß aber nicht, wo anfangen.
+Noch einmal, und richtig.
+Das Meeting zog sich hin, und das Feedback war ziemlich hart.
+Wir haben das Projekt abgegeben, wenn auch mit Fehlern.
+Dankbar und wütend zugleich.
+Ich kann es ihm nicht ins Gesicht sagen.
+So geht es nicht weiter.
+Bitte nimm es nicht persönlich.
+Niemand am Fluss, das Wasser stand fast still.
+Vor mir ein freies Wochenende und keine Pläne.
+Ich lerne zu sagen, was ich wirklich will.
+Niemand hat gefragt, also habe ich nichts gesagt.
+Danke, das musste ich hören.

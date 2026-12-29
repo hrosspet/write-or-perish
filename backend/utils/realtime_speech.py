@@ -226,13 +226,15 @@ KEEP_QUIET_TAIL_SECS = 0.5
 
 def _window_rms(pcm):
     import numpy as np
-    samples = np.frombuffer(bytes(pcm[:len(pcm) // 2 * 2]), dtype="<i2")
+    samples = np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)
     w = int(SAMPLE_RATE * QUIET_WINDOW_SECS)
     n = len(samples) // w
-    if n == 0:
-        return []
-    frames = samples[:n * w].astype(np.float64).reshape(n, w)
-    return np.sqrt((frames ** 2).mean(axis=1)).tolist()
+    out = []
+    # 200 windows at a time: a long part as 64-bit numbers takes 100 MB.
+    for row in range(0, n, 200):
+        frames = samples[row * w:min(n, row + 200) * w].astype(np.float64)
+        out += np.sqrt((frames.reshape(-1, w) ** 2).mean(axis=1)).tolist()
+    return out
 
 
 def quiet_stretches(pcm):

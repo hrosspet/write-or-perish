@@ -49,7 +49,8 @@ from backend.tests.test_storage_ids_and_route_scope import (  # noqa: E402
     _load_tts_tasks)
 from backend.utils import realtime_speech as rs  # noqa: E402
 
-SETTING_KEYS = [k for k in vars(Config) if k.startswith(("TTS_", "REALTIME_"))]
+SETTING_KEYS = [k for k in vars(Config)
+                if k.startswith(("TTS_", "REALTIME_", "AZURE_"))]
 
 
 class FakeTranscriptions:
@@ -297,7 +298,7 @@ def _no_engine(*a, **k):
 
 @pytest.mark.parametrize("engine,model", [
     ("speech", None), ("realtime", "gpt-realtime-2.1-mini"),
-    ("realtime", "gpt-realtime-2.1")])
+    ("realtime", "gpt-realtime-2.1"), ("azure", None)])
 def test_complete_audio_is_served_whatever_the_engine(
         app, tts, alice, engine, model):
     """Peter, 2026-12-08: old audio is not made again because the model
@@ -486,6 +487,23 @@ def test_the_default_settings_boot():
     ({"TTS_REALTIME_VOICE": "nova"}, "TTS_REALTIME_VOICE"),
     ({"TTS_REALTIME_MODEL": "gpt-realtime-9"}, "TTS_REALTIME_MODEL"),
     ({"TTS_READ_CHECK_RETRIES": -1}, "TTS_READ_CHECK_RETRIES"),
+    # A.238: checked with every engine; the key once it is the engine.
+    ({"TTS_AZURE_VOICE": "Ava"}, "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICE": "en-US-Ava:DragonHDV3Neural"}, "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICE": "en-US-AvaNeural'><x/>"}, "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICES": "cs-CZ-VlastaNeural"}, "TTS_AZURE_VOICES"),
+    ({"TTS_AZURE_VOICES": "sk=cs-CZ-VlastaNeural"}, "TTS_AZURE_VOICES"),
+    ({"AZURE_SPEECH_REGION": "example.org/"}, "AZURE_SPEECH_REGION"),
+    ({"TTS_AZURE_USD_PER_1M_CHARS": -1}, "TTS_AZURE_USD_PER_1M_CHARS"),
+    ({"TTS_AZURE_HD_USD_PER_1M_CHARS": -1}, "TTS_AZURE_HD_USD_PER_1M_CHARS"),
+    ({"AZURE_SPEECH_PRICING": {"azure-neural": {
+        "usd_per_1m_chars": 15.0, "own_price": "TTS_AZURE_USD_PER_1M_CHARS"}}},
+     "azure-neural-hd"),
+    ({"TTS_ENGINE": "azure"}, "AZURE_SPEECH_KEY"),
+    ({"TTS_ENGINE": "azure", "AZURE_SPEECH_KEY": "a1\nb2"},
+     "AZURE_SPEECH_KEY"),
+    ({"TTS_ENGINE": "azure", "AZURE_SPEECH_KEY": "a1 # mine"},
+     "AZURE_SPEECH_KEY"),
 ])
 def test_a_wrong_setting_refuses_to_boot(over, named):
     from backend import validate_tts_settings

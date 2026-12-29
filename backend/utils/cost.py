@@ -199,6 +199,18 @@ def realtime_usage_tokens(usage):
             "text_out": text_out, "audio_out": audio_out}
 
 
+def calculate_azure_speech_cost_microdollars(model_id, chars):
+    """The cost of one Azure Speech request (A.238): its billed characters
+    (utils/azure_speech.ssml) times the price per million of its kind of
+    voice (AZURE_SPEECH_PRICING, or the setting the row names). Raises
+    KeyError for a model with no price row, so no request is ever recorded
+    as free (validate_tts_settings)."""
+    row = current_app.config["AZURE_SPEECH_PRICING"][model_id]
+    usd = (current_app.config.get(row["own_price"])
+           or row["usd_per_1m_chars"])
+    return round(chars * usd)
+
+
 def calculate_realtime_speech_cost_microdollars(model_id, usage):
     """The cost of one Realtime speech response from the tokens it
     reported (REALTIME_SPEECH_PRICING). Raises KeyError for a model with
