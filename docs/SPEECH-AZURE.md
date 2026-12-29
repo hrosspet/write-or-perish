@@ -118,7 +118,46 @@ Most that are left are English sentences nobody had translated. The two columns 
 
 Heard were two such texts, Czech and English, read by Seraphina. Not heard: the HD voices with more than one `<lang>`, other languages, a quotation in the middle of a sentence, and the pause between paragraphs in such a text.
 
-Not found: a title of one or two words, and other short passages without a frequent word. The model that writes the reply can mark those (`feat/voice-language-marks`).
+Not found: a title of one or two words, and other short passages without a frequent word. A mark in the text says it (next section).
+
+### Marked in the text itself (A.260)
+
+Whoever writes a text knows which language its words are in, also those of a short quotation or a single word, where the server's look at each sentence finds nothing. So while `TTS_ENGINE=azure` is set, the last note of every reply's prompt asks the model to write `<lang cs>Někde u starého mostu</lang>` (`language_marks.NOTE`), also with an edited prompt, in Voice, in Text mode and in any other thread. It is asked to leave the marks out for names and for foreign words of everyday speech: people say "fresh start" in Czech, and not as in English. A person can write the same marks in their own entries (Peter, 2026-12-29).
+
+**The marks stay in the stored text, and nobody is shown one.** `Node.get_content()` leaves them out, so the thread, the log, previews, public pages, search, embeddings, quotes, shares, titles, profiles and the clients' stream have the text without them. `Node.get_raw_content()` has them, for four places:
+
+- **the edit window**: `raw_content` in the opened entry's answer (`GET /nodes/<id>`), only for who may edit it, null without marks. Web, iPhone and Android open their form on it;
+- **the model that reads the thread**: entries and replies as they are stored, so the same bytes on every turn (the prompt cache);
+- **the voice**, when it is Microsoft's. Another engine gets the text without marks;
+- **the person's own download**, in their entries and replies. The exports that go to a model have none.
+
+**What counts:** a complete pair with the code of a language (`<lang cs>…</lang>`, `<lang pt-BR>…</lang>`), also one inside another. Everything else is ordinary text and is shown, and so is everything in code: a fenced block, or backticks on one line. The profile, artifacts and saved references are shown as they are.
+
+**What a model writes** goes through a filter first, whatever the voice (`MarkReader` in `ReplyStream`, `of_answer` for the finished answer). A mark that the stream cuts in two is held back until it is whole. Right marks are stored in the one form above, `<lang="cs">` too. Unlike a person's, the others go (never closed, without a language) and their words stay. What a model gives its tools, and Glean's answers, get none at all.
+
+**An edit keeps them.** A form that was opened on `raw_content` names it as its `base_content` and is saved as it is. A change to the shown text (a ticked box, an app from before this) keeps the marks of everything before and after the change (`carried`).
+
+**To the voice** the marks go through the steps of reading aloud, which cut the text and take out its formatting: each word of a marked passage carries its language in signs that no text has (Unicode noncharacters; a request leaves out any that were forgotten). `azure_speech._heeded` decides what the voice is told: every mark, also around one word, each read as a sentence of its own (Peter, 2026-12-29). A mark wins over what the server finds. In a language that the voice can't say, it is as if there were none.
+
+**What counts characters** counts them in the shown text: the 100,000 an entry may have and where a longer one is split (a mark across the cut is closed and opened again), previews, the marked words of a search, the number of a `:::share` block, the length at which a first reflection's reply is ended. Quotes name an entry, not a place in it. Only `Node.token_count` includes the marks.
+
+INTRODUCED HEURISTICS:
+
+- In a model's answer a mark is anything like `<lang ...>` or `</lang>` with up to 60 signs in it, on one line, outside code.
+- While a reply is read as it is written, a mark that isn't closed yet counts up to the next empty line. If the model forgets to close one, the rest of the reply isn't read in that language.
+- Headings, code and the addresses of links carry no marks to the voice.
+- `carried` takes a changed text for one change, from its first different sign to its last. Marks between two changes made at once are lost.
+
+Not asked for: Glean's replies, whose text the server puts together from a list, and the first message of an invitation's conversation. There the server's look at each sentence stays.
+
+**Live conversation** (`feat/one-voice`) needs four things of its own when both are together:
+
+1. `TTSChunk.spoken_text`, which the page shows, must be `language_marks.untagged(chunk.text)`.
+2. Its listener must pass the model's text on through `ReplyStream`, so that the marks are out before the page, the count of what was heard and the search for "[listening]" see it.
+3. A reply that was stopped is stored again, shorter (`live_call`): counted in the shown text, stored as `language_marks.carried(node.get_raw_content(), shorter)`.
+4. The instruction belongs into the notes of its replies too, also after the last tool round.
+
+Not tried: how often a model marks what it should, and marks where it shouldn't. That needs replies written by the real models with this note.
 
 ## The name
 

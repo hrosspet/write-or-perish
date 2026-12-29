@@ -741,6 +741,26 @@ class NodeFormModelTest : StubbedAppTest() {
         assertNull(plain.olderDraft)
     }
 
+    /** The marks of other languages (A.260) aren't shown on the page: the form opens the text that has them. */
+    @Test
+    fun theEditFormOpensTheTextWithLanguageMarks() = test {
+        val raw = "You wrote <lang cs>řeka</lang>."
+        backend.stub { r ->
+            when {
+                r.method == "PUT" -> json(200, """{"node":{"id":9,"content":"saved"},"descendants_updated":0}""")
+                r.path.contains("/drafts/") -> json(404, """{"error":"No draft found"}""")
+                else -> json(200, """{"id":9,"content":"You wrote řeka.","raw_content":"$raw","privacy_level":"private","ai_usage":"chat"}""")
+            }
+        }
+        val model = form(NodeFormConfig(edit = NodeFormConfig.Edit(9, "You wrote řeka.", PrivacyLevel.PRIVATE, AIUsage.CHAT)))
+        model.start()
+        assertEquals(raw, model.content)
+        model.content = "$raw Yes."
+        model.submit()
+        assertEquals(raw, body("PUT /api/nodes/9")?.str("base_content"))
+        assertEquals("$raw Yes.", body("PUT /api/nodes/9")?.str("content"))
+    }
+
     /** An edit refused because the entry changed elsewhere keeps the text and saves it as a draft (#799). */
     @Test
     fun anEditRefusedForANewerVersionKeepsTheText() = test {

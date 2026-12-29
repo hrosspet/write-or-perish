@@ -1526,8 +1526,9 @@ def _put_allowed(node_id, body, refl=None):
     content = body.get("content")
     if not isinstance(content, str):
         return False
-    if not is_prompt and \
-            content.strip() != (node.get_content() or "").strip():
+    if not is_prompt and content.strip() not in (
+            (node.get_content() or "").strip(),
+            (node.get_raw_content() or "").strip()):
         return False
     if "privacy_level" in body and body["privacy_level"] != node.privacy_level:
         return False
@@ -1663,7 +1664,8 @@ def _prompt_edit_refusal(user, refl, node_id, body):
     content = body.get("content")
     if node is None or node.id != refl.root_id or \
             not isinstance(content, str) or \
-            content.strip() == (node.get_content() or "").strip():
+            content.strip() in ((node.get_content() or "").strip(),
+                                (node.get_raw_content() or "").strip()):
         return None
     if prompt_tokens_beyond(content):
         return "prompt_tokens"

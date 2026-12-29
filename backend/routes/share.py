@@ -211,7 +211,7 @@ def publish_share(share_id):
     if share.public_node_id:
         prior = Node.query.get(share.public_node_id)
         if (prior is not None and prior.deleted_at is not None
-                and (prior.get_content() or "") == content):
+                and (prior.get_raw_content() or "") == content):
             prior.deleted_at = None
             public_node = prior
 

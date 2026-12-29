@@ -10,13 +10,17 @@ for five weeks). The cap keeps every node comfortably below the
 
 Splitting is lossless — segments concatenate back to the original
 text — and boundaries fall on newlines unless a single line exceeds
-the cap by itself. Split parts are chained in series (each part the
-parent of the next) with strictly increasing created_at, so context
-assembly reads them as one continuous text and chunked exports can
-window between them.
+the cap by itself. The cap counts the text people see. Language marks
+stay with their passages; one across a boundary is closed before it
+and opened again after it (utils/language_marks). Split parts are
+chained in series (each part the parent of the next) with strictly
+increasing created_at, so context assembly reads them as one
+continuous text and chunked exports can window between them.
 """
 
 from datetime import timedelta
+
+from backend.utils import language_marks
 
 NODE_CHAR_CAP = 100_000
 
@@ -29,14 +33,15 @@ PART_STEP = timedelta(milliseconds=1)
 def split_text_at_cap(text, cap=NODE_CHAR_CAP):
     """Split *text* into segments of <= cap chars at newline boundaries.
 
-    Lossless: ``"".join(result) == text``. The boundary newline stays at
+    Lossless: ``"".join(result) == text``, but for a language mark across a
+    boundary. The boundary newline stays at
     the end of the earlier segment. A single line longer than the cap is
     hard-cut at the cap.
     """
     if text is None or len(text) <= cap:
         return [text]
     segments = []
-    rest = text
+    rest = seen = language_marks.visible(text)
     while len(rest) > cap:
         cut = rest.rfind("\n", 0, cap)
         cut_at = cut + 1 if cut != -1 else cap
@@ -44,6 +49,8 @@ def split_text_at_cap(text, cap=NODE_CHAR_CAP):
         rest = rest[cut_at:]
     if rest:
         segments.append(rest)
+    if seen != text:
+        return language_marks.shared_out(text, segments)
     return segments
 
 
@@ -66,7 +73,7 @@ def split_node_into_chain(node, segments=None):
     from backend.utils.tokens import approximate_token_count
 
     if segments is None:
-        segments = split_text_at_cap(node.get_content())
+        segments = split_text_at_cap(node.get_raw_content())
     if len(segments) <= 1:
         return []
 

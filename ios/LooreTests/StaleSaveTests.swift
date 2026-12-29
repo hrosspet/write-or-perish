@@ -13,17 +13,17 @@ private func json(_ body: [String: Any]) -> String {
 final class EditFormBaseTests: StubbedAppTestCase {
     private let openedOn = "Call the bank on Monday.\r\n- [ ] deploy\n"
 
-    private func nodeJSON(_ content: String, privacy: String = "private") -> String {
-        json(["id": 9, "content": content, "node_type": "user", "user": ["id": 5, "username": "seowriter"],
+    private func nodeJSON(_ content: String, raw: String? = nil, privacy: String = "private") -> String {
+        json(["id": 9, "content": content, "raw_content": raw ?? NSNull(), "node_type": "user", "user": ["id": 5, "username": "seowriter"],
               "privacy_level": privacy, "ai_usage": "chat", "child_count": 0, "children": [], "ancestors": []])
     }
 
     /// An edit form opened on `openedOn`; the server's entry is `current`
     /// (the same unless a test says otherwise) and its draft `draftJSON`.
-    private func editForm(current: String? = nil, draftJSON: String? = nil,
+    private func editForm(current: String? = nil, raw: String? = nil, draftJSON: String? = nil,
                           pagePrivacy: PrivacyLevel = .private, entryPrivacy: String = "private",
                           put: @escaping (URLRequest) -> StubResponse) -> (NodeFormModel, () -> NodeFormResult?) {
-        let node = nodeJSON(current ?? openedOn, privacy: entryPrivacy)
+        let node = nodeJSON(current ?? openedOn, raw: raw, privacy: entryPrivacy)
         StubURLProtocol.install { request in
             let path = request.url?.path(percentEncoded: true)
             if request.httpMethod == "PUT" { return put(request) }
@@ -147,6 +147,21 @@ final class EditFormBaseTests: StubbedAppTestCase {
         XCTAssertEqual(body(of: "POST /api/drafts/")?["base_content"] as? String, current)
         await model.submit()
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["base_content"] as? String, current)
+    }
+
+    // The marks of other languages (A.260) aren't shown on the page; the form
+    // opens the text that has them and names it as its base.
+    func testTheFormOpensTheTextWithLanguageMarks() async {
+        let raw = "You wrote <lang cs>řeka</lang>."
+        let (model, _) = editForm(current: "You wrote řeka.", raw: raw) { _ in
+            .json(200, #"{"node":{"id":9,"content":"saved"},"descendants_updated":0}"#)
+        }
+        await model.start()
+        XCTAssertEqual(model.content, raw)
+        model.content = raw + " Yes."
+        await model.submit()
+        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["base_content"] as? String, raw)
+        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["content"] as? String, raw + " Yes.")
     }
 
     // #799 second review, 1: the thread page still shows Public; the entry was

@@ -7,6 +7,7 @@ boundary. Unique per author — the permalink shape is /u/<username>/<slug>.
 import re
 import unicodedata
 
+from backend.utils.language_marks import visible
 from backend.utils.privacy import PrivacyLevel
 
 MAX_SLUG_CHARS = 60
@@ -65,7 +66,7 @@ def generate_unique_public_slug(owner_id, content):
     """Slug for a new public node, deduped per owner (-2, -3, …)."""
     from backend.models import Node
 
-    base = slugify(content) or "shared"
+    base = slugify(visible(content)) or "shared"
     candidate = base
     suffix = 2
     while Node.query.filter_by(

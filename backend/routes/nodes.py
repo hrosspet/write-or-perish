@@ -1,5 +1,6 @@
 from flask import Blueprint, request, jsonify, current_app
 from flask_login import login_required, current_user
+from backend.utils import language_marks
 from backend.utils.error_privacy import describe_exception
 from backend.models import (
     Node, NodeVersion, UserPrompt, UserProfile, UserTodo,
@@ -932,6 +933,10 @@ def update_node(node_id):
     # from two tabs can't both pass the check. A Save whose text is the
     # one it was opened on (only privacy or AI usage changed) has no text
     # of its own to save: the entry keeps its text, whatever it is now.
+    # The text is the one people see, unless the form was opened on the one
+    # with language marks (raw_content): then they are the person's to
+    # change. Otherwise those outside the change stay (a tick, a phone app
+    # that doesn't know them).
     from backend.utils.content_base import (
         base_content_of, content_changed_response)
     base_content, bad_base = base_content_of(data)
@@ -940,8 +945,10 @@ def update_node(node_id):
     if base_content is not None:
         node = Node.query.filter_by(id=node.id).populate_existing() \
             .with_for_update().one()
-        stored = node.get_content()
-        if stored != base_content and (
+    stored = node.get_raw_content()
+    edits_marks = base_content is not None and base_content == stored
+    if base_content is not None:
+        if base_content not in (stored, language_marks.visible(stored)) and (
                 new_content != base_content
                 or _widens_access(node, data)):
             # A text made on an older version, or a setting that lets more
@@ -951,12 +958,14 @@ def update_node(node_id):
             return content_changed_response()
         if new_content == base_content:
             new_content = stored if stored is not None else new_content
+    if not edits_marks:
+        new_content = language_marks.carried(stored, new_content)
 
     # Edits don't auto-split (re-parenting children mid-edit would be
     # surprising); above-cap content is rejected and the UI guides the
     # user to split into separate entries instead.
     from backend.utils.node_split import NODE_CHAR_CAP
-    if len(new_content) > NODE_CHAR_CAP:
+    if len(language_marks.visible(new_content)) > NODE_CHAR_CAP:
         return jsonify({
             "error": (
                 f"Content exceeds the {NODE_CHAR_CAP:,}-character "
@@ -970,7 +979,7 @@ def update_node(node_id):
     from backend.utils.ca_feed import READ_PROMPT_KEYS
     if (node.get_prompt_key() in READ_PROMPT_KEYS
             and getattr(current_user, "is_admin", False) is not True
-            and (new_content or "").strip() != (node.get_content() or "").strip()):
+            and (new_content or "").strip() != (stored or "").strip()):
         return jsonify({"error": "This prompt can't be changed."}), 403
 
     old_privacy, old_ai_usage = node.privacy_level, node.ai_usage
@@ -1046,7 +1055,7 @@ def update_node(node_id):
 
     # Resolved text BEFORE any artifact change: for a system node this is
     # the pinned prompt's content, which is also what the editor showed.
-    old_content = node.get_content()
+    old_content = node.get_raw_content()
     # A settings-only edit (privacy / AI usage; text untouched) must not
     # detach the prompt: the editor round-trips the resolved prompt text,
     # so treating it as "new content" copied the whole agentic prompt into
@@ -1104,7 +1113,8 @@ def update_node(node_id):
         # The :::share blocks saved from this node, and an AI proposal's
         # pending share, follow the edited text (utils/share).
         from backend.utils.share import sync_share_state_after_edit
-        sync_share_state_after_edit(node, old_content, new_content)
+        sync_share_state_after_edit(node, language_marks.visible(old_content),
+                                    language_marks.visible(new_content))
 
     # Optional cascade, chosen in the edit dialog when the node has replies:
     # the same privacy / AI-usage change applied to every alive reply below
@@ -1144,7 +1154,8 @@ def update_node(node_id):
             # as they are (nodes published before this rule).
             refusal = publish_refusal(
                 new_content, current_user.id, becoming_public=becoming,
-                skip_ids=find_quote_ids(old_content or ""))
+                skip_ids=find_quote_ids(
+                    language_marks.visible(old_content or "")))
         if refusal is not None:
             db.session.rollback()
             return refusal
@@ -1244,9 +1255,15 @@ def _focal_own_fields(node, viewer_id):
     every descendant decrypted) only for the UI to keep the node's own
     fields and refetch the rest. *viewer_id* is the user the response is
     for: fields that belong to the node's owner alone go to them only."""
+    raw = node.get_raw_content()
     data = {
         "id": node.id,
-        "content": node.get_content(),
+        "content": language_marks.visible(raw),
+        # What the edit window opens, for who may edit the entry: the text
+        # with its language marks (utils/language_marks). None when it has
+        # none, and for anyone else.
+        "raw_content": raw if (raw != language_marks.visible(raw)
+                               and can_user_edit_node(node)) else None,
         "node_type": node.node_type,
         "created_at": iso_utc(node.created_at),
         "updated_at": iso_utc(node.updated_at),
