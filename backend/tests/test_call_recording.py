@@ -52,11 +52,11 @@ def _entry(user, text, status="completed"):
 
 
 def _rest(user, texts, parent=None, let_go=0):
-    """The recording, finalizing: one completed chunk for each of *texts*
+    """The recording that runs along: one completed chunk for each of *texts*
     after *let_go* chunks that were answered."""
     draft = Draft(user_id=user.id, session_id=SESSION, label="Voice",
                   parent_id=parent.id if parent else None,
-                  streaming_status="finalizing", ai_usage="chat",
+                  streaming_status="recording", ai_usage="chat",
                   streaming_mime_type="audio/webm")
     draft.set_content("")
     _db.session.add(draft)
@@ -72,6 +72,9 @@ def _rest(user, texts, parent=None, let_go=0):
 
 
 def _finalize(st, user, total, parent):  # noqa: F811
+    Draft.query.filter_by(session_id=SESSION).update(
+        {"streaming_status": "finalizing"})
+    _db.session.commit()
     result = st.finalize_draft_streaming(
         MagicMock(), SESSION, total, label="Voice", user_id=user.id,
         parent_id=parent.id if parent else None, model="gpt-5")

@@ -3,7 +3,7 @@ conversation, the recording that runs along with it, and what goes on with
 its entry when live is over before Stop."""
 import sys
 import types
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -97,6 +97,47 @@ class TestFinal:
                          key="k1")
         assert again.id == reply.id
 
+    def test_there_is_one_final_turn(self, call_app, alice, task_mod):  # noqa
+        """A client that goes on sending final turns gets no more replies."""
+        call = _start(call_app, alice)
+        entry, reply = _said(call_app, alice, call, "Good night.",
+                             final=True, key="k1")
+        started = task_mod.generate_llm_response.apply_async.call_count
+        for more in ({"key": "k2"}, {}, {"key": "k3", "replaces": entry.id},
+                     {"key": "k4", "after": "k1"},
+                     {"key": "k5", "promised": True, "parent_id": reply.id}):
+            refused = _turn(call_app, alice, call, "And one more.",
+                            final=True, **more)
+            assert refused.get_json()["code"] == "call_over", more
+        assert _turn(call_app, alice, call, "Good night.", final=True,
+                     key="k1").get_json()["reply_id"] == reply.id
+        assert len(_mine(alice)) == 1
+        assert (task_mod.generate_llm_response.apply_async.call_count
+                == started)
+
+    def test_a_recordings_words_start_no_reply_after_it(
+            self, call_app, alice):  # noqa: F811
+        """The live words were not usable: the entry's own recording comes,
+        but Stop was answered meanwhile."""
+        from backend.routes import call as routes
+        call = _start(call_app, alice)
+        entry, _ = _said(call_app, alice, call, "Good night.", key="k0")
+        parsed = live_call.read_call(call["call_id"], alice.id)
+        live_call.CallState(parsed).put(final="k1")
+        entry.set_content("Good night, Loore.")
+        entry.transcription_status = "completed"
+        Node.query.filter_by(parent_id=entry.id).update(
+            {"deleted_at": datetime.utcnow()})
+        _db.session.commit()
+        import time
+        with call_app.test_request_context(
+                "/", method="POST", data={"call_id": call["call_id"]}):
+            from flask_login import login_user
+            login_user(alice)
+            body, status = routes._with_transcript(
+                parsed, entry.id, time.monotonic() + 1)
+        assert status == 200 and body.get_json()["reply_id"] is None
+
     def test_without_words_there_is_nothing(self, call_app, alice):  # noqa
         call = _start(call_app, alice)
         assert _turn(call_app, alice, call, " ", final=True
@@ -108,7 +149,7 @@ class TestFinal:
         entry, reply = _said(call_app, alice, call, "Add milk to my list.")
         _written(reply, "I'll prepare it when you press Stop.")
         response = _turn(call_app, alice, call, "", final=True, promised=True,
-                         parent_id=reply.id)
+                         parent_id=reply.id, key="k1")
         body = response.get_json()
         assert response.status_code == 200 and body["entry_id"] is None
         change = _db.session.get(Node, body["reply_id"])
@@ -117,7 +158,7 @@ class TestFinal:
         assert args[:2] == (reply.id, change.id)
         assert kwargs == {"source_mode": "voice", "promised": True}
         again = _turn(call_app, alice, call, "", final=True, promised=True,
-                      parent_id=reply.id).get_json()
+                      parent_id=reply.id, key="k1").get_json()
         assert again["reply_id"] == change.id
 
     def test_a_promise_under_another_accounts_node(
@@ -157,6 +198,31 @@ class TestTheRecordingThatRunsAlong:
         entry, _ = _said(call_app, alice, call, "Hello.", session=SESSION)
         assert live_call.linked_entry(SESSION, alice.id)[1] == entry.id
         assert live_call.linked_entry(SESSION, alice.id + 1) is None
+
+    def test_only_the_one_that_began_with_the_call(
+            self, call_app, alice, later):  # noqa: F811
+        """A recording made later is not said to be part of an earlier
+        conversation, nor of a second one."""
+        first = _running(alice)
+        call = _start(call_app, alice)
+        entry, _ = _said(call_app, alice, call, "Hello.", session=SESSION)
+        other = "c" * 16
+        _running(alice, session=other)
+        _said(call_app, alice, call, "Hello again.", session=other,
+              replaces=entry.id)
+        assert live_call.linked_entry(other, alice.id) is None
+        # Another call does not take the first one's recording.
+        second = _start(call_app, alice)
+        _said(call_app, alice, second, "Hello.", session=SESSION)
+        assert live_call.linked_entry(SESSION, alice.id)[1] == entry.id
+        # One that began minutes before or after its call has none.
+        third = _start(call_app, alice)
+        late = _running(alice, session="d" * 16)
+        late.created_at = datetime.utcnow() + timedelta(minutes=5)
+        _db.session.commit()
+        _said(call_app, alice, third, "Hello.", session="d" * 16)
+        assert live_call.linked_entry("d" * 16, alice.id) is None
+        assert first.streaming_status == "recording"
 
     def test_what_was_answered_is_let_go_of(self, call_app, alice, later):  # noqa
         draft = _running(alice)
@@ -254,6 +320,7 @@ class TestTheRecordingThatRunsAlong:
 class TestTheRecordingGoesOn:
     """words_of_recording: what a finalized recording does with its entry."""
     def _entry(self, app, user, text):  # noqa: F811
+        _running(user)
         call = _start(app, user)
         entry, reply = _said(app, user, call, text, session=SESSION)
         return entry, reply
@@ -265,6 +332,38 @@ class TestTheRecordingGoesOn:
             entry, reply.id)
         assert words_of_recording(SESSION, "", alice) == (entry, reply.id)
 
+    def test_a_finished_answer_stays(self, call_app, alice, later):  # noqa
+        """The page crashed as they went on after it."""
+        entry, reply = self._entry(call_app, alice, "I was at the river.")
+        _written(reply, "How was it?")
+        new, answered = words_of_recording(
+            SESSION, "I was at the river. It was cold.", alice)
+        assert answered is None and new.parent_id == reply.id
+        assert new.get_content() == "It was cold."
+        assert _db.session.get(Node, reply.id).deleted_at is None
+
+    def test_once(self, call_app, alice, later):  # noqa: F811
+        """Its Stop is the call's: no live turn after it, and no second
+        recording of it."""
+        call = _start(call_app, alice)
+        _running(alice)
+        entry, _ = _said(call_app, alice, call, "Hello.", session=SESSION)
+        assert live_call.take_rest(SESSION, alice.id)[1] == entry.id
+        assert _turn(call_app, alice, call, "And").get_json()[
+            "code"] == "call_over"
+        assert _turn(call_app, alice, call, "And", final=True, key="k9"
+                     ).get_json()["code"] == "call_over"
+        assert live_call.take_rest(SESSION, alice.id)[1] == entry.id
+
+    def test_none_after_the_answer_to_stop(
+            self, call_app, alice, later):  # noqa: F811
+        call = _start(call_app, alice)
+        _running(alice)
+        _said(call_app, alice, call, "Hello.", session=SESSION)
+        # A client that keeps the recording for itself.
+        _said(call_app, alice, call, "Good night.", final=True, key="k1")
+        assert live_call.take_rest(SESSION, alice.id) is None
+
     def test_more_was_said(self, call_app, alice, later):  # noqa: F811
         entry, reply = self._entry(call_app, alice, "I was at the river.")
         again, answered = words_of_recording(
@@ -275,7 +374,7 @@ class TestTheRecordingGoesOn:
         assert _db.session.get(Node, reply.id).deleted_at is not None
 
     def test_no_entry_yet(self, call_app, alice, later):  # noqa: F811
-        assert words_of_recording(SESSION, "Hello.", alice) is None
+        assert words_of_recording("e" * 16, "Hello.", alice) is None
         entry, _ = self._entry(call_app, alice, "Hello.")
         entry.deleted_at = datetime.utcnow()
         _db.session.commit()

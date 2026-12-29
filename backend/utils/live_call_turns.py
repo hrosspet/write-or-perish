@@ -310,11 +310,11 @@ def reply_under(entry, call, final=False):
 
 
 def entry_of_recording(session_id, user_id):
-    """The call that the recording *session_id* ran along with, and the
-    entry it belongs to: (call, entry or None), or None for a recording
-    without a call."""
-    from backend.utils.live_call import linked_entry
-    linked = linked_entry(session_id, user_id)
+    """Stop: the call that the recording *session_id* ran along with, and
+    the entry it belongs to: (call, entry or None), or None for a recording
+    without a call (live_call.take_rest)."""
+    from backend.utils.live_call import take_rest
+    linked = take_rest(session_id, user_id)
     if linked is None:
         return None
     return linked[0], call_entry(linked[1], linked[0])
@@ -335,9 +335,13 @@ def words_of_recording(session_id, transcript, user):
     answered = reply_under(entry, call)
     if answered is not None:
         reply = db.session.get(Node, answered)
-        if reply.llm_task_status != "failed" and not (transcript and new_words(
-                entry.get_content() or "", transcript).strip()):
+        new = transcript and new_words(
+            entry.get_content() or "", transcript).strip()
+        if reply.llm_task_status != "failed" and not new:
             return entry, answered
+        if reply.llm_task_status == "completed":
+            # Most likely heard: it stays, and they went on after it.
+            return new_entry(call, user, new, reply), None
     if not transcript and answered is None:
         return entry, None
     return go_on_with(entry, call, user,

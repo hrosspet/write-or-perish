@@ -333,14 +333,59 @@ def is_promised(reply_id):
 LINK_SECONDS = 14 * 24 * 3600
 
 
+# INTRODUCED HEURISTIC: a recording and the call it runs along with begin in
+# one press; the two requests are never further apart than this.
+SAME_PRESS_SECONDS = 60
+
+
+def _may_link(session_id, call):
+    """A recording belongs to one call and a call has one recording, from
+    their common start: nothing recorded later is said to be part of an
+    earlier conversation."""
+    from backend.models import Draft
+    linked = linked_entry(session_id, call.user_id)
+    state = CallState(call)
+    known = state.get("session")
+    if linked is not None or known:
+        return (known in (None, "", session_id)
+                and (linked is None or linked[0].id == call.id)
+                and (linked is not None or known == session_id))
+    began = db.session.query(Draft.created_at).filter_by(
+        session_id=session_id, user_id=call.user_id,
+        streaming_status="recording").scalar()
+    if began is None or abs(
+            (began - call.started).total_seconds()) > SAME_PRESS_SECONDS:
+        return False
+    state.put(session=session_id)
+    return True
+
+
 def link_recording(session_id, call, entry_id):
     """The sound of recording *session_id* (what of it is not let go of)
-    was said in *entry_id*; None: in no entry yet."""
+    was said in *entry_id*; None: in no entry yet. Only for the recording
+    that began with *call*."""
+    if not _may_link(session_id, call):
+        return
     key = f"loore:call:recording:{session_id}"
     started = int(call.started.replace(tzinfo=timezone.utc).timestamp())
     _quietly("linking a recording", lambda r: r.set(
         key, json.dumps([call.id, call.user_id, started, call.root,
                          entry_id]), ex=LINK_SECONDS))
+
+
+def take_rest(session_id, user_id):
+    """Stop of the recording *session_id*, which goes on after live was
+    over: (Call, entry id or None) of the conversation it is the rest of,
+    or None when it is a recording of its own. The call then takes no turn
+    any more, and one that had its answer to Stop has no rest."""
+    linked = linked_entry(session_id, user_id)
+    if linked is None:
+        return None
+    state, mine = CallState(linked[0]), f"rec:{session_id}"
+    if state.get("final") not in (None, "", mine):
+        return None
+    state.put(final=mine)
+    return linked
 
 
 def linked_entry(session_id, user_id):

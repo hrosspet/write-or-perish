@@ -6,6 +6,8 @@ The limit keeps its numbers. What a person says from Record to Stop is ONE
 of their turns, however many short entries it becomes: entries name the
 conversation they were said in (Node.started_from, live_call.call_mark), so
 the count does not depend on Stop being pressed, on the page, or on Redis.
+A conversation has one usual reply (to Stop), and a recording is the rest of
+the one conversation it began with (live_call.link_recording), once.
 All live conversations together last at most LIVE_MINUTES, from each one's
 start to its last request, counted from the account's own cost rows: the
 page says nothing about it, and two windows at once count twice.
@@ -27,12 +29,28 @@ from backend.extensions import db
 from backend.models import APICostLog, Node
 from backend.utils import free_period as fp
 from backend.utils.live_call import (
-    _transcription_row, call_mark, cost_ref, read_call)
+    ENTRY_MARK, _transcription_row, call_mark, call_of_reply, cost_ref,
+    read_call)
 
 # INTRODUCED CONSTANT (Peter is asked about it): the minutes of live
 # conversation before the start, altogether. Setting
 # FIRST_REFLECTION_LIVE_MINUTES.
 LIVE_MINUTES = 20
+
+# INTRODUCED HEURISTICS that bound what one account can use before the
+# start, whatever a client sends. Nobody meets them by talking
+# (frontend/src/call/simulation.limits.test.js holds lively conversations
+# against them).
+# Live turns are taken this long after the live time was used up: the last
+# answer, and going on before it begins.
+GRACE_SECONDS = 3 * 60
+# How often the entry the live time ended with is gone on with.
+AGAIN_AFTER = 8
+# Loore's live answers in all, those that were taken back after the model
+# had begun included. Shortly before, the conversation goes on as a
+# recording, so that the answer to Stop is always left.
+MAX_ANSWERS = 400
+ANSWERS_LEFT = 2 * AGAIN_AFTER
 
 LIVE_OVER_CODE = "live_time_used"
 LIVE_OVER_TEXT = ("The live conversation before your free period starts has "
@@ -92,6 +110,61 @@ def time_left(user, refl, call=None):
     return used_seconds(user, refl, call) < limit_seconds()
 
 
+def is_overdue(user, call):
+    """A bound call that goes on after the live time and its grace, by the
+    account's own rows: Redis is not asked."""
+    if not fp.before_start(user):
+        return False
+    refl = fp.first_reflection(user)
+    return refl is None or (used_seconds(user, refl, call)
+                            > limit_seconds() + GRACE_SECONDS)
+
+
+def _is_live(row):
+    return (row.started_from or "").startswith(ENTRY_MARK)
+
+
+def answers(user, refl, rows, reply_id=None):
+    """Loore's live answers before the start (*reply_id* not counted): the
+    replies there are under what was said live, and those that are gone
+    again (taken back, or "[listening]") but whose model call was paid.
+    The rows of the latter are purged; the cost rows name them, and nothing
+    else of the account's can be deleted before the start."""
+    said = {r.id for r in rows if _is_live(r)}
+    there = {r.id for r in rows if r.deleted_at is None}
+    replies = {r.id for r in rows if r.node_type == "llm"
+               and r.parent_id in said and r.id in there}
+    query = db.session.query(APICostLog.request_ref).filter(
+        APICostLog.user_id == user.id, APICostLog.cost_microdollars > 0,
+        APICostLog.request_ref.like("node:%"))
+    since = getattr(refl.record, "claimed_at", None)
+    if since is not None:
+        query = query.filter(APICostLog.created_at >= since)
+    paid = {int(ref[5:]) for (ref,) in query.distinct()
+            if ref[5:].isdigit()}
+    return len((replies | (paid - there)) - {reply_id})
+
+
+def answer_allowed(user, refl, rows, parent_id, reply_id=None):
+    """Whether something said live may get (another) reply: not past
+    MAX_ANSWERS, and none in a conversation that had the usual reply to its
+    Stop, which closes it."""
+    by_id = {r.id: r for r in rows}
+    said = by_id.get(parent_id)
+    said = fp._chain_head(said, by_id) if said is not None else None
+    if said is None or not _is_live(said):
+        return True
+    same = {r.id for r in rows if r.started_from == said.started_from}
+    parts = {r.id for r in rows if fp._chain_head(r, by_id).id in same}
+    under = [r.id for r in rows if r.node_type == "llm"
+             and r.parent_id in parts and r.deleted_at is None
+             and r.llm_task_status not in fp._FAILED and r.id != reply_id]
+    if under and any(call_of_reply(node) is None for node in
+                     Node.query.filter(Node.id.in_(under))):
+        return False
+    return answers(user, refl, rows, reply_id) < MAX_ANSWERS
+
+
 def has_entry(call):
     """Whether *call* has an entry already: then it is one of the counted
     turns, and may go on."""
@@ -113,7 +186,8 @@ def after_this_answer(user, call, entry):
             or fp.conversation_tokens(entry)
             >= fp.caps_config().conversation):
         return "close"
-    if time_left(user, refl, call):
+    if time_left(user, refl, call) and answers(
+            user, refl, fp._rows_of(user, refl)) < MAX_ANSWERS - ANSWERS_LEFT:
         return None
     return "close" if usage.turns >= usage.turn_limit else "record"
 

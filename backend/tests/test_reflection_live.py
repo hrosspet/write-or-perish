@@ -2,6 +2,7 @@
 (utils/reflection_live): the gate opens the call's requests for that thread
 only, what is said from Record to Stop is one turn, and live time has a
 limit of its own, counted by the server."""
+import json
 import types
 from datetime import datetime, timedelta
 
@@ -59,7 +60,10 @@ def _said(user, parent, call=None, text="words"):
     reply = Node(user_id=user.id, human_owner_id=user.id, node_type="llm",
                  parent_id=entry.id, privacy_level="private",
                  ai_usage="chat", llm_model="gpt-5",
-                 llm_task_status="completed")
+                 llm_task_status="completed",
+                 tool_calls_meta=json.dumps(
+                     [{"name": live_call.CALL_MARKER, "call": call.id}])
+                 if call else None)
     reply.set_content("An answer.")
     _db.session.add(reply)
     _db.session.commit()
@@ -194,6 +198,65 @@ class TestOneTurn:
             assert _closed(refused) and refused["reason"] == (
                 free_period.LIMIT_REASON)
 
+    def _taken_back(self, user, how_many, start=100_000):
+        """Replies the person went on over: their rows are purged, their
+        model calls were paid."""
+        for n in range(how_many):
+            _db.session.add(APICostLog(
+                user_id=user.id, model_id="gpt-5", cost_microdollars=5,
+                request_type="conversation", request_ref=f"node:{start + n}"))
+        _db.session.commit()
+
+    def test_answers_taken_back_have_a_bound(self, live, monkeypatch):
+        monkeypatch.setattr(reflection_live, "MAX_ANSWERS", 30)
+        mara, root, opening = _held()
+        call, _, entry, last = _conversation(mara, root, opening, entries=2)
+        refl = free_period.first_reflection(mara)
+        rows = free_period._rows_of(mara, refl)
+        assert reflection_live.answers(mara, refl, rows) == 2
+        self._taken_back(mara, 11)
+        assert reflection_live.answers(mara, refl, rows) == 13
+        fresh = Node(user_id=mara.id, human_owner_id=mara.id,
+                     node_type="user", parent_id=last.id, ai_usage="chat",
+                     privacy_level="private",
+                     started_from=entry.started_from)
+        fresh.set_content("And")
+        _db.session.add(fresh)
+        _db.session.commit()
+        # Shortly before, the conversation goes on as a recording.
+        assert reflection_live.after_this_answer(mara, call, fresh) is None
+        self._taken_back(mara, 2, start=200_000)
+        assert reflection_live.after_this_answer(
+            mara, call, fresh) == "record"
+        assert free_period.reply_allowed(mara, fresh.id)
+        self._taken_back(mara, 15, start=300_000)
+        assert not free_period.reply_allowed(mara, fresh.id)
+        # A recording of their own still gets its reply.
+        recorded, _ = _said(mara, last)
+        Node.query.filter_by(parent_id=recorded.id).delete()
+        _db.session.commit()
+        assert free_period.reply_allowed(mara, recorded.id)
+
+    def test_the_reply_to_stop_closes_the_conversation(self, live):
+        """However it is asked for (a second final turn, an old recording,
+        the thread page), what was said in it gets no other one."""
+        mara, root, opening = _held()
+        call, _, entry, last = _conversation(mara, root, opening, entries=2)
+        more = Node(user_id=mara.id, human_owner_id=mara.id,
+                    node_type="user", parent_id=last.id, ai_usage="chat",
+                    privacy_level="private", started_from=entry.started_from)
+        more.set_content("And")
+        _db.session.add(more)
+        _db.session.commit()
+        assert free_period.reply_allowed(mara, more.id)
+        final = Node(user_id=mara.id, human_owner_id=mara.id,
+                     node_type="llm", parent_id=entry.id, llm_model="gpt-5",
+                     llm_task_status="completed", privacy_level="private",
+                     ai_usage="chat")
+        _db.session.add(final)
+        _db.session.commit()
+        assert not free_period.reply_allowed(mara, more.id)
+
     def test_an_answer_taken_back_is_no_failure(self, live):
         mara, root, opening = _held()
         call, _, entry, _ = _conversation(mara, root, opening, entries=1)
@@ -267,6 +330,25 @@ class TestLiveTime:
         mara, root, opening = _held()
         call, _ = _call(mara, root, minutes_ago=minutes)
         assert self._last(live, mara, call, turns)[1] == then
+
+    def test_a_call_that_goes_on_after_it(self, live, monkeypatch):
+        """The bounds are the server's: a client that never stops asking."""
+        from backend.routes import call as routes
+        mara, root, opening = self._held()
+        call, _ = _call(mara, root, minutes_ago=21)
+        entry, _ = _said(mara, opening, call)
+        state = live_call.CallState(call)
+        state.put(then=entry.id)
+        # The last entry may be gone on with, a few times; nothing else.
+        assert not routes._goes_on(call, state, mara, None)
+        for _ in range(reflection_live.AGAIN_AFTER - 1):
+            assert routes._goes_on(call, state, mara, entry.id)
+        assert not routes._goes_on(call, state, mara, entry.id)
+        # And without what Redis knew: the time is over.
+        late, _ = _call(mara, root, minutes_ago=24)
+        fresh = live_call.CallState(late)
+        assert not routes._goes_on(late, fresh, mara, None)
+        assert not routes._goes_on(late, fresh, mara, entry.id)
 
     def test_the_recorded_time_ends_it_too(self, live):
         mara, root, opening = _held()

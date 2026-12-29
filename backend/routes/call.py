@@ -284,9 +284,10 @@ def _turn(call, state, key, data, received):
     if not text and not recording and not promised:
         return {"error": "There are no words in this turn.",
                 "code": "empty"}, 400
-    if state.get("final") and not final:
-        # A turn that was still on its way when they pressed Stop: its
-        # words came with the final one.
+    ended = state.get("final")
+    if ended and not (final and key and ended == key):
+        # Stop was answered, or is being: only that request may come again.
+        # (A turn that was still on its way: its words came with that one.)
         return CALL_OVER
     try:
         parent_id, replaces = _id(data.get("parent_id")), _id(
@@ -294,13 +295,11 @@ def _turn(call, state, key, data, received):
     except ValueError:
         return NOT_FOUND
     if final:
-        state.put(final=1)
+        state.put(final=key or "-")
         if replaces is None and isinstance(data.get("after"), str):
             earlier = state.get(f"e:{data['after']}")
             replaces = int(earlier) if earlier else None
-    elif state.get("then") and state.get("then") != str(replaces):
-        # The live time was used up with the entry before; only that one
-        # may still be gone on with.
+    elif not _goes_on(call, state, user, replaces):
         return LIVE_OVER
     session = _session(data)
     if not text and not recording:
@@ -333,6 +332,24 @@ def _turn(call, state, key, data, received):
         return _final_reply(call, state, user, entry, session, marks,
                             promised)
     return _reply(call, state, user, entry, data.get("silent") is True, marks)
+
+
+def _goes_on(call, state, user, replaces):
+    """Whether a live turn is still taken. Before the start of a free
+    period the live time ends (utils/reflection_live): the entry it ended
+    with may be gone on with a few times, and nothing after it. A call's
+    final turn is not asked: there is one, so it is the one entry more."""
+    from backend.utils import reflection_live
+    if call.root is None:
+        return True
+    if reflection_live.is_overdue(user, call):
+        return False
+    last = state.get("then")
+    if not last:
+        return True
+    again = int(state.get("again") or 0) + 1
+    state.put(again=again)
+    return last == str(replaces) and again <= reflection_live.AGAIN_AFTER
 
 
 def _final_reply(call, state, user, entry, session=None, marks=None,
@@ -560,8 +577,7 @@ def entry_audio(entry_id):
     ``?transcribe=1``: its words come from this recording. The answer
     waits for them (up to TRANSCRIPT_WAIT_SECONDS) and starts the reply,
     unless the form says ``reply=0`` (the call has ended):
-    ``{entry_id, reply_id, text}``. ``final=1`` (and ``promised=1``): it is
-    the usual Voice reply after Stop, as for a turn. 202 with ``reply_id`` null when the
+    ``{entry_id, reply_id, text}``. 202 with ``reply_id`` null when the
     transcript takes longer; it still reaches the entry.
 
     When the person went on with an entry whose words came from its
@@ -696,7 +712,6 @@ def _with_transcript(call, entry_id, deadline):
                         "error": entry.transcription_error
                         or "Loore couldn't hear any words in this.",
                         "code": "no_words"}), 422
-    final = request.form.get("final") == "1"
     if request.form.get("reply") == "0":
         return jsonify({"entry_id": entry_id, "reply_id": None,
                         "text": text})
@@ -710,15 +725,13 @@ def _with_transcript(call, entry_id, deadline):
                 # They went on meanwhile: the reply comes after that
                 # recording.
                 return _still_transcribing(entry_id)
-            started = reply_under(entry, call, final)
+            started = reply_under(entry, call)
             if started is not None:
                 body, code = {"entry_id": entry_id,
                               "reply_id": started}, 200
-            elif final:
-                state.put(final=1)
-                body, code = _final_reply(
-                    call, state, _user(), entry, _session(request.form),
-                    promised=request.form.get("promised") == "1")
+            elif state.get("final"):
+                # Stop has its own answer.
+                body, code = {"entry_id": entry_id, "reply_id": None}, 200
             else:
                 body, code = _reply(call, state, _user(), entry,
                                     request.form.get("silent") == "1",

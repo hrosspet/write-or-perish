@@ -1225,8 +1225,9 @@ def failed_replies(rows, user, reply_id=None):
     *reply_id* left out): a conversation cost row of the reply
     ("node:<id>") with a cost. A failure that cost nothing (an outage, a
     refusal for an account reason, a 429) is not counted, nor is a reply of
-    a live conversation that was taken back because the person went on. One
-    query, only when a reply failed."""
+    a live conversation that was taken back because the person went on
+    (those have a bound of their own, utils/reflection_live). One query,
+    only when a reply failed."""
     from backend.utils.live_call import ENTRY_MARK
     live = {r.id for r in rows if (r.started_from or "").startswith(
         ENTRY_MARK)}
@@ -1310,6 +1311,10 @@ def reply_allowed(user, parent_id, reply_id=None):
     if parent is None or split_chain_tip(parent).id != parent_id:
         return False
     if live_reply_under(parent_id):
+        return False
+    from backend.utils import reflection_live
+    if not reflection_live.answer_allowed(user, refl, rows, parent_id,
+                                          reply_id):
         return False
     before = reflection_usage(user, refl, rows=rows, exclude_id=reply_id,
                               before_id=parent_id)

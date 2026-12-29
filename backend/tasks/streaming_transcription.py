@@ -1830,7 +1830,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         no_text = (user_id and model and label == 'Voice'
                    and not full_transcript.strip())
         if no_text and live is not None:
-            if _live_entry(session_id, user_id)[1] is not None:
+            if (_live_entry(session_id, user_id) or live)[1] is not None:
                 # Its entry has words already, written down live: they are
                 # answered, with a note of what could not be.
                 full_transcript = (final_content if failed_chunks
