@@ -138,9 +138,9 @@ final class CallLeakTests: XCTestCase {
         for _ in 0..<5 { hear(room, speech: false, over: room) }
     }
 
-    private func begin(_ room: Double, knowsLeak: Bool = true) {
+    private func begin(_ room: Double, isLoudspeaker: Bool = true) {
         detector = CallVoiceDetector()
-        if knowsLeak { detector.leaks(fromTheLoudspeaker: true) }
+        detector.leaks(fromTheLoudspeaker: isLoudspeaker)
         sureOverLoore = 0
         for _ in 0..<4 { hear(room, speech: false, over: room) }
     }
@@ -159,9 +159,10 @@ final class CallLeakTests: XCTestCase {
         XCTAssertEqual(sureOverLoore, 0)
     }
 
-    /// These levels are the ones that went wrong: as on the web, it happens all the time.
+    /// These levels are the ones that went wrong: where no leak is expected they are taken
+    /// for somebody.
     func testWithoutTheLeakItDoes() {
-        begin(Self.quietRoom, knowsLeak: false)
+        begin(Self.quietRoom, isLoudspeaker: false)
         Self.quietAnswers.forEach { loore($0, room: Self.quietRoom) }
         XCTAssertGreaterThan(sureOverLoore, 10)
     }
@@ -202,8 +203,10 @@ final class CallLeakTests: XCTestCase {
         for _ in 0..<30 {
             if hear(-27, speech: true, over: -99).contains(where: { $0.voice && $0.sure }) {
                 mistakes += 1
-                hear(-97, speech: false, over: -99)
-                detector.wasNothing()
+                // Its words come a second later, and Loore goes on meanwhile.
+                hear(-97, speech: false, over: -99, frames: 12)
+                hear(-46, speech: true, over: -99)
+                detector.lessSensitive()
             }
         }
         XCTAssertGreaterThan(mistakes, 0)

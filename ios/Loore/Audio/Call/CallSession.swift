@@ -271,7 +271,6 @@ final class CallSession {
             player.hold()
         case .louder:
             noteLevels("Loore is as loud as before")
-            detector.wasNothing()
             player.louder()
         case .silence: player.silence()
         case .stop(let replyId, let heard, let ended): server.stopReply(replyId, heard: heard, ended: ended)

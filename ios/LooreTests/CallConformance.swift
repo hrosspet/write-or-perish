@@ -269,7 +269,10 @@ enum CallConformance {
             "RISE_MS": CallVoice.riseMs, "FAINTEST": CallVoice.faintest,
             "BEGIN_FRAMES": Double(CallVoice.beginFrames), "END_MS": CallVoice.endMs,
             "OVER_LOORE": CallVoice.overLoore, "OVER_LOORE_STEP": CallVoice.overLooreStep,
-            "OVER_LOORE_MOST": CallVoice.overLooreMost, "STEADY_MS": CallVoice.steadyMs,
+            "LEAK_AT_FIRST": CallVoice.leakAtFirst, "LEAK_MOST": CallVoice.leakMost,
+            "OVER_LEAK": CallVoice.overLeak, "OVER_LEAK_FRAMES": Double(CallVoice.overLeakFrames),
+            "STILL_OVER_LEAK": CallVoice.stillOverLeak, "LEARN_LEAK": CallVoice.learnLeak,
+            "FORGET_LEAK": CallVoice.forgetLeak, "RECOVER_MS": CallVoice.recoverMs, "STEADY_MS": CallVoice.steadyMs,
             "STEADY": CallVoice.steady, "WINDOW_MS": CallVoice.windowMs, "LEARN_UP": CallVoice.learnUp,
             "TONE": CallVoice.tone, "TONE_FRAMES": Double(CallVoice.toneFrames),
             "TONE_WITHIN": Double(CallVoice.toneWithin), "TONELESS_MS": CallVoice.tonelessMs,
@@ -299,6 +302,9 @@ enum CallConformance {
                     if got != change { return differs(got as Any) }
                 } else if let asked = step as? JSON {
                     if let dip = number(asked["dip"]), dip != detector.dip { return differs(detector.dip) }
+                    if let leak = number(asked["leak"]), abs(leak - detector.leak) > 1e-4 {
+                        return differs(detector.leak)
+                    }
                     if let room = number(asked["room"]), abs(room - (detector.room ?? 0)) > 1e-4 {
                         return differs(detector.room as Any)
                     }
@@ -308,6 +314,8 @@ enum CallConformance {
                     case "alone": detector.loore(false)
                     case "less": detector.lessSensitive()
                     case "as": detector.asSensitive()
+                    case "leaks": detector.leaks(fromTheLoudspeaker: true)
+                    case "no leak": detector.leaks(fromTheLoudspeaker: false)
                     case "reset": detector.reset()
                     default: return differs("unknown")
                     }
