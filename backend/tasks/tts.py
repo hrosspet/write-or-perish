@@ -197,6 +197,15 @@ class TTSBadAudio(Exception):
     is not temporary, so it stays when #382's workaround goes."""
 
 
+class SpeechStopped(Exception):
+    """A live call: the person began to speak, so the part is given up.
+    ``seconds``: the audio received until then, which is paid."""
+
+    def __init__(self, seconds=0.0):
+        super().__init__(f"stopped after {seconds:.1f} s of audio")
+        self.seconds = seconds
+
+
 # The name as speech should say it. "Loore" is read with a long "oo" by
 # the speech model; "Lore" sounds right (Peter, 2026-12-08). Only the text
 # of the request changes: what is stored and shown keeps "Loore", and a
@@ -216,10 +225,97 @@ def spoken_text(text):
     return _SPOKEN_NAME.sub(_spoken_name, text or "")
 
 
-def _stream_speech(client, text, path, mark=None):
+# A part that ends inside a sentence, and the one that goes on with it (a
+# live call): the speech model leaves 0.05 to 0.6 s of silence before a
+# part and 0.1 to 0.9 s after it. INTRODUCED CONSTANTS: what stays of it,
+# together about the pause at a comma in one reading (0.2 to 0.6 s,
+# measured on five sentences); how much of an end is looked at.
+PAUSE_KEPT_BEFORE_MS = 100
+PAUSE_KEPT_AFTER_MS = 200
+EDGE_MS = 1500
+# One frame of the Speech API's MP3 (24 kHz, 128 kbit/s, constant).
+MP3_FRAME_MS = 24
+MP3_FRAME_BYTES = 384
+
+
+class SpeechAsReceived:
+    """A part's MP3 as it came, for a live call: how long it is follows
+    from its size (the rate is constant), so the part is on its way to
+    the person before the decoder has started (0.15 to 0.5 s). Decoded for
+    the joined file, after the last part."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def __len__(self):
+        return int(len(self.data) * 1000 / TTS_MP3_BYTES_PER_SEC)
+
+    def decoded(self):
+        return AudioSegment.from_file(io.BytesIO(self.data), format="mp3")
+
+    def without_silence(self, start=False, end=False):
+        """The same with only a short pause at its *start* or *end*. Whole
+        frames are left out, nothing is encoded again; a file that is not
+        made of frames of the usual size stays as it is."""
+        data = self.data
+        if (len(data) % MP3_FRAME_BYTES or not all(
+                _is_mp3(data[i:i + 2])
+                for i in range(0, len(data), MP3_FRAME_BYTES))):
+            return self
+        frames = EDGE_MS // MP3_FRAME_MS * MP3_FRAME_BYTES
+        if end:
+            quiet = _quiet_ms(data[-frames:], at_end=True)
+            cut = max(0, quiet - PAUSE_KEPT_AFTER_MS) // MP3_FRAME_MS
+            data = data[:len(data) - cut * MP3_FRAME_BYTES]
+        if start:
+            quiet = _quiet_ms(data[:frames], at_end=False)
+            cut = max(0, quiet - PAUSE_KEPT_BEFORE_MS) // MP3_FRAME_MS
+            data = data[cut * MP3_FRAME_BYTES:]
+        return SpeechAsReceived(data)
+
+
+def _quiet_ms(data, at_end):
+    """The silence at the start or the end of a short piece of MP3, in
+    ms: below a twentieth of its loud places, or a floor. 0 when it can't
+    be told."""
+    import array
+    import subprocess
+    try:
+        pcm = subprocess.run(
+            ["ffmpeg", "-v", "quiet", "-f", "mp3", "-i", "pipe:0",
+             "-f", "s16le", "-ac", "1", "-ar", "8000", "pipe:1"],
+            input=data, capture_output=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    samples = array.array("h", pcm[:len(pcm) // 2 * 2])
+    step = 80       # 10 ms
+    levels = [max(map(abs, samples[i:i + step]))
+              for i in range(0, len(samples) - step + 1, step)]
+    if not levels:
+        return 0
+    loud = sorted(levels)[int(len(levels) * 0.95)]
+    floor = max(loud * 0.05, 160)
+    if loud <= floor:
+        return 0
+    for n, level in enumerate(reversed(levels) if at_end else levels):
+        if level > floor:
+            return n * 10
+    return 0
+
+
+def _is_mp3(data):
+    """Whether *data* begins as an MP3 does: a tag, or a frame."""
+    return data[:3] == b"ID3" or (
+        len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0)
+
+
+def _stream_speech(client, text, path, mark=None, stop=None):
     """One TTS call streamed to *path*; returns its decoded audio. Raises
     TTSCutOff, TTSSlowCall or TTSBadAudio instead of leaving incomplete or
-    unplayable audio as the result."""
+    unplayable audio as the result.
+
+    With *stop* (a live call): SpeechStopped as soon as *stop*() says so,
+    and the audio is returned as it came (SpeechAsReceived)."""
     started = _now()
     received = 0
     with client.with_options(max_retries=0).audio.speech \
@@ -229,9 +325,14 @@ def _stream_speech(client, text, path, mark=None):
     ) as resp:
         request_id = resp.headers.get("x-request-id")
         content_type = resp.headers.get("content-type")
+        if stop is not None and stop():
+            raise SpeechStopped()
         try:
             with open(path, "wb") as f:
                 for data in resp.iter_bytes():
+                    if stop is not None and stop():
+                        raise SpeechStopped(
+                            (received + len(data)) / TTS_MP3_BYTES_PER_SEC)
                     if mark is not None and received == 0:
                         mark("tts_first_byte")
                     f.write(data)
@@ -260,6 +361,10 @@ def _stream_speech(client, text, path, mark=None):
             f"request {request_id}: empty body ({content_type})")
     if mark is not None:
         mark("tts_last_byte")
+    if stop is not None:
+        data = Path(path).read_bytes()
+        if _is_mp3(data):
+            return SpeechAsReceived(data)
     return _decode_mp3(path, request_id, received, content_type)
 
 
@@ -275,7 +380,8 @@ def _decode_mp3(path, request_id, received, content_type):
             f"that do not decode as MP3") from e
 
 
-def synthesize_to_file(client, text, path, section_end=False, mark=None):
+def synthesize_to_file(client, text, path, section_end=False, mark=None,
+                       stop=None):
     """One TTS call written to *path* as MP3. Returns the AudioSegment; a
     chunk that closes a chapter gets the chapter-end silence, re-exported
     so chunked playback (which streams the file directly) has it too.
@@ -293,7 +399,10 @@ def synthesize_to_file(client, text, path, section_end=False, mark=None):
     attempts = TTS_SLOW_RETRIES + 1
     for attempt in range(1, attempts + 1):
         try:
-            segment = _stream_speech(client, text, path, mark=mark)
+            segment = (_stream_speech(client, text, path, mark=mark)
+                       if stop is None else
+                       _stream_speech(client, text, path, mark=mark,
+                                      stop=stop))
             break
         except ((TTSSlowCall, TTSCutOff, TTSBadAudio)
                 + _TTS_RETRIED_SDK_ERRORS) as e:
@@ -312,6 +421,8 @@ def synthesize_to_file(client, text, path, section_end=False, mark=None):
                 sentry_sdk.capture_message("Slow TTS call cancelled",
                                            level="warning")
     if section_end:
+        if isinstance(segment, SpeechAsReceived):
+            segment = segment.decoded()
         segment = segment + AudioSegment.silent(
             duration=CHAPTER_END_SILENCE_MS)
         segment.export(str(path), format="mp3", bitrate=TTS_MP3_BITRATE)
@@ -388,6 +499,8 @@ class SpeechAPIEngine:
     cost row is written (the benchmark script)."""
 
     name = "speech"
+    # A live call: asked while a part is received; True gives it up.
+    stop = None
 
     def __init__(self, api_key, cost_user_id=None, request_type="tts"):
         self.model, self.voice = TTS_MODEL, TTS_VOICE
@@ -396,12 +509,29 @@ class SpeechAPIEngine:
         self._request_type = request_type
 
     def synthesize(self, text, path, section_end=False, mark=None):
-        segment = synthesize_to_file(self._client, text, path,
-                                     section_end=section_end, mark=mark)
+        try:
+            segment = synthesize_to_file(
+                self._client, text, path, section_end=section_end, mark=mark,
+                **({"stop": self.stop} if self.stop is not None else {}))
+        except SpeechStopped as e:
+            Path(path).unlink(missing_ok=True)
+            if self._user_id is not None:
+                log_tts_cost(self._user_id, e.seconds, self._request_type)
+            raise
         if self._user_id is not None:
             log_tts_cost(self._user_id, len(segment) / 1000.0,
                          self._request_type)
         return segment
+
+    def open(self):
+        """Connect ahead (a live call): a request that costs nothing opens
+        the connection the first part then uses. A key that may only speak
+        is refused, over a connection that is open."""
+        try:
+            self._client.with_options(max_retries=0, timeout=5.0).models \
+                .retrieve(self.model)
+        except openai.APIStatusError:
+            pass
 
     def close(self):
         pass
@@ -491,9 +621,13 @@ class RealtimeSpeechEngine:
 
     def synthesize(self, text, path, section_end=False, mark=None):
         from backend.utils.realtime_speech import (
-            SAMPLE_RATE, RealtimeSpeechFailed)
+            SAMPLE_RATE, RealtimeSpeechFailed, RealtimeStopped)
         try:
             reading = self.speaker.speak(spoken_text(text), mark=mark)
+        except RealtimeStopped as e:
+            # Its cost is recorded (_record_reading).
+            raise SpeechStopped(e.reading.seconds if e.reading else 0.0
+                                ) from None
         except RealtimeSpeechFailed as e:
             Path(path).unlink(missing_ok=True)
             raise TTSCallFailed(str(e)) from e
@@ -560,6 +694,19 @@ class RealtimeSpeechEngine:
             request_type=self._request_type, request_ref="speech:check",
             audio_duration_seconds=seconds, cost_microdollars=cost))
         db.session.commit()
+
+    @property
+    def stop(self):
+        """A live call: asked while a part is read; True gives it up."""
+        return self.speaker.stop
+
+    @stop.setter
+    def stop(self, stopped):
+        self.speaker.stop = stopped
+
+    def open(self):
+        """Connect ahead (a live call)."""
+        self.speaker.open()
 
     def close(self):
         self.speaker.close()

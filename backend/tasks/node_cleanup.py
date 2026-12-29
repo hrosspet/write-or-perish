@@ -188,6 +188,8 @@ def _wipe_content_and_versions(node):
     # Edit drafts' copies of the entry's text (#799); their own text stays.
     Draft.query.filter_by(node_id=node.id).update(
         {"base_content": None}, synchronize_session=False)
+    # Where they spoke over it (a live call): says nothing without the text.
+    node.heard_chars = None
     # The files are gone; clear the URL columns too so the frontend
     # doesn't try to fetch them.
     node.audio_original_url = None

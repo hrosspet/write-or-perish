@@ -46,6 +46,7 @@ TASK_QUEUES = {
     "backend.tasks.llm_completion.generate_llm_response": _I,
     # Voice mode: the cache warm the reply waits for.
     "backend.tasks.llm_completion.prewarm_anthropic_cache": _I,
+    "backend.tasks.llm_completion.prewarm_live_call": _I,
     # Beat backstop that only re-dispatches stuck Read batch polls.
     "backend.tasks.llm_completion.resume_stuck_feed_batches": _B,
 

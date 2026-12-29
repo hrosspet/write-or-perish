@@ -795,7 +795,7 @@ def is_content_encrypted(content: str) -> bool:
     return content.startswith((ENCRYPTED_PREFIX_V1, ENCRYPTED_PREFIX_V2))
 
 
-def encrypt_file(filepath: str) -> str:
+def encrypt_file(filepath: str, dek=None) -> str:
     """
     Encrypt a file in place using envelope encryption.
 
@@ -804,6 +804,9 @@ def encrypt_file(filepath: str) -> str:
 
     Args:
         filepath: Path to the file to encrypt
+        dek: a (key, wrapped key) pair from new_dek() or dek_of() to use
+            instead of a new key, which costs a KMS call (the parts of a
+            live call's speech); the file is read back like any other
 
     Returns:
         Path to the encrypted file (with .enc extension)
@@ -819,12 +822,15 @@ def encrypt_file(filepath: str) -> str:
             plaintext = f.read()
 
         # Generate and wrap DEK
-        dek = os.urandom(DEK_SIZE)
-        wrapped_dek = _wrap_dek(dek)
+        if dek is not None:
+            key, wrapped_dek = dek[0], base64.b64decode(dek[1])
+        else:
+            key = os.urandom(DEK_SIZE)
+            wrapped_dek = _wrap_dek(key)
 
         # Encrypt content locally
         nonce = os.urandom(NONCE_SIZE)
-        aesgcm = AESGCM(dek)
+        aesgcm = AESGCM(key)
         ciphertext = aesgcm.encrypt(nonce, plaintext, None)
 
         # Write: [4-byte wrapped DEK length][wrapped DEK][nonce][ciphertext]

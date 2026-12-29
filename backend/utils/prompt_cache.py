@@ -88,6 +88,20 @@ def _key(node, variant=""):
             f"{stamp.isoformat() if stamp else '0'}:{variant}")
 
 
+def call_render_key(user_id, started, pins):
+    """What stands for the first node of a live call's new thread in the
+    cache's key before that node exists (docs/LIVE-CALL.md): the call's
+    account and start, and the versions the node pins (*pins*, its
+    NodeContextArtifact rows). The render made for the warm-up at the
+    call's start is stored under it, and the first reply finds it: the
+    recent raw window names the moment it was written, so a second render
+    would not have the bytes that were warmed."""
+    held = ",".join(sorted(f"{p.artifact_type}={p.artifact_id}"
+                           for p in pins))
+    return namedtuple("CallRoot", "id updated_at human_owner_id")(
+        f"call:{user_id}:{held}", started, user_id)
+
+
 def _reader(node, user_id):
     """Whom the render is for: *user_id*, else the node's owner."""
     return user_id if user_id is not None else (
@@ -114,9 +128,15 @@ def _readable_entries(node_ids, user_id):
     ).all()}
 
 
-def get_cached_render(config, node, variant="", user_id=None):
+def get_cached_render(config, node, variant="", user_id=None,
+                      call_root=None):
     """Return the cached render of *node* under *variant* as a
     ``CachedRender``, or None.
+
+    *call_root* (call_render_key): the render made at the start of the
+    live call whose first node *node* is, taken when it has none of its
+    own yet. It becomes the node's own, so that the thread keeps the same
+    bytes for as long as any other.
 
     A render holds the entries of the user's (*user_id*, default: the
     node's owner) recent window and its quotes, and none of them changes
@@ -130,7 +150,12 @@ def get_cached_render(config, node, variant="", user_id=None):
     re-renders as before #192.
     """
     try:
-        blob = _client(config).get(_key(node, variant))
+        client = _client(config)
+        blob = client.get(_key(node, variant))
+        if blob is None and call_root is not None:
+            blob = client.get(_key(call_root, variant))
+            if blob is not None:
+                client.setex(_key(node, variant), CACHE_TTL_SECONDS, blob)
         if blob is None:
             return None
         entry = json.loads(decrypt_content(blob.decode("utf-8")))

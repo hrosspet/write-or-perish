@@ -13,6 +13,10 @@ batch task does.
 
 Nothing about a node's TTS is written by the LLM thread after it opens
 the node ('processing'); from then on the worker owns the tts fields.
+
+A live call's turn (*call*, utils/live_call_reply.CallReply) can be
+stopped at any moment: the worker then ends without marking anything (its
+part's file goes with it), and the task cleans up (CallReply.clean_up).
 """
 import functools
 import logging
@@ -25,8 +29,9 @@ from datetime import datetime
 
 from backend.extensions import db
 from backend.models import Node, TTSChunk
-from backend.utils.encryption import encrypt_file
+from backend.utils.encryption import encrypt_file, encrypt_with_dek
 from backend.utils import voice_timing
+from backend.utils.node_deletion import lock_node
 from backend.utils.tts_stream_text import (
     MIN_FIRST_CHUNK_CHARS, ChunkPlanner, SpeechSchedule, SpokenTextProjector)
 
@@ -35,6 +40,11 @@ logger = logging.getLogger(__name__)
 # Upper bound on waiting for the worker at the end of a turn: the tail of
 # a long reply is minutes of TTS, never this.
 FINISH_TIMEOUT_SECS = 30 * 60
+# How often the end of a live call's turn looks for a stop, and how long it
+# then waits for the worker, which may still be waiting for an answer of
+# the speech engine; it ends by itself when that comes.
+CALL_FINISH_LOOK_SECS = 0.1
+CALL_STOP_JOIN_SECS = 0.3
 
 
 class NodeDeleted(Exception):
@@ -57,6 +67,15 @@ class OpenAITTSAudio:
         return self._engine.synthesize(text, path, section_end=section_end,
                                        mark=mark)
 
+    def stop_when(self, stopped):
+        """A live call: a part is given up as soon as *stopped*() (raises
+        tasks/tts.SpeechStopped; what was received is paid)."""
+        self._engine.stop = stopped
+
+    def open(self):
+        """A live call: connect before the first part is there to read."""
+        self._engine.open()
+
     def close(self):
         """The turn is over: the engine's connection goes."""
         self._engine.close()
@@ -72,6 +91,9 @@ class OpenAITTSAudio:
         # 32 kbps, and a replay of the joined file sounds worse than the
         # parts the first play streamed.
         from backend.tasks.tts import TTS_MP3_BITRATE
+        # A call's parts are kept as they came (tts.SpeechAsReceived).
+        segments = [s.decoded() if hasattr(s, "decoded") else s
+                    for s in segments]
         combined = segments[0]
         for segment in segments[1:]:
             combined += segment
@@ -87,9 +109,10 @@ class NodeSpeech:
         self.node_id = node.id
         self.dir_rel = pathlib.Path(f"user/{node.user_id}/node/{node.id}")
         self.projector = SpokenTextProjector(proposals=True)
-        self.planner = ChunkPlanner()
+        self.planner = turn.new_planner()
         self.released = False   # the node is committed (links included)
         self.dropped = False    # stop: failed, deleted or abandoned
+        self.forgotten = False  # a live call: the node has nothing to say
         self.next_index = 0
         self.first_text_seen = False
         # #371: how the text reached the worker before the first cut.
@@ -98,6 +121,7 @@ class NodeSpeech:
         self.first_cut_stats = None
         self.cache_bust = None
         self.segments = []
+        self.clause_end = False  # the last chunk ended inside a sentence
 
     # ── called by the LLM thread ────────────────────────────────────────
     def _mark_first_text(self):
@@ -147,7 +171,7 @@ class NodeSpeech:
             if self.planner.cut or self.planner.closed:
                 return False
             self.projector = SpokenTextProjector(proposals=True)
-            self.planner = ChunkPlanner()
+            self.planner = self._turn.new_planner()
             return True
 
 
@@ -155,15 +179,25 @@ class VoiceTTSStream:
     """One voice turn's TTS worker (see module docstring).
 
     ``threaded=False`` runs the worker in the caller's thread at finish()
-    — used by tests, whose in-memory database a second thread can't see."""
+    — used by tests, whose in-memory database a second thread can't see.
+
+    *call*: a live call's reply (see module docstring). Its first chunk may
+    be shorter, each chunk's text is kept beside its audio, everything is
+    encrypted under the call's data key, and the page's stream is told of
+    every chunk."""
 
     def __init__(self, app, user_id, audio_root, audio=None,
-                 threaded=True, clock=time.monotonic):
+                 threaded=True, clock=time.monotonic, call=None):
         self._app = app
         self._user_id = user_id
         self._audio_root = pathlib.Path(audio_root)
         self._audio = audio
         self._clock = clock
+        self._call = call
+        self.min_first = (MIN_FIRST_CHUNK_CHARS if call is None
+                          else call.first_part_chars)
+        if call is not None and hasattr(audio, "stop_when"):
+            audio.stop_when(call.is_stopped)
         self.cv = threading.Condition()
         self._nodes = deque()
         self._by_id = {}
@@ -172,12 +206,16 @@ class VoiceTTSStream:
         # The size rule follows the engine's timing (#848).
         from backend.utils.audio_processing import speech_rates
         self._schedule = SpeechSchedule(
-            speech_rates(app.config.get("TTS_ENGINE")))
+            speech_rates(app.config.get("TTS_ENGINE")), self.min_first)
         if threaded:
             self._thread = threading.Thread(
                 target=self._run_in_app, daemon=True,
                 name=f"voice-tts-{user_id}")
             self._thread.start()
+
+    def new_planner(self):
+        return ChunkPlanner(self.min_first, getattr(
+            self._call, "first_clause_after", None))
 
     # ── called by the LLM thread ────────────────────────────────────────
     def open_node(self, node):
@@ -192,6 +230,18 @@ class VoiceTTSStream:
 
     def node(self, node_id):
         return self._by_id.get(node_id)
+
+    def forget(self, node_id):
+        """A live call: nothing is said for *node_id* after all, and its
+        row is about to go."""
+        with self.cv:
+            speech = self._by_id.get(node_id)
+            if speech is not None:
+                speech.forgotten = True
+            self.cv.notify_all()
+
+    def _stopped(self):
+        return self._call is not None and self._call.is_stopped()
 
     def abort(self):
         """The turn failed: stop after the current chunk. Nodes whose TTS
@@ -217,15 +267,43 @@ class VoiceTTSStream:
             finally:
                 self._close_audio()
             return
+        if self._call is not None:
+            self._finish_call()
+            return
         self._thread.join(FINISH_TIMEOUT_SECS)
         if self._thread.is_alive():
             logger.error("Voice TTS worker still running after %ss",
                          FINISH_TIMEOUT_SECS)
 
+    def _finish_call(self):
+        """finish() of a live call: until the audio is done or the person
+        stops it."""
+        until = time.monotonic() + FINISH_TIMEOUT_SECS
+        while self._thread.is_alive() and time.monotonic() < until:
+            self._thread.join(CALL_FINISH_LOOK_SECS)
+            if self._stopped():
+                with self.cv:
+                    self.cv.notify_all()
+                self._thread.join(CALL_STOP_JOIN_SECS)
+                return
+
     # ── the worker ──────────────────────────────────────────────────────
+    def _open_audio(self):
+        """A live call: the speech engine's connection is opened while the
+        model still thinks. The first part opens it itself when this did
+        not work."""
+        if self._call is None or not hasattr(self._audio, "open"):
+            return
+        try:
+            self._audio.open()
+        except Exception as e:  # noqa: BLE001 - see above
+            logger.warning("Voice TTS: connecting ahead failed (%s)",
+                           type(e).__name__)
+
     def _run_in_app(self):
         with self._app.app_context():
             try:
+                self._open_audio()
                 self._run()
             except Exception:
                 logger.exception("Voice TTS worker crashed")
@@ -250,7 +328,13 @@ class VoiceTTSStream:
         one. ('chunk', speech, index, chunk) | ('finish', speech) |
         ('drop', speech) | None when the turn is done."""
         while True:
+            if self._stopped():
+                self._nodes.clear()
+                return None
             speech = self._nodes[0] if self._nodes else None
+            if speech is not None and speech.forgotten:
+                self._nodes.popleft()
+                continue
             if speech is None:
                 if self._turn_closed:
                     return None
@@ -297,6 +381,10 @@ class VoiceTTSStream:
                 else:
                     self._mark_failed(speech.node_id)
             except Exception as e:
+                if self._stopped():
+                    # The person stopped it: the task cleans up.
+                    db.session.rollback()
+                    continue
                 if isinstance(e, NodeDeleted):
                     logger.warning("Voice TTS stopped for node %s: deleted "
                                    "mid-generation", speech.node_id)
@@ -311,6 +399,19 @@ class VoiceTTSStream:
                 self._mark_failed(speech.node_id)
 
     def _speak(self, speech, index, chunk):
+        path = (self._audio_root / speech.dir_rel
+                / f"tts_chunk_{index}.mp3")
+        try:
+            self._speak_to(path, speech, index, chunk)
+        except Exception:
+            if self._call is not None:
+                # The row may be gone already (stopped, removed): nothing
+                # else would find the file.
+                for left in (path, path.with_name(path.name + ".enc")):
+                    left.unlink(missing_ok=True)
+            raise
+
+    def _speak_to(self, path, speech, index, chunk):
         from backend.tasks.tts import tts_chunk_digest
         # #371: the first chunk of each node is timed (the first node's is
         # the turn's first audio).
@@ -335,22 +436,35 @@ class VoiceTTSStream:
             # The media path is fixed per node; a per-run token keeps the
             # browser from replaying a cached older file (#66).
             speech.cache_bust = row.id
-        target_dir = self._audio_root / speech.dir_rel
-        target_dir.mkdir(parents=True, exist_ok=True)
-        path = target_dir / f"tts_chunk_{index}.mp3"
+        path.parent.mkdir(parents=True, exist_ok=True)
         # The chunk is billed as it is made, whatever then happens to the
         # node or the turn (deleted, failed, a crashed worker): the
         # engine commits each cost row before it returns, so nothing
         # after this can roll it back (#526, #848).
         segment = self._audio.synthesize(chunk.text, path, chunk.section_end,
                                          mark=mark)
+        after_clause, speech.clause_end = speech.clause_end, chunk.clause_end
+        if (after_clause or chunk.clause_end) and hasattr(
+                segment, "without_silence"):
+            # A sentence in two parts: the pause between them is a comma's.
+            segment = segment.without_silence(start=after_clause,
+                                              end=chunk.clause_end)
+            path.write_bytes(segment.data)
         duration = self._audio.duration(segment)
-        encrypt_file(str(path))
+        if self._call is None:
+            encrypt_file(str(path))
+        else:
+            if self._stopped():
+                raise NodeDeleted()
+            encrypt_file(str(path), dek=self._call.dek)
+            row.spoken_text = encrypt_with_dek(chunk.text, self._call.dek)
         row.audio_url = self._media_url(speech, path.name)
         row.duration = duration
         row.status = "completed"
         row.completed_at = datetime.utcnow()
         db.session.commit()
+        if self._call is not None:
+            self._call.wake()
         if index == 0:
             voice_timing.mark(speech.node_id, "chunk_published",
                               first_chunk_chars=len(chunk.text),
@@ -365,6 +479,9 @@ class VoiceTTSStream:
         node = db.session.get(Node, speech.node_id)
         if node is None:
             return
+        if self._call is not None:
+            self._finish_call_node(speech)
+            return
         if speech.segments:
             path = self._audio_root / speech.dir_rel / "tts.mp3"
             self._audio.join(speech.segments, path)
@@ -376,11 +493,39 @@ class VoiceTTSStream:
         db.session.commit()
         speech.segments = []
 
+    def _finish_call_node(self, speech):
+        """The same for a live call's node: under the call's data key, and
+        without moving the time the model reads as the reply's."""
+        from backend.utils.live_call import quiet_update
+        values = {"tts_task_status": "completed", "tts_task_progress": 100}
+        path = None
+        if speech.segments:
+            path = self._audio_root / speech.dir_rel / "tts.mp3"
+            self._audio.join(speech.segments, path)
+            encrypt_file(str(path), dek=self._call.dek)
+            values.update(audio_tts_url=self._media_url(speech, path.name),
+                          audio_mime_type="audio/mpeg")
+        # Not into a row that was removed meanwhile (its files are gone, or
+        # go now with this one).
+        node = lock_node(speech.node_id)
+        if node is None or node.deleted_at is not None:
+            db.session.rollback()
+            if path is not None:
+                for left in (path, path.with_name(path.name + ".enc")):
+                    left.unlink(missing_ok=True)
+            return
+        quiet_update(speech.node_id, **values)
+        db.session.commit()
+        self._call.wake()
+        speech.segments = []
+
     def _mark_failed(self, node_id):
         node = db.session.get(Node, node_id)
         if node is not None and node.tts_task_status != "completed":
             node.tts_task_status = "failed"
             db.session.commit()
+        if self._call is not None:
+            self._call.wake()
 
     def _fail_open_nodes(self):
         with self.cv:

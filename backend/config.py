@@ -212,6 +212,32 @@ class Config:
         "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
     WORLD_RISKS_FOR_ALL = os.environ.get(
         "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    # A live voice call with Loore (docs/LIVE-CALL.md, #153): the person
+    # speaks, Loore answers aloud at a pause and stops when they speak
+    # again. Off by default: off, every route under /api/call answers 404
+    # and the user payload carries live_call false. On, it is for admins
+    # and the user ids in LIVE_CALL_USER_IDS (comma-separated), and for
+    # everyone when LIVE_CALL_FOR_ALL is on too (utils/live_call.py).
+    LIVE_CALL_V1 = os.environ.get(
+        "LIVE_CALL_V1", "false").lower() in ("1", "true", "yes")
+    LIVE_CALL_FOR_ALL = os.environ.get(
+        "LIVE_CALL_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    LIVE_CALL_USER_IDS = {
+        int(x) for x in
+        os.environ.get("LIVE_CALL_USER_IDS", "").replace(" ", "").split(",")
+        if x
+    }
+    # The effort of a call's replies, on the person's own chat model
+    # (Anthropic's output_config.effort, OpenAI's reasoning.effort): "low"
+    # unless set; set to an empty value, a call sends none, as every other
+    # reply.
+    LIVE_CALL_EFFORT = os.environ.get("LIVE_CALL_EFFORT", "low").strip()
+    # The model that writes down the speech of a call while it is spoken
+    # (OpenAI's realtime transcription; the browser connects with a
+    # short-lived secret). It must have a price in AUDIO_PRICING.
+    LIVE_CALL_TRANSCRIBE_MODEL = (
+        os.environ.get("LIVE_CALL_TRANSCRIBE_MODEL")
+        or "gpt-live-transcribe")
     # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
     # first pass over the day's titles and descriptions, then a strict
     # second pass over the shortlist with each article's text; 1 = the one
@@ -1579,6 +1605,8 @@ class Config:
     AUDIO_PRICING = {
         "gpt-4o-mini-tts": {"price_per_minute_usd": 0.015},
         "gpt-4o-transcribe": {"price_per_minute_usd": 0.006},
+        # A live call's transcription, by the seconds of sound sent.
+        "gpt-live-transcribe": {"price_per_minute_usd": 0.017},
     }
 
     # Speech by the Realtime API (#848, TTS_ENGINE=realtime), per 1M

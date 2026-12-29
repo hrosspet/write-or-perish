@@ -87,6 +87,14 @@ services:
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
       - NEWS_SCORE_TOKENS_PER_ARTICLE=${NEWS_SCORE_TOKENS_PER_ARTICLE:-80}
       - SENTINEL_SITE=${SENTINEL_SITE:-https://monitor.sentinel-team.org}
+      # Live voice calls (docs/LIVE-CALL.md): off by default; on, for
+      # admins, the listed user ids, or everyone.
+      - LIVE_CALL_V1=${LIVE_CALL_V1:-false}
+      - LIVE_CALL_FOR_ALL=${LIVE_CALL_FOR_ALL:-false}
+      - LIVE_CALL_USER_IDS=${LIVE_CALL_USER_IDS:-}
+      # Set but empty = the model's usual effort.
+      - LIVE_CALL_EFFORT=${LIVE_CALL_EFFORT-low}
+      - LIVE_CALL_TRANSCRIBE_MODEL=${LIVE_CALL_TRANSCRIBE_MODEL:-gpt-live-transcribe}
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
@@ -181,6 +189,14 @@ services:
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
       - NEWS_SCORE_TOKENS_PER_ARTICLE=${NEWS_SCORE_TOKENS_PER_ARTICLE:-80}
       - SENTINEL_SITE=${SENTINEL_SITE:-https://monitor.sentinel-team.org}
+      # Live voice calls (docs/LIVE-CALL.md): off by default; on, for
+      # admins, the listed user ids, or everyone.
+      - LIVE_CALL_V1=${LIVE_CALL_V1:-false}
+      - LIVE_CALL_FOR_ALL=${LIVE_CALL_FOR_ALL:-false}
+      - LIVE_CALL_USER_IDS=${LIVE_CALL_USER_IDS:-}
+      # Set but empty = the model's usual effort.
+      - LIVE_CALL_EFFORT=${LIVE_CALL_EFFORT-low}
+      - LIVE_CALL_TRANSCRIBE_MODEL=${LIVE_CALL_TRANSCRIBE_MODEL:-gpt-live-transcribe}
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}

@@ -1097,7 +1097,7 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
                            placeholder_text="[LLM response generation pending...]",
                            enqueue=True, source_mode=None, meta=None,
                            client=None, read_live=True,
-                           read_model_checked=False):
+                           read_model_checked=False, dek=None):
     """Create an LLM placeholder node, optionally enqueue generation task.
 
     Returns (llm_node, task_id) -- task_id is None if enqueue=False, and
@@ -1130,6 +1130,9 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     no request (the Voice finalize task) passes the one its request
     recorded. A known client is stamped on the node (CLIENT_MARKER): a
     GitHub issue the turn files gets it as its platform label.
+
+    *dek*: a data key to encrypt the reply's text with (Node.set_content);
+    a live call's entries and replies share one.
 
     Raises UserExportValidationError if the parent node's content
     contains a {user_export} placeholder with unrecognized param keys.
@@ -1337,7 +1340,7 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
         ai_usage=ai_usage,
         token_count=approximate_token_count(placeholder_text),
     )
-    llm_node.set_content(placeholder_text)
+    llm_node.set_content(placeholder_text, dek=dek)
     meta = _with_read_marker(meta, is_read_turn, read_live)
     client = client or request_client()
     if client:
