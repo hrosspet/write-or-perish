@@ -2443,6 +2443,7 @@ def build_user_export_content(
     scope=None,
     hold_others_markers=False,
     reference_titles=None,
+    newest_thread_first=False,
 ):
     """
     Core export logic: Build a human-readable text export of threads for a user.
@@ -2563,6 +2564,9 @@ def build_user_export_content(
                raw window of a call with tools (Peter, voice review
                2026-11-12); None, for the data download, {user_export}
                and the background jobs, keeps the text.
+        newest_thread_first: the budgeted window's threads, newest first
+               (the read_recent tool); default oldest first. Inside a
+               thread the order stays.
 
     Returns:
         str or dict: Formatted export content (or None if no threads found).
@@ -2753,6 +2757,8 @@ def build_user_export_content(
         # is older than the window (#525), oldest block first.
         top_level_nodes, continued_from, shown_ids = _window_blocks(
             [n for n in selected_nodes if n.id in included_ids], places)
+        if newest_thread_first:
+            top_level_nodes.reverse()
     else:
         # §5a per-thread skip: drop fully-deleted threads so the export
         # doesn't show a chain of `[Node deleted by author]` placeholders

@@ -19,6 +19,11 @@ the entries, and every placeholder is filled in one pass, in
 render_system_message and in the generation loop alike (byte-identical,
 #187). Runs the real task body through the test_retrieval_loop harness;
 nothing reaches a real model.
+
+The default prompt carries the window only in a thread that starts without
+a memory (utils/recent_entries, test_read_recent.py). The tests here, and
+those that import from here, read it in a prompt that names it whatever
+the memory holds: AGENTIC, the prompt as somebody who edited it has it.
 """
 import os
 from datetime import datetime, timedelta
@@ -39,10 +44,12 @@ from backend.utils.placeholders import (
     CA_TWEETS_PATTERN, FirstThen, fill_placeholders,
 )
 from backend.utils.quotes import ExportQuoteResolver
+from backend.utils.recent_entries import fill_recent_markers
 
 _PROMPTS = os.path.join(os.path.dirname(__file__), "..", "prompts")
 with open(os.path.join(_PROMPTS, "agentic.txt")) as _f:
-    AGENTIC = _f.read()
+    DEFAULT_AGENTIC = _f.read()
+AGENTIC = fill_recent_markers(DEFAULT_AGENTIC, with_window=True)
 
 PROFILE = "ALICE PROFILE " + "synthesis " * 40
 RECENT = "ALICE RECENT SUMMARY"
@@ -222,7 +229,8 @@ def _render(system, user):
 
 
 def _window(text):
-    start = text.index("<recent_raw_data>")
+    # The line's end: the prompt also names the block in a sentence.
+    start = text.index("<recent_raw_data>\n")
     return text[start:text.index("</recent_raw_data>", start)]
 
 
@@ -249,7 +257,7 @@ def test_the_window_holds_no_copy_of_the_prompt_or_profile(app, alice):  # noqa:
     assert "System Prompts Referenced" not in window
     assert "User Profiles Referenced" not in window
     # One copy of the instructions, the profile and every artifact.
-    assert text.count("<recent_raw_data>") == 1
+    assert text.count("<recent_raw_data>\n") == 1
     for block in (PROFILE, RECENT, INTENTIONS, SCRATCH, PREFS, MEMORY):
         assert text.count(block) == 1, block[:20]
 

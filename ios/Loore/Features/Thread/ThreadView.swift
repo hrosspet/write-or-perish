@@ -901,6 +901,8 @@ private struct ToolCallsDisclosure: View {
             }
         case "semantic_search":
             Text("Searched archive & references" + (tc["query"]?.stringValue.map { " — “\($0)”" } ?? ""))
+        case "read_recent":
+            Text("Read your recent conversations")
         case "read_full":
             if tc.status != "success" {
                 Text("Read in full (failed)")
@@ -961,6 +963,7 @@ extension ToolCallMeta {
         case "read_todo": return "Read the todo list"
         case "semantic_search": return "Searched archive & references"
         case "read_full": return ok ? "Read in full" : "Read in full (failed)"
+        case "read_recent": return "Read recent conversations"
         default: return name.isEmpty ? "Action" : name
         }
     }

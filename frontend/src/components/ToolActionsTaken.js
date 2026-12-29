@@ -23,6 +23,7 @@ const SHARED_LABELS = {
   read_todo: () => 'Read the todo list',
   semantic_search: () => 'Searched archive & references',
   read_full: ok => (ok ? 'Read in full' : 'Read in full (failed)'),
+  read_recent: () => 'Read recent conversations',
 };
 
 export const sharedToolLabel = (tc) => {
@@ -30,7 +31,7 @@ export const sharedToolLabel = (tc) => {
   return label ? label(tc.status === 'success') : (tc?.name || 'Action');
 };
 
-const KNOWN_TOOLS = ['propose_todo', 'propose_github_issue', 'propose_feedback', 'propose_share', 'apply_todo_changes', 'apply_github_issue', 'apply_feedback', 'apply_share', 'update_ai_preferences', 'update_artifact', 'read_artifact', 'read_todo', 'semantic_search', 'read_full'];
+const KNOWN_TOOLS = ['propose_todo', 'propose_github_issue', 'propose_feedback', 'propose_share', 'apply_todo_changes', 'apply_github_issue', 'apply_feedback', 'apply_share', 'update_ai_preferences', 'update_artifact', 'read_artifact', 'read_todo', 'semantic_search', 'read_full', 'read_recent'];
 
 // A call that waited for the user's approval (Peter, 2026-11-12): what
 // it would do, and that it waits or was declined. Approved, it reads as
@@ -105,6 +106,7 @@ function OwnerToolLabel({ tc }) {
             <>Read in full — <Link to={`/node/${tc.ref_id}`} style={{ color: 'var(--accent)', textDecoration: 'none' }}>entry #{tc.ref_id}</Link></>
           )
       )}
+      {tc.name === 'read_recent' && 'Read your recent conversations'}
       {!KNOWN_TOOLS.includes(tc.name) && tc.name}
       {tc.error && <span style={{ color: 'var(--accent)', marginLeft: '8px' }}> — {tc.error}</span>}
     </>

@@ -23,6 +23,7 @@ const SHARED = [
   { name: 'semantic_search', status: 'success' },
   { name: 'read_full', status: 'success' },
   { name: 'read_full', status: 'error' },
+  { name: 'read_recent', status: 'success' },
   { name: 'update_artifact', status: 'success' },
   { name: 'read_artifact', status: 'success' },
   { name: 'read_todo', status: 'success' },
@@ -35,13 +36,14 @@ const SHARED = [
 
 test('someone else sees one plain line per action, with no links', () => {
   const { container } = renderActions({ toolCallsMeta: SHARED, detailed: false });
-  expect(screen.getByText(/Actions taken \(9\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Actions taken \(10\)/)).toBeInTheDocument();
   const lines = Array.from(container.querySelectorAll('button ~ div > div'))
     .map(el => el.textContent);
   expect(lines).toEqual([
     '✓ Searched archive & references',
     '✓ Read in full',
     '✗ Read in full (failed)',
+    '✓ Read recent conversations',
     '✓ Wrote an artifact',
     '✓ Read an artifact',
     '✓ Read the todo list',
@@ -61,17 +63,20 @@ test('the owner sees the details and links as before', () => {
       { name: 'read_full', status: 'success', kind: 'external', ref_id: 7,
         url: 'https://x.com/a/status/1', author_handle: 'a' },
       { name: 'read_full', status: 'success', kind: 'node', ref_id: 9001 },
+      { name: 'read_recent', status: 'success', tokens: 1000 },
       { name: 'update_artifact', status: 'success', kind: 'memory', created: true },
       { name: 'read_artifact', status: 'error', kind: 'plans', error: 'No readable artifact' },
       { name: '_client', client: 'web' },
     ],
   });
-  expect(screen.getByText(/Actions taken \(5\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Actions taken \(6\)/)).toBeInTheDocument();
   expect(container.textContent).toContain('“my sister”');
   expect(screen.getByText("@a's post").closest('a'))
     .toHaveAttribute('href', 'https://x.com/a/status/1');
   expect(screen.getByText('entry #9001').closest('a'))
     .toHaveAttribute('href', '/node/9001');
+  expect(container.textContent).toContain('Read your recent conversations');
+  expect(container.textContent).not.toContain('read_recent');
   expect(container.textContent).toContain('Created artifact memory');
   expect(container.textContent).toContain('— No readable artifact');
 });
@@ -105,7 +110,7 @@ test('collapsed: only the count', () => {
       <ToolActionsTaken toolCallsMeta={SHARED} detailed={false} expanded={false} onToggle={() => {}} />
     </MemoryRouter>,
   );
-  expect(screen.getByText(/Actions taken \(9\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Actions taken \(10\)/)).toBeInTheDocument();
   expect(screen.queryByText(/Read in full/)).toBeNull();
 });
 

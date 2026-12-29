@@ -1,0 +1,463 @@
+"""The recent entries are read with a tool, not sent on every turn (Peter,
+2026-12-29).
+
+1. The default agentic prompt has no raw window in a thread that starts
+   with a memory the AI may read, and has it as before in one that starts
+   without. The thread keeps what it started with; the reply, the pre-warm
+   and the thread page agree on it. A prompt that names {user_recent_raw}
+   itself keeps the window.
+2. read_recent(tokens) reads the same window on demand: the same entries
+   and rules, the newest conversation first, never the thread itself.
+
+Runs the real task body through the test_retrieval_loop harness; nothing
+reaches a real model.
+"""
+import json
+from datetime import timedelta
+
+import pytest
+
+from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
+    app, _llm_task_mod, generate_llm_response, _FakeSelf,
+    _ScriptedProvider, _mk_user, _mk_artifact, _resp,
+)
+from backend.tests.test_raw_window_duplication import (  # noqa: F401 (fixtures)
+    AGENTIC, DEFAULT_AGENTIC, NOW, frozen_export_time, fake_redis, _node,
+    _session, _new_session, _render, _window,
+)
+from backend.tests.test_raw_window_thin import _text
+from backend.tests.test_recent_raw_reference_titles import CLIP_TEXT, _clip
+from backend.tests.test_training_key_payload import keys, _keys_used  # noqa: F401,E501
+from backend.extensions import db as _db
+from backend.models import Node, NodeContextArtifact, UserPrompt
+from backend.utils import read_recent
+from backend.utils.context_artifacts import attach_context_artifacts
+from backend.utils.quotes import reference_name
+from backend.utils.recent_entries import (
+    RAW_WINDOW_BLOCK, RAW_WINDOW_PIN, READ_WITH_TOOL, SHOWN_BELOW,
+    fill_recent_markers,
+)
+
+MEMORY = "ALICE MEMORY: works at a bakery"
+
+
+@pytest.fixture
+def ann(app):  # noqa: F811
+    """A person whose sessions run on the default prompt."""
+    user = _mk_user("alice", approved=True, plan="alpha")
+    _mk_user("gpt-5", twitter_id="llm-gpt-5")
+    for key in ("textmode", "voice"):
+        row = UserPrompt(user_id=user.id, prompt_key=key, title=key.title(),
+                         generated_by="default")
+        row.set_content(DEFAULT_AGENTIC)
+        _db.session.add(row)
+    _db.session.commit()
+    return user
+
+
+def _remember(user, text=MEMORY, **kwargs):
+    row = _mk_artifact(user.id, "memory", text, **kwargs)
+    _db.session.commit()
+    return row
+
+
+def _yesterday(user, label="YESTERDAY"):
+    return _session(user, "textmode", NOW - timedelta(days=1), [
+        (f"{label} ENTRY", 20, False), (f"{label} REPLY", 20, True)])
+
+
+def _answer(user, entry, reply, *responses, model="gpt-5", mode="textmode"):
+    """The turn, answered with *responses*; the messages of its last call."""
+    _ScriptedProvider.reset(list(responses) or [_resp("An answer.")])
+    generate_llm_response(_FakeSelf(), entry.id, reply.id, model, user.id,
+                          source_mode=mode)
+    _db.session.expire_all()
+    return [m["text"] for m in _ScriptedProvider.calls[-1]["messages"]]
+
+
+def _calls_read_recent(**inp):
+    return _resp("I'm looking at our recent conversations.", tool_calls=[
+        {"id": "t1", "name": "read_recent", "input": inp}])
+
+
+def _read(user, entry, reply, **inp):
+    """What the model gets for read_recent(**inp) in this turn."""
+    messages = _answer(user, entry, reply, _calls_read_recent(**inp),
+                       _resp("There it is."))
+    return messages[-1]
+
+
+# ── 1. The prompt ────────────────────────────────────────────────────────
+
+def _without_memory(user):
+    pass
+
+
+def _with_an_empty_memory(user):
+    _remember(user, "  \n")
+
+
+def _with_a_memory_kept_from_ai(user):
+    _remember(user, "an earlier version the AI could read")
+    _remember(user, ai_usage="none")
+
+
+def test_a_thread_with_a_memory_carries_no_window(app, ann):  # noqa: F811
+    _remember(ann)
+    _yesterday(ann)
+    system, _entry, _reply = _new_session(ann)
+
+    text = _render(system, ann)
+
+    assert MEMORY in text and READ_WITH_TOOL in text
+    assert "YESTERDAY" not in text
+    assert "recent_raw_data" not in text and "{recent_entries" not in text
+    assert "</user_recent_context>\n\n<user_intentions>" in text
+    assert not system.has_artifact(RAW_WINDOW_PIN)
+
+
+@pytest.mark.parametrize("prepare", [
+    _without_memory, _with_an_empty_memory, _with_a_memory_kept_from_ai])
+def test_a_thread_without_a_memory_carries_the_window(app, ann, prepare):  # noqa: F811,E501
+    prepare(ann)
+    _yesterday(ann)
+    system, _entry, _reply = _new_session(ann)
+
+    text = _render(system, ann)
+
+    window = _window(text)
+    assert "YESTERDAY ENTRY" in window and "YESTERDAY REPLY" in window
+    assert SHOWN_BELOW in text and READ_WITH_TOOL not in text
+    assert "{recent_entries" not in text and MEMORY not in text
+
+
+def test_the_window_block_is_where_and_as_it_was():
+    """Without a memory the prompt's data part is the one it had."""
+    filled = fill_recent_markers(DEFAULT_AGENTIC, with_window=True)
+    assert ("</user_recent_context>\n\n<recent_raw_data>\nThe last ~10,000 "
+            "tokens of raw entries (uncompressed).") in filled
+    assert ("\n{user_recent_raw}\n</recent_raw_data>\n\n<user_intentions>"
+            in filled)
+    assert "{user_recent_raw}" not in fill_recent_markers(
+        DEFAULT_AGENTIC, with_window=False)
+
+
+def test_a_running_thread_keeps_what_it_started_with(app, ann):  # noqa: F811
+    """A memory written, or kept from AI, while the thread runs changes
+    nothing: the window neither goes nor comes."""
+    _mk_artifact(ann.id, "scratchpad", "notes")   # pinned, like the memory
+    _yesterday(ann)
+    system, _entry, _reply = _new_session(ann)
+    with_window = system.get_content()
+    memory = _remember(ann)
+    later, _entry, _reply = _new_session(ann)
+    without = later.get_content()
+    _db.session.expire_all()
+    assert system.get_content() == with_window
+    assert "YESTERDAY ENTRY" in _window(_render(system, ann))
+
+    memory.ai_usage = "none"
+    _db.session.commit()
+    _db.session.expire_all()
+    assert later.get_content() == without
+    assert "YESTERDAY" not in _render(later, ann)
+
+
+@pytest.mark.parametrize("remembers", [True, False])
+def test_the_reply_and_the_pre_warm_send_the_same_bytes(
+        app, ann, frozen_export_time, fake_redis, remembers):  # noqa: F811
+    if remembers:
+        _remember(ann)
+    _yesterday(ann)
+    system, entry, reply = _new_session(ann)
+
+    sent = _answer(ann, entry, reply)[0]
+
+    assert sent == _render(system, ann)
+    assert ("YESTERDAY ENTRY" in sent) is not remembers
+
+
+def test_a_prompt_that_names_the_window_keeps_it(app, ann):  # noqa: F811
+    """A person's own edited prompt, and the prompt of every thread that
+    was running before the change."""
+    _remember(ann)
+    _yesterday(ann)
+    row = UserPrompt.query.filter_by(
+        user_id=ann.id, prompt_key="textmode").one()
+    row.set_content(AGENTIC)
+    system, _entry, _reply = _new_session(ann)
+
+    assert "YESTERDAY ENTRY" in _window(_render(system, ann))
+    assert not system.has_artifact(RAW_WINDOW_PIN)
+
+
+def test_the_thread_page_shows_the_prompt_that_was_sent(app, ann):  # noqa: F811
+    """The node's text is the prompt with its window or without: what the
+    page shows, and what an edit of the prompt is compared with."""
+    from backend.routes.nodes import _context_artifact_fields
+    _yesterday(ann)
+    with_window, _entry, _reply = _new_session(ann)
+    _remember(ann)
+    without, _entry, _reply = _new_session(ann)
+
+    assert RAW_WINDOW_BLOCK in with_window.get_content()
+    assert "recent_raw" in _context_artifact_fields(with_window, ann.id)
+    assert without.get_content() == fill_recent_markers(
+        DEFAULT_AGENTIC, with_window=False)
+    assert "recent_raw" not in _context_artifact_fields(without, ann.id)
+
+
+def test_a_prompt_edited_in_its_thread_keeps_the_threads_choice(app, ann):  # noqa: F811
+    """The prompt's text is the node's own then, with no linked prompt."""
+    system, _entry, _reply = _new_session(ann)
+    NodeContextArtifact.query.filter_by(
+        node_id=system.id, artifact_type="prompt").delete()
+    system.set_content("MINE. {recent_entries_place}\n\n{recent_entries_window}")
+    _db.session.commit()
+    assert system.get_content() == f"MINE. {SHOWN_BELOW}\n\n{RAW_WINDOW_BLOCK}"
+
+
+def test_a_message_that_names_a_marker_stays_as_written(app, ann):  # noqa: F811
+    _system, entry, _reply = _new_session(ann)
+    entry.set_content("what is {recent_entries_window}?")
+    attach_context_artifacts(entry.id, ann.id)
+    _db.session.commit()
+    assert entry.get_content() == "what is {recent_entries_window}?"
+
+
+# ── 2. The tool ──────────────────────────────────────────────────────────
+
+def test_it_is_a_reading_tool_every_call_with_tools_gets(app, ann, monkeypatch):  # noqa: F811,E501
+    assert "read_recent" in _llm_task_mod.RETRIEVAL_TOOLS
+    _remember(ann)
+    _system, entry, reply = _new_session(ann)
+    _answer(ann, entry, reply)
+    assert "read_recent" in [
+        t["name"] for t in _ScriptedProvider.calls[0]["tools"]]
+    monkeypatch.setitem(app.config, "SEMANTIC_SEARCH_AGENTIC", False)
+    assert "read_recent" in [
+        t["name"] for t in _llm_task_mod.gated_voice_tools(app.config)]
+
+
+@pytest.mark.parametrize("value, read", [
+    (1000, 1000), (4000, 4000), (10000, 10000), (1, 1000), (-5, 1000),
+    (250000, 10000), ("3000", 3000), (2500.7, 2500), (None, 1000),
+    ("a lot", 1000), (float("inf"), 1000), ([], 1000),
+])
+def test_the_amount_stays_within_its_limits(value, read):
+    assert read_recent.amount(value) == read
+
+
+@pytest.mark.parametrize("inp, asked", [
+    ({"tokens": 3000}, None), ({"tokens": "3000"}, None), ({}, None),
+    ({"tokens": 50}, "50"), ({"tokens": 99999}, "99999"),
+    ({"tokens": "a lot"}, "a lot"),
+])
+def test_an_amount_that_was_changed_is_kept_for_the_answer(app, ann, inp, asked):  # noqa: F811,E501
+    system, _entry, _reply = _new_session(ann)
+    record = read_recent.call_record(inp, [system], ann.id)
+    assert record.get("asked") == asked
+
+
+def test_it_reads_the_last_conversations_newest_first(app, ann):  # noqa: F811
+    _remember(ann)
+    _session(ann, "voice", NOW - timedelta(days=3), [
+        (_text("THREE DAYS AGO", 1500), 1500, False)])
+    _yesterday(ann)
+    _system, entry, reply = _new_session(ann)
+
+    little = _read(ann, entry, reply, tokens=1000)
+
+    assert "YESTERDAY ENTRY" in little and "YESTERDAY REPLY" in little
+    assert little.index("YESTERDAY ENTRY") < little.index("YESTERDAY REPLY")
+    assert "THREE DAYS AGO" not in little
+    assert "today's entry" not in little
+    day = (NOW - timedelta(days=1)).strftime("%Y-%m-%d")
+    assert f"tokens, {day} to {day}." in little
+    assert ("There is more before these; the next entry back is about 1500 "
+            "tokens long. To read on, call read_recent with a larger "
+            "amount.") in little
+    # The entries alone: no line for a session's prompt or artifacts.
+    assert "[System Prompt:" not in little and "[Artifact" not in little
+
+    first = _db.session.get(Node, reply.id)
+    record = json.loads(first.tool_calls_meta)[0]
+    assert record["name"] == "read_recent" and record["status"] == "success"
+    assert record["tokens"] == 1000 and "asked" not in record
+    assert "YESTERDAY" not in first.tool_calls_meta
+    assert first.get_content() == "I'm looking at our recent conversations."
+    assert _db.session.get(
+        Node, first.continuation_node_id).get_content() == "There it is."
+
+
+def test_more_reads_further_back(app, ann):  # noqa: F811
+    _remember(ann)
+    _session(ann, "voice", NOW - timedelta(days=3), [
+        (_text("THREE DAYS AGO", 1500), 1500, False)])
+    _yesterday(ann)
+    _system, entry, reply = _new_session(ann)
+
+    much = _read(ann, entry, reply, tokens=50000)
+
+    # The newest conversation first.
+    assert much.index("YESTERDAY ENTRY") < much.index("THREE DAYS AGO")
+    assert "You asked for 50000; the tool reads 1000 to 10000." in much
+    assert "There is nothing earlier that you may read." in much
+
+
+def test_it_gives_the_entries_the_window_gave(app, ann):  # noqa: F811
+    _yesterday(ann)
+    system, entry, reply = _new_session(ann)
+    window = _window(_render(system, ann))
+    start = window.index("## [1.1] ")
+    entries = window[start:window.index("\n\n---", start)]
+    assert "YESTERDAY ENTRY" in entries and "YESTERDAY REPLY" in entries
+    assert entries in _read(ann, entry, reply, tokens=10000)
+
+
+def test_entries_kept_from_ai_and_deleted_ones_stay_out(app, ann):  # noqa: F811
+    _remember(ann)
+    _system, last = _yesterday(ann)
+    kept = _node(ann, None, "KEPT FROM AI", NOW - timedelta(hours=5), 10)
+    kept.ai_usage = "none"
+    _node(ann, None, "DELETED", NOW - timedelta(hours=4), 10, deleted=True)
+    _new, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=5000)
+
+    assert "YESTERDAY ENTRY" in text
+    assert "KEPT FROM AI" not in text and "DELETED" not in text
+
+
+def test_a_long_newest_entry_is_read_whole(app, ann):  # noqa: F811
+    _remember(ann)
+    _session(ann, "voice", NOW - timedelta(days=1), [
+        (_text("A LONG MORNING", 3000) + "THE END", 3000, False)])
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "A LONG MORNING" in text and "THE END" in text
+
+
+def test_an_entry_longer_than_the_most_is_named_not_denied(app, ann):  # noqa: F811
+    _remember(ann)
+    _start, last = _session(ann, "voice", NOW - timedelta(days=1), [
+        (_text("AN HOUR OF TALKING", 12000), 12000, False)])
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert text == (
+        "[read_recent: the most recent entry alone is about 12000 tokens "
+        "long, and the tool reads at most 10000. read_full opens it "
+        f"(ref {last.id}).]")
+
+
+def test_an_entry_out_of_reach_behind_a_short_one(app, ann):  # noqa: F811
+    _remember(ann)
+    _session(ann, "voice", NOW - timedelta(days=1), [
+        (_text("AN HOUR OF TALKING", 12000), 12000, False),
+        ("A SHORT REPLY", 5, True)])
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "A SHORT REPLY" in text and "AN HOUR OF TALKING" not in text
+    long_one = Node.query.filter_by(token_count=12000).one()
+    assert ("the next entry back is about 12000 tokens long. read_full "
+            f"opens it (ref {long_one.id}).") in text
+
+
+def test_nothing_to_read_is_a_plain_sentence(app, ann):  # noqa: F811
+    _remember(ann)
+    _system, entry, reply = _new_session(ann)
+    assert _read(ann, entry, reply, tokens=2000) == read_recent.NOTHING_TO_READ
+
+
+def test_other_peoples_markers_stay_as_written(app, ann):  # noqa: F811
+    _remember(ann)
+    bob = _mk_user("bob", approved=True)
+    secret = _node(ann, None, "A PAGE BOB QUOTED", NOW - timedelta(days=9), 5)
+    mine = _node(ann, None, "MY PUBLIC ENTRY", NOW - timedelta(days=1), 5)
+    theirs = _node(bob, mine, "look: {quote:%d}" % secret.id,
+                   NOW - timedelta(hours=20), 5)
+    for node in (mine, theirs):
+        node.privacy_level = "public"
+    _db.session.commit()
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "look: {quote:%d}" % secret.id in text
+    assert "\ue000" not in text and "\ue001" not in text
+
+
+def test_a_reference_it_names_opens_and_can_be_quoted(app, ann):  # noqa: F811
+    """As one the window names: with the "External references" switch off
+    too, where only a named one opens."""
+    _remember(ann)
+    ann.external_content_enabled = False
+    clip = _clip(ann)
+    _session(ann, "textmode", NOW - timedelta(days=1), [
+        ("MY NOTE on {quote_ext:%d}" % clip.id, 20, False)])
+    _system, entry, reply = _new_session(ann)
+    name = reference_name(clip.id)
+
+    messages = _answer(
+        ann, entry, reply, _calls_read_recent(tokens=1000),
+        _resp("Opening it.", tool_calls=[
+            {"id": "t2", "name": "read_full", "input": {"ref": name}}]),
+        _resp("Here: {quote:%s}" % name))
+
+    assert f'read_full "{name}" opens it' in messages[-3]
+    assert CLIP_TEXT.strip() in messages[-1]
+    last = Node.query.order_by(Node.id.desc()).first()
+    assert last.get_content() == "Here: {quote_ext:%d}" % clip.id
+
+
+def test_what_it_reads_decides_the_key(app, ann, keys):  # noqa: F811
+    """An entry marked Chat, read into a Train account's thread: the call
+    that carries it goes out on the chat key; the one before did not."""
+    _remember(ann, ai_usage="train")
+    ann.default_ai_usage = "train"
+    _session(ann, "textmode", NOW - timedelta(days=1), [
+        ("A CHAT ENTRY", 20, False)])
+    system, entry, reply = _new_session(ann)
+    for node in (system, entry, reply):
+        node.ai_usage = "train"
+    _db.session.commit()
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "A CHAT ENTRY" in text
+    assert _keys_used() == ["sk-train", "sk-chat"]
+
+
+def test_a_call_delivered_on_the_next_turn(app, ann):  # noqa: F811
+    """A turn that ran out of rounds leaves its last call to the next one:
+    it reads up to its own thread's start, and names no reference by a
+    name that turn could not open."""
+    _remember(ann)
+    clip = _clip(ann)
+    _session(ann, "textmode", NOW - timedelta(days=1), [
+        ("MY NOTE on {quote_ext:%d}" % clip.id, 20, False)])
+    system, _entry, _reply = _new_session(ann)
+    record = {"name": "read_recent",
+              **read_recent.call_record({"tokens": 1000}, [system], ann.id)}
+
+    text = _llm_task_mod._retrieval_injection_text(record, ann.id)
+
+    assert "MY NOTE on" in text and "today's entry" not in text
+    assert f'read_full "{reference_name(clip.id)}"' not in text
+
+
+def test_the_session_starts_with_the_persons_own_first_node(app, ann):  # noqa: F811
+    bob = _mk_user("bob", approved=True)
+    theirs, _entry = _session(bob, "reflect", NOW - timedelta(days=300), [
+        ("BOB'S", 5, False)])
+    mine = _node(ann, theirs, "my reply", NOW - timedelta(hours=2), 5)
+    start = read_recent.session_start
+    assert start([theirs, mine], ann.id) == mine.created_at
+    system, entry, _reply = _new_session(ann)
+    assert start([mine, system, entry], ann.id) == system.created_at

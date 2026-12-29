@@ -9,6 +9,7 @@ from backend.utils.encryption import (
     encrypt_content, decrypt_content, encrypt_with_dek, is_encrypted,
     is_encryption_enabled)
 from backend.utils import tool_record
+from backend.utils.recent_entries import RAW_WINDOW_PIN, fill_recent_markers
 from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
 logger = logging.getLogger(__name__)
@@ -1371,15 +1372,23 @@ class Node(db.Model):
                             else encrypt_content(self.content))
 
     def get_content(self) -> str:
-        """Get decrypted content. Resolves from linked UserPrompt if set."""
+        """Get decrypted content. Resolves from linked UserPrompt if set.
+        A session's prompt says where the recent entries are as decided
+        when the thread started (utils/recent_entries)."""
         # Artifact-based prompt resolution
         prompt_artifact = self.get_artifact_row("prompt")
         if prompt_artifact is not None:
             prompt = UserPrompt.query.get(prompt_artifact.artifact_id)
-            return prompt.get_content() if prompt else ""
+            return self._as_started(prompt.get_content()) if prompt else ""
         if self.content is None:
             return ""
-        return decrypt_content(self.content)
+        text = decrypt_content(self.content)
+        # A prompt edited in its thread is the node's own text.
+        return self._as_started(text) if self.prompt_key else text
+
+    def _as_started(self, prompt_text):
+        return fill_recent_markers(
+            prompt_text, with_window=self.has_artifact(RAW_WINDOW_PIN))
 
     def get_streaming_content(self) -> str:
         """The reply's partial text while it is generated (#367), or ""."""
@@ -1459,7 +1468,9 @@ class NodeContextArtifact(db.Model):
 
     artifact_type is one of: "prompt", "profile", "todo"
     artifact_id references the PK in the corresponding table
-    (UserPrompt, UserProfile, UserTodo).
+    (UserPrompt, UserProfile, UserTodo). "recent_raw" points at no row
+    (artifact_id 0): the thread's prompt carries the raw window of recent
+    entries (utils/recent_entries).
     """
     __tablename__ = "node_context_artifact"
     id = db.Column(db.Integer, primary_key=True)

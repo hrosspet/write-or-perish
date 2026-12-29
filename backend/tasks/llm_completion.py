@@ -94,6 +94,7 @@ from backend.utils.privacy import (
     AI_ALLOWED, X_API_INPUT, account_allows_ai, chat_at_most,
 )
 from backend.utils.profile_providers import kept_from_embeddings
+from backend.utils import read_recent
 from backend.utils.proposals import is_own_live_proposal
 from backend.utils.placeholders import (
     CA_TWEETS_PATTERN,
@@ -317,12 +318,13 @@ def _own_pin(row, user_id):
 # read_artifact pulls a UserArtifact by kind, and the user's todo list (its
 # own model, no longer shown inline — #158 Slice 3) as kind 'todo' (#218);
 # semantic_search pulls relevant snippets from the user's own archive by
-# meaning (#155). read_todo was the todo's own tool before #218: no longer
-# offered, but older threads' prompts still name it, so a call to it is
-# served as read_artifact on 'todo', and the results it left in
-# tool_calls_meta still resolve.
+# meaning (#155); read_recent reads the last entries from before the
+# session, word for word (utils/read_recent). read_todo was the todo's own
+# tool before #218: no longer offered, but older threads' prompts still
+# name it, so a call to it is served as read_artifact on 'todo', and the
+# results it left in tool_calls_meta still resolve.
 RETRIEVAL_TOOLS = {"read_artifact", "read_todo", "semantic_search",
-                   "read_full"}
+                   "read_full", "read_recent"}
 # The read_artifact kind that reads the UserTodo row instead of a
 # UserArtifact (#218).
 TODO_KIND = "todo"
@@ -887,6 +889,7 @@ VOICE_TOOLS = [
             "required": ["ref"],
         },
     },
+    read_recent.READ_RECENT_TOOL,
     {
         "name": "apply_feedback",
         "description": (
@@ -1657,6 +1660,13 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
                    f" To quote it, write {{quote_ext:{ref_id}}}.")
         return (f"[Full content of the {what} you asked to read "
                 f"([{tr.get('ref', '?')}]):{how}\n{q_text}]")
+    if name == "read_recent":
+        # The names read_full opens a reference by hold within the turn.
+        return read_recent.result_text(
+            tr, user_id, licence=licence,
+            reference_titles=(_recent_raw_reference_lines(True)
+                              if with_labels else REFERENCE_LINE),
+            read_full=_read_full_offered())
     if name == "semantic_search":
         # Re-resolve each matched node from its id (content never stored in
         # meta); re-check ai_usage, soft-delete and the user's access at
@@ -2778,8 +2788,9 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
     turn's label map ({label: ("node"|"external", id)}) so read_full can
     resolve a search-result label; None outside the retrieval loop.
     *window_references* are the ids of the saved references this call's
-    recent raw window names (the map is seeded from them; reads during
-    the turn add to the map only); None: the window names none.
+    recent raw window names, or read_recent has shown this turn (the map
+    holds them too; a read_full adds to the map only); None: the window
+    names none.
     *client* is the app the turn was asked from ('ios' / 'web' / None,
     utils/client_platform): an issue apply_github_issue files gets it as
     its platform label.
@@ -3153,6 +3164,10 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                             for r in references
                         ]
 
+            elif name == "read_recent":
+                result.update(
+                    read_recent.call_record(inp, node_chain, user_id))
+
             elif name == "read_full":
                 # Query intent, made explicit (#208): resolve a search
                 # label (this turn's map) or a numeric archive-entry id.
@@ -3476,6 +3491,12 @@ def get_user_recent_content(user_id, pinned_node=None, usage=None):
     return None
 
 
+def _read_full_offered():
+    """Whether read_full is in the tool list (gated_voice_tools)."""
+    return any(t.get("name") == "read_full"
+               for t in gated_voice_tools(flask_app.config))
+
+
 def _recent_raw_reference_lines(tools):
     """How the recent raw window of a call shows each saved reference
     the user's entries quote (Peter, voice review 2026-11-12: recent
@@ -3491,15 +3512,14 @@ def _recent_raw_reference_lines(tools):
     render cache key carries both (#192, _system_render_variant)."""
     if not tools:
         return None
-    if any(t.get("name") == "read_full"
-           for t in gated_voice_tools(flask_app.config)):
-        return REFERENCE_LINE_NAMED
-    return REFERENCE_LINE
+    return REFERENCE_LINE_NAMED if _read_full_offered() else REFERENCE_LINE
 
 
 def get_user_recent_raw_content(user_id, created_before=None, usage=None,
-                                reference_titles=None):
-    """Get the most recent ~10K tokens of raw user writing.
+                                reference_titles=None, max_tokens=10000,
+                                licence=None, for_tool=False):
+    """Get the most recent ~10K tokens of raw user writing: the
+    {user_recent_raw} window, and what the read_recent tool reads.
 
     Always returns a fixed window of the last ~10K tokens regardless of
     when the recent context summary was last generated.  This guarantees
@@ -3524,13 +3544,19 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
             the same bytes either way. The ids of the references named
             by the name read_full opens them by go into
             *usage*.named_references.
+        max_tokens, licence, for_tool: for read_recent, the amount to
+            read, the turn's PayloadLicence its entries report to in
+            place of *usage*, and the text as that tool gives it: the
+            newest thread first, the entries without the lines that
+            name each session's prompt and artifacts.
 
     The markers left as written in other people's text come back held
     (quotes.hold_quotes); the caller releases them (quotes.release_quotes)
     after any quote pass it runs over the filled text.
 
     Returns:
-        dict with keys (content, earliest, latest) or None if no data.
+        dict with keys (content, earliest, latest, token_count,
+        reference_ids) or None if no data.
     """
     from backend.routes.export_data import (
         build_user_export_content as _build_export,
@@ -3543,16 +3569,18 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
              if reference_titles else None)
     result = _build_export(
         user,
-        max_tokens=10000,
+        max_tokens=max_tokens,
         filter_ai_usage=True,
         created_before=created_before,
         chronological_order=False,
         return_metadata=True,
         collapse_artifacts=True,
         licence=(usage.licence(USER_RECENT_RAW_PLACEHOLDER)
-                 if usage is not None else None),
+                 if usage is not None else licence),
         hold_others_markers=True,
         reference_titles=lines,
+        newest_thread_first=for_tool,
+        omit_artifacts=for_tool,
     )
     if not result:
         return None
@@ -3564,6 +3592,7 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
         "earliest": result.get("earliest_node_created_at"),
         "latest": result.get("latest_node_created_at"),
         "token_count": result.get("token_count", 0),
+        "reference_ids": lines.ids if lines is not None else set(),
     }
 
 
@@ -5814,14 +5843,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # ("reference N", fresh or from the cached render): read_full
             # opens them by that name, and {quote:reference N} quotes
             # them (_canonicalize_quote_labels). Kept as a set of their
-            # own as well: reads during the turn add names to the map,
-            # never to this set.
-            window_references = frozenset(
-                set(context_usage.named_references)
-                | set(cached_system_references))
-            for _ref_id in window_references:
-                quote_labels[reference_name(_ref_id).upper()] = (
-                    "external", _ref_id)
+            # own as well: a reference opened during the turn adds its
+            # name to the map, never to this set. What read_recent gives
+            # is the same window, read later: its names join both.
+            window_references = set()
+
+            def _name_window_references(ref_ids):
+                for ref_id in ref_ids:
+                    window_references.add(ref_id)
+                    quote_labels[reference_name(ref_id).upper()] = (
+                        "external", ref_id)
+
+            _name_window_references(context_usage.named_references)
+            _name_window_references(cached_system_references)
             streaming_replies = flask_app.config.get(
                 "STREAMING_REPLIES", True)
 
@@ -7237,6 +7271,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 licence=licence)
                             if text is not None:
                                 injection_strings.append(text)
+                                _name_window_references(
+                                    tr.get("references") or ())
                                 a_type, a_id = _retrieval_pin(tr)
                                 if a_type and a_id:
                                     _pin_shown(a_type, a_id)

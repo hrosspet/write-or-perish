@@ -30,7 +30,8 @@ def _quote_patterns():
 
 def _guidance_tokens():
     out = []
-    for name in ("share_guidance.py", "external_guidance.py"):
+    for name in ("share_guidance.py", "external_guidance.py",
+                 "recent_entries.py"):
         out += re.findall(r'^[A-Z_]+_PLACEHOLDER\s*=\s*"(\{[^"]+\})"',
                           _source("utils", name), re.M)
     return out
@@ -83,7 +84,7 @@ def test_every_token_the_prompt_layer_defines_starts_with_a_listed_name():
     assert len(tokens) >= 9
     tokens += [ph.USER_EXPORT_PATTERN.pattern, ph.CA_TWEETS_PATTERN.pattern]
     tokens += _quote_patterns() + _guidance_tokens()
-    assert len(_guidance_tokens()) == 2
+    assert len(_guidance_tokens()) == 4
     for token in tokens:
         name = token.lstrip("\\{")
         assert name.startswith(ph.PROMPT_TOKEN_NAMES), token
