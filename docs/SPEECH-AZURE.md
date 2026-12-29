@@ -30,8 +30,8 @@ A name that is no voice, a voice that can't say the language it is set for, a re
 
 The multilingual voice garbled the beginning of a short Czech text when it had to find the language itself. So it is told, with `<lang xml:lang="cs-CZ">`. `backend/utils/text_language.py` finds the language on Loore's server; no request is made for it. The first of these that shows a language counts:
 
-1. the part itself (a Czech reply with an English chapter is read as both);
-2. the whole reply, or what is written of it so far;
+1. the part itself (a Czech reply with an English chapter is read as both), without what it quotes;
+2. the whole reply, or what is written of it so far, without its quotations when they aren't all of it; then the part with its quotations;
 3. the parts before it in the same job;
 4. up to three entries before the reply in its thread, the nearest first (a reply that is only "Ano."). Not a session's instructions, not a deleted entry, not one whose AI usage is None. They are read for their language only and never sent;
 5. none: the voice finds it itself, as in the listening test.
@@ -59,7 +59,41 @@ Known gaps:
 - Malay is told as Indonesian in about one of ten program messages, Galician now and then as Portuguese.
 - No answer in most cases, because they aren't listed: Albanian, Basque, Belarusian, Icelandic, Swahili, Uzbek, Azerbaijani, Marathi.
 - **Still told as a wrong language:** one that isn't listed and is close to one that is. Asturian and Aragonese as Spanish, Occitan as Catalan, Frisian as Dutch, Corsican as Italian, Assamese as Bengali, Kashmiri as Urdu, Yiddish as Hebrew. Of the longer messages in languages without a list 45 of 100 get a wrong answer, nearly all in these.
-- A text that mixes two languages gets one of them.
+
+### A sentence in another language
+
+A Czech sentence read as English can't be understood, an English one read as Czech hardly (heard on 2026-12-29). So each sentence and each quotation of a part is looked at by itself (`text_language.passages`). Where the language changes, the text gets another `<lang>`, in the same `<voice>` and the same request; the voice reads on and changes only the pronunciation:
+
+```xml
+<voice name='de-DE-SeraphinaMultilingualNeural'><s><lang xml:lang='en-US'>You wrote:</lang></s><s><lang xml:lang='cs-CZ'>“Někde u starého mostu mě přešel strach z odchodu.”</lang></s><s><lang xml:lang='en-US'>What made you sure?</lang></s></voice>
+```
+
+**One sentence, one language.** Microsoft reads all of one sentence in one language, whatever its `<lang>` elements say. With `<lang>` alone, "You wrote:" before the Czech quotation was read in Czech too (heard on 2026-12-29, and measured on the sound). So where a text has two languages, every sentence is an `<s>` of its own, and so are what introduces a quotation and the quotation with its marks. Read that way both texts were right, English with a Czech quotation and Czech with an English one.
+
+- Another language only when the sentence shows it clearly. An undecided one is read in the language of the text around it: also one between two sentences in the other language, or in a line that is all in it, when nothing in it speaks for the text's language.
+- What is quoted, by any pair of quotation marks, is looked at apart from its sentence, also in the middle of one; what stands before and behind it is then read as a sentence too.
+- Foreign words in a sentence that aren't quoted stay in the sentence's language. People say "fresh start" in Czech, and not as in English (Peter, 2026-12-29).
+- Where the requests name each sentence, two stay together when their border isn't sure: after a number, an initial or a title, before a small letter (`text_language.sentences`). A border at a wrong place would be heard.
+- A sentence in a relative of the text's language needs two points more than the text's own (`AHEAD_OF_RELATIVE`, `_RELATIVES`: Malay and Indonesian, Danish, Norwegian and Swedish, and others). Czech and Slovak don't need it, their letters tell them apart. In a Japanese text nothing is taken for Chinese.
+- "Loore" is written for the language it stands in.
+- A text in one language is sent exactly as before: one `<lang>`, or none when no language is found.
+- In a text with two languages each sentence adds 37 characters to what is billed (0.0006 dollars with a standard voice). The time a reading may take and the size of a request go by the words alone.
+- A voice that says one language gets no marks; a language the voice can't say isn't named.
+
+**How well it is found** (2026-12-29, `backend/tests/fixtures/language_sentences.txt`: 240 invented sentences in Czech, Slovak, English and German, eight of each 60 Czech and Slovak ones written without their marks; each put into texts in the three other languages; half of them set the rules, this is the other half):
+
+| | Right | Read in the text's language | Wrong |
+|---|---|---|---|
+| A quotation in another language (360) | 81.7 % | 18.3 % | 0 |
+| The same sentence without quotation marks (360) | 81.7 % | 18.3 % | 0 |
+| The sentences around them (1,800) | 100 % | | 0 |
+| Texts of four sentences in one language (800) | 100 % | | 0 |
+
+Undecided are short ones ("Uklidit sklep, zavolat Heleně, koupit žárovky.") and those that are the same in Czech and Slovak. In macOS's translated texts, each in one language, 83 of 86,377 sentences got another one (0.1 %), some of them rightly; in the messages of two programs 272 of 70,705 (0.4 %).
+
+Heard were two such texts, Czech and English, read by Seraphina. Not heard: the HD voices with more than one `<lang>`, other languages, a quotation in the middle of a sentence, and the pause between paragraphs in such a text.
+
+Not found: a title of one or two words.
 
 ## Each person's voice (A.259)
 

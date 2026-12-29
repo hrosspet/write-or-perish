@@ -447,7 +447,8 @@ def _index(script):
     return index
 
 
-def _by_words(text, script):
+def _points(text, script):
+    """({language: points}, {language: its frequent words}, words)."""
     index, common = _index(script), _COMMON[script]
     languages = _GROUPS[script]
     points = dict.fromkeys(languages, 0.0)
@@ -471,8 +472,13 @@ def _by_words(text, script):
         points["kk"] = 0.0
     if "tr" in points and _AZERBAIJANI.search(text):
         points["tr"] = 0.0
+    return points, frequent, words
+
+
+def _by_words(text, script):
+    points, frequent, words = _points(text, script)
     best, second, third = sorted(
-        languages, key=points.get, reverse=True)[:3]
+        points, key=points.get, reverse=True)[:3]
     if {best, second} == _ALIKE and points[best] > points[second]:
         second = third
     ahead = points[best] - points[second]
@@ -546,3 +552,261 @@ def language_of(text):
     else:
         language = {"hangul": "ko", "other": None}.get(script, script)
     return _NAMES[language] if language else None
+
+
+# ── Passages in another language ────────────────────────────────────────
+# A sentence read in another language's sounds can't be understood, so each
+# sentence and each quotation is looked at by itself. INTRODUCED HEURISTICS:
+# the rules of _from_around, for a sentence that doesn't show its language;
+# and how far ahead a language must be of a relative the text is in. A
+# sentence taken for the relative's is the most frequent error, and one read
+# as the relative's is still understood.
+#
+# The voice reads one sentence in one language (azure_speech.ssml), so a
+# passage is one or more whole sentences, or a quotation, which is then read
+# as a sentence. A foreign word in a sentence stays in the sentence's: people
+# say "fresh start" in Czech, and not as in English (Peter, 2026-12-29).
+AHEAD_OF_RELATIVE = 2.0
+_RELATIVES = tuple(map(frozenset, (
+    ("da", "nb", "sv"), ("id", "ms"), ("nl", "af"),
+    ("es", "pt", "gl", "ca", "it"), ("hr", "sl"),
+    ("ru", "uk", "bg", "mk", "sr"))))
+
+# What stands between two quotation marks, in one line. A mark that is none
+# (an apostrophe) only cuts a sentence: nothing wrong comes of it.
+_QUOTATION = re.compile(
+    "„([^„“”\"\n]+)[“”\"]|“([^“”\n]+)[”“]|«([^«»\n]+)»|»([^«»\n]+)«"
+    "|‹([^‹›\n]+)›|›([^‹›\n]+)‹|「([^「」\n]+)」|『([^『』\n]+)』"
+    "|\"([^\"\n]+)\"|[‚‘]((?:[^‚‘’\n]|(?<=\\w)’(?=\\w))+)[’‘]"
+    "|(?<!\\w)'(?=\\S)((?:[^'\n]|(?<=\\w)'(?=\\w))+)'(?!\\w)")
+# Stands for a quotation's words while the sentence around it is looked at.
+_QUOTED = "\ufffc"
+# Signs that stand together, with the space behind them, or a line's end.
+# Each run is matched whole and once, so a long one takes no time.
+_SIGNS = re.compile(r"([^\w\s]+)(?=(\s*))|\n")
+_ENDS_BEFORE_A_SPACE = re.compile("[.!?…։۔।]")
+_ENDS_ANYWHERE = re.compile("[。！？｡]+[」』”’]*")
+_LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+_SIGNS_AFTER = re.compile(r".[,;:.!?…)\]]*")
+
+
+def _language(locale):
+    return (locale or "").split("-")[0]
+
+
+def _points_ahead(text, of, before):
+    """How many points *text* has more for the one language than for the
+    other; None when they share no word list."""
+    of, before = _language(of), _language(before)
+    for script, languages in _GROUPS.items():
+        if of in languages and before in languages:
+            points = _points(text, script)[0]
+            return points[of] - points[before]
+    return None
+
+
+def _clearly(text, around):
+    """The locale *text*, a passage of a text in *around*, clearly shows, or
+    None. One language is one locale: in a text in en-GB that one."""
+    found = language_of(text)
+    if found is None or around is None:
+        return found
+    if _language(found) == _language(around):
+        return around
+    if _language(around) == "ja" and _language(found) == "zh":
+        # A Japanese word can be written without kana.
+        return None
+    ahead = _points_ahead(text, found, around)
+    if ahead is not None and ahead < AHEAD_OF_RELATIVE and any(
+            {_language(found), _language(around)} <= some
+            for some in _RELATIVES):
+        return None
+    return found
+
+
+def _from_around(text, before, after, line, around):
+    """The locale of a sentence that shows none, in a text in *around*.
+    *before*, *after*: the nearest ones shown around it; *line*: the one its
+    line is all in, shown twice or more. None: there is none. Another one
+    than *around* only between two sentences in it or in a line that is all
+    in it, and only when nothing speaks for *around*."""
+    other = before if before and before == after else line
+    if not other:
+        return around
+    leans = around and (_points_ahead(text, around, other) or 0) > 0
+    return around if leans else other
+
+
+def _ends(line):
+    """Where each sentence of a line ends, its last signs and the space
+    after them included; and what introduces a quotation ("You wrote: ")."""
+    until = 0
+    for match in _SIGNS.finditer(line):
+        if match.end() <= until:
+            # A line's end that belongs to the sentence before it.
+            continue
+        signs, space = match.groups()
+        if signs is None:
+            until = match.end()
+            yield until
+            continue
+        last = _ENDS_BEFORE_A_SPACE.search(signs) if space else None
+        for mark in _ENDS_ANYWHERE.finditer(
+                signs, 0, last.start() if last else len(signs)):
+            until = match.start() + mark.end()
+            if until == match.end():
+                until += len(space)
+            yield until
+        if last or space and signs.endswith(":"):
+            until = match.end() + len(space)
+            yield until
+
+
+def _sentences(line):
+    """(start, end) of each sentence of a line."""
+    start = 0
+    for end in _ends(line):
+        yield start, end
+        start = end
+    if start < len(line):
+        yield start, len(line)
+
+
+def _quotations(line):
+    """([(start, end) of the words of each quotation], *line* with a sign in
+    the place of every one of them)."""
+    found = [match.span(match.lastindex)
+             for match in _QUOTATION.finditer(line)]
+    without = list(line)
+    for start, end in found:
+        without[start:end] = _QUOTED * (end - start)
+    return found, "".join(without)
+
+
+def language_around_quotations(text):
+    """The locale of *text* apart from what it quotes; that of all of it
+    comes from ``language_of``."""
+    return language_of("\n".join(
+        _quotations(line)[1] for line in (text or "").split("\n")))
+
+
+def _before_each(shown):
+    """For each place in *shown* (locales, None where none is shown):
+    (the nearest one before it, the one all before it are in when that is
+    shown twice or more)."""
+    out, nearest, one, times = [], None, None, 0
+    for its in shown:
+        out.append((nearest, one if times > 1 else None))
+        if its:
+            times += 1
+            one = its if times == 1 or its == one else None
+            nearest = its
+    return out
+
+
+def _of_line(line, around):
+    """([the locale of each sign of *line*], [the locale each of its
+    sentences shows clearly, or None]). A quotation is looked at apart from
+    its sentence, first as a whole, then as a line of its own; its marks
+    belong to it."""
+    quotations, without = _quotations(line)
+    sentences = list(_sentences(without))
+    shown = [_clearly(without[start:end], around) for start, end in sentences]
+    before = _before_each(shown + [None])
+    after = _before_each(shown[::-1])[::-1]
+    out = []
+    for n, (start, end) in enumerate(sentences):
+        said, its = without[start:end], shown[n]
+        if its is None and said.rstrip().endswith(":"):
+            # "You wrote:" is not in the language of what it introduces.
+            its = _from_around(said, None, None, before[n][1], around)
+        elif its is None:
+            its = _from_around(said, before[n][0], after[n][0],
+                               before[-1][1], around)
+        out += [its] * (end - start)
+    for start, end in quotations:
+        inside = line[start:end]
+        whole = _clearly(_quotations(inside)[1], out[start])
+        its = _of_line(inside, whole or out[start])[0]
+        # What follows it without a space (”, or ”.) belongs to it too.
+        until = _SIGNS_AFTER.match(line, end).end()
+        out[start - 1:until] = its[:1] + its + its[-1:] * (until - end)
+    return out, shown
+
+
+def passages(text, locale):
+    """[(piece, its locale)] of a text in *locale*; the pieces together are
+    the text. Another locale only where a sentence or a quotation clearly
+    shows it; one that doesn't has the language around it."""
+    lines = text.splitlines(keepends=True)
+    read = [_of_line(line, locale) for line in lines]
+    # Of each line the first locale shown in it and the last.
+    ends = [[its for its in shown if its] or [None] for _out, shown in read]
+    before = _before_each([its[-1] for its in ends])
+    after = _before_each([its[0] for its in reversed(ends)])[::-1]
+    pieces = []
+    for n, line in enumerate(lines):
+        of_signs = read[n][0]
+        if ends[n] == [None]:
+            # A line that shows none, between two that show the same.
+            around = _from_around(line, before[n][0], after[n][0], None,
+                                  locale)
+            if around != locale:
+                of_signs = _of_line(line, around)[0]
+        start = 0
+        for end in range(1, len(line) + 1):
+            if end == len(line) or of_signs[end] != of_signs[start]:
+                pieces.append((line[start:end], of_signs[start]))
+                start = end
+    return joined(pieces)
+
+
+# "5. Mai", "J. Novák", "Dr. Smith".
+_NO_END = re.compile(
+    r"(?<!\w)(?:\d+|[^\W\d_]|Dr|Mr|Mrs|Ms|St|Prof|Ing|Mgr|Nr|vs|sv|bzw)\.$")
+
+
+def _surely_ends(line, end):
+    """Whether a sentence ends at *end*, one of _ends, also for the voice:
+    not at a colon, before a small letter, after a number, an initial or a
+    title, or where a quotation goes on without a space (「…。」と)."""
+    before = line[:end]
+    said = before.rstrip()
+    following = _LETTER_OR_DIGIT.search(line, end, end + 40)
+    return bool(
+        following and not following.group().islower()
+        and not said.endswith(":") and not _NO_END.search(said[-8:])
+        and not (said == before and said.endswith(tuple("」』”’"))))
+
+
+def sentences(text):
+    """The sentences of *text*, for a request that has to name each. In
+    doubt two stay one: a sentence that is torn is heard."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        start = 0
+        ends = [end for end in _ends(line) if _surely_ends(line, end)]
+        for end in ends + [len(line)]:
+            one, start = line[start:end], end
+            if out and not _LETTER_OR_DIGIT.search(one):
+                out[-1] += one
+            elif out and not _LETTER_OR_DIGIT.search(out[-1]):
+                out[-1] += one
+            elif one:
+                out.append(one)
+    return out
+
+
+def joined(pieces):
+    """Neighbours in one language as one piece; signs without a word (a
+    closing quotation mark) belong to what stands before them."""
+    out = []
+    for piece, locale in pieces:
+        if out and (out[-1][1] == locale
+                    or not _LETTER_OR_DIGIT.search(piece)):
+            out[-1] = (out[-1][0] + piece, out[-1][1])
+        elif out and not _LETTER_OR_DIGIT.search(out[-1][0]):
+            out[-1] = (out[-1][0] + piece, locale)
+        else:
+            out.append((piece, locale))
+    return out

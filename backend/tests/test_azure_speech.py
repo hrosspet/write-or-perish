@@ -15,6 +15,7 @@ more, which wait and which fail at once; the checks of the sound; the ten
 minutes; None and a deletion before every request, the spending limit at a
 job's start only; a live call; the whole job.
 """
+import itertools
 import logging
 import re
 import shutil
@@ -57,14 +58,25 @@ class Request:
         self.path, self.headers, self.body = path, headers, body
         self.speak = ElementTree.fromstring(body)
         (self.voice,) = self.speak
-        self.lang = None
-        inside = list(self.voice)
-        if inside:
-            (element,) = inside
+        # [(language, its words)], and the one language of a text in one.
+        # The service reads one sentence in one language: in a text with
+        # two, each <lang> is alone in an <s>.
+        self.passages = []
+        sentences = self.voice.findall(SYNTHESIS + "s")
+        assert len(sentences) in (0, len(self.voice))
+        assert len(sentences) != 1
+        for sentence in sentences or [self.voice] * len(self.voice):
+            (element,) = sentence
             assert element.tag == SYNTHESIS + "lang"
-            assert not list(element) and not self.voice.text
-            self.lang = element.get(XML_LANG)
-        self.text = "".join(self.voice.itertext())
+            assert not list(element) and not element.tail
+            assert not self.voice.text and re.search(r"\w", element.text)
+            assert not sentences or element.text == element.text.strip()
+            assert not (sentence is not self.voice and sentence.tail)
+            self.passages.append((element.get(XML_LANG), element.text))
+        langs = [lang for lang, _again in itertools.groupby(
+            lang for lang, _text in self.passages)]
+        self.lang = langs[0] if len(langs) == 1 else langs or None
+        self.text = " ".join(self.voice.itertext())
 
     @property
     def billed(self):
@@ -421,6 +433,128 @@ def test_an_hd_voice_is_told_the_language_as_the_others_are(azure, speaker):
         (HD, "cs-CZ", "cs-CZ"), (HD, "sk-SK", "sk-SK"), (HD, "en-US", "en-US")]
 
 
+# ── A sentence in another language ──────────────────────────────────────
+
+WALK = ("That walk by the river after the rain sounds like it gave you room "
+        "to breathe.")
+BRIDGE = "Někde u starého mostu mě přešel strach z odchodu."
+MIXED = [
+    # The two texts heard on 2026-12-29, marked as in the requests that read
+    # "You wrote:" and "Píšeš:" in their own languages.
+    (f"{WALK} You wrote: “{BRIDGE}” What made you sure it was time to go?",
+     [("en-US", WALK), ("en-US", "You wrote:"), ("cs-CZ", f"“{BRIDGE}”"),
+      ("en-US", "What made you sure it was time to go?")]),
+    ("Ta procházka podél řeky zní, jako by ti dala prostor se nadechnout. "
+     "Píšeš: „Somewhere by the old bridge I stopped being afraid of "
+     "leaving.“ Co tě tam venku přesvědčilo nejvíc?",
+     [("cs-CZ", "Ta procházka podél řeky zní, jako by ti dala prostor se "
+       "nadechnout."), ("cs-CZ", "Píšeš:"),
+      ("en-US", "„Somewhere by the old bridge I stopped being afraid of "
+       "leaving.“"), ("cs-CZ", "Co tě tam venku přesvědčilo nejvíc?")]),
+    # A quotation inside a sentence, and what stands right behind it.
+    (f"{WALK} Your line (“{BRIDGE}”), and the day after it, stayed with me.",
+     [("en-US", WALK), ("en-US", "Your line,"), ("cs-CZ", f"“{BRIDGE}”,"),
+      ("en-US", "and the day after it, stayed with me.")]),
+    (f"You wrote: “{BRIDGE}”", [("en-US", "You wrote:"),
+                                ("cs-CZ", f"“{BRIDGE}”")]),
+    # A quotation that isn't marked as one.
+    (f"{WALK}\n\nYou wrote:\n\n> {BRIDGE}\n\nWhat made you sure?",
+     [("en-US", WALK), ("en-US", "You wrote:"), ("cs-CZ", BRIDGE),
+      ("en-US", "What made you sure?")]),
+    # The name as each language says it, and signs that mean something.
+    (f"{WALK} She wrote in Loore: “V Loore <tu> byla & řeka klidná, "
+     "když jsme tam přišli.”",
+     [("en-US", WALK), ("en-US", "She wrote in Lore:"),
+      ("cs-CZ", "“V Lór tu byla & řeka klidná, když jsme tam přišli.”")]),
+]
+
+
+@pytest.mark.parametrize("voice", [VOICE, HD])
+@pytest.mark.parametrize("text, passages", MIXED)
+def test_a_passage_in_another_language_is_read_in_it(
+        azure, speaker, voice, text, passages):
+    """In the one request of its part, and with one voice."""
+    server = azure()
+    s = speaker(server, voice=voice)
+    s.reply_text = lambda: f"{text}\n\n{WALK}"
+    reading = s.speak(text)
+    (request,) = server.requests
+    assert request.passages == passages
+    assert request.speak.get(XML_LANG) == passages[0][0]
+    # The marks are billed; the time it may take is that of the words.
+    assert reading.chars == request.billed > len(request.text) + 60
+    assert reading.seconds == pytest.approx(
+        az.expected_seconds(request.text) + 0.5, abs=0.1)
+
+
+@pytest.mark.parametrize("text", [
+    EN, CS, SK, JA, f"{WALK} {EN}\n\n{WALK}", "Karel, Jana, Petr.",
+    "OK.", "Mám ráda „Yesterday“ a taky „Ústí“, ale dnes ne.",
+    # Foreign words in a sentence that aren't quoted.
+    "Možná je to přesně ten fresh start, o kterém mluvíš už od jara.",
+    "設定\n\n" + JA])
+def test_a_text_in_one_language_is_sent_as_it_was(azure, speaker, text):
+    """One <lang> around all of it, or none; no <s>."""
+    server = azure()
+    speaker(server).speak(text)
+    locale = text_language.language_of(text)
+    inner = az.xml_text(text)
+    assert server.requests[0].body.decode() == (
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+        "xmlns:mstts='https://www.w3.org/2001/mstts' "
+        f"xml:lang='{locale or 'en-US'}'><voice name='{VOICE}'>"
+        + (f"<lang xml:lang='{locale}'>{inner}</lang>" if locale else inner)
+        + "</voice></speak>")
+
+
+def test_two_languages_that_hide_each_other_are_both_said(azure, speaker):
+    text = f"{BRIDGE}\n\nWe sat on the steps and it was fun."
+    assert text_language.language_of(text) is None
+    server = azure()
+    speaker(server).speak(text)
+    assert server.requests[0].lang == ["cs-CZ", "en-US"]
+
+
+def test_what_a_part_quotes_does_not_decide_its_language(azure, speaker):
+    server = azure()
+    s = speaker(server)
+    quotation = f"You wrote: “{BRIDGE}”"
+    # Nothing else says it: better the quotation's than none.
+    s.speak(quotation)
+    s.reply_text = lambda: f"{quotation} {EN}"
+    s.speak(quotation)
+    s.speak(f"“{BRIDGE}”")
+    s.speak(f"{EN} “{BRIDGE} {CS}”")
+    assert [(r.speak.get(XML_LANG), r.lang) for r in server.requests] == [
+        ("cs-CZ", "cs-CZ"), ("en-US", ["en-US", "cs-CZ"]),
+        ("en-US", "cs-CZ"), ("en-US", ["en-US", "cs-CZ"])]
+
+
+def test_a_language_the_voice_cannot_say_is_not_asked_for(azure, speaker):
+    text = f"{WALK} You wrote: “{SK}”"
+    server = azure()
+    speaker(server, voice="en-US-JennyMultilingualNeural").speak(text)
+    speaker(server, voice="en-GB-SoniaNeural").speak(text)
+    assert [r.lang for r in server.requests] == ["en-US", None]
+
+
+def test_a_long_text_keeps_its_passages_when_it_is_cut(azure, speaker,
+                                                       monkeypatch):
+    monkeypatch.setattr(az, "REQUEST_SECS", 9.0)
+    text = " ".join([f"{WALK} You wrote: “{BRIDGE} {BRIDGE} {BRIDGE}”"] * 3)
+    server = azure()
+    paid = []
+    speaker(server, on_request=lambda r, a: paid.append(r.chars)).speak(text)
+    assert len(server.requests) > 3
+    assert re.sub(r"\s", "", "".join(r.text for r in server.requests)) == (
+        re.sub(r"\s", "", text))
+    assert paid == [r.billed for r in server.requests]
+    for request in server.requests:
+        for lang, words in request.passages:
+            assert (words.strip(" “”") in " ".join([BRIDGE] * 3)) == (
+                lang == "cs-CZ")
+
+
 @pytest.mark.parametrize("home", ["ja-JP-Nanami:DragonHDLatestNeural",
                                   "fr-FR-RemyMultilingualNeural"])
 def test_a_voice_says_every_language_whatever_its_home(home):
@@ -642,8 +776,9 @@ def test_the_time_grows_with_the_text(what):
     line = _hostile_lines(5000)[what]
     started = time.perf_counter()
     text = az.plain_text(line)
-    az.pieces(az.say_name(text, text_language.language_of(text)))
-    az.ssml(text, VOICE, "en-US")
+    said = az.in_languages(text, VOICE, text_language.language_of(text))[1]
+    for one in az.requests_of(said):
+        az.ssml(one, VOICE, "en-US")
     assert time.perf_counter() - started < 1.0
 
 
