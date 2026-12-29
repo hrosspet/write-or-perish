@@ -224,6 +224,35 @@
   outline-offset: 4px;
 }
 
+/* What the conversation changes, below the buttons: it moves nothing when it
+   comes, unless there is a proposal, which makes the screen above it smaller,
+   so that both are in view. */
+.call-changes {
+  width: 100%;
+  max-width: 640px;
+  padding: 22px 0 40px;
+  text-align: left;
+}
+.call-change {
+  margin: 0 auto 6px;
+  max-width: 560px;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-align: center;
+  text-wrap: balance;
+}
+.call-change[data-state="writing"] { animation: call-said 0.5s ease; }
+.call-proposal,
+.call-approvals { animation: call-said 0.5s ease; }
+.call-approvals { margin-top: 10px; }
+.call:has(.call-proposal, .call-approvals) .call-room { min-height: 8rem; }
+.call:has(.call-proposal, .call-approvals) .call-newest { min-height: 4rem; }
+.call:has(.call-proposal, .call-approvals) .call-sound { height: 96px; }
+.call:has(.call-proposal, .call-approvals) .call-above { flex-grow: 0; flex-basis: auto; }
+
 /* Small text needs more contrast than the question has at its full size. */
 @media (max-width: 959px) {
   .call-title { color: var(--text-secondary); }
@@ -262,7 +291,9 @@
   .call-newest::after { content: ''; flex-grow: 1; }
   .call-sound { grid-area: 1 / 2; height: 124px; }
   .call-below { grid-area: 2 / 2; }
+  .call:has(.call-proposal, .call-approvals) { align-content: start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .call-said[data-who="loore"] { animation: none; transition: none; }
+  .call-change, .call-proposal, .call-approvals { animation: none !important; }
 }

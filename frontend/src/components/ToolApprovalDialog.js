@@ -133,6 +133,48 @@ function ItemBody({ item }) {
   );
 }
 
+// The waiting calls, each with what it would change and its two buttons:
+// in the dialog, and on the screen of a live conversation (call/CallChanges).
+export function ApprovalItems({ items, busy, errors, onDecide }) {
+  return (
+    <>
+      {items.map((item) => (
+        <div key={item.id} style={itemStyle} data-testid={`approval-${item.id}`}>
+          <div style={itemTitleStyle}>{item.title}</div>
+          {/* The decision sits right under the call's title, so it is in
+              view whenever the call is, whatever the size of the screen
+              and of the change below it. */}
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }}>
+            <button
+              type="button"
+              style={buttonStyle(false)}
+              disabled={!!busy?.[item.id]}
+              onClick={() => onDecide(item, false)}
+            >
+              Reject
+            </button>
+            <button
+              type="button"
+              style={{
+                ...buttonStyle(true),
+                ...((item.stale || busy?.[item.id]) && { opacity: 0.5, cursor: "not-allowed" }),
+              }}
+              disabled={!!item.stale || !!busy?.[item.id]}
+              onClick={() => onDecide(item, true)}
+            >
+              Approve
+            </button>
+          </div>
+          {errors?.[item.id] && (
+            <p style={{ ...noteStyle, color: "var(--accent)" }}>{errors[item.id]}</p>
+          )}
+          <ItemBody item={item} />
+        </div>
+      ))}
+    </>
+  );
+}
+
 // On the Voice screen the next turn waits for the decision (Peter,
 // 2026-11-12), so the dialog says so and has no "Later".
 export const VOICE_WAITS_TEXT = "Voice mode continues once you've approved "
@@ -176,39 +218,7 @@ function ToolApprovalDialog({
           {approvalReason(kinds)}
           {voice ? ` ${VOICE_WAITS_TEXT}` : null}
         </p>
-        {items.map((item) => (
-          <div key={item.id} style={itemStyle} data-testid={`approval-${item.id}`}>
-            <div style={itemTitleStyle}>{item.title}</div>
-            {/* The decision sits right under the call's title, so it is in
-                view whenever the call is, whatever the size of the screen
-                and of the change below it. */}
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }}>
-              <button
-                type="button"
-                style={buttonStyle(false)}
-                disabled={!!busy?.[item.id]}
-                onClick={() => onDecide(item, false)}
-              >
-                Reject
-              </button>
-              <button
-                type="button"
-                style={{
-                  ...buttonStyle(true),
-                  ...((item.stale || busy?.[item.id]) && { opacity: 0.5, cursor: "not-allowed" }),
-                }}
-                disabled={!!item.stale || !!busy?.[item.id]}
-                onClick={() => onDecide(item, true)}
-              >
-                Approve
-              </button>
-            </div>
-            {errors?.[item.id] && (
-              <p style={{ ...noteStyle, color: "var(--accent)" }}>{errors[item.id]}</p>
-            )}
-            <ItemBody item={item} />
-          </div>
-        ))}
+        <ApprovalItems items={items} busy={busy} errors={errors} onDecide={onDecide} />
         <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "4px" }}>
           {voice ? (
             onOpenThread && (

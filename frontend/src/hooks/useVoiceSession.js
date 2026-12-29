@@ -106,10 +106,11 @@ function chapterTitleFromContent(content) {
  * @param {boolean} [options.live] - Every recording is a live conversation (LIVE_CALL_V1, docs/LIVE-CALL.md): Loore answers in the pauses, and Stop is answered as it always was. Where it can't be, the recording is today's
  * @param {boolean} [options.craftMode] - Its timings are shown in the console
  * @param {Function} [options.onLiveNode] - Called with the thread's newest node during a live conversation
+ * @param {Function} [options.onLiveChanges] - Called with (node, callId) when what its answers change may be something else now (useCallChanges)
  * @param {Function} [options.onLiveOver] - Called with { reason, node } when it ended without an answer to wait for
  * @param {Function} [options.onInterruptedLeft] - Called when something said is only in an interrupted recording, which can be offered now
  */
-export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete, onLLMFailed = null, initialLlmNodeId = null, initialParentId = null, model = null, aiUsage = 'none', onAiUsageRefused = null, onEntrySaved = null, onCancelled = null, entry = null, onApprovalPending = null, live = false, craftMode = false, onLiveNode = null, onLiveOver = null, onInterruptedLeft = null }) {
+export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete, onLLMFailed = null, initialLlmNodeId = null, initialParentId = null, model = null, aiUsage = 'none', onAiUsageRefused = null, onEntrySaved = null, onCancelled = null, entry = null, onApprovalPending = null, live = false, craftMode = false, onLiveNode = null, onLiveChanges = null, onLiveOver = null, onInterruptedLeft = null }) {
   const audio = useAudio();
   const isOnline = useOnlineStatus();
   const [phase, setPhase] = useState(initialLlmNodeId ? 'processing' : 'ready');
@@ -691,6 +692,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     onOver: (how) => liveHandlersRef.current.onOver(how),
     onLeft: () => { if (onInterruptedLeft) onInterruptedLeft(); },
     onGone: () => liveHandlersRef.current.onGone(),
+    onChanges: (node, callId) => { if (onLiveChanges) onLiveChanges(node, callId); },
   });
   const isLive = liveCall.phase !== null;
   const { reset: resetLiveCall } = liveCall;

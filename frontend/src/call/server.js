@@ -128,6 +128,19 @@ export const stopReply = (replyId, heard, ended = false) => {
     mayPass(error) ? wait(1000).then(send).catch(() => {}) : undefined));
 };
 
+// The answer can't be dropped any more: what it changes is carried out.
+export const replyStays = (replyId) => {
+  const send = () => api.post('/call/stays', { reply_id: replyId });
+  return send().catch((error) => (
+    mayPass(error) ? wait(1000).then(send).catch(() => {}) : undefined));
+};
+
+// What the screen shows of the changes in the thread up to *nodeId*:
+// {proposals, changes, busy}. *callId*: also of what this call has done.
+export const fetchChanges = (nodeId, callId) => (
+  api.get('/call/changes', { params: { node_id: nodeId, ...(callId ? { call_id: callId } : {}) } })
+    .then((res) => res.data));
+
 const endBody = ({
   callId, key, text, parentId, seconds, recording, unheard, session,
 }) => ({
