@@ -6,8 +6,10 @@
    without. The thread keeps what it started with; the reply, the pre-warm
    and the thread page agree on it. A prompt that names {user_recent_raw}
    itself keeps the window.
-2. read_recent(tokens) reads the same window on demand: the same entries
-   and rules, the newest conversation first, never the thread itself.
+2. read_recent(tokens) reads recent entries on demand by the window's
+   rules, the newest conversation first.
+3. It reads up to now, also what other threads got since this one began,
+   and never the thread it is called in.
 
 Runs the real task body through the test_retrieval_loop harness; nothing
 reaches a real model.
@@ -29,7 +31,9 @@ from backend.tests.test_raw_window_thin import _text
 from backend.tests.test_recent_raw_reference_titles import CLIP_TEXT, _clip
 from backend.tests.test_training_key_payload import keys, _keys_used  # noqa: F401,E501
 from backend.extensions import db as _db
-from backend.models import Node, NodeContextArtifact, UserPrompt
+from backend.models import (
+    Node, NodeContextArtifact, ShareDraft, UserPrompt,
+)
 from backend.utils import read_recent
 from backend.utils.context_artifacts import attach_context_artifacts
 from backend.utils.quotes import reference_name
@@ -75,9 +79,9 @@ def _answer(user, entry, reply, *responses, model="gpt-5", mode="textmode"):
     return [m["text"] for m in _ScriptedProvider.calls[-1]["messages"]]
 
 
-def _calls_read_recent(**inp):
+def _calls_read_recent(call_id="t1", **inp):
     return _resp("I'm looking at our recent conversations.", tool_calls=[
-        {"id": "t1", "name": "read_recent", "input": inp}])
+        {"id": call_id, "name": "read_recent", "input": inp}])
 
 
 def _read(user, entry, reply, **inp):
@@ -255,7 +259,7 @@ def test_the_amount_stays_within_its_limits(value, read):
 ])
 def test_an_amount_that_was_changed_is_kept_for_the_answer(app, ann, inp, asked):  # noqa: F811,E501
     system, _entry, _reply = _new_session(ann)
-    record = read_recent.call_record(inp, [system], ann.id)
+    record = read_recent.call_record(inp, system)
     assert record.get("asked") == asked
 
 
@@ -436,7 +440,7 @@ def test_what_it_reads_decides_the_key(app, ann, keys):  # noqa: F811
 
 def test_a_call_delivered_on_the_next_turn(app, ann):  # noqa: F811
     """A turn that ran out of rounds leaves its last call to the next one:
-    it reads up to its own thread's start, and names no reference by a
+    its own thread stays out there too, and it names no reference by a
     name that turn could not open."""
     _remember(ann)
     clip = _clip(ann)
@@ -444,7 +448,7 @@ def test_a_call_delivered_on_the_next_turn(app, ann):  # noqa: F811
         ("MY NOTE on {quote_ext:%d}" % clip.id, 20, False)])
     system, _entry, _reply = _new_session(ann)
     record = {"name": "read_recent",
-              **read_recent.call_record({"tokens": 1000}, [system], ann.id)}
+              **read_recent.call_record({"tokens": 1000}, system)}
 
     text = _llm_task_mod._retrieval_injection_text(record, ann.id)
 
@@ -452,12 +456,164 @@ def test_a_call_delivered_on_the_next_turn(app, ann):  # noqa: F811
     assert f'read_full "{reference_name(clip.id)}"' not in text
 
 
-def test_the_session_starts_with_the_persons_own_first_node(app, ann):  # noqa: F811
+# ── 3. Recent now, and never the thread itself ───────────────────────────
+
+def _thread_of_three_days(user):
+    """A thread started three days ago whose reply is asked for now, and a
+    newer thread beside it. (its system node, today's entry, the reply)."""
+    system, last = _session(user, "textmode", NOW - timedelta(days=3), [
+        ("OWN ENTRY", 20, False), ("OWN REPLY", 20, True)])
+    _session(user, "voice", NOW - timedelta(days=1), [
+        ("NEWER THREAD ENTRY", 20, False), ("NEWER THREAD REPLY", 20, True)])
+    entry = _node(user, last, "OWN QUESTION TODAY",
+                  NOW - timedelta(minutes=5), 20)
+    reply = _node(user, entry, "[pending]", NOW, llm=True)
+    reply.llm_task_status = "pending"
+    _db.session.commit()
+    return system, entry, reply
+
+
+def test_a_long_thread_reads_what_a_newer_one_says(app, ann):  # noqa: F811
+    """The tool reads up to now; the window without a memory still ends
+    where its thread began."""
+    _yesterday(ann, label="WEEK")   # one day old: newer than the thread
+    _session(ann, "voice", NOW - timedelta(days=6), [
+        ("OLDER THREAD ENTRY", 20, False)])
+    system, entry, reply = _thread_of_three_days(ann)
+
+    text = _read(ann, entry, reply, tokens=5000)
+
+    for shown in ("NEWER THREAD ENTRY", "NEWER THREAD REPLY", "WEEK ENTRY",
+                  "OLDER THREAD ENTRY"):
+        assert shown in text, shown
+    assert text.index("NEWER THREAD ENTRY") < text.index("OLDER THREAD ENTRY")
+    assert "OWN" not in text
+    window = _window(_render(system, ann))
+    assert "OLDER THREAD ENTRY" in window
+    assert "NEWER THREAD" not in window and "WEEK" not in window
+
+
+def test_the_prompt_of_a_thread_ignores_a_newer_one(
+        app, ann, frozen_export_time):  # noqa: F811
+    system, _entry, _reply = _thread_of_three_days(ann)
+    before = _render(system, ann)
+    _session(ann, "voice", NOW - timedelta(hours=2), [
+        ("WRITTEN SINCE", 20, False)])
+    assert _render(system, ann) == before
+
+
+def test_no_branch_of_the_thread_comes_back(app, ann):  # noqa: F811
+    """Not the other answers to an entry, not a session started from an
+    entry of the thread, and not what is above the session's prompt."""
+    _remember(ann)
+    first = _node(ann, None, "OWN FIRST ENTRY", NOW - timedelta(days=4), 20)
+    _node(ann, first, "OWN OTHER BRANCH", NOW - timedelta(days=2), 20)
+    session, last = _session(ann, "voice", NOW - timedelta(days=3), [
+        ("OWN SESSION ENTRY", 20, False)])
+    session.parent_id = first.id
+    beside, _last = _session(ann, "textmode", NOW - timedelta(days=1), [
+        ("OWN SESSION BESIDE", 20, False)])
+    beside.parent_id = first.id
+    _yesterday(ann)
+    reply = _node(ann, last, "[pending]", NOW, llm=True)
+    reply.llm_task_status = "pending"
+    _db.session.commit()
+
+    text = _read(ann, last, reply, tokens=10000)
+
+    assert "YESTERDAY ENTRY" in text
+    assert "OWN" not in text
+
+
+def test_the_thread_alone_is_nothing_to_read(app, ann):  # noqa: F811
+    _remember(ann)
+    _start, last = _session(ann, "textmode", NOW - timedelta(days=3), [
+        ("OWN ENTRY", 20, False), ("OWN REPLY", 20, True)])
+    reply = _node(ann, last, "[pending]", NOW, llm=True)
+    reply.llm_task_status = "pending"
+    _db.session.commit()
+    assert _read(ann, last, reply,
+                 tokens=10000) == read_recent.NOTHING_TO_READ
+
+
+def test_a_share_published_from_the_thread_stays_out(app, ann):  # noqa: F811
+    """Its text is in the thread; what people answered to it is not."""
+    _remember(ann)
     bob = _mk_user("bob", approved=True)
-    theirs, _entry = _session(bob, "reflect", NOW - timedelta(days=300), [
-        ("BOB'S", 5, False)])
-    mine = _node(ann, theirs, "my reply", NOW - timedelta(hours=2), 5)
-    start = read_recent.session_start
-    assert start([theirs, mine], ann.id) == mine.created_at
-    system, entry, _reply = _new_session(ann)
-    assert start([mine, system, entry], ann.id) == system.created_at
+    _system, entry, reply = _new_session(ann)
+    public = _node(ann, None, "THE SHARED PIECE", NOW - timedelta(minutes=9), 20)
+    answer = _node(bob, public, "BOB'S ANSWER", NOW - timedelta(minutes=4), 20)
+    for node in (public, answer):
+        node.privacy_level = "public"
+    share = ShareDraft(user_id=ann.id, content="THE SHARED PIECE",
+                       source_node_id=entry.id, public_node_id=public.id,
+                       status="published")
+    _db.session.add(share)
+    _db.session.commit()
+
+    text = _read(ann, entry, reply, tokens=1000)
+    assert "BOB'S ANSWER" in text and "THE SHARED PIECE" not in text
+
+    # Published from another thread, it is another thread's text.
+    share.source_node_id = None
+    _db.session.commit()
+    record = {"name": "read_recent",
+              **read_recent.call_record({"tokens": 1000}, entry)}
+    assert "THE SHARED PIECE" in _llm_task_mod._retrieval_injection_text(
+        record, ann.id)
+
+
+@pytest.mark.parametrize("status", ["pending", "processing"])
+def test_what_is_still_being_written_stays_out(app, ann, status):  # noqa: F811
+    _remember(ann)
+    _start, said = _session(ann, "voice", NOW - timedelta(hours=3), [
+        ("SAID ELSEWHERE", 20, False)])
+    unfinished = _node(ann, said, "HALF A REPLY", NOW - timedelta(minutes=2),
+                       20, llm=True)
+    unfinished.llm_task_status = status
+    recording = _node(ann, None, "[Voice note – transcription pending]",
+                      NOW - timedelta(minutes=1), 9)
+    recording.transcription_status = status
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "SAID ELSEWHERE" in text
+    assert "HALF A REPLY" not in text and "transcription pending" not in text
+
+
+def test_two_calls_in_one_turn_may_read_the_same(app, ann):  # noqa: F811
+    _remember(ann)
+    _yesterday(ann)
+    _system, entry, reply = _new_session(ann)
+    messages = _answer(
+        ann, entry, reply, _calls_read_recent(tokens=1000),
+        _calls_read_recent("t2", tokens=4000), _resp("There it is."))
+    assert len([m for m in messages if "YESTERDAY ENTRY" in m]) == 2
+
+
+def test_an_entry_in_someone_elses_thread_is_not_named(app, ann):  # noqa: F811
+    """As in the window: only the person's own threads are read, so
+    nothing is said about the size of an entry the tool never shows."""
+    _remember(ann)
+    bob = _mk_user("bob", approved=True)
+    theirs = _node(bob, None, "BOB'S PAGE", NOW - timedelta(days=2), 20)
+    mine = _node(ann, theirs, "MY COMMENT", NOW - timedelta(days=1), 20)
+    for node in (theirs, mine):
+        node.privacy_level = "public"
+    _system, entry, reply = _new_session(ann)
+    assert _read(ann, entry, reply, tokens=1000) == read_recent.NOTHING_TO_READ
+
+
+def test_a_thread_with_a_new_entry_comes_before_a_later_one(app, ann):  # noqa: F811,E501
+    """Newest first goes by what was written last, not by when a thread
+    began."""
+    _remember(ann)
+    _start, last = _session(ann, "voice", NOW - timedelta(days=5), [
+        ("LONG THREAD START", 20, False)])
+    _yesterday(ann)
+    _node(ann, last, "LONG THREAD TODAY", NOW - timedelta(hours=2), 20)
+    _system, entry, reply = _new_session(ann)
+    text = _read(ann, entry, reply, tokens=1000)
+    assert (text.index("LONG THREAD START") < text.index("LONG THREAD TODAY")
+            < text.index("YESTERDAY ENTRY"))

@@ -1627,13 +1627,14 @@ def _connecting_tombstones(rows, places):
     return connecting
 
 
-def _window_blocks(kept, places):
+def _window_blocks(kept, places, newest_first=False):
     """The blocks a budgeted window renders from the rows the resolver
     kept (#525). A kept row starts a block when the row it renders under
     is not kept. A block with no alive row is left out (§5a).
 
     Returns (starts, continued_from, shown): the rows that start a
-    block, oldest first; {start id: the thread root's created_at} for
+    block, oldest first (*newest_first*: by the newest entry of each
+    block, newest first); {start id: the thread root's created_at} for
     the blocks that continue an earlier thread; and the ids of the rows
     the blocks show.
     """
@@ -1659,6 +1660,10 @@ def _window_blocks(kept, places):
          if any(r.deleted_at is None for r in rows)),
         key=lambda n: (n.created_at, n.id),
     )
+    if newest_first:
+        starts.sort(reverse=True, key=lambda s: max(
+            (r.created_at, r.id) for r in rows_of[s.id]
+            if r.deleted_at is None))
     continued_from = {s.id: places[s.id][1] for s in starts
                       if s.parent_id is not None}
     shown = {r.id for s in starts for r in rows_of[s.id]}
@@ -1722,7 +1727,7 @@ def _foreign_thread_node_ids(user_id):
 
 def _preselect_node_ids(user_id, budget, filter_ai_usage=False,
                         created_before=None, created_after=None,
-                        chronological_order=False):
+                        chronological_order=False, conditions=()):
     """Select node IDs that fit within a token budget using a SQL window function.
 
     Covers the user's thread trees — their own nodes plus other authors'
@@ -1732,7 +1737,8 @@ def _preselect_node_ids(user_id, budget, filter_ai_usage=False,
     are loaded or decrypted. A deleted node costs the budget nothing
     (_alive_units): the window shows it only where it holds an entry's
     place, as one placeholder line (#525). The selection passes at most
-    MAX_WINDOW_DELETED_ROWS deleted nodes.
+    MAX_WINDOW_DELETED_ROWS deleted nodes. *conditions*: more SQL
+    conditions on the rows.
     """
     foreign_ids = sorted(_foreign_thread_node_ids(user_id))
     sort_order = (
@@ -1757,6 +1763,7 @@ def _preselect_node_ids(user_id, budget, filter_ai_usage=False,
         # Includes soft-deleted user-owned nodes so they can render as
         # tombstones in the export tree (§5a).
         _export_visible_filter(Node, user_id),
+        *conditions,
     )
     if filter_ai_usage:
         inner = inner.filter(Node.ai_usage.in_(AI_ALLOWED),
@@ -2444,6 +2451,7 @@ def build_user_export_content(
     hold_others_markers=False,
     reference_titles=None,
     newest_thread_first=False,
+    window_conditions=(),
 ):
     """
     Core export logic: Build a human-readable text export of threads for a user.
@@ -2564,9 +2572,11 @@ def build_user_export_content(
                raw window of a call with tools (Peter, voice review
                2026-11-12); None, for the data download, {user_export}
                and the background jobs, keeps the text.
-        newest_thread_first: the budgeted window's threads, newest first
-               (the read_recent tool); default oldest first. Inside a
-               thread the order stays.
+        newest_thread_first: the budgeted window's threads by their
+               newest entry, newest first (the read_recent tool); default
+               oldest first. Inside a thread the order stays.
+        window_conditions: more SQL conditions on the budgeted window's
+               rows (the read_recent tool leaves out its own thread).
 
     Returns:
         str or dict: Formatted export content (or None if no threads found).
@@ -2660,6 +2670,7 @@ def build_user_export_content(
             user.id, budget, filter_ai_usage=filter_ai_usage,
             created_before=created_before, created_after=created_after,
             chronological_order=chronological_order,
+            conditions=window_conditions,
         )
         if not selected_ids:
             return None
@@ -2756,9 +2767,8 @@ def build_user_export_content(
         # Every row in the window renders, also in a thread whose start
         # is older than the window (#525), oldest block first.
         top_level_nodes, continued_from, shown_ids = _window_blocks(
-            [n for n in selected_nodes if n.id in included_ids], places)
-        if newest_thread_first:
-            top_level_nodes.reverse()
+            [n for n in selected_nodes if n.id in included_ids], places,
+            newest_first=newest_thread_first)
     else:
         # §5a per-thread skip: drop fully-deleted threads so the export
         # doesn't show a chain of `[Node deleted by author]` placeholders

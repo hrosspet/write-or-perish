@@ -36,8 +36,9 @@ RAW_WINDOW_PIN = "recent_raw"
 
 READ_WITH_TOOL = "They are not shown here; `read_recent` opens them."
 SHOWN_BELOW = (
-    "The last ~10,000 tokens of them are below, in `<recent_raw_data>`; "
-    "`read_recent` would open the same ones.")
+    "The last ~10,000 tokens from before this conversation are below, in "
+    "`<recent_raw_data>`; `read_recent` also opens what was written in "
+    "other conversations since.")
 
 RAW_WINDOW_BLOCK = (
     "<recent_raw_data>\n"

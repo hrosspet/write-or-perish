@@ -318,8 +318,8 @@ def _own_pin(row, user_id):
 # read_artifact pulls a UserArtifact by kind, and the user's todo list (its
 # own model, no longer shown inline — #158 Slice 3) as kind 'todo' (#218);
 # semantic_search pulls relevant snippets from the user's own archive by
-# meaning (#155); read_recent reads the last entries from before the
-# session, word for word (utils/read_recent). read_todo was the todo's own
+# meaning (#155); read_recent reads the last entries of the user's other
+# threads, word for word (utils/read_recent). read_todo was the todo's own
 # tool before #218: no longer offered, but older threads' prompts still
 # name it, so a call to it is served as read_artifact on 'todo', and the
 # results it left in tool_calls_meta still resolve.
@@ -3166,7 +3166,7 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
 
             elif name == "read_recent":
                 result.update(
-                    read_recent.call_record(inp, node_chain, user_id))
+                    read_recent.call_record(inp, llm_node))
 
             elif name == "read_full":
                 # Query intent, made explicit (#208): resolve a search
@@ -3517,7 +3517,8 @@ def _recent_raw_reference_lines(tools):
 
 def get_user_recent_raw_content(user_id, created_before=None, usage=None,
                                 reference_titles=None, max_tokens=10000,
-                                licence=None, for_tool=False):
+                                licence=None, for_tool=False,
+                                conditions=()):
     """Get the most recent ~10K tokens of raw user writing: the
     {user_recent_raw} window, and what the read_recent tool reads.
 
@@ -3549,6 +3550,7 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
             place of *usage*, and the text as that tool gives it: the
             newest thread first, the entries without the lines that
             name each session's prompt and artifacts.
+        conditions: more SQL conditions on the entries.
 
     The markers left as written in other people's text come back held
     (quotes.hold_quotes); the caller releases them (quotes.release_quotes)
@@ -3581,6 +3583,7 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
         reference_titles=lines,
         newest_thread_first=for_tool,
         omit_artifacts=for_tool,
+        window_conditions=conditions,
     )
     if not result:
         return None

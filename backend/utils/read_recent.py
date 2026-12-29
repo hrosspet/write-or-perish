@@ -3,16 +3,21 @@ replies, word for word, when a conversation needs them (Peter, 2026-12-29).
 
 They used to be in the agentic prompt on every turn, as {user_recent_raw};
 that window is now there only in a thread that starts without a memory
-(utils/recent_entries). The tool reads the same window, in the amount the
-model asks for: the same entries, the same rules on AI usage, deleted
-entries and other people's text (llm_completion.
-get_user_recent_raw_content), without the lines that name each session's
-prompt and artifacts. It ends where the window ends, at the start of the
-session (session_start), so nothing of the thread itself comes back.
+(utils/recent_entries). The tool reads through the same function, in the
+amount the model asks for: the same rules on AI usage, deleted entries and
+other people's text (llm_completion.get_user_recent_raw_content), without
+the lines that name each session's prompt and artifacts.
 
-The call's record holds what was asked and the session's start, never the
-text: as for every reading tool, the text is read again from the entries
-when it is given to the model (llm_completion._retrieval_injection_text).
+Which entries: "recent" is recent now. The window ends where its thread
+begins, so that a running thread's prompt never changes. The tool reads up
+to the moment of the call, also what was written in other threads since
+this one began, and leaves out the thread it is called in, whose entries
+the model has in front of it (_elsewhere).
+
+The call's record holds what was asked, the moment and the thread, never
+the text: as for every reading tool, the text is read again from the
+entries when it is given to the model (llm_completion.
+_retrieval_injection_text).
 """
 from datetime import datetime
 
@@ -50,8 +55,8 @@ READ_RECENT_TOOL = {
 }
 
 NOTHING_TO_READ = (
-    "[read_recent: there is nothing to read. The user has no entries from "
-    "before this conversation that you may read.]")
+    "[read_recent: there is nothing to read. The user has no entries "
+    "outside this conversation that you may read.]")
 
 
 def _number(value):
@@ -67,45 +72,67 @@ def amount(value):
     return max(MIN_TOKENS, min(MAX_TOKENS, _number(value) or 0))
 
 
-def session_start(node_chain, user_id):
-    """When this session began: its prompt node was made, the moment the
-    raw window ends at too. In somebody else's thread, where the prompt is
-    not the user's: their own first entry in it."""
-    from backend.utils.session_helpers import AGENTIC_PROMPT_KEYS
-    own = [n for n in node_chain
-           if (n.human_owner_id or n.user_id) == user_id]
-    node = next((n for n in own
-                 if n.get_prompt_key() in AGENTIC_PROMPT_KEYS), None)
-    return (node or (own or node_chain)[0]).created_at
-
-
-def call_record(inp, node_chain, user_id):
-    """What the record of a read_recent call holds besides its input."""
+def call_record(inp, node):
+    """What the record of a read_recent call holds besides its input.
+    *node*: the reply that makes the call, or any node of its thread."""
+    from backend.utils.thread_tree import thread_root_of
     wanted = inp.get("tokens")
     record = {"status": "success", "tokens": amount(wanted),
-              "before": session_start(node_chain, user_id).isoformat()}
+              "before": datetime.utcnow().isoformat(),
+              "thread": thread_root_of([node.id]).get(node.id, node.id)}
     if wanted is not None and _number(wanted) != record["tokens"]:
         record["asked"] = str(wanted)[:20]
     return record
 
 
-def _entry_before(user_id, moment):
+def _elsewhere(thread_id):
+    """The SQL conditions on what a call in the thread with the root
+    *thread_id* reads:
+
+    - no entry of that thread, in any of its branches, and no public copy
+      of a share it published (the shared text is in the thread). Replies
+      to such a copy are not in the thread, so they are read;
+    - no reply still being written, and no recording still waiting for its
+      transcript: they hold a placeholder until then."""
+    from sqlalchemy import or_
+    from backend.extensions import db
+    from backend.models import Node, ShareDraft
+    from backend.utils.thread_tree import subtree_rows
+    from backend.utils.user_purge import IN_FLIGHT_STATUSES
+    thread = [thread_id] + [row.id for row in subtree_rows(thread_id)]
+    copies = [public_id for (public_id,) in db.session.query(
+        ShareDraft.public_node_id).filter(
+            ShareDraft.source_node_id.in_(thread),
+            ShareDraft.public_node_id.isnot(None))]
+    return (
+        Node.id.notin_(thread + copies),
+        *(or_(status.is_(None), status.notin_(IN_FLIGHT_STATUSES))
+          for status in (Node.llm_task_status, Node.transcription_status)),
+    )
+
+
+def _entry_before(user_id, moment, conditions):
     """The user's newest readable entry (or a reply to them) from before
-    *moment*, or None: picked as the window picks its entries, without
-    the prompts of sessions."""
+    *moment*, or None: picked and placed as the window does it (an entry
+    in somebody else's thread is not in it), under the call's
+    *conditions*, without the prompts of sessions."""
     from backend.models import Node
-    from backend.routes.export_data import _preselect_node_ids
+    from backend.routes.export_data import (
+        _preselect_node_ids, _window_places)
     while True:
         ids = _preselect_node_ids(
-            user_id, 1, filter_ai_usage=True, created_before=moment)
+            user_id, MAX_TOKENS, filter_ai_usage=True, created_before=moment,
+            conditions=conditions)
         if not ids:
             return None
-        rows = Node.query.filter(Node.id.in_(ids)).all()
-        entries = [n for n in rows
-                   if n.deleted_at is None and not n.is_system_prompt]
-        if entries:
-            return max(entries, key=lambda n: (n.created_at, n.id))
-        moment = min(n.created_at for n in rows)
+        rows = sorted(Node.query.filter(Node.id.in_(ids)),
+                      key=lambda n: (n.created_at, n.id), reverse=True)
+        places = _window_places(rows, user_id, filter_ai_usage=True)
+        for node in rows:
+            if (node.id in places and node.deleted_at is None
+                    and not node.is_system_prompt):
+                return node
+        moment = rows[-1].created_at
 
 
 def _size(node):
@@ -139,6 +166,7 @@ def result_text(tr, user_id, licence=None, reference_titles=None,
     from backend.tasks.llm_completion import get_user_recent_raw_content
     from backend.utils.quotes import release_quotes
     before = datetime.fromisoformat(tr["before"])
+    conditions = _elsewhere(tr["thread"])
     tokens = amount(tr.get("tokens"))
     asked = tr.get("asked")
     clamped = (f" You asked for {asked}; the tool reads {MIN_TOKENS} to "
@@ -151,13 +179,13 @@ def result_text(tr, user_id, licence=None, reference_titles=None,
         read = get_user_recent_raw_content(
             user_id, created_before=before, max_tokens=tokens,
             licence=licence, reference_titles=reference_titles,
-            for_tool=True)
+            for_tool=True, conditions=conditions)
         if read is None:
             if tokens >= MAX_TOKENS:
                 break
             tokens = min(tokens * 2, MAX_TOKENS)
     if read is None:
-        entry = _entry_before(user_id, before)
+        entry = _entry_before(user_id, before, conditions)
         if entry is None:
             return NOTHING_TO_READ
         return (f"[read_recent: the most recent entry alone is about "
@@ -167,11 +195,12 @@ def result_text(tr, user_id, licence=None, reference_titles=None,
     if read["reference_ids"]:
         tr["references"] = sorted(read["reference_ids"])
     earlier = _what_is_earlier(
-        _entry_before(user_id, read["earliest"]), tokens, read_full)
+        _entry_before(user_id, read["earliest"], conditions), tokens,
+        read_full)
     return (
         f"[The user's most recent entries and your replies, word for word, "
-        f"from before this conversation (it began {before:%Y-%m-%d %H:%M} "
-        f"UTC): about {read['token_count']} tokens, "
+        f"from other conversations than this one, up to now "
+        f"({before:%Y-%m-%d %H:%M} UTC): about {read['token_count']} tokens, "
         f"{read['earliest']:%Y-%m-%d} to {read['latest']:%Y-%m-%d}.{clamped} "
         f"The newest conversation comes first; inside a conversation the "
         f"entries are in the order they were written.{earlier}\n"
