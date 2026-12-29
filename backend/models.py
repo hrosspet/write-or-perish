@@ -1197,6 +1197,8 @@ class Node(db.Model):
     # every turn then offers the Glean button; NULL for everything else
     # (the Reflect card, older threads), which offer "Glean for this
     # reflection" in the entry's menu instead (utils/glean.py).
+    # On an entry said in a live conversation: which one ("call:" and the
+    # beginning of its id, utils/live_call.call_mark).
     started_from = db.Column(db.String(16), nullable=True)
 
     # Within-turn retrieval chaining (#158): when a text-mode LLM node makes

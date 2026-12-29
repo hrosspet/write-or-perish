@@ -14,7 +14,11 @@ in Redis, ids and marks only, never a word that was said:
   digest that says nothing without the server's secret (``words_now``);
 - ``loore:call:stop:<reply>``: this reply is to stop;
 - ``loore:call:outcome:<reply>``: whose reply it was and why it is gone
-  (listening, removed);
+  (listening, until_stop, removed);
+- ``loore:call:promised:<reply>``: this reply told the person that Loore
+  prepares a change when they press Stop;
+- ``loore:call:recording:<session>``: the entry a recording that runs along
+  belongs to (``link_recording``);
 - ``loore:call:lock:<user>``: one request of an account changes its call
   at a time;
 - ``loore:call:secrets:<user>`` and ``loore:call:unreported:<user>``: the
@@ -64,8 +68,13 @@ LOCK_WAIT_SECONDS = 10
 #   oldest has passed out of it;
 # - each is charged SECRET_LEAST_SECONDS when it is given, and the seconds
 #   reported later count towards that (charge_transcription).
-MAX_SECRETS = 8
-MAX_UNREPORTED_SECRETS = 4
+# INTRODUCED HEURISTICS (2026-12-29; they were 8 and 4): every press on
+# Record starts one now. The page uses a secret again while it is good
+# (``have_secret`` at the start), so these are 40 starts more than five
+# minutes apart, or 12 presses in which nothing was said. Past them Record
+# records as without live calls; nothing is refused.
+MAX_SECRETS = 40
+MAX_UNREPORTED_SECRETS = 12
 SECRETS_WINDOW_SECONDS = 60 * 60
 SECRET_LEAST_SECONDS = 30
 # How long one may be used to open a connection: long enough for the
@@ -109,7 +118,10 @@ def live_call_allowed(user, config=None):
 
 # ── The call's token ─────────────────────────────────────────────────────
 
-Call = namedtuple("Call", "id user_id started")
+# *root*: the only thread the call may write in (its first node's id), for
+# a call before the start of a free period (utils/reflection_live); None:
+# any thread of the person's.
+Call = namedtuple("Call", "id user_id started root", defaults=(None,))
 
 
 def _serializer():
@@ -117,11 +129,13 @@ def _serializer():
                              salt=_TOKEN_SALT)
 
 
-def new_call(user_id, now=None):
-    """(Call, its token) for a call of *user_id* that starts now."""
+def new_call(user_id, now=None, root=None):
+    """(Call, its token) for a call of *user_id* that starts now. *root*:
+    the thread it is bound to, if any."""
     now = time.time() if now is None else now
     call_id = uuid.uuid4().hex
-    token = _serializer().dumps([call_id, int(user_id), int(now)])
+    token = _serializer().dumps(
+        [call_id, int(user_id), int(now)] + ([int(root)] if root else []))
     return read_call(token, user_id, now), token
 
 
@@ -131,7 +145,7 @@ def read_call(token, user_id, now=None):
     if not isinstance(token, str) or len(token) > 512:
         return None
     try:
-        call_id, owner, started = _serializer().loads(token)
+        call_id, owner, started, *root = _serializer().loads(token)
     except (BadSignature, ValueError, TypeError):
         return None
     now = time.time() if now is None else now
@@ -139,7 +153,17 @@ def read_call(token, user_id, now=None):
         return None
     return Call(call_id, owner,
                 datetime.fromtimestamp(started, timezone.utc)
-                .replace(tzinfo=None))
+                .replace(tzinfo=None), root[0] if root else None)
+
+
+def call_mark(call):
+    """What the entries of *call* hold in Node.started_from (16 characters):
+    which entries were said in one call is known without Redis, and also
+    when their replies are gone."""
+    return f"{ENTRY_MARK}{call.id[:16 - len(ENTRY_MARK)]}"
+
+
+ENTRY_MARK = "call:"
 
 
 # ── Redis: ids and marks only ────────────────────────────────────────────
@@ -269,8 +293,8 @@ def stop_requested(reply_id):
 
 
 def set_outcome(reply_id, user_id, outcome):
-    """Why *user_id*'s *reply_id* is about to be gone: "listening" or
-    "removed"."""
+    """Why *user_id*'s *reply_id* is about to be gone: "listening",
+    "until_stop" (they asked Loore to only listen) or "removed"."""
     _quietly("writing an outcome", lambda r: r.set(
         f"loore:call:outcome:{reply_id}", f"{int(user_id)}:{outcome}",
         ex=REPLY_KEYS_SECONDS))
@@ -282,6 +306,55 @@ def outcome_of(reply_id, user_id):
     owner, _, outcome = (_quietly("reading an outcome", lambda r: _s(r.get(
         f"loore:call:outcome:{reply_id}"))) or "").partition(":")
     return outcome if owner == str(int(user_id)) and outcome else None
+
+
+def promise_change(reply_id):
+    """The reply *reply_id* says that Loore prepares a change of the
+    person's lists when they press Stop: Stop then asks for that reply
+    also when nothing new was said."""
+    _quietly("noting a promise", lambda r: r.set(
+        f"loore:call:promised:{reply_id}", "1", ex=CALL_MAX_SECONDS))
+
+
+def is_promised(reply_id):
+    return bool(_quietly("asking for a promise", lambda r: r.get(
+        f"loore:call:promised:{reply_id}")))
+
+
+# ── The recording that runs along ────────────────────────────────────────
+# While a call goes on, the page's usual recorder saves the sound every 15
+# seconds, as in any recording (routes/drafts, ``store_only``). Which entry
+# the sound belongs to is kept here, so that the recording, when it is what
+# is left (the page closed, live stopped working, Loore was asked to only
+# listen), goes on with that entry instead of making a second one. Longer
+# than a call: an interrupted recording can be continued days later. When
+# it is not known any more, the recording becomes an entry of its own, as
+# every recording does.
+LINK_SECONDS = 14 * 24 * 3600
+
+
+def link_recording(session_id, call, entry_id):
+    """The sound of recording *session_id* (what of it is not let go of)
+    was said in *entry_id*; None: in no entry yet."""
+    key = f"loore:call:recording:{session_id}"
+    started = int(call.started.replace(tzinfo=timezone.utc).timestamp())
+    _quietly("linking a recording", lambda r: r.set(
+        key, json.dumps([call.id, call.user_id, started, call.root,
+                         entry_id]), ex=LINK_SECONDS))
+
+
+def linked_entry(session_id, user_id):
+    """(Call, entry id or None) of a recording of *user_id*'s that runs or
+    ran along with a call, or None."""
+    raw = _quietly("reading a recording's entry", lambda r: _s(r.get(
+        f"loore:call:recording:{session_id}")))
+    if not raw:
+        return None
+    call_id, owner, started, root, entry_id = json.loads(raw)
+    if owner != user_id:
+        return None
+    return Call(call_id, owner, datetime.fromtimestamp(started, timezone.utc)
+                .replace(tzinfo=None), root), entry_id
 
 
 def wake(reply_id):
@@ -475,17 +548,24 @@ def new_secret(call, languages=()):
         logger.error("Live call: no transcription secret (%s)",
                      type(e).__name__)
         raise SecretUnavailable() from None
-    _transcription_row(call.user_id, SECRET_LEAST_SECONDS)
+    _transcription_row(call, SECRET_LEAST_SECONDS)
     db.session.commit()
     CallState(call).add_seconds(SECRET_LEAST_SECONDS)
     return secret
 
 
-def _transcription_row(user_id, seconds):
+def cost_ref(call):
+    """What the live transcription's cost rows of *call* name it by: with
+    their times, how long it lasted (utils/reflection_live)."""
+    return f"call:{call.id}"
+
+
+def _transcription_row(call, seconds):
     from backend.utils.cost import calculate_audio_cost_microdollars
     model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
     db.session.add(APICostLog(
-        user_id=user_id, model_id=model, request_type="transcription",
+        user_id=call.user_id, model_id=model, request_type="transcription",
+        request_ref=cost_ref(call),
         audio_duration_seconds=seconds,
         cost_microdollars=calculate_audio_cost_microdollars(model, seconds)))
 
@@ -503,14 +583,17 @@ def charge_transcription(call, seconds, new_chars=0):
         seconds = MAX_REPORTED_SECONDS if seconds > 0 else 0.0
     seconds = max(seconds, max(0, new_chars) / MAX_SPOKEN_CHARS_PER_SECOND)
     if seconds <= 0:
+        if call.root is not None:
+            # How long the call has lasted is counted from these rows.
+            _transcription_row(call, 0)
         return
     call_reported(call)
     state = CallState(call)
     paid = min(state.seconds(), seconds)
     if paid:
         state.add_seconds(-paid)
-    if seconds > paid:
-        _transcription_row(call.user_id, seconds - paid)
+    if seconds > paid or call.root is not None:
+        _transcription_row(call, max(0.0, seconds - paid))
 
 
 # ── The data key of a call ───────────────────────────────────────────────
@@ -610,7 +693,9 @@ def _mark_removed(node, now):
     node.deleted_at = now
     node.pinned_at = None
     node.streaming_content = None
-    if node.llm_task_status in RUNNING:
+    if node.llm_task_status != "failed":
+        # Also one that was finished: nobody heard it, and the entry may
+        # have another (utils/free_period counts replies by this).
         node.llm_task_status = "cancelled"
 
 

@@ -1,0 +1,195 @@
+"""The recording that ran along with a live conversation, when it is what
+is left of it: the real Voice finalize puts its words into the entry they
+were said in, and the task after Stop keeps its sound
+(utils/call_recording, tasks/call_recording)."""
+import importlib
+import json
+import sys
+from datetime import datetime
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.tests import live_call_redis
+from backend.tests.test_no_replies_for_none import (  # noqa: F401 (fixture)
+    st, _node, _prompt_root, _user,
+)
+from backend.extensions import db as _db
+from backend.models import Draft, Node, NodeTranscriptChunk
+from backend.utils import audio_storage, call_recording, live_call
+
+SESSION = "b" * 16
+
+
+@pytest.fixture
+def alice(st, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT", tmp_path)
+    live_call_redis.install(monkeypatch)
+    st.flask_app.config["SECRET_KEY"] = "test-secret"
+    user = _user()
+    _db.session.commit()
+    return user
+
+
+def _entry(user, text, status="completed"):
+    """What they said in a call, and the call's answer: (call, entry,
+    reply, parent)."""
+    call, _ = live_call.new_call(user.id)
+    root = _prompt_root(user)
+    entry = _node(user, root, content=text)
+    entry.started_from = live_call.call_mark(call)
+    entry.created_at = datetime.utcnow()
+    reply = Node(user_id=user.id, human_owner_id=user.id, node_type="llm",
+                 parent_id=entry.id, llm_model="gpt-5",
+                 llm_task_status=status, privacy_level="private",
+                 ai_usage="chat", tool_calls_meta=json.dumps(
+                     [{"name": live_call.CALL_MARKER, "call": call.id}]))
+    reply.set_content("How was it?")
+    _db.session.add(reply)
+    _db.session.commit()
+    assert live_call.call_of_reply(reply) == call.id
+    return call, entry, reply, root
+
+
+def _rest(user, texts, parent=None, let_go=0):
+    """The recording, finalizing: one completed chunk for each of *texts*
+    after *let_go* chunks that were answered."""
+    draft = Draft(user_id=user.id, session_id=SESSION, label="Voice",
+                  parent_id=parent.id if parent else None,
+                  streaming_status="finalizing", ai_usage="chat",
+                  streaming_mime_type="audio/webm")
+    draft.set_content("")
+    _db.session.add(draft)
+    for i in range(let_go + len(texts)):
+        chunk = NodeTranscriptChunk(
+            session_id=SESSION, chunk_index=i, status="completed",
+            error=call_recording.LET_GO if i < let_go else None,
+            completed_at=datetime.utcnow())
+        chunk.set_text("answered" if i < let_go else texts[i - let_go])
+        _db.session.add(chunk)
+    _db.session.commit()
+    return draft, let_go + len(texts)
+
+
+def _finalize(st, user, total, parent):  # noqa: F811
+    result = st.finalize_draft_streaming(
+        MagicMock(), SESSION, total, label="Voice", user_id=user.id,
+        parent_id=parent.id if parent else None, model="gpt-5")
+    assert result["status"] == "completed", result
+    _db.session.expire_all()
+    return Draft.query.filter_by(session_id=SESSION).first()
+
+
+def _entries(user):
+    return Node.query.filter_by(node_type="user", prompt_key=None,
+                                deleted_at=None).all()
+
+
+def test_more_words_go_into_the_entry(st, alice):  # noqa: F811
+    call, entry, reply, root = _entry(alice, "I was at the river.",
+                                      status="processing")
+    _, total = _rest(alice, ["I was at the river. It was cold."])
+    live_call.link_recording(SESSION, call, entry.id)
+    draft = _finalize(st, alice, total, None)
+    assert [n.id for n in _entries(alice)] == [entry.id]
+    assert "It was cold." in entry.get_content()
+    final = _db.session.get(Node, draft.llm_node_id)
+    assert final.parent_id == entry.id and final.id != reply.id
+    assert live_call.call_of_reply(final) is None
+    assert final.tts_task_status == "pending"
+    st._fake_llm.generate_llm_response.si.assert_called()
+
+
+@pytest.mark.parametrize("texts", [["I was at the river."], [""]])
+def test_nothing_new_is_no_second_reply(st, alice, texts):  # noqa: F811
+    call, entry, reply, root = _entry(alice, "I was at the river.")
+    _, total = _rest(alice, texts)
+    live_call.link_recording(SESSION, call, entry.id)
+    draft = _finalize(st, alice, total, root)
+    assert draft.llm_node_id == reply.id
+    assert entry.get_content() == "I was at the river."
+    st._fake_llm.generate_llm_response.si.assert_not_called()
+
+
+def test_what_came_after_the_last_answer(st, alice):  # noqa: F811
+    """Its entry is let go of: the words are a new one, of the same
+    conversation."""
+    call, entry, reply, root = _entry(alice, "I was at the river.")
+    _, total = _rest(alice, ["And then I went home."], reply, let_go=4)
+    live_call.link_recording(SESSION, call, None)
+    draft = _finalize(st, alice, total, reply)
+    new = Node.query.filter_by(parent_id=reply.id).one()
+    assert new.get_content() == "And then I went home."
+    assert new.started_from == entry.started_from
+    assert _db.session.get(Node, draft.llm_node_id).parent_id == new.id
+
+
+def test_silence_after_the_last_answer_is_nothing(st, alice):  # noqa: F811
+    call, entry, reply, root = _entry(alice, "I was at the river.")
+    _, total = _rest(alice, [""], reply, let_go=4)
+    live_call.link_recording(SESSION, call, None)
+    draft = _finalize(st, alice, total, reply)
+    assert not Node.query.filter_by(parent_id=reply.id).count()
+    assert draft.llm_node_id is None and draft.streaming_warning
+
+
+def test_a_recording_without_a_call_is_as_it_was(st, alice):  # noqa: F811
+    _, total = _rest(alice, ["Hello."])
+    draft = _finalize(st, alice, total, None)
+    entry = _entries(alice)[-1]
+    assert entry.get_content() == "Hello." and entry.started_from is None
+    assert _db.session.get(Node, draft.llm_node_id).parent_id == entry.id
+
+
+class TestTheTaskAfterStop:
+    @pytest.fixture
+    def task(self, st, alice, monkeypatch):  # noqa: F811
+        monkeypatch.delitem(sys.modules, "backend.tasks.call_recording",
+                            raising=False)
+        module = importlib.import_module("backend.tasks.call_recording")
+        module.flask_app = st.flask_app
+        kept = []
+        monkeypatch.setattr(module, "_keep", lambda sound, entry: (
+            kept.append((sound, entry.id)), sound is not None)[1])
+        monkeypatch.setattr(call_recording, "merged_sound",
+                            lambda draft: ("/x.webm", ".webm"))
+        module.kept = kept
+        yield module
+        sys.modules.pop("backend.tasks.call_recording", None)
+
+    def _over(self, alice, entry):
+        draft, _ = _rest(alice, ["words"])
+        call_recording.close(draft)
+        _db.session.commit()
+        folder = call_recording.session_folder(draft)
+        folder.mkdir(parents=True)
+        (folder / "chunk_0000.webm").write_bytes(b"x")
+        return folder
+
+    def test_the_page_was_closed(self, task, alice):
+        _, entry, _, _ = _entry(alice, "Hello.")
+        folder = self._over(alice, entry)
+        assert task.keep_call_recording(SESSION, entry.id) == {
+            "status": "kept"}
+        assert task.kept == [(("/x.webm", ".webm"), entry.id)]
+        assert not folder.exists() and not Draft.query.count()
+        assert not NodeTranscriptChunk.query.count()
+        assert task.keep_call_recording(SESSION, entry.id) == {
+            "status": "gone"}
+
+    def test_the_page_sent_its_own(self, task, alice):
+        _, entry, _, _ = _entry(alice, "Hello.")
+        entry.audio_original_url = "/media/x.wav"
+        self._over(alice, entry)
+        assert task.keep_call_recording(SESSION, entry.id) == {
+            "status": "dropped"}
+        assert not task.kept and not Draft.query.count()
+
+    def test_not_while_it_records(self, task, alice):
+        _, entry, _, _ = _entry(alice, "Hello.")
+        draft, _ = _rest(alice, ["words"])
+        draft.streaming_status = "recording"
+        _db.session.commit()
+        assert task.keep_call_recording(SESSION, entry.id) == {
+            "status": "gone"}
+        assert Draft.query.count() == 1

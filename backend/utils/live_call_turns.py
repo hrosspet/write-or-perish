@@ -16,8 +16,8 @@ from backend.extensions import db
 from backend.models import Node
 from backend.utils import voice_timing
 from backend.utils.live_call import (
-    CALL_MARKER, alive_place, call_key, call_of_reply, remember_words,
-    remove_reply, replace_text,
+    CALL_MARKER, alive_place, call_key, call_mark, call_of_reply,
+    remember_words, remove_reply, replace_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,18 +121,20 @@ def _alive_parent(parent, user_id):
     return None
 
 
-def new_entry(call, user, text, parent):
-    """Write *text* as an entry under *parent* (None: a new thread), with
-    a Voice prompt between them where the thread has none. Not committed.
-    Returns the entry."""
+def new_entry(call, user, text, parent, card=None):
+    """Write *text* as an entry under *parent* (None: a new thread, started
+    from the home page's *card*, "glean"), with a Voice prompt between them
+    where the thread has none. Not committed. Returns the entry."""
     from backend.utils.llm_nodes import reply_ai_usage
     from backend.utils.node_split import split_node_into_chain
     from backend.utils.session_helpers import attach_agentic_prompt_under
     from backend.utils.tokens import approximate_token_count
     parent = _alive_parent(parent, user.id)
     if parent is None:
+        from backend.utils.glean import stamp_glean_entry
         ai_usage = user.default_ai_usage or "none"
         parent = new_root(call, user, ai_usage)
+        stamp_glean_entry(parent, user, card)
     else:
         ai_usage = reply_ai_usage(parent, user) or "none"
         parent = attach_agentic_prompt_under(
@@ -140,6 +142,7 @@ def new_entry(call, user, text, parent):
     entry = Node(
         user_id=user.id, human_owner_id=user.id, parent_id=parent.id,
         node_type="user", privacy_level="private", ai_usage=ai_usage,
+        started_from=call_mark(call),
         token_count=approximate_token_count(text))
     entry.set_content(text, dek=call_key(call))
     db.session.add(entry)
@@ -197,10 +200,17 @@ def go_on_with(entry, call, user, text, recording=False):
 
 # ── The reply ────────────────────────────────────────────────────────────
 
-def start_reply(call, user, entry, silent=False, marks=None):
+def start_reply(call, user, entry, silent=False, marks=None, final=False,
+                promised=False, then=None):
     """Make the reply to *entry* (already committed) and start it.
     Returns (reply id, None), or (None, (body, status)) with the refusal.
-    """
+
+    *final*: the person pressed Stop. The reply is the usual Voice reply
+    (usual effort, every tool, proposals), written and spoken as the one
+    after a recording is; the call has no say in it any more. *promised*:
+    during the call Loore said it would prepare a change then; *entry* may
+    be that answer, when nothing was said after it. *then*: what follows
+    this answer, for its note (utils/reflection_live)."""
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
         ai_usage_refused_response, create_llm_placeholder,
@@ -229,7 +239,8 @@ def start_reply(call, user, entry, silent=False, marks=None):
         reply, _ = create_llm_placeholder(
             tip.id, voice_turn_model(tip, user), user.id,
             ai_usage=tip.ai_usage, enqueue=False, source_mode="voice",
-            meta=[{"name": CALL_MARKER, "call": call.id}],
+            meta=(None if final
+                  else [{"name": CALL_MARKER, "call": call.id}]),
             dek=call_key(call))
     except SpendCapExceeded:
         refused = _answer(spend_cap_response(user))
@@ -256,32 +267,82 @@ def start_reply(call, user, entry, silent=False, marks=None):
                     entry_id, refused[0].get("code"))
         return None, refused
     reply_id, model_id, tip_id = reply.id, reply.llm_model, tip.id
+    if final:
+        # As at a recording's end: POST /tts of the page then waits for the
+        # speech this reply gets, and asks for no second one.
+        reply.tts_task_status = "pending"
+        db.session.commit()
     for stage, t in (marks or {}).items():
         voice_timing.mark(reply_id, stage, t=t)
     voice_timing.mark(reply_id, "turn_saved")
-    voice_timing.remember_call_turn(user.id, reply_id)
+    if not final:
+        voice_timing.remember_call_turn(user.id, reply_id)
 
     from backend.tasks.llm_completion import generate_llm_response
+    how = {"source_mode": "voice"}
+    if final:
+        how.update({"promised": True} if promised else {})
+    else:
+        how["call"] = {"started": call.started.isoformat(),
+                       "silent": bool(silent),
+                       **({"then": then} if then else {})}
     enqueue_reply_job(
         reply, lambda: generate_llm_response.apply_async(
-            args=(tip_id, reply_id, model_id, user.id),
-            kwargs={"source_mode": "voice", "call": {
-                "started": call.started.isoformat(),
-                "silent": bool(silent)}}),
+            args=(tip_id, reply_id, model_id, user.id), kwargs=how),
         record_task_id=False)
     return reply_id, None
 
 
-def reply_under(entry, call):
+def reply_under(entry, call, final=False):
     """The id of the reply this call has already started to *entry*, or
-    None."""
+    None. *final*: the reply to Stop, which has no mark of the call: any
+    reply under *entry* that the call may not remove. A second one is
+    never made."""
     from backend.utils.node_split import split_chain_tip
     tip = split_chain_tip(entry) or entry
     for node in Node.query.filter(Node.parent_id == tip.id,
+                                  Node.node_type == "llm",
                                   Node.deleted_at.is_(None)):
-        if call_of_reply(node) == call.id:
+        if (call_of_reply(node) is None if final
+                else call_of_reply(node) == call.id):
             return node.id
     return None
+
+
+def entry_of_recording(session_id, user_id):
+    """The call that the recording *session_id* ran along with, and the
+    entry it belongs to: (call, entry or None), or None for a recording
+    without a call."""
+    from backend.utils.live_call import linked_entry
+    linked = linked_entry(session_id, user_id)
+    if linked is None:
+        return None
+    return linked[0], call_entry(linked[1], linked[0])
+
+
+def words_of_recording(session_id, transcript, user):
+    """The recording *session_id* ran along with a call and is what was
+    left of it (the page was closed, live stopped working, or Loore was
+    asked to only listen): *transcript* is everything said in its entry.
+    That entry holds it now: (entry, None), not committed. (entry, reply
+    id) when Loore had answered all of it already. None when the recording
+    has no entry in the thread: it becomes one as every recording does."""
+    from backend.utils.live_call_text import new_words
+    call, entry = entry_of_recording(session_id, user.id) or (None, None)
+    if entry is None:
+        return None
+    transcript = (transcript or "").strip()
+    answered = reply_under(entry, call)
+    if answered is not None:
+        reply = db.session.get(Node, answered)
+        if reply.llm_task_status != "failed" and not (transcript and new_words(
+                entry.get_content() or "", transcript).strip()):
+            return entry, answered
+    if not transcript and answered is None:
+        return entry, None
+    return go_on_with(entry, call, user,
+                      transcript or entry.get_content() or "",
+                      recording=True)[0], None
 
 
 # ── An entry whose words come from its recording ─────────────────────────

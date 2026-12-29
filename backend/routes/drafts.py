@@ -8,6 +8,7 @@ from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
 from backend.utils.proposals import PROPOSAL_TOOLS
+from backend.utils import call_recording
 import uuid
 import pathlib
 import os
@@ -480,6 +481,10 @@ def get_interrupted_drafts():
             session_id=draft.session_id,
         ).count()
         if chunk_count == 0:
+            continue
+        # All of it was said in a live conversation and is answered there
+        # (utils/call_recording): nothing was interrupted.
+        if not call_recording.holds_sound(draft):
             continue
 
         stored_count = NodeTranscriptChunk.query.filter_by(
@@ -1114,6 +1119,11 @@ def upload_streaming_chunk(session_id):
       to 'audio/webm' for backward compatibility with pre-MP4 frontends.
     - device_key: optional, the recording device's key (#388); 409
       session_taken_over when another device continued the session.
+    - store_only: optional, "1" while a live conversation goes on
+      (utils/call_recording): its words are written down live, so the
+      chunk is kept and nothing is transcribed. Whatever is still stored
+      is transcribed with the first chunk sent without it, or by the
+      finalize.
 
     Limits on one recording (utils/recording_limits; a recording of four
     hours reaches MAX_STREAMING_CHUNKS, and the apps then stop and finalize
@@ -1457,7 +1467,9 @@ def upload_streaming_chunk(session_id):
     from backend.utils.recording_ai_usage import (
         draft_may_transcribe, mark_chunks_not_transcribed,
     )
-    if len(stored_chunks) >= BATCH_SIZE and not draft_may_transcribe(draft):
+    if request.form.get("store_only") == "1":
+        pass
+    elif len(stored_chunks) >= BATCH_SIZE and not draft_may_transcribe(draft):
         # No AI means no AI (#665): the entry this recording becomes no
         # longer lets AI read it (a Voice turn whose thread was set to
         # None meanwhile). The chunks stay stored with their audio and are

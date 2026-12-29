@@ -732,6 +732,48 @@ class TestListening:
         assert _fresh(entry.id).get_content() == "what's on my reading list?"
         assert len(_costs()) == 1
 
+    def test_until_they_press_stop(self, call):
+        from backend.utils.live_call_stream import ReplyView
+        alice, entry, reply = _turn()
+        text = "[silent until stop] I will just listen."
+        _Provider.reset([([text[:9], text[9:]], _resp(text))])
+        assert _run(entry, reply, alice)["reason"] == "until_stop"
+        _nothing_left(call, reply.id)
+        assert _FakeAudio.spoken == []
+        assert ReplyView(reply.id, alice.id).look() == [
+            ("listening", {"until_stop": True}, None)]
+
+    def test_a_promised_change(self, call):
+        """The mark is neither heard nor kept; the page is told of it."""
+        from backend.utils.live_call_stream import ReplyView
+        alice, entry, reply = _turn()
+        said = "I'll prepare that for you when you press Stop."
+        _Provider.reset([(["[at ", "stop] ", said],
+                          _resp("[at stop] " + said))])
+        _run(entry, reply, alice)
+        assert _fresh(reply.id).get_content() == said
+        assert [t for t, _ in _FakeAudio.spoken] == [said]
+        events = {name: data for name, data, _ in ReplyView(
+            reply.id, alice.id).look()}
+        assert events["text"] == {"text": said, "at_stop": True}
+        assert events["done"]["at_stop"] is True
+        # The reply to Stop is asked for it, also when nothing new was said.
+        from backend.utils.live_call_text import PROMISED_LINE
+        change = Node(user_id=reply.user_id, human_owner_id=alice.id,
+                      parent_id=reply.id, node_type="llm",
+                      llm_model="gpt-5", llm_task_status="pending",
+                      privacy_level="private", ai_usage="chat")
+        change.set_content(PENDING)
+        _db.session.add(change)
+        _db.session.commit()
+        _Provider.reset([(["Here it is."], _resp("Here it is."))])
+        _llm_task_mod.generate_llm_response(
+            _FakeSelf(), reply.id, change.id, "gpt-5", alice.id,
+            source_mode="voice", promised=True)
+        assert PROMISED_LINE in json.dumps(
+            _Provider.sent[-1]["messages"], ensure_ascii=False)
+        assert _Provider.sent[-1]["messages"][-1]["role"] == "user"
+
     def test_an_answer_without_a_word_is_one_too(self, call):
         alice, entry, reply = _turn()
         _Provider.reset([([], _resp("  "))])

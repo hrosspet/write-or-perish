@@ -85,6 +85,38 @@ class TestGate:
             assert " ".join((passed + gate.close()).split()) == said
             assert not gate.listening
 
+    @pytest.mark.parametrize("text", [
+        "[silent until stop]", "\n[Silent until STOP] I am here.",
+        "[2026-12-29 10:00 CET] [silent until stop]"])
+    def test_until_they_press_stop(self, text):
+        for size in (1, 4, len(text)):
+            gate, passed = ListeningGate(), ""
+            for i in range(0, len(text), size):
+                passed += gate.feed(text[i:i + size])
+            assert passed == gate.close() == ""
+            assert gate.until_stop and not gate.promised
+
+    @pytest.mark.parametrize("text", [
+        "[at stop] I'll prepare it when you press Stop.",
+        "[At stop]\nI'll prepare it when you press Stop."])
+    def test_a_promised_change_is_said_without_its_mark(self, text):
+        for size in (1, 4, len(text)):
+            gate, passed = ListeningGate(), ""
+            for i in range(0, len(text), size):
+                passed += gate.feed(text[i:i + size])
+            assert (passed + gate.close()).strip() == (
+                "I'll prepare it when you press Stop.")
+            assert gate.promised
+            assert not gate.listening and not gate.until_stop
+
+    def test_later_in_an_answer_a_mark_is_only_left_out(self):
+        gate = ListeningGate()
+        said = gate.feed("Yes. [silent until stop] And [at stop] more.")
+        assert " ".join((said + gate.close()).split()) == "Yes. And more."
+        # A promise is one wherever it stands.
+        assert gate.promised and not gate.until_stop
+        assert without_marker("[at stop] Go on.") == "Go on."
+
     def test_without_marker(self):
         assert without_marker("Go on. [Listening]") == "Go on."
         assert without_marker("I am listening.") == "I am listening."
@@ -235,8 +267,15 @@ class TestJoinedWords:
 
 def test_the_note_is_in_brackets_and_never_changes():
     note = call_note()
-    assert note.startswith("[Mode: Live call. ") and note.endswith("]")
-    assert "[listening]" in note and call_note() is note
+    assert note.startswith("[Mode: Live conversation. ")
+    assert note.endswith("]")
+    assert "[listening]" in note and "[silent until stop]" in note
+    assert "[at stop]" in note and call_note() is note
+    # Where there are no tools, nothing is promised.
+    without = call_note(tools=False)
+    assert without is call_note(tools=False)
+    assert "[at stop]" not in without and "press Stop, and get" in without
+    assert "{" not in note + without
 
 
 # ── The providers' events ────────────────────────────────────────────────
