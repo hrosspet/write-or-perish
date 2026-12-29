@@ -20,7 +20,7 @@ final class AudioCenter {
         didSet { lockState.onChange = { [weak self] in self?.refreshNowPlaying() } }
     }
     @ObservationIgnored let liveActivity = VoiceLiveActivity()
-    @ObservationIgnored private(set) lazy var call: CallController = {
+    @ObservationIgnored lazy var call: CallController = {
         #if DEBUG
         let debugFolder = app?.launch.debugCallSoundFolder.map { URL(fileURLWithPath: $0) }
         #else
@@ -81,7 +81,7 @@ final class AudioCenter {
     @ObservationIgnored weak var activeDictation: DictationController?
     /// The recordings' upload queue (tests set their own).
     @ObservationIgnored var uploader: ChunkUploader = .shared
-    @ObservationIgnored private var voiceController: VoiceTurnController?
+    @ObservationIgnored var voiceController: VoiceTurnController?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored var listenTask: Task<Void, Never>?
     /// A read-aloud failed after part of its audio arrived: announce it when that audio ends.
@@ -465,7 +465,8 @@ final class AudioCenter {
             resumeAfterInterruption = false
         case .routeChanged(let reason, let from, let to):
             if reason == .oldDeviceUnavailable && player.isPlaying { player.pause() }
-            if AudioRoute.headsetMicLost(from: from, to: to) {
+            // Nor when the person has chosen the phone or its loudspeaker for the sound.
+            if AudioRoute.headsetMicLost(from: from, to: to), !call.isAwayFromHeadset {
                 // Also at every Stop (the switch to playback drops the input): only
                 // a recording that was paused gets a line.
                 let voiceHeld = voiceActive && voiceController?.headsetMicLost() == true

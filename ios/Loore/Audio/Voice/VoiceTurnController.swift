@@ -792,7 +792,8 @@ final class VoiceTurnController {
         tickTask?.cancel()
     }
 
-    private func finalizeRecording(_ sid: String) {
+    /// `isStopSent`: its live conversation was given Stop, and the answer didn't come here.
+    private func finalizeRecording(_ sid: String, isStopSent: Bool = false) {
         let gen = generation
         // Its live conversation may have been given Stop, and the answer never have
         // come here: the server has ended the recording then, and its status names it.
@@ -804,8 +805,11 @@ final class VoiceTurnController {
             guard gen == self.generation else { return }
             self.audio.switchToPlayback()
             self.elapsed = self.recorder.elapsed
-            if ranAlong, outcome.fatalMessage == ChunkUploader.sessionNotFoundMessage {
-                self.recorder.forget(sessionId: sid)
+            if isStopSent, outcome.isEnded || outcome.fatalMessage == ChunkUploader.sessionNotFoundMessage {
+                // Stop ended the recording on the server before its last piece came. The
+                // entry has all the words; only its sound ends before that piece. The
+                // status names the entry and the reply. The piece is forgotten then.
+                if !outcome.isEnded { self.recorder.forget(sessionId: sid) }
                 self.state = .transcribing
                 self.audio.refreshNowPlaying()
                 await self.waitForTranscript(sid, gen, ranAlong: true)
@@ -887,7 +891,7 @@ final class VoiceTurnController {
             guard why != .finalize else {
                 // Also when nobody pressed Stop: three minutes without a word.
                 if state == .recording { beginStopping() }
-                finalizeRecording(sid)
+                finalizeRecording(sid, isStopSent: outcome.isStopSent)
                 return
             }
             secondsLive = recorder.elapsed

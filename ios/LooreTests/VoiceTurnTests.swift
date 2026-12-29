@@ -211,7 +211,9 @@ final class FakeRecorder: VoiceRecording {
         elapsed = 3
         running = sessionId
         along = FakeAlong(sessionId: sessionId)
+        microphone = source
     }
+    private var microphone: PCMSource?
     func goOn() { calls.append("goOn"); isStoppedAlong = false }
     func over() {
         calls.append("over")
@@ -227,8 +229,12 @@ final class FakeRecorder: VoiceRecording {
     func resume() throws {
         calls.append("resume")
         if let resumeError { throw resumeError }
+        try microphone?.resume()
     }
-    func interrupt() { calls.append("interrupt") }
+    func interrupt() {
+        calls.append("interrupt")
+        microphone?.pause()
+    }
     /// Seconds `stop()` takes (the last uploads).
     var stopDelay: Double = 0
     func stop() async -> ChunkUploader.Outcome {

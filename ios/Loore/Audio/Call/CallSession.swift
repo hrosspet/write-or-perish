@@ -63,6 +63,9 @@ struct CallOutcome: Equatable {
     /// Where a recording that goes on belongs.
     var parentId: Int?
     var node: Int?
+    /// Stop's turn was sent, and no answer to it came here. If the server says that the
+    /// recording has ended, that turn has arrived, and it has every word.
+    var isStopSent = false
 }
 
 /// One live call: puts the microphone, the transcription, the rules
@@ -527,6 +530,7 @@ final class CallSession {
             outcome = CallOutcome(how: .recording(reason), parentId: parentId)
         }
         outcome.node = node
+        outcome.isStopSent = finalKey != nil
         // The recording finds only what was not answered. The own recording of the
         // last answered entry may still be on its way (it is sent on): its words are
         // in the thread, and would be there twice.

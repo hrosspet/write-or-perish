@@ -333,6 +333,10 @@ final class CallController: VoiceLive {
         lookAtPlaces()
     }
 
+    /// The person has moved the sound away from the headset, which is still there: its
+    /// microphone wasn't lost.
+    var isAwayFromHeadset: Bool { hasSound && chosen.map { $0.kind != .headset } ?? false }
+
     /// The microphone goes off at once; Loore's voice fades out.
     private func closeSound() {
         guard let closing = sound else { return }
@@ -374,6 +378,8 @@ final class CallController: VoiceLive {
 
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason, from old: AudioRoute, to new: AudioRoute) {
         guard hasSound, !isHeld else { return }
+        // A headset that is put on now is the newer wish.
+        if reason == .newDeviceAvailable, audio.callPlaces().contains(where: { $0.kind == .headset }) { chosen = nil }
         // Not after a change the person made, nor one of the call's own session: `place`
         // is where the sound was until now.
         if reason == .oldDeviceUnavailable, place.kind == .headset, CallPlace.current(new) == .speaker {

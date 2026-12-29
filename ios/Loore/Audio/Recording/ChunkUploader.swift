@@ -136,6 +136,9 @@ final class ChunkUploader: NSObject {
         /// Chunks refused as past what one recording may hold: never sent, and
         /// not counted at finalize.
         var beyond = 0
+        /// The server has ended the recording and takes no more of it (400
+        /// `session_not_active`).
+        var isEnded = false
 
         /// `total_chunks` for finalize: the session's chunk count, counting only
         /// the stored ones when some were given up (otherwise the server waits
@@ -378,7 +381,8 @@ final class ChunkUploader: NSObject {
                            .map(\.index).sorted(),
                        fatalMessage: fatal ? fatalMessages[sessionId] : nil,
                        prior: manifests[sessionId]?.priorCount ?? 0,
-                       beyond: chunks.filter { $0.status == .beyond }.count)
+                       beyond: chunks.filter { $0.status == .beyond }.count,
+                       isEnded: ended.contains(sessionId))
     }
 
     /// Forgets a session and deletes its files (after finalize, or on discard).
@@ -394,6 +398,7 @@ final class ChunkUploader: NSObject {
         manifests[sessionId] = nil
         fatalMessages[sessionId] = nil
         degraded.remove(sessionId)
+        ended.remove(sessionId)
         limitsSaid.remove(sessionId)
         heldSessions.remove(sessionId)
     }
@@ -611,6 +616,8 @@ final class ChunkUploader: NSObject {
     /// down): later chunks get one attempt each, then go to the background
     /// session, so Stop does not wait 30 s per chunk.
     private var degraded: Set<String> = []
+    /// Sessions the server has ended (`Outcome.isEnded`).
+    private var ended: Set<String> = []
 
     private func startWorker(_ sessionId: String) {
         guard workers[sessionId] == nil, mayUpload(sessionId) else { return }
@@ -645,6 +652,8 @@ final class ChunkUploader: NSObject {
         case stored, retry, giveUp, fatal(String), refused(String), limit(String), dropped
         /// 404 `session_not_found`: the signed-in account has no such recording.
         case notFound
+        /// 400 `session_not_active`: the recording has ended on the server.
+        case notActive
     }
 
     private func upload(_ sessionId: String, index: Int) async {
@@ -676,6 +685,10 @@ final class ChunkUploader: NSObject {
                 return
             case .notFound:
                 sessionNotFound(sessionId, index)
+                return
+            case .notActive:
+                ended.insert(sessionId)
+                mark(sessionId, index, .failed)
                 return
             case .retry:
                 if isInit && manifests[sessionId]?.closed == false {
@@ -794,6 +807,10 @@ final class ChunkUploader: NSObject {
                 drop(sessionId, index)
             case .notFound:
                 if sessionNotFound(sessionId, index) || isInit { return }
+            case .notActive:
+                ended.insert(sessionId)
+                mark(sessionId, index, .failed)
+                return
             case .giveUp, .retry, .refused:
                 mark(sessionId, index, .failed)
                 if isInit { return }
@@ -843,6 +860,7 @@ final class ChunkUploader: NSObject {
     static let notAnnouncedCode = "chunk_not_announced"
     /// The signed-in account has no such recording (backend `upload_streaming_chunk`).
     static let sessionNotFoundCode = "session_not_found"
+    static let sessionNotActiveCode = "session_not_active"
     /// The server's words at the four-hour bound (backend `LONGEST_RECORDING_TEXT`),
     /// for an answer that carries none (web `LONGEST_RECORDING_MESSAGE`).
     static let longestRecordingMessage = "This recording has reached the longest Loore takes, about four hours, and has stopped. Everything before this is saved."
@@ -862,6 +880,7 @@ final class ChunkUploader: NSObject {
                 return .limit(words ?? (code == "chunk_index_out_of_range" ? longestRecordingMessage : limitMessage))
             }
             if code == notAnnouncedCode { return .dropped }
+            if code == sessionNotActiveCode { return .notActive }
         }
         if status == 404 {
             // Keyed on the code: a 404 without it (a proxy, a route moved) is

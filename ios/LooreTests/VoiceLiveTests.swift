@@ -42,9 +42,9 @@ final class VoiceLiveTests: XCTestCase {
         func reset() { log.append("reset"); isOn = false }
 
         /// As `CallController.over`: muted and held are told before they are forgotten.
-        func over(_ how: CallPicture.Over, parentId: Int? = nil, node: Int? = nil) {
+        func over(_ how: CallPicture.Over, parentId: Int? = nil, node: Int? = nil, isStopSent: Bool = false) {
             isOn = false
-            onOver?(CallOutcome(how: how, parentId: parentId, node: node))
+            onOver?(CallOutcome(how: how, parentId: parentId, node: node, isStopSent: isStopSent))
             (isHeld, isMuted) = (false, false)
         }
     }
@@ -194,6 +194,36 @@ final class VoiceLiveTests: XCTestCase {
         live.over(.recording(.finalize), parentId: 60)
         await wait("the reply") { backend.streams[101] != nil }
         XCTAssertEqual(notices.toasts, [])
+    }
+
+    /// Stop's answer is lost, and the last piece of sound comes after it: the server refuses
+    /// it, because Stop has ended the recording there. Every word is in the thread.
+    func testStopsAnswerAndTheLastPieceAreBothLost() async throws {
+        recorder.outcome = .init(produced: 2, stored: 1, failed: [1], fatalMessage: nil, isEnded: true)
+        backend.statuses = [try decode(StreamingSessionStatus.self, #"""
+            {"session_id":"sid-1","streaming_status":"completed","content":"","chunks":[],"llm_node_id":101,"user_node_id":100}
+            """#)]
+        try answered(101)
+        await record()
+        turn.stop()
+        live.over(.recording(.finalize), parentId: 60, isStopSent: true)
+        await wait("the reply") { backend.streams[101] != nil }
+        XCTAssertEqual(notices.toasts, [], "nothing is missing")
+        XCTAssertFalse(audio.events.contains("sound.error"))
+        XCTAssertEqual(finalized, [], "it is over there")
+        XCTAssertEqual(recorder.forgotten, ["sid-1"], "the piece doesn't wait on the phone any more")
+    }
+
+    /// The same refusal without Stop's turn: another device ended the recording, and the
+    /// server doesn't have the piece.
+    func testAPieceRefusedWithoutStopIsMissing() async throws {
+        recorder.outcome = .init(produced: 2, stored: 1, failed: [1], fatalMessage: nil, isEnded: true)
+        await record()
+        turn.stop()
+        live.over(.recording(.finalize), parentId: 60)
+        await wait("said") { audio.events.contains("sound.error") }
+        XCTAssertEqual(recorder.forgotten, [], "the piece stays on the phone")
+        XCTAssertNil(backend.streams[101])
     }
 
     func testAnEntryThatNobodyAnswers() async throws {

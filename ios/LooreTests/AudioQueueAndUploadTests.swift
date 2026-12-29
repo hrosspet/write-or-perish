@@ -913,6 +913,25 @@ final class ChunkUploaderTests: XCTestCase {
 
     private let notFoundBody = #"{"error":"Streaming session not found","code":"session_not_found"}"#
 
+    // Stop in a live conversation ends the recording on the server; a piece that comes
+    // after it is refused. The turn has to know why (VoiceTurnController.finalizeRecording).
+    func testAPieceAfterTheEndOfItsRecording() async throws {
+        uploader.resumePending(account: 7)
+        uploader.transport = { [unowned self] request, file in
+            self.index(of: request, file: file) == 0 ? self.answer(request, 202)
+                : self.answer(request, 400, #"{"error":"Streaming session is not active","code":"session_not_active"}"#)
+        }
+        uploader.open(sessionId: "s35", uploadURL: URL(string: "http://x/c")!)
+        for i in 0..<2 { uploader.enqueue(sessionId: "s35", chunk: chunk(i)) }
+        let outcome = await uploader.settle(sessionId: "s35")
+        XCTAssertTrue(outcome.isEnded)
+        XCTAssertEqual(outcome.failed, [1])
+        XCTAssertNil(outcome.fatalMessage)
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: 7), "kept until somebody knows that nothing is missing")
+        uploader.forget(sessionId: "s35")
+        XCTAssertFalse(uploader.outcome("s35").isEnded)
+    }
+
     // Review of #765: the server has no such recording for the account signed
     // in (it was discarded on the web, or cleaned up). Its pieces leave the
     // phone and no longer count as unsent audio, nothing more is sent into it,

@@ -137,6 +137,8 @@ final class CallControllerTests: XCTestCase {
         let time: SimulatedTime
         var appCloses = false
         var isOnline = true
+        /// What is sent arrives, and the connection breaks before the answer.
+        var losesAnswers = false
         /// The server thinks about the start until this is called.
         var isSlow = false
         var goesOn: (() -> Void)?
@@ -170,6 +172,7 @@ final class CallControllerTests: XCTestCase {
             guard isOnline else { return done(.failure(CallFailure())) }
             if path == CallPath.start, let refusal { return done(.failure(refusal)) }
             arrived.append((path, body["text"]?.stringValue ?? ""))
+            if losesAnswers { return done(.failure(CallFailure())) }
             nodes += 2
             var answer: [String: JSONValue] = ["call_id": .string("call\(nodes)"), "entry_id": .from(nodes),
                                                "reply_id": .from(nodes + 1)]
@@ -310,6 +313,28 @@ final class CallControllerTests: XCTestCase {
     }
 
     // MARK: The recording goes on alone
+
+    /// The turn after Stop arrives, its answer doesn't: the recording is told that it was
+    /// sent. Not when Stop had no turn, because the conversation hadn't begun.
+    func testWhetherStopWasSentIsKnown() async throws {
+        try start(in: 3)
+        try hear(voice: true, 1500)
+        try hear(voice: false, 300)
+        networks.last!.losesAnswers = true
+        XCTAssertTrue(call.stop())
+        for _ in 0..<40 where overs.isEmpty { time.pass(500) }
+        XCTAssertEqual(overs.map(\.how), [.recording(.finalize)])
+        XCTAssertEqual(overs.last?.isStopSent, true)
+        XCTAssertGreaterThan(networks.last!.timesArrived("I called my sister"), 0)
+
+        isSlow = true
+        try press(in: 3)
+        try hear(voice: true, 1500)
+        XCTAssertTrue(call.stop())
+        for _ in 0..<40 where overs.count < 2 { time.pass(500) }
+        XCTAssertEqual(overs.last?.how, .recording(.finalize))
+        XCTAssertEqual(overs.last?.isStopSent, false)
+    }
 
     func testRefusedTheRecordingKeepsItsMicrophone() throws {
         try press()
@@ -469,6 +494,73 @@ final class CallControllerTests: XCTestCase {
         call.routeChanged(.oldDeviceUnavailable, from: onSpeaker, to: onSpeaker)
         XCTAssertEqual(call.place, .speaker)
     }
+
+    /// Headphones that are put on after that take the sound again, and can be lost again.
+    func testHeadphonesPutOnLaterAreTheNewerWish() throws {
+        audio.place = headset
+        audio.places = [headset, .phone, .speaker]
+        try start()
+        XCTAssertFalse(call.isAwayFromHeadset)
+        call.choose(.phone)
+        XCTAssertTrue(call.isAwayFromHeadset)
+        call.routeChanged(.newDeviceAvailable, from: onSpeaker, to: onSpeaker)
+        XCTAssertEqual(audio.applied, [.phone, headset])
+        XCTAssertFalse(call.isAwayFromHeadset)
+    }
+
+    #if canImport(Loore)
+    /// The recording goes on alone, with a headset on. The loudspeaker or the phone chosen
+    /// for it is no lost headset: nothing pauses, and Resume after a phone call keeps the
+    /// choice. A headset that is really lost pauses it, as in any recording.
+    func testAPlaceChosenForARecordingThatGoesOnAlone() async throws {
+        audio.place = headset
+        audio.places = [headset, .phone, .speaker]
+        isSlow = true
+        let center = AudioCenter()
+        let recorder = FakeRecorder()
+        let turn = VoiceTurnController(backend: FakeVoiceBackend(), recorder: recorder, audio: FakeAudio(),
+                                       notices: FakeNotices(), parentId: 50)
+        turn.live = call
+        center.call = call
+        center.voiceController = turn
+        func moved(_ reason: AVAudioSession.RouteChangeReason, _ from: AudioRoute, _ to: AudioRoute) {
+            center.session.onEvent?(.routeChanged(reason: reason, from: from, to: to))
+        }
+        turn.start()
+        for _ in 0..<400 where turn.state != .recording { try await Task.sleep(nanoseconds: 5_000_000) }
+        time.pass(6000) // the server doesn't answer the start
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertFalse(call.isOn)
+        XCTAssertTrue(call.hasSound)
+
+        for place in [CallPlace.speaker, .phone] {
+            call.choose(place)
+            moved(.override, onHeadset, onSpeaker)
+            XCTAssertFalse(turn.isPaused, "\(place.kind) was chosen")
+            call.choose(headset)
+            moved(.override, onSpeaker, onHeadset)
+        }
+        call.choose(.speaker)
+        moved(.override, onHeadset, onSpeaker)
+
+        center.session.onEvent?(.interruptionBegan)
+        XCTAssertTrue(turn.isPaused)
+        center.session.onEvent?(.interruptionEnded(shouldResume: true))
+        turn.resumeRecording()
+        XCTAssertEqual(audio.timesAgain, 1)
+        moved(.categoryChange, onHeadset, onSpeaker)
+        XCTAssertFalse(turn.isPaused, "the loudspeaker is still chosen")
+
+        call.choose(headset)
+        moved(.override, onSpeaker, onHeadset)
+        audio.place = .speaker
+        audio.places = [.phone, .speaker]
+        moved(.oldDeviceUnavailable, onHeadset, onSpeaker)
+        XCTAssertTrue(turn.isPaused)
+        XCTAssertFalse(recorder.calls.contains("stop"))
+        turn.tearDown()
+    }
+    #endif
 
     /// A Bluetooth loudspeaker played music when the call began on the phone's own.
     func testACallThatBeginsOnTheLoudspeakerStaysThere() async throws {
