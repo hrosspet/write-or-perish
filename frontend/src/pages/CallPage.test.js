@@ -277,3 +277,19 @@ test('the page closes: the session is told that nothing can be waited for', asyn
   expect(mockSession.leave).toHaveBeenCalledWith({ now: true });
   expect(screen.getByText(/ended when you left the page/)).toBeInTheDocument();
 });
+
+test('Mute and End are icons; their names are tooltips that follow the state', async () => {
+  open();
+  await started();
+  const mute = screen.getByRole('button', { name: 'Mute' });
+  expect(screen.queryByText('Mute')).not.toBeInTheDocument();
+  expect(screen.queryByText('End')).not.toBeInTheDocument();
+  // The wrapper takes the hover: a disabled button gets none.
+  fireEvent.mouseEnter(mute.parentElement);
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Mute');
+  view({ muted: true, state: 'muted' });
+  expect(screen.getByRole('tooltip')).toHaveTextContent('Unmute');
+  expect(screen.getByRole('button', { name: 'Unmute' })).toBe(mute);
+  fireEvent.mouseLeave(mute.parentElement);
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+});
