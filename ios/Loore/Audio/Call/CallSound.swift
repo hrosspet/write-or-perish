@@ -350,7 +350,9 @@ final class PhoneCallSound: CallSound {
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine.notificationObject, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.changed(number) }
+            // Afterwards: until this returns, the engine that tells it waits on its own
+            // queue, and is not to be started again or thrown away.
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.changed(number) } }
         }
         do {
             try engine.start(render: { mixer.render($0, $1) }, tap: { [weak self, outlet, recordingLog] buffer in
