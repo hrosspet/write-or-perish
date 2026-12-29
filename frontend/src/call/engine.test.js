@@ -1264,6 +1264,72 @@ describe('Stop', () => {
     expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
   });
 
+  // A sound of 0.3 s that the transcription has not told of when Stop comes.
+  const shortSound = (c) => {
+    c.send('sound', { since: 80 });
+    c.wait(200);
+    c.send('silence', { since: 0 });
+    c.wait(400);
+  };
+
+  test('and so it is when it was over Loore\'s voice, which Stop then ends', () => {
+    const c = untilSpeaking();
+    shortSound(c);
+    c.send('stop');
+    expect(c.last('stop').ended).toBe(true);
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.count('finish')).toBe(0);
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize', parentId: 12 });
+    // Loore was heard to its end in the meantime.
+    const d = untilSpeaking();
+    d.send('done', { replyId: 12 });
+    shortSound(d);
+    d.send('heard', { replyId: 12, index: 0 });
+    d.wait(300);
+    d.send('stop');
+    d.wait(RULES.ENDING_MS + 100);
+    expect(d.count('finish')).toBe(0);
+    expect(d.last('over')).toMatchObject({ reason: 'recording', why: 'finalize', parentId: 12 });
+  });
+
+  test('over Loore\'s voice, and told of in time: no word, silent; a word, answered', () => {
+    const c = untilSpeaking();
+    shortSound(c);
+    c.send('stop');
+    c.wait(300);
+    c.words(2, '', { final: true });
+    c.wait(100);
+    expect(c.count('over')).toBe(0);
+    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+    const d = untilSpeaking();
+    shortSound(d);
+    d.send('stop');
+    d.wait(300);
+    d.words(2, 'No.', { final: true });
+    d.wait(100);
+    expect(d.last('turn')).toMatchObject({ text: 'No.', parentId: 12, final: true });
+  });
+
+  test('a sound of long ago is not in the recording any more: silent', () => {
+    const c = untilSpeaking();
+    shortSound(c);
+    c.send('done', { replyId: 12 });
+    c.send('heard', { replyId: 12, index: 0 });
+    c.segment = 3;
+    c.wait(3000);
+    c.say('And then I slept');
+    c.wait(300);
+    c.answer(21, 22);
+    c.speak(22, 'Good.', { done: true });
+    c.wait(1000);
+    c.send('heard', { replyId: 22, index: 0 });
+    c.wait(500);
+    c.send('stop');
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.count('over')).toBe(0);
+    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+  });
+
   test('and so it is when only a part of what was said has words', () => {
     const c = heardAll();
     c.noise(2000);

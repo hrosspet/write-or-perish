@@ -198,6 +198,50 @@ def test_the_public_page(pages, alice):
         in rest.split("</section>")[0]
 
 
+@pytest.mark.parametrize("text, heard, title, before, rest, line", [
+    # One paragraph: its title is what was said of it.
+    (TEXT, len(SAID), "It was late.", "", REST, "spoke here. Loore didn"),
+    (f"A long evening\n\n{TEXT}", 16 + len(SAID), "A long evening",
+     "It was <em>late</em>.", REST, "spoke here. Loore didn"),
+    (TEXT, 0, "@alice spoke before Loore did.", "", TEXT,
+     "spoke before Loore did. It would")])
+def test_an_answer_shared_on_its_own(
+        pages, alice, text, heard, title, before, rest, line):
+    """What stands above it is private: the answer is the page. Everything
+    that the server writes of it keeps what was said and the rest apart."""
+    entry, reply = _answer(alice, heard, content=text, public=True)
+    # (Loore spoke first: such an answer is also in the feed and listed.)
+    _, first = _answer(alice, heard, content=text, parent=_prompt_root(alice))
+    entry.privacy_level, first.privacy_level = "private", "public"
+    reply.public_slug, first.public_slug = "late", "first"
+    _db.session.commit()
+    client = pages.test_client()
+    for address in (f"/node/{reply.id}", "/@alice/late", "/@alice/first"):
+        html = client.get(address).get_data(as_text=True)
+        assert f"<h1>{title}</h1>" in html
+        said, unsaid = html.split('<section class="ssr-unsaid"')
+        assert "home" not in said and before in said
+        assert line in unsaid and "<strong>home</strong>" in unsaid
+    feed = client.get("/@alice/feed.xml").get_data(as_text=True)
+    assert f"<title>{title}</title>" in feed
+    said, unsaid = feed.split("ssr-unsaid")
+    assert "home" not in said and "home" in unsaid
+    # One line of it, on the profile: only what was said.
+    profile = client.get("/@alice").get_data(as_text=True)
+    assert title in profile and "home" not in profile
+    # Its text as a file: as in the data download.
+    file = client.get("/@alice/late.md").get_data(as_text=True)
+    assert file.startswith(for_a_reader(reply, text)) and "[@alice" in file
+
+
+def test_a_link_to_it_is_named_by_what_was_said(pages, alice):
+    from backend.routes.nodes import node_link_title
+    _, reply = _answer(alice, len(SAID))
+    assert node_link_title(reply, alice.id) == "It was late."
+    assert node_link_title(_answer(alice, None)[1], alice.id) \
+        == "It was late. You went home by the river."
+
+
 def test_the_download_says_it_and_a_model_never_reads_it(pages, alice):
     _, reply = _answer(alice, len(SAID))
     quoting = _node(alice, content=f"Look: {{quote:{reply.id}}}")

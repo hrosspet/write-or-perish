@@ -1833,18 +1833,19 @@ def resolve_node_quotes(node_id):
 NODE_TITLES_MAX_IDS = 50
 
 
-def node_link_title(node):
+def node_link_title(node, viewer_id=None):
     """The text a link to *node* should show: the user-given thread name
     when the node is a named thread's root, else the first line of its
     content stripped of markdown markers (the same rule the Log card and
-    the public article page use)."""
+    the public article page use); of an answer that was spoken over, only
+    what was said."""
     from backend.utils.public_html import split_title
     thread = getattr(node, "thread", None)
     if thread is not None:
         name = (thread.get_name() or "").strip()
         if name:
             return name
-    title, _ = split_title(node.get_content())
+    title, _ = split_title(said_only(node, node.get_content(), viewer_id))
     return title
 
 
@@ -1901,7 +1902,8 @@ def get_node_titles():
         if node is None or node not in visible:
             titles[str(i)] = None
             continue
-        titles[str(i)] = {"id": i, "title": node_link_title(node)}
+        titles[str(i)] = {"id": i, "title": node_link_title(
+            node, current_user.id)}
     return jsonify({"titles": titles}), 200
 
 

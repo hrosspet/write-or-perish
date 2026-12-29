@@ -134,20 +134,23 @@ def test_what_came_after_the_last_answer(st, alice):  # noqa: F811
     assert _db.session.get(Node, draft.llm_node_id).parent_id == new.id
 
 
-def test_silence_after_the_last_answer_is_nothing(st, alice):  # noqa: F811
+def test_nothing_recorded_after_the_last_answer(st, alice):  # noqa: F811
     call, entry, reply, root = _entry(alice, "I was at the river.")
-    _, total = _rest(alice, [""], reply, let_go=4)
+    _, total = _rest(alice, [], reply, let_go=4)
     live_call.link_recording(SESSION, call, None)
     draft = _finalize(st, alice, total, reply)
     assert not Node.query.filter_by(parent_id=reply.id).count()
-    assert draft.llm_node_id is None and draft.streaming_warning
+    assert draft.llm_node_id is None
+    assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_SOUND
 
 
-def test_a_long_silence_after_the_last_answer_is_kept(st, alice):  # noqa
-    """More than the moment before Stop, and nobody found a word in it (a
-    microphone that gives nothing): said and kept, as in any recording."""
+@pytest.mark.parametrize("texts", [[""], ["", ""]])
+def test_sound_without_a_word_after_the_last_answer_is_kept(
+        st, alice, texts):  # noqa: F811
+    """Stop never deletes a recording silently, however short: it is kept
+    and said, as in any recording."""
     call, entry, reply, root = _entry(alice, "I was at the river.")
-    _, total = _rest(alice, ["", ""], reply, let_go=4)
+    _, total = _rest(alice, texts, reply, let_go=4)
     live_call.link_recording(SESSION, call, None)
     draft = _finalize(st, alice, total, reply)
     new = Node.query.filter_by(parent_id=reply.id).one()

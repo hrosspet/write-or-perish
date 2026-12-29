@@ -133,13 +133,13 @@ VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED = (
     "Your recording is saved, but nothing could be transcribed. Loore "
     "didn't reply."
 )
-# INTRODUCED HEURISTIC (docs/LIVE-CALL.md): the chunks, of 15 seconds each,
-# that may follow Loore's last answer in a live conversation without a word
-# in them and leave nothing behind.
-SILENT_REST_CHUNKS = 1
 VOICE_REPLY_SKIPPED_NO_WORDS = (
     "Loore didn't hear any words in this recording. It's saved with its "
     "audio, without a reply."
+)
+# No chunk of the recording reached the server: there is no entry.
+VOICE_REPLY_SKIPPED_NO_SOUND = (
+    "Loore received no sound, so there was nothing to save."
 )
 # The same when a change the AI proposed in the thread waits for the
 # user's approval (Peter, 2026-11-12): streaming init refuses such a
@@ -1853,18 +1853,13 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                 # Answered all the same: the promise is kept.
                 full_transcript = final_content
                 no_text, should_chain, untranscribed_note = False, True, ""
-            elif (len(chunks) <= SILENT_REST_CHUNKS and not failed_chunks
-                    and not untranscribed):
-                # The moment between Loore's answer and Stop. (Any longer
-                # rest is kept, as an ordinary recording without words.)
-                chunks = []
 
         if no_text and not chunks:
             # No audio was stored at all (started, then stopped at once):
             # nothing to keep, no entry, no reply. The draft goes with its
             # warning (SSE deletes the row) and its empty folder.
             draft.streaming_status = 'completed'
-            draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_WORDS
+            draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_SOUND
             db.session.commit()
             shutil.rmtree(
                 storage_path(pathlib.Path(os.environ.get(

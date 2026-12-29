@@ -6169,8 +6169,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         role = "assistant"
                         # A reply a live call broke off: where the person
                         # began to speak (never stored in the text). Only
-                        # in their own replies: what they heard in a call
-                        # is nobody else's, also when the thread is.
+                        # in their own replies: "they" in the line is the
+                        # person whom the model answers. (People who read a
+                        # public answer see the place, with the name:
+                        # utils/interrupted.)
                         if node_is_users(node, user_id):
                             node_content = with_heard_line(
                                 node_content, node.heard_chars)

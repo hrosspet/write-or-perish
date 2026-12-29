@@ -220,9 +220,9 @@ const newEntry = () => ({
   kept: false, // closed: its recording was handed over
 });
 
-const newReply = (key) => ({
+const newReply = (key, askedAt) => ({
   key, id: null, text: '', parts: [], loaded: 0, played: 0, begun: false,
-  begunAt: null, soundAt: null, done: false, error: null,
+  begunAt: null, soundAt: null, done: false, error: null, askedAt,
 });
 
 export function createEngine({
@@ -261,6 +261,7 @@ export function createEngine({
   let lastReply = null;
   let turns = 0;
   let passedAt = now; // the last answer was heard, or stopped
+  let heldSince = now; // and was asked for: the running recording has all since
 
   let promised = false; // Loore said it will prepare a change at Stop
   let plain = null; // why the recording is to go on alone
@@ -454,6 +455,7 @@ export function createEngine({
     command('passed', { entryId: entry.id, parentId: reply.id, clean });
     promised = promised || !!reply.atStop;
     passedAt = now;
+    heldSince = reply.askedAt;
     parentId = reply.id;
     lastReply = reply;
     reply = null;
@@ -607,7 +609,7 @@ export function createEngine({
       key, segments: numbers, words: entry.sentWords, trouble: false, missing,
     };
     if (final) Object.assign(ending, { key, sentAt: now });
-    else reply = newReply(key);
+    else reply = newReply(key, now);
     note = null;
     command('turn', {
       key,
@@ -698,8 +700,9 @@ export function createEngine({
     const isOpen = entry.id !== null || !!entry.posting;
     const isSaid = isWorth(textOf(entry.segments));
     // The transcription never said what it was: a short "yes", or nothing.
+    // Also over Loore's voice, which Stop may just have ended.
     const isUnknown = loose().some((s) => (
-      !s.final && !s.aside && !s.echo && s.startedAt >= passedAt));
+      !s.final && !s.aside && !s.echo && s.startedAt >= heldSince));
     if (isUnknown || entry.segments.some((n) => isLost(segments.get(n)))
         || (entry.posting && entry.posting.missing) || (isOpen && !isSaid)
         || isUnwritten() || (turns === 0 && !isSaid)) {
