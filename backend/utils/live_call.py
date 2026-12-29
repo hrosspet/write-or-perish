@@ -43,6 +43,7 @@ from sqlalchemy import update
 from backend.extensions import db
 from backend.models import APICostLog, Node, NodeVersion, TTSChunk
 from backend.utils import run_locks
+from backend.utils.interrupted import mark_stopped
 from backend.utils.live_call_text import heard_value
 
 logger = logging.getLogger(__name__)
@@ -900,12 +901,13 @@ def place_after(nodes):
     return said.id if said is not None else nodes[0].parent_id
 
 
-def stop_reply(reply_id, user_id, heard):
+def stop_reply(reply_id, user_id, heard, ended=False):
     """The person spoke over the reply: it ends where it is. What is
     written stays, with the place they began to speak at (*heard*:
     characters of the reply's text as the page was sent it); a step with
     nothing written goes. The model's stream and the speech stop within
-    about 0.3 s (request_stop).
+    about 0.3 s (request_stop). *ended*: not their voice stopped it, which
+    the line people read says (utils/interrupted).
 
     Returns the id of the node the conversation goes on from: the reply's
     last step with words, or the entry it answered when nothing of it is
@@ -964,6 +966,8 @@ def stop_reply(reply_id, user_id, heard):
         place += len(text) + len(STEP_GAP)
         if value is not None:
             node.heard_chars = value
+            if ended:
+                mark_stopped(node)
             if node is not nodes[-1]:
                 # They never heard of the steps after it either.
                 for later in nodes[nodes.index(node) + 1:]:

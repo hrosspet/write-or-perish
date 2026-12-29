@@ -153,6 +153,9 @@ test('a stop that did not arrive is sent once more', async () => {
   await pass(1000);
   expect(api.post).toHaveBeenCalledTimes(2);
   expect(api.post.mock.calls[1].slice(0, 2)).toEqual(['/call/stop', { reply_id: 12, heard: 40 }]);
+  // Stopped by something else than the person's voice.
+  stopReply(12, 40, true);
+  expect(api.post.mock.calls[2][1]).toEqual({ reply_id: 12, heard: 40, ended: true });
 });
 
 test('the page closes: the words go with a beacon, or a request that outlives it', async () => {

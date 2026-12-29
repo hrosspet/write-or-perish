@@ -25,6 +25,7 @@ from backend.models import (
 )
 from backend.utils import (
     live_call, live_call_reply, live_call_stream, tts_stream)
+from backend.utils.interrupted import interrupted_of
 from backend.utils.live_call_reply import CallStopped
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, SILENCE_LINE, call_note)
@@ -106,8 +107,9 @@ def _nothing_left(app, reply_id):  # noqa: F811
     assert _files(app) == []
 
 
-def _stop(reply_id, user, heard=0):
-    return lambda _listener: live_call.stop_reply(reply_id, user.id, heard)
+def _stop(reply_id, user, heard=0, **more):
+    return lambda _listener: live_call.stop_reply(
+        reply_id, user.id, heard, **more)
 
 
 def _texts(sent):
@@ -400,7 +402,8 @@ class TestStop:
         alice, entry, reply = _turn()
         _Provider.reset([([
             "I hear you. The week ", "was heavy.",
-            _stop(reply.id, alice, heard=11), " Never", " reached."],
+            _stop(reply.id, alice, heard=11, ended=True),
+            " Never", " reached."],
             _resp("never"))])
         result = _run(entry, reply, alice)
         assert result["reason"] == "stopped"
@@ -409,6 +412,10 @@ class TestStop:
         assert node.llm_task_status == "completed"
         assert node.heard_chars == 11
         assert node.streaming_content is None
+        # The task, ending, left the mark that it was Stop.
+        assert interrupted_of(node, alice.id) == {
+            "said": "I hear you.", "rest": "The week was heavy.",
+            "line": "Loore was stopped here. It didn't say the rest:"}
         # No half of a sound: it can be read aloud as any other later.
         assert node.tts_task_status is None and node.audio_tts_url is None
         assert TTSChunk.query.count() == 0 and _files(call) == []

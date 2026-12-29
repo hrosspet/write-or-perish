@@ -313,7 +313,7 @@ export function createSession({
       case 'hold': player.hold(); break;
       case 'louder': player.louder(); break;
       case 'silence': player.silence(); break;
-      case 'stop': stopReply(command.replyId, command.heard); break;
+      case 'stop': stopReply(command.replyId, command.heard, command.ended); break;
       case 'recording': keepRecording(command); break;
       case 'passed': passed(command); break;
       case 'lessSensitive': detector.lessSensitive(); break;

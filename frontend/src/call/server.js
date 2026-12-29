@@ -116,8 +116,8 @@ export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => fal
   }
 }
 
-export const stopReply = (replyId, heard) => {
-  const body = { reply_id: replyId, heard };
+export const stopReply = (replyId, heard, ended = false) => {
+  const body = { reply_id: replyId, heard, ...(ended ? { ended: true } : {}) };
   const send = () => api.post('/call/stop', body, lasting(body));
   // Tried once more: it stops a model that costs money.
   return send().catch((error) => (

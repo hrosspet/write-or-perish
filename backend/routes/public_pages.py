@@ -173,8 +173,21 @@ def _render_reply(item, budget, piece_author):
     author = escape(_display_author(item))
     when = item.get("created_at") or ""
     date = when[:10]
-    body = render_markdown(content, budget, node_id=item.get("id"),
-                           guest_reply=item.get("username") != piece_author)
+
+    def render(text):
+        return render_markdown(
+            text, budget, node_id=item.get("id"),
+            guest_reply=item.get("username") != piece_author)
+    parts = item.get("interrupted")
+    if parts:
+        # An answer somebody spoke over (utils/interrupted).
+        line = escape(parts["line"])
+        body = (f'{render(parts["said"])}<section class="ssr-unsaid" '
+                f'aria-label="{line.rstrip(":")}"><p>{line}</p>'
+                f'{render(parts["rest"])}</section>')
+    else:
+        body = render(content)
+
     children = "".join(_render_reply(c, budget, piece_author)
                        for c in item.get("children", []))
     if children:

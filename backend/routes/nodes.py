@@ -59,6 +59,9 @@ from backend.utils.llm_nodes import (
     read_only_model_refusal, read_only_model_response, resolve_chat_model,
     resolve_read_model, shared_with_others,
 )
+from backend.utils.interrupted import (
+    interrupted_fields, interrupted_of, moved_place, said_only,
+)
 from backend.utils.placeholders import UserExportValidationError
 from backend.utils.thread_size import ThreadTooLong, thread_too_long_response
 from backend.utils.recording_limits import (
@@ -541,6 +544,7 @@ def serialize_node_recursive(n, user_id=None, parent_user_id=None):
     data = {
         "id": n.id,
         "content": n.get_content(),
+        **interrupted_fields(n, user_id),
         "node_type": n.node_type,
         # Children as rendered: pruned tombstones dropped out above.
         "child_count": len(children_data),
@@ -1105,6 +1109,11 @@ def update_node(node_id):
         # pending share, follow the edited text (utils/share).
         from backend.utils.share import sync_share_state_after_edit
         sync_share_state_after_edit(node, old_content, new_content)
+        # The place where the person spoke over the answer moves with the
+        # text before it.
+        if node.heard_chars is not None:
+            node.heard_chars = moved_place(
+                node.heard_chars, old_content or "", new_content or "")
 
     # Optional cascade, chosen in the edit dialog when the node has replies:
     # the same privacy / AI-usage change applied to every alive reply below
@@ -1239,6 +1248,10 @@ def _focal_own_fields(node, viewer_id):
     data = {
         "id": node.id,
         "content": node.get_content(),
+        # An answer the person spoke over: what was said, and the rest.
+        # Null for any other: the page merges an edit's answer into the
+        # entry it holds, and an edit can end this.
+        "interrupted": interrupted_of(node, viewer_id),
         "node_type": node.node_type,
         "created_at": iso_utc(node.created_at),
         "updated_at": iso_utc(node.updated_at),
@@ -1592,7 +1605,10 @@ def get_node(node_id):
                 "llm_model": current.llm_model,
                 **by_loore_fields(current),
                 "content": ancestor_content,
-                "preview": make_preview(ancestor_content),
+                **interrupted_fields(
+                    current, current_user.id, ancestor_content),
+                "preview": make_preview(said_only(
+                    current, ancestor_content, current_user.id)),
                 "node_type": current.node_type,
                 "child_count": child_count,
                 "created_at": iso_utc(current.created_at),
@@ -2785,6 +2801,7 @@ def get_llm_status(node_id):
     # cancelled; why is in "error", for the owner only).
     if node.llm_task_status in ('completed', 'cancelled'):
         response_data["content"] = node.get_content()
+        response_data.update(interrupted_fields(node, current_user.id))
     # A finished reply: how long the thread is with it in it (#648), for
     # its owner, so the reply form and Voice show the notice or the limit
     # on this turn. Not on an interim step: its turn goes on.

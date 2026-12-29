@@ -514,7 +514,9 @@ def timing():
 @callers_only
 def stop():
     """The person spoke over the reply: ``{parent_id}``, where their next
-    entry goes (null: the reply is gone and so is what it answered)."""
+    entry goes (null: the reply is gone and so is what it answered).
+    ``ended``: it was not their voice that stopped it, but Stop, a page
+    that was left, or live giving way to the recording."""
     data = _json()
     try:
         reply_id = _id(data.get("reply_id"))
@@ -531,7 +533,8 @@ def stop():
         return _say(NOT_FOUND)
     try:
         with one_at_a_time(current_user.id):
-            tip = stop_reply(reply_id, current_user.id, int(heard))
+            tip = stop_reply(reply_id, current_user.id, int(heard),
+                             ended=data.get("ended") is True)
     except CallBusy:
         return _say(BUSY)
     return jsonify({"parent_id": tip})

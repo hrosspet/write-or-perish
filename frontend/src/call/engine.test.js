@@ -674,7 +674,8 @@ describe('speaking over Loore', () => {
     expect(c.count('silence')).toBe(0);
     const at = c.words(2, 'Wait');
     expect(at.map((x) => x.type)).toEqual(['silence', 'unfollow', 'stop', 'recording', 'passed']);
-    const { heard } = c.last('stop');
+    const { heard, ended } = c.last('stop');
+    expect(ended).toBeUndefined(); // the person's voice did it
     expect(REPLY.slice(0, heard)).toMatch(/^A free evening/);
     expect(heard).toBeLessThan(REPLY.length * 0.35);
     expect(c.last('recording')).toEqual({ type: 'recording', entryId: 11, segments: [1] });
@@ -1196,6 +1197,7 @@ describe('Stop', () => {
     expect(commands.map((x) => x.type)).toEqual([
       'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
     ]);
+    expect(c.last('stop').ended).toBe(true); // not a voice: the button
     expect(c.last('stop').heard).toBeGreaterThan(0);
     expect(c.last('passed')).toMatchObject({ entryId: 11, parentId: 12, clean: false });
     expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null, missing: false });

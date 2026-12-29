@@ -748,9 +748,27 @@ class TestWithoutRedis:
 # ── Speaking over a reply ────────────────────────────────────────────────
 
 class TestStop:
-    def _stop(self, app, user, reply_id, heard=0):  # noqa: F811
+    def _stop(self, app, user, reply_id, heard=0, **more):  # noqa: F811
         return _client(app, user).post("/api/call/stop", json={
-            "reply_id": reply_id, "heard": heard})
+            "reply_id": reply_id, "heard": heard, **more})
+
+    def test_people_read_what_stopped_it(self, call_app, alice):
+        """Their voice, or (``ended``) Stop, the page left, live over."""
+        from backend.utils.interrupted import interrupted_of
+        call = _start(call_app, alice)
+        lines = []
+        for heard, more in ((8, {}), (8, {"ended": True}), (0, {}),
+                            (0, {"ended": True})):
+            _, reply = _said(call_app, alice, call, "Tell me.")
+            _written(reply, "It is so. You went home.")
+            self._stop(call_app, alice, reply.id, heard, **more)
+            lines.append(interrupted_of(
+                _db.session.get(Node, reply.id), alice.id)["line"])
+        assert lines == [
+            "You spoke here. Loore didn't say the rest:",
+            "Loore was stopped here. It didn't say the rest:",
+            "You spoke before Loore did. It would have said:",
+            "Loore was stopped before it spoke. It would have said:"]
 
     def test_a_reply_being_written_ends_where_it_is(self, call_app, alice):
         call = _start(call_app, alice)

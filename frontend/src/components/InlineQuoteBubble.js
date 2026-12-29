@@ -1,5 +1,6 @@
 import React from 'react';
 import MarkdownBody from './MarkdownBody';
+import InterruptedAnswer from './InterruptedAnswer';
 import NodeFooter from './NodeFooter';
 
 /**
@@ -28,9 +29,13 @@ const InlineQuoteBubble = ({ quote, onClick }) => {
     );
   }
 
-  const text = quote.content || "";
+  // An answer the person spoke over: what was said, and the rest apart from
+  // it, unless what was said fills the preview already.
+  const parts = quote.interrupted;
+  const text = (parts && parts.said) || quote.content || "";
   // Use same length as the Log's Bubble component (250 chars)
-  const truncatedText = text.length > 250 ? text.substring(0, 250) + "..." : text;
+  const shorten = (part) => (part.length > 250 ? part.substring(0, 250) + "..." : part);
+  const truncatedText = shorten(text);
 
   return (
     <div style={bubbleStyle} onClick={(e) => onClick(quote.id, e)}>
@@ -38,9 +43,16 @@ const InlineQuoteBubble = ({ quote, onClick }) => {
         Quoted from @{quote.username}
       </div>
       <div style={contentStyle}>
-        <MarkdownBody paragraphMargin="0">
-          {truncatedText}
-        </MarkdownBody>
+        {parts && parts.said.length <= 250 ? (
+          <InterruptedAnswer
+            parts={{ ...parts, rest: shorten(parts.rest) }}
+            render={(part) => <MarkdownBody paragraphMargin="0">{part}</MarkdownBody>}
+          />
+        ) : (
+          <MarkdownBody paragraphMargin="0">
+            {truncatedText}
+          </MarkdownBody>
+        )}
       </div>
       <NodeFooter
         username={quote.username}

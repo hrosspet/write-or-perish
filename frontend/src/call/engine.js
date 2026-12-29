@@ -71,7 +71,9 @@
 //   load {replyId, index, url, seconds}, begin {replyId}
 //   quieter, hold, louder, silence      Loore's voice; held it waits where it
 //                                       is, and louder lets it go on
-//   stop {replyId, heard}               tell the server; heard in characters
+//   stop {replyId, heard, ended}        tell the server; heard in characters;
+//                                       ended: not the person's voice stopped it
+//                                       (Stop, the page left, live gave way)
 //   recording {entryId, segments}       the entry is complete
 //   passed {entryId, parentId, clean}   and answered: what is recorded now
 //                                       belongs to the next one, under
@@ -485,11 +487,11 @@ export function createEngine({
   };
 
   // Loore is silent in the middle; the server learns how far it was heard.
-  const hush = () => {
+  const hush = ({ ended = false } = {}) => {
     const heard = charactersHeard(reply.text, reply.parts, position());
     command('silence');
     command('unfollow', { replyId: reply.id });
-    command('stop', { replyId: reply.id, heard });
+    command('stop', { replyId: reply.id, heard, ...(ended ? { ended } : {}) });
     reply.heard = heard;
     startNextEntry();
   };
@@ -668,7 +670,7 @@ export function createEngine({
   // The recording that runs along goes on alone: it holds everything since
   // the last answer that was heard.
   const goOnRecording = (why) => {
-    if (speaking()) hush();
+    if (speaking()) hush({ ended: true });
     else if (reply) dropReply();
     command('over', { reason: 'recording', why, parentId });
     isOver({ reason: 'recording', why });
@@ -677,7 +679,7 @@ export function createEngine({
   const endCall = (reason, { message = null, code = null } = {}) => {
     if (over || ending) return;
     if (speaking()) {
-      hush();
+      hush({ ended: true });
     } else if (reply && reason === 'leave') {
       // It is written all the same, and stands in the thread.
       command('silence');

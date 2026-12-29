@@ -177,7 +177,7 @@ test('a whisper over Loore: it goes on at its level until there is a word, and t
   transcription.onWords({ segment: 2, text: 'Wait', final: false, lost: false });
   await flush();
   expect(voice.silence).toHaveBeenCalled();
-  expect(stopReply).toHaveBeenCalledWith(12, expect.any(Number));
+  expect(stopReply).toHaveBeenCalledWith(12, expect.any(Number), undefined);
 });
 
 test('the transcription is gone: the words come from the recording, and only once', async () => {
