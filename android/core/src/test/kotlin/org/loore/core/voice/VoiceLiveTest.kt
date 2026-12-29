@@ -1,11 +1,13 @@
 package org.loore.core.voice
 
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.audio.RecordingLeft
+import org.loore.core.audio.UploadOutcome
 import org.loore.core.call.CallAlone
 import org.loore.core.call.CallEndReason
 import org.loore.core.call.CallOver
@@ -198,6 +200,27 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertFalse("the last pieces are still being sent", isFinalized())
         wait("attached") { backend.streams[101] != null }
         assertTrue("finalize total=2 parent=77 model=gpt-6-luna" in backend.log)
+    }
+
+    /** Without a network the uploads end late or not at all, and the screen may be left meanwhile. */
+    @Test
+    fun theMicrophoneClosesAtStopWithoutANetwork() = test {
+        recorder.outcome = UploadOutcome(produced = 2, stored = 0, failed = listOf(0, 1))
+        recorder.stopDelay = 1.0
+        record()
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        turn.stop()
+        assertFalse("at once", live.hasMicrophone)
+        turn.tearDown()
+        assertFalse(live.hasMicrophone)
+
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        record()
+        assertTrue("the next recording has its own", live.hasMicrophone)
+        delay(1500) // the old pieces are given up
+        assertTrue("and keeps it", live.hasMicrophone)
+        assertEquals(State.RECORDING, turn.state)
+        assertFalse(isFinalized())
     }
 
     /** Stop, and the conversation can't answer it: the recording is finalized, and nobody has to press again. */
