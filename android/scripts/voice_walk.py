@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Walks through whole live calls on an emulator (docs/LIVE-CALL.md, "Android"):
-no model, no microphone, no loudspeaker, no payment. `ios/scripts/call_server.js`
-is the server and the transcription, and the app plays sound files as the person.
+"""Walks through whole Voice turns with the live conversation on an emulator
+(docs/LIVE-CALL.md, "Android"): no model, no microphone, no loudspeaker, no payment.
+`voice_server.js` is the server and the transcription, and the app plays sound files
+as the person.
 
-  node ios/scripts/call_server.js <folder> 5092 &
-  android/scripts/call_walk.py --folder <folder> --shots <folder for pictures> \\
-      [--serial emulator-5554] [--theme light] [--font 2.0] [--side] whole states last-words …
+  node android/scripts/voice_server.js <folder> 5092 &
+  android/scripts/voice_walk.py --folder <folder> --shots <folder for pictures> \\
+      [--serial emulator-5554] [--theme light] [--font 2.0] [--side] whole stop-sends without-live …
 
-The emulator runs with `-no-audio` and has the debug build. The state of a call is
-read from its notification, which every walk checks that way; the rest from the
-screen. The first thing that is not as it should be ends a walk and is said; the
-others go on. Not in CI.
+The emulator runs with `-no-audio` and has the debug build. What happens is read from
+the recording's notification, which every walk checks that way; the rest from the
+screen and from what reached the server. The first thing that is not as it should be
+ends a walk and is said; the others go on. Not in CI.
 """
 import argparse
 import json
@@ -78,12 +79,12 @@ class Walk:
         return None
 
     def tap(self, what, wait=20):
-        """A button of the call stays where it is, so its place is looked up once."""
+        """A button of a live recording stays where it is, so its place is looked up once."""
         if what not in self.places:
             node = self.until(f"{what} is on the screen", lambda: self.find(what), wait)
             left, top, right, bottom = node["box"]
             place = ((left + right) // 2, (top + bottom) // 2)
-            if what.startswith("call."):
+            if what.startswith("voice.live.") or what == "voice.stop":
                 self.places[what] = place
         else:
             place = self.places[what]
@@ -97,21 +98,21 @@ class Walk:
                 return found
             time.sleep(0.15)
         self.picture("failed")
-        raise Wrong(f"not in {seconds} s: {what} (the call says {self.state()!r})")
+        raise Wrong(f"not in {seconds} s: {what} (the notification says {self.state()!r})")
 
     def expect(self, what, is_true):
         if not is_true:
             self.picture("failed")
             raise Wrong(what)
 
-    # The call's notification
+    # The recording's notification
 
     def card(self):
-        """(state, [buttons]) of the call's notification, or None."""
+        """(state, [buttons]) of the recording's notification, or None."""
         said = self.shell("dumpsys notification --noredact")
         for record in said.split("NotificationRecord(")[1:]:
-            if f"pkg={APP} " in record[:300] and "channel=live-call" in record:
-                word = re.search(r"android\.text=String \((.*?)\)\n", record)
+            if f"pkg={APP} " in record[:300] and "channel=voice-conversation" in record:
+                word = re.search(r"android\.title=String \((.*?)\)\n", record)
                 return (word.group(1) if word else "", re.findall(r'\[\d+\] "([^"]+)" ->', record))
         return None
 
@@ -120,7 +121,7 @@ class Walk:
         return card[0] if card else None
 
     def says(self, *words, seconds=20):
-        self.until(f"the call says {' or '.join(words)}", lambda: self.state() in words, seconds)
+        self.until(f"it says {' or '.join(words)}", lambda: self.state() in words, seconds)
 
     # The server
 
@@ -135,7 +136,7 @@ class Walk:
     def fresh(self, liveCall=True, **more):  # noqa: N803 - the server's name
         """The app from its start, signed in, on the Voice screen (or a route)."""
         self.server({"down": False, "start": None, "turn": None, "signedOut": False, "aiUsage": "chat", "firstWord": 900,
-                     "liveCall": liveCall, "startTakes": 0})
+                     "liveCall": liveCall, "startTakes": 0, "finalTakes": 0, "justListen": False})
         self.since = len(self.server()["events"])
         self.places = {}
         self.shell(f"am force-stop {APP}")
@@ -147,23 +148,43 @@ class Walk:
         words = " ".join(f"--es loore.{name} '{value}'" for name, value in extras.items() if value)
         self.shell(f"am start -W -n {APP}/.MainActivity {words}")
 
-    def start(self):
-        self.tap("voice.startCall", 40)
+    def ready(self, seconds=40):
+        """Record is there, and nothing records."""
+        self.until("Record on the Voice screen", lambda: self.find("voice.record"), seconds)
+
+    def record(self):
+        self.places = {}
+        self.tap("voice.record", 40)
+
+    def words(self):
+        """They speak, and what they say stands on the screen."""
+        self.until("words", lambda: self.find("voice.live.words"), 40)
+
+    def reply_plays(self):
+        """After Stop: the usual reply, thought about and spoken."""
+        self.until("the reply plays", lambda: self.find("voice.playPause"), 40)
+
+    def pieces(self, sid):
+        """The recording's pieces the server has: {index: storeOnly}."""
+        return {e["index"]: e["storeOnly"] for e in self.happened("piece", self.since) if e["session"] == sid}
+
+    def is_whole(self, done):
+        """No piece of a finished recording is missing."""
+        have = self.pieces(done["session"])
+        self.expect(f"all {done['total']} pieces, not {sorted(have)}", sorted(have) == list(range(done["total"])))
 
     # The walks
 
     def whole(self):
-        """The whole conversation: the first explanation, every state, End, the thread, the Log."""
+        """The whole conversation: every state, an answer that is spoken over, Stop when all is answered, the thread, the Log."""
         self.shell(f"pm clear {APP}")
         self.prepare()
         self.fresh()
-        self.until("Start a call on the Voice screen", lambda: self.find("voice.startCall"), 40)
-        self.picture("voice")
-        self.start()
-        self.until("the first time a call is explained", lambda: self.find("call.start"))
+        self.ready()
+        self.expect("there is no call", not self.find("Start a call") and not self.find("voice.startCall"))
         time.sleep(1)
-        self.picture("before")
-        self.tap("call.start")
+        self.picture("voice")
+        self.record()
         self.says("Listening")
         time.sleep(0.3)
         self.picture("listening")
@@ -184,14 +205,23 @@ class Walk:
             raise Wrong("the conversation did not come to its end")
         self.says("Listening", seconds=40)
         time.sleep(1)
-        self.expect("they interrupted Loore", self.happened("stop", self.since))
-        self.tap("call.end")
+        cuts = self.happened("stop", self.since)
+        self.expect("they interrupted Loore", cuts)
+        self.expect("what is answered is let go of", self.happened("let go", self.since))
+        self.expect("live writes the pieces down, not the server", all(e["storeOnly"] for e in self.happened("piece", self.since)))
+        self.tap("voice.stop")
+        self.ready(20)
+        time.sleep(1)
+        self.picture("record-again")
+        self.until("the server has the end", lambda: self.happened("left", self.since), 20)
+        self.expect("nothing is answered twice", not self.happened("final", self.since) and not self.happened("finalize", self.since))
+        self.expect("nothing is offered as unfinished", not self.happened("left", self.since)[-1]["isKept"])
+        self.until("the recordings are sent", lambda: self.happened("recording", self.since), 20)
+        self.expect("no wrong address", not self.happened("not found", self.since))
+        self.tap("voice.textMode")
         self.until("the thread opens", lambda: self.find("thread.focal"), 20)
         time.sleep(1)
         self.picture("thread")
-        self.until("the recordings are sent", lambda: self.happened("recording", self.since), 20)
-        self.until("the notification is gone", lambda: self.card() is None, 20)
-        self.expect("no wrong address", not [e for e in self.happened("not found", self.since) if "call" in e["path"]])
         self.tap("tab.log")
         time.sleep(2)
         self.picture("log")
@@ -199,13 +229,119 @@ class Walk:
         name = os.path.basename(self.args.folder)
         with open(os.path.join(self.args.folder, "call.wav"), "wb") as file:
             file.write(self.adb("exec-out", f"run-as {APP} cat files/debug-audio/{name}/call.wav", raw=True))
+        there = [cut["reply"] for cut in cuts if any(node["id"] == cut["reply"] for node in self.server()["nodes"])]
+        self.expect("the answer they spoke over is kept", there)
+        self.fresh(route=f"/node/{there[0]}")
+        self.until("the answer they spoke over, and the rest of it", lambda: self.find("answer.neverSaid"), 40)
+        time.sleep(1)
+        self.picture("spoken-over")
+
+    def stop_sends(self):
+        """Stop in the middle of what they say: the usual reply, then Record again, which is live again and in the same thread."""
+        self.fresh()
+        self.record()
+        self.words()
+        time.sleep(2)
+        self.tap("voice.stop")
+        time.sleep(0.3)
+        self.picture("stopping")
+        self.until("one last turn", lambda: self.happened("final", self.since), 20)
+        self.expect("not the recording as well", not self.happened("finalize", self.since))
+        self.reply_plays()
+        time.sleep(0.5)
+        self.picture("reply")
+        self.ready(60)
+        time.sleep(1)
+        self.picture("after-the-reply")
+        last = self.happened("final", self.since)[-1]
+        self.record()
+        self.says("Listening", "Thinking", "Speaking", seconds=30)
+        self.expect("the same thread", self.happened("start", self.since)[-1]["node"] == last["reply"])
+        self.tap("voice.stop")
+        self.ready(90)
+
+    def without_live(self):
+        """Live isn't there, for two reasons: a recording as ever, and no word of an error."""
+        for name, how in (("refused", {"start": "hour"}), ("too-slow", {"startTakes": 12_000})):
+            self.fresh()
+            self.ready()
+            self.server(how)
+            self.record()
+            self.says("Recording", seconds=20)
+            time.sleep(1)
+            self.picture(f"recording-{name}")
+            self.expect("Loore answers when they press Stop", self.find("Loore answers when you press Stop."))
+            time.sleep(2)
+            self.tap("voice.stop")
+            self.until("the recording is written down", lambda: self.happened("finalize", self.since), 20)
+            self.is_whole(self.happened("finalize", self.since)[-1])
+            self.reply_plays()
+            self.ready(60)
+
+    def connection_gone(self):
+        """The connection goes during the conversation and stays away: the recording goes on, and has everything."""
+        self.fresh()
+        self.record()
+        self.words()
+        time.sleep(2)
+        self.server({"down": True})
+        self.says("Reconnecting")
+        time.sleep(1)
+        self.picture("reconnecting")
+        self.says("Recording", seconds=60)
+        time.sleep(1)
+        self.picture("recording-goes-on")
+        self.server({"down": False})
+        time.sleep(3)
+        self.tap("voice.stop")
+        self.until("the recording is written down", lambda: self.happened("finalize", self.since), 60)
+        self.is_whole(self.happened("finalize", self.since)[-1])
+        self.reply_plays()
+        self.ready(60)
+
+    def bad_connection_at_stop(self):
+        """Stop's turn gets no answer: the recording is used, and its words are there once."""
+        self.fresh()
+        self.record()
+        self.words()
+        time.sleep(2)
+        self.server({"finalTakes": 20_000})
+        self.tap("voice.stop")
+        self.until("the recording is written down", lambda: self.happened("finalize", self.since), 40)
+        self.picture("thinking")
+        self.reply_plays()
+        self.ready(60)
+        time.sleep(12)
+        self.expect("one of the two counts", not self.happened("final", self.since))
+
+    def just_listen(self):
+        """They asked Loore only to listen: silence until Stop, however long."""
+        self.fresh()
+        self.server({"justListen": True})
+        self.record()
+        self.says("Listening until you press Stop", seconds=60)
+        self.server({"justListen": False})
+        time.sleep(1)
+        self.picture("until-stop")
+        time.sleep(20)
+        self.expect("still", self.state() == "Listening until you press Stop")
+        self.tap("voice.live.mute")
+        self.says("Muted")
+        self.picture("until-stop-muted")
+        self.tap("voice.live.mute")
+        self.says("Listening until you press Stop")
+        self.tap("voice.stop")
+        self.until("the recording is written down", lambda: self.happened("finalize", self.since), 30)
+        self.is_whole(self.happened("finalize", self.since)[-1])
+        self.reply_plays()
+        self.ready(60)
 
     def states(self):
         """Mute, the places, a phone call, a lost connection, another app, the phone on its side."""
         self.fresh()
-        self.start()
+        self.record()
         self.says("Listening", seconds=30)
-        self.until("words", lambda: self.find("call.words"), 30)
+        self.words()
         time.sleep(2)
         self.picture("words")
         self.server({"firstWord": 5000})
@@ -216,15 +352,15 @@ class Walk:
         time.sleep(1)
         self.picture("speaking")
 
-        self.tap("call.mute")
+        self.tap("voice.live.mute")
         time.sleep(1)
         self.picture("muted-while-Loore-speaks")
-        self.until("Unmute on the card", lambda: (self.card() or ("", []))[1] == ["Unmute", "End"])
-        self.tap("call.mute")
-        self.until("Mute on the card", lambda: (self.card() or ("", []))[1] == ["Mute", "End"])
+        self.until("Unmute on the notification", lambda: (self.card() or ("", []))[1] == ["Unmute", "Stop"])
+        self.tap("voice.live.mute")
+        self.until("Mute on the notification", lambda: (self.card() or ("", []))[1] == ["Mute", "Stop"])
 
-        if self.find("call.place")["on"]:
-            self.tap("call.place")
+        if self.find("voice.live.place")["on"]:
+            self.tap("voice.live.place")
             time.sleep(1)
             self.picture("places")
             self.tap("Phone")  # the menu is a window of its own, without the app's ids
@@ -235,10 +371,10 @@ class Walk:
         self.adb("emu", "gsm", "call", "5551234")
         time.sleep(3)
         self.picture("it-rings")
-        self.expect("while it rings the call goes on", self.state() != "No microphone")
+        self.expect("while it rings it goes on", self.state() != "No microphone")
         self.adb("emu", "gsm", "accept", "5551234")
         self.says("No microphone")
-        self.expect("Continue on the card", self.card()[1] == ["Continue", "End"])
+        self.expect("Continue on the notification", self.card()[1] == ["Continue", "Stop"])
         self.shell(f"am start -n {APP}/.MainActivity")
         time.sleep(2)
         self.picture("held")
@@ -258,113 +394,74 @@ class Walk:
 
         self.shell("input keyevent KEYCODE_HOME")
         time.sleep(4)
-        self.expect("the call goes on behind another app", self.state() is not None)
+        self.expect("it goes on behind another app", self.state() is not None)
         self.shell(f"am start -n {APP}/.MainActivity")
         time.sleep(1.5)
         if not self.args.side:
             self.shell("settings put system user_rotation 1")
             time.sleep(3)
             self.picture("on-its-side")
-            self.expect("turned on its side the call goes on", self.state() is not None)
+            self.expect("turned on its side it goes on", self.state() is not None)
             self.shell("settings put system user_rotation 0")
             time.sleep(2)
-        self.shell("input keyevent KEYCODE_BACK")
-        time.sleep(1)
-        self.expect("Back does nothing in a call", self.find("call.end"))
-        self.tap("call.mute")
+        self.tap("voice.live.mute")
         self.says("Muted", seconds=40)
         self.picture("muted")
-        self.tap("call.end")
-        self.until("the thread opens", lambda: self.find("thread.focal"), 20)
+        self.tap("voice.stop")
+        self.ready(90)
 
-    def last_words(self):
-        """The connection is gone when the call ends: the words stand on the screen until they are saved."""
+    def left(self):
+        """Back in the middle of what they say: the recording is offered when Voice opens again, and goes on without a conversation."""
         self.fresh()
-        self.start()
-        self.until("words", lambda: self.find("call.words"), 40)
+        self.record()
+        self.words()
+        time.sleep(2)
+        self.shell("input keyevent KEYCODE_BACK")
+        self.until("the server has the end", lambda: self.happened("left", self.since), 20)
+        self.expect("the recording is kept", self.happened("left", self.since)[-1]["isKept"])
+        self.until("the notification is gone", lambda: self.card() is None, 20)
+        self.offered()
+
+    def offered(self):
+        """The unfinished recording on the Voice screen, gone on with and stopped."""
+        if not self.find("home.voice"):
+            self.tap("tab.reflect")
+        self.tap("home.voice")
+        self.until("it is offered", lambda: self.find("voice.recovery"), 30)
+        time.sleep(1)
+        self.picture("offered")
+        self.places = {}
+        self.tap("voice.recovery.continue")
+        self.says("Recording", seconds=20)
+        time.sleep(2)
+        self.picture("gone-on-with")
+        self.expect("without a conversation", len(self.happened("start", self.since)) == 1)
+        self.tap("voice.stop")
+        self.until("the recording is written down", lambda: self.happened("finalize", self.since), 30)
+        self.is_whole(self.happened("finalize", self.since)[-1])
+        self.reply_plays()
+        self.ready(60)
+
+    def left_offline(self):
+        """Left without a connection: "Saving" stays until the server has it all, once."""
+        self.fresh()
+        self.record()
+        self.words()
         time.sleep(2)
         self.server({"down": True})
-        time.sleep(1)
-        self.tap("call.end")
-        time.sleep(0.4)
-        self.picture("ending")
-        self.until("the words that are not saved", lambda: self.find("call.unsaved"), 30)
-        self.picture("not-saved-yet")
-        self.expect("it still tries", not self.find("call.startAgain"))
-        self.server({"down": False})
-        self.until("saved, and the thread opens", lambda: self.find("thread.focal"), 40)
-        self.picture("saved")
-        self.expect("the server has the end", self.happened("end", self.since))
-
-    def refusals(self):
-        """Why a call does not start; and the sign-in that ends during one."""
-        self.fresh()
-        for reason in ("none", "hour", "limit", "thread"):
-            self.until("the Voice screen", lambda: self.find("voice.startCall"), 40)
-            self.server({"start": reason})
-            self.start()
-            self.until(reason, lambda: self.find("call.problem"))
-            time.sleep(0.5)
-            self.picture(f"refused-{reason}")
-            self.expect("it can be tried again", self.find("call.start")["on"])
-            self.shell("input keyevent KEYCODE_BACK")
-        self.until("the Voice screen", lambda: self.find("voice.startCall"))
-        self.server({"start": None, "down": True})
-        self.start()
-        self.until("no connection", lambda: self.find("call.problem"), 30)
-        self.picture("refused-no-connection")
-        self.server({"down": False})
-        self.tap("call.start")
-        self.says("Listening", seconds=30)
-        self.until("words", lambda: self.find("call.words"), 40)
-        time.sleep(3)
-        self.server({"signedOut": True})
-        self.until("the sign-in is over", lambda: self.find("call.why"), 60)
         time.sleep(0.5)
-        self.picture("signed-out")
-        self.expect("what they said last can be copied", self.find("call.unsaved") or self.find("call.signIn"))
-        self.tap("call.signIn")
-        self.until("the sign-in screen", lambda: not self.find("call.why"))
+        self.shell("input keyevent KEYCODE_BACK")
+        self.says("Saving", seconds=20)
+        self.expect("without buttons", self.card() == ("Saving", []))
+        self.shell("cmd statusbar expand-notifications")
         time.sleep(1.5)
-        self.picture("sign-in")
-
-    def lock_screen(self):
-        """The screen goes off: the call goes on, and the card works on the locked phone (it asks for a PIN)."""
-        self.shell("locksettings set-disabled false; locksettings set-pin 1234; settings put secure lock_screen_lock_after_timeout 0")
-        try:
-            self.locked()
-        finally:
-            self.shell("locksettings clear --old 1234; locksettings set-disabled true", check=False)
-
-    def is_locked(self):
-        return "mDreamingLockscreen=true" in self.shell("dumpsys window") or self.find("lockscreen_clock_view") is not None
-
-    def locked(self):
-        self.fresh()
-        self.start()
-        self.until("words", lambda: self.find("call.words"), 40)
-        self.shell("input keyevent KEYCODE_SLEEP")
-        before = len(self.happened("understood", self.since))
-        time.sleep(1)
-        self.until("what they say is understood with the screen off",
-                   lambda: len(self.happened("understood", self.since)) > before, 60)
-        self.shell("input keyevent KEYCODE_WAKEUP")
-        time.sleep(2)
-        self.expect("the phone is locked", self.is_locked())
-        self.picture("lock-screen")
-        self.places = {}
-        self.tap("Mute", 15)
-        self.until("Unmute on the locked phone", lambda: (self.card() or ("", []))[1] == ["Unmute", "End"], 15)
-        time.sleep(1)
-        self.picture("lock-screen-muted")
-        self.tap("End", 15)
-        self.until("the notification goes with the call", lambda: self.card() is None, 30)
-        self.picture("lock-screen-after")
-        self.expect("the phone is still locked", self.is_locked())
-        self.shell("wm dismiss-keyguard")
-        time.sleep(2)
-        self.shell("input text 1234; input keyevent KEYCODE_ENTER")
-        self.until("the thread is open", lambda: self.find("thread.focal"), 20)
+        self.picture("saving")
+        self.shell("cmd statusbar collapse")
+        time.sleep(6)
+        self.server({"down": False})
+        self.until("the notification goes when it is saved", lambda: self.card() is None, 60)
+        self.expect("one end", len(self.happened("left", self.since)) == 1)
+        self.offered()
 
     def swipe(self, picture=None):
         """Loore is swiped away from Recents."""
@@ -376,173 +473,151 @@ class Walk:
         self.shell(f"input swipe {size[0] // 2} {size[1] // 2} {size[0] // 2} 0 200")
 
     def swiped_away(self):
-        """The app is swiped away from Recents: the call ends, and what was said last is sent."""
+        """The app is swiped away from Recents in the middle of what they say: nothing of it is lost."""
         self.fresh()
-        self.start()
-        self.until("words", lambda: self.find("call.words"), 40)
+        self.record()
+        self.words()
         time.sleep(2)
         self.swipe("recents")
-        self.until("the server has the end", lambda: self.happened("end", self.since) or self.happened("turn", self.since), 30)
+        self.until("the server has the end", lambda: self.happened("left", self.since), 40)
+        self.expect("the recording is kept", self.happened("left", self.since)[-1]["isKept"])
         self.until("the notification is gone", lambda: self.card() is None, 60)
 
-    def saved(self):
-        """The words the server has got, each time they came."""
-        return [e["text"] for e in self.server()["events"][self.since:] if e["what"] in ("turn", "end") and e.get("text")]
-
-    def swiped_offline(self):
-        """
-        Swiped away without a connection: "Ending" stays until the words are saved. And swiped
-        away after "End", when the connection has just come back: they are saved once.
-        """
-        for is_ended in (False, True):
+    def refusals(self):
+        """What refuses a recording refuses this one too, as today; and the sign-in that ends during one."""
+        for reason in ("none", "limit", "thread"):
             self.fresh()
-            self.start()
-            self.until("words", lambda: self.find("call.words"), 40)
-            time.sleep(1.5)
-            self.server({"down": True})
-            time.sleep(0.5)
-            if is_ended:
-                self.tap("call.end")
-                self.until("the words that are not saved", lambda: self.find("call.unsaved"), 30)
-                time.sleep(13)  # the next try is up to twenty seconds away
-                self.server({"down": False})
-            self.swipe()
-            if not is_ended:
-                time.sleep(8)
-                self.expect("the notification stays with Ending", self.card() == ("Ending", []))
-                self.expect("nothing has arrived", not self.saved())
-                self.shell("cmd statusbar expand-notifications")
-                time.sleep(1.5)
-                self.picture("swiped-without-a-connection")
-                self.shell("cmd statusbar collapse")
-                self.server({"down": False})
-            self.until("the notification goes when they are saved", lambda: self.card() is None, 40)
-            time.sleep(10)
-            self.expect(f"saved once, not {self.saved()}", len(self.saved()) == 1)
+            self.ready()
+            self.server({"start": reason})
+            self.record()
+            time.sleep(2.5)
+            self.picture(f"refused-{reason}")
+            self.until("nothing records", lambda: self.card() is None, 20)
+            self.expect("no piece was sent", not self.happened("piece", self.since))
+        self.fresh()
+        self.record()
+        self.words()
+        time.sleep(2)
+        self.server({"signedOut": True})
+        self.until("the sign-in is over", lambda: self.card() is None, 60)
+        time.sleep(1.5)
+        self.picture("signed-out")
+
+    def switched_off(self):
+        """An account without live_call: Voice as it was."""
+        self.fresh(liveCall=False)
+        self.record()
+        self.says("Recording", seconds=20)
+        time.sleep(2)
+        self.picture("recording")
+        self.expect("the screen of before", self.find("voice.elapsed") and not self.find("voice.live"))
+        self.expect("the buttons of before", self.card()[1] == ["Pause", "Stop"])
+        self.tap("voice.stop")
+        self.until("the recording is written down", lambda: self.happened("finalize", self.since), 30)
+        self.is_whole(self.happened("finalize", self.since)[-1])
+        self.reply_plays()
+        self.ready(60)
+        self.expect("no conversation was asked for", not self.happened("start", self.since))
+        self.expect("and the server writes every piece down", not any(e["storeOnly"] for e in self.happened("piece", self.since)))
+
+    def link(self):
+        """A link to a call of before opens Voice in its thread, and starts nothing."""
+        self.fresh(route="/call?node=501")
+        self.ready()
+        time.sleep(1)
+        self.picture("link")
+        self.expect("a link starts nothing", not self.happened("start", self.since) and self.card() is None)
+        self.record()
+        self.says("Listening", seconds=30)
+        self.expect("its thread", self.happened("start", self.since)[-1]["node"] == 501)
+        self.tap("voice.stop")
+        self.ready(90)
+
+    def lock_screen(self):
+        """The screen goes off: it goes on, and the notification works on the locked phone (it asks for a PIN)."""
+        self.shell("locksettings set-disabled false; locksettings set-pin 1234; settings put secure lock_screen_lock_after_timeout 0")
+        try:
+            self.locked()
+        finally:
+            self.shell("locksettings clear --old 1234; locksettings set-disabled true", check=False)
+
+    def is_locked(self):
+        return "mDreamingLockscreen=true" in self.shell("dumpsys window") or self.find("lockscreen_clock_view") is not None
+
+    def locked(self):
+        self.fresh()
+        self.record()
+        self.words()
+        self.shell("input keyevent KEYCODE_SLEEP")
+        before = len(self.happened("understood", self.since))
+        time.sleep(1)
+        self.until("what they say is understood with the screen off",
+                   lambda: len(self.happened("understood", self.since)) > before, 60)
+        self.shell("input keyevent KEYCODE_WAKEUP")
+        time.sleep(2)
+        self.expect("the phone is locked", self.is_locked())
+        self.picture("lock-screen")
+        self.places = {}
+        self.tap("Mute", 15)
+        self.until("Unmute on the locked phone", lambda: (self.card() or ("", []))[1] == ["Unmute", "Stop"], 15)
+        time.sleep(1)
+        self.picture("lock-screen-muted")
+        self.tap("Stop", 15)
+        self.until("it stops", lambda: "Stop" not in (self.card() or ("", []))[1], 30)
+        time.sleep(1)
+        self.picture("lock-screen-after")
+        self.expect("the phone is still locked", self.is_locked())
+        self.shell("wm dismiss-keyguard")
+        time.sleep(2)
+        self.shell("input text 1234; input keyevent KEYCODE_ENTER")
+        self.ready(90)
 
     def blocked_microphone(self):
-        """The phone's own switch for the microphone (Quick Settings) is off when the call starts."""
+        """The phone's own switch for the microphone (Quick Settings) is off when Record is pressed."""
         self.fresh(callSound=None)
-        self.until("the Voice screen", lambda: self.find("voice.startCall"), 40)
+        self.ready()
         self.shell("cmd sensor_privacy enable 0 microphone")
         try:
-            self.start()
+            self.record()
             self.says("No microphone")
-            if not self.find("call.state"):  # Android's own question lies over the page
+            if not self.find("voice.live.state"):  # Android's own question lies over the page
                 self.picture("android-asks")
                 self.shell("input keyevent KEYCODE_BACK")
-            self.until("the page says so", lambda: self.find("No microphone") and self.find("call.explanation"))
+            self.until("the page says so", lambda: self.find("No microphone") and self.find("voice.live.explanation"))
             time.sleep(1)
             self.picture("no-microphone-from-the-start")
         finally:
             self.shell("cmd sensor_privacy disable 0 microphone")
         self.says("Listening")
         self.until("the page, too", lambda: self.find("Listening"))
-        self.tap("call.end")
-        self.until("the notification goes", lambda: self.card() is None, 30)
+        self.tap("voice.stop")
+        self.until("it stops", lambda: "Stop" not in (self.card() or ("", []))[1], 30)
 
-    def slow_start(self):
-        """The server is slow: "Mute" and "End" on the notification while the call only starts."""
-        def press(button):
-            self.shell("cmd statusbar expand-notifications")
-            time.sleep(1.5)
-            self.picture(f"starting-{button.lower()}")
-            self.places = {}
-            self.tap(button)
-
-        for button in ("Mute", "End"):
-            self.fresh(callSound=None)
-            self.until("the Voice screen", lambda: self.find("voice.startCall"), 40)
-            self.server({"startTakes": 15_000})
-            self.start()
-            self.until("it starts", lambda: self.card() == ("Starting", ["Mute", "End"]))
-            self.until("the microphone is on", self.is_recording, 10)
-            press(button)
-            self.until("the microphone is off", lambda: not self.is_recording(), 10)
-            self.expect("before the server has answered", not self.happened("start", self.since))
-            if button == "End":
-                self.until("the notification goes", lambda: self.card() is None, 5)
-                self.shell("cmd statusbar collapse")
-                self.until("the Voice screen is back", lambda: self.find("voice.startCall"))
-                self.until("the server answers", lambda: self.happened("start", self.since), 30)
-                time.sleep(3)
-                self.expect("the call doesn't begin", self.card() is None and not self.is_recording())
-                self.picture("ended-while-it-started")
-                continue
-            self.expect("the card offers Unmute", self.card() == ("Starting", ["Unmute", "End"]))
-            self.shell("cmd statusbar collapse")
-            self.says("Muted", seconds=30)
-            self.until("the page says so", lambda: self.find("Muted") and self.find("Unmute"))
-            self.expect("the microphone is off", not self.is_recording())
-            time.sleep(1)
-            self.picture("begins-muted")
-            self.tap("call.mute")
-            self.says("Listening")
-            self.until("the microphone is on again", self.is_recording, 10)
-            self.tap("call.end")
-            self.until("the notification goes", lambda: self.card() is None, 30)
-
-    def next_call(self):
-        """The last words of a call are not saved when its screen is left: they are saved while the next call is on."""
+    def silence(self):
+        """Nobody speaks for three minutes: it ends as with Stop. The server's folder is one without clips."""
         self.fresh()
-        self.start()
-        self.until("words", lambda: self.find("call.words"), 40)
-        time.sleep(2)
-        self.server({"down": True})
-        self.tap("call.end")
-        self.until("the words that are not saved", lambda: self.find("call.unsaved"), 30)
-        time.sleep(13)  # the next try is twenty seconds away
-        self.shell("input keyevent KEYCODE_BACK")
-        self.until("the Voice screen", lambda: self.find("voice.startCall"))
-        self.server({"down": False})
-        saved = len(self.happened("end", self.since) + self.happened("turn", self.since))
-        self.start()
+        self.record()
         self.says("Listening", seconds=30)
-        self.until("the words are saved", lambda: len(self.happened("end", self.since) + self.happened("turn", self.since)) > saved, 40)
-        time.sleep(3)
-        self.picture("next-call")
-        self.expect("the next call goes on", self.find("call.end") and self.state() not in ("Ending", None))
-        self.tap("call.end")
-        self.until("its own thread opens", lambda: self.find("thread.focal"), 30)
+        time.sleep(15)
+        self.picture("silence")
+        self.until("the recording is written down, whatever it holds", lambda: self.happened("finalize", self.since), 230)
+        self.until("it stops", lambda: "Stop" not in (self.card() or ("", []))[1], 30)
+        self.picture("silence-over")
 
     def long_phone_call(self):
-        """A phone call is taken while Loore speaks and lasts more than three minutes: the call ends."""
+        """A phone call is taken while Loore speaks and lasts more than three minutes: it ends."""
         self.fresh()
-        self.start()
+        self.record()
         self.says("Speaking", seconds=90)
         self.adb("emu", "gsm", "call", "5551234")
         time.sleep(3)
         self.adb("emu", "gsm", "accept", "5551234")
         self.says("No microphone")
-        self.until("the call ends", lambda: self.card() is None, 230)
+        self.until("it ends", lambda: "Stop" not in (self.card() or ("", []))[1], 230)
         self.adb("emu", "gsm", "cancel", "5551234")
         self.shell(f"am start -n {APP}/.MainActivity")
-        self.until("why it ended", lambda: self.find("call.why"), 20)
+        self.ready(60)
         self.picture("held-too-long")
-
-    def link(self):
-        """A link to a call waits for its button; without live calls Voice opens."""
-        self.fresh(route="/call?node=501")
-        self.until("the call's screen", lambda: self.find("call.start"), 40)
-        time.sleep(1)
-        self.picture("link")
-        self.expect("a link starts nothing", not self.happened("start", self.since))
-        self.fresh(route="/call?node=501", liveCall=False)
-        self.until("the Voice screen", lambda: self.find("voice.screen"), 40)
-        time.sleep(1)
-        self.picture("link-without-live-calls")
-        self.expect("no call is offered", not self.find("call.start") and not self.find("voice.startCall"))
-
-    def silence(self):
-        """Nobody speaks for three minutes. The server's folder is one without clips."""
-        self.fresh()
-        self.start()
-        self.says("Listening", seconds=30)
-        time.sleep(15)
-        self.picture("silence")
-        self.until("the call ends", lambda: self.find("call.why"), 230)
-        self.picture("silence-over")
-        self.expect("nothing was said, so there is no thread", not self.find("call.openThread"))
 
     def real_sound(self):
         """Android's question, and the phone's own microphone and player (silent on this emulator)."""
@@ -550,8 +625,7 @@ class Walk:
         self.shell(f"pm clear {APP}")
         self.prepare(microphone=False)
         self.fresh(callSound=None)
-        self.start()
-        self.tap("call.start")
+        self.record()
         time.sleep(2)
         self.picture("asks")
         screen = self.screen()
@@ -569,20 +643,20 @@ class Walk:
         audio = self.shell("dumpsys audio")
         self.expect("the phone is in a call's mode", re.search(r"MODE_IN_COMMUNICATION", audio))
         self.expect("the microphone is open", self.is_recording())
-        self.tap("call.mute")
+        self.tap("voice.live.mute")
         self.until("muted, the microphone is off", lambda: not self.is_recording(), 10)
-        self.tap("call.mute")
+        self.tap("voice.live.mute")
         self.until("and on again", self.is_recording, 10)
         self.adb("emu", "gsm", "call", "5551234")
         time.sleep(3)
-        self.expect("while it rings the call goes on", self.state() == "Listening" and self.is_recording())
+        self.expect("while it rings it goes on", self.state() == "Listening" and self.is_recording())
         self.adb("emu", "gsm", "accept", "5551234")
         self.says("No microphone")
         time.sleep(2)
         self.adb("emu", "gsm", "cancel", "5551234")
         self.until("it goes on by itself", lambda: self.state() == "Listening" and self.is_recording(), 20)
         self.shell(f"am start -n {APP}/.MainActivity")
-        self.tap("call.end")
+        self.tap("voice.stop")
         self.until("the microphone is off", lambda: not self.is_recording(), 10)
         time.sleep(2)
         self.expect("the phone's mode is given back", "Mode owner" not in self.shell("dumpsys audio") or not self.is_ours())

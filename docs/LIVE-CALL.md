@@ -241,7 +241,7 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 - Signing out ends the requests of every conversation of that account (`CallController.Net.close`), and a transcription key belongs to the sign-in it was asked for (`CallSecrets.epoch`): an answer that comes later is dropped. The web has a new page then.
 - The transcription's hint is the phone's list of languages, on the two requests that make a key.
 - An answer that was spoken over: `SpokenOverAnswer`, in the thread and in quotes; cards and the page's title show what was said. TalkBack has no regions, so its line is a heading.
-- Emulator: `android/scripts/call_walk.py` (`android/README.md`).
+- Emulator: `android/scripts/voice_walk.py` with `voice_server.js` (`android/README.md`).
 
 ## Not in the first version
 
