@@ -190,6 +190,19 @@ class TestTheSecretIsUsedAgain:
         assert response.get_json()["call_id"]
         assert len(call_app.sent) == 1
 
+    def test_only_by_the_account_it_was_given_to(
+            self, call_app, alice):  # noqa: F811
+        """A tab stays open while another one signs out, and somebody else
+        in: its secret came with the first account's call."""
+        theirs = _start(call_app, alice)["call_id"]
+        bob = _user("bob")
+        _db.session.commit()
+        for who, of, own in ((alice, theirs, False), (bob, theirs, True),
+                             (bob, "nonsense", True), (bob, 7, True)):
+            given = _client(call_app, who).post("/api/call/start", json={
+                "have_secret": True, "secret_of": of}).get_json()
+            assert (given["transcription"] is not None) is own, (who.id, of)
+
 
 class TestTheRecordingThatRunsAlong:
     def test_belongs_to_the_newest_entry(self, call_app, alice, later):  # noqa
