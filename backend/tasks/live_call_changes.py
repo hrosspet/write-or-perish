@@ -74,8 +74,10 @@ class _Writer:
         self.copies = ArtifactCopies(
             {int(i): stamp for i, stamp in work["stamps"].items()})
         self.hold = ApprovalHold(work["hold"], turn_node_id=work["reply"])
-        self.licence = PayloadLicence(work["key"], logger=logger,
-                                      label=f"Changes of {work['reply']}")
+        # It also notes what each round puts in (changes.may_go_out).
+        self.licence = PayloadLicence(
+            work["key"], logger=logger, track_rows=True,
+            label=f"Changes of {work['reply']}")
         self.licence.mark(*work["inputs"])
         self.reads = 0
 
@@ -120,6 +122,8 @@ class _Writer:
     def _refusal(self):
         """Why the prompt may not be sent (again), or None."""
         from backend.utils.spend import user_is_capped
+        self.work["rows"] = changes.merged_rows(
+            self.work["rows"], self.licence.rows)
         if not changes.may_go_out(self.work):
             return WITHDRAWN_TEXT
         return CAPPED_TEXT if user_is_capped(self.user_id) else None
@@ -202,7 +206,6 @@ class _Writer:
                     result, self.user_id, licence=self.licence)
                 if current is not None:
                     lines.append(current)
-                    self._shown("user_artifact", row.id)
                     self.copies.given(row)
         return lines
 
@@ -221,19 +224,11 @@ class _Writer:
                              f"{result.get('error') or 'not available'}]")
                 continue
             lines.append(text)
-            for table, ids in changes.rows_read(result).items():
-                for row_id in ids:
-                    self._shown(table, row_id)
             pinned, artifact_id = _retrieval_pin(result)
             if pinned == "user_artifact" and artifact_id:
                 self.copies.given(stored_version(artifact_id, self.user_id))
         db.session.commit()
         return ["\n\n".join(lines)[:MAX_RETRIEVAL_INJECTION_CHARS]]
-
-    def _shown(self, table, row_id):
-        """The next request holds this row's text too."""
-        rows = self.work["rows"]
-        rows[table] = sorted({*rows.get(table, ()), row_id})
 
     # ── how it ends ──────────────────────────────────────────────────────
     def _failed(self, kind, result):

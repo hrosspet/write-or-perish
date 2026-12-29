@@ -15,21 +15,24 @@ import pytest
 import backend.tasks
 from backend.extensions import db as _db
 from backend.models import (
-    APICostLog, Draft, Node, NodeContextArtifact, UserArtifact,
+    APICostLog, Draft, ExternalItemEmbedding, Node, NodeContextArtifact,
+    NodeEmbedding, UserArtifact,
 )
 from backend.tests.test_live_call_reply import (  # noqa: F401 (fixtures)
     _Provider, _next_turn, _run, _turn, app, call, live, voice,
 )
 from backend.tests.test_live_streaming import _FakeAudio, _Tool
 from backend.tests.test_retrieval_loop import (
-    _celery_stub, _fresh, _llm_task_mod, _mk_artifact, _mk_user,
-    _providers_stub, _resp,
+    _celery_stub, _fresh, _llm_task_mod, _mk_artifact, _mk_external_item,
+    _mk_user, _providers_stub, _resp,
 )
 from backend.utils import live_call, live_call_changes
+from backend.utils.embeddings import pack_vector
 from backend.utils.live_call_changes import LATER, NOTES_HEAD, on_screen
 from backend.utils.live_call_stream import ReplyView
 from backend.utils.live_call_text import (
     HARDER_LINE, HARDER_LINE_HEARD, spoken_part)
+from backend.utils.llm_nodes import AIUsageRefused
 
 
 def _load_task():
@@ -97,6 +100,17 @@ def _answers(text, *calls):
     """One script: *text*, then the tool calls."""
     return ([text] * bool(text) + [_Tool(c["name"]) for c in calls],
             _resp(text, tool_calls=list(calls)))
+
+
+def _entry(owner, text, privacy="private", at=None):
+    """An entry of *owner* outside the conversation."""
+    node = Node(user_id=owner.id, human_owner_id=owner.id, node_type="user",
+                privacy_level=privacy, ai_usage="chat", token_count=5,
+                created_at=at or datetime.utcnow())
+    node.set_content(text)
+    _db.session.add(node)
+    _db.session.commit()
+    return node
 
 
 def _writes(*calls, text=""):
@@ -405,7 +419,8 @@ class TestAFailure:
 # ── What may reach a model ───────────────────────────────────────────────
 
 class TestNone:
-    def _kept(self, world):
+    def _kept(self, world, meanwhile=None):
+        """*meanwhile*(the memory) happens while the answer is written."""
         alice, entry, reply = _turn()
         row = _mk_artifact(alice.id, "memory", MEMORY)
         root = _db.session.get(Node, entry.parent_id)
@@ -415,7 +430,10 @@ class TestNone:
         prompt = root.get_artifact("prompt")
         prompt.set_content("system prompt body {user_memory}")
         _db.session.commit()
-        _Provider.reset([_answers("Good to know.", _change("scratchpad"))])
+        _Provider.reset([(
+            ["Good to know.", lambda _: meanwhile and meanwhile(row),
+             _Tool("update_artifact")],
+            _resp("Good to know.", tool_calls=[_change("scratchpad")]))])
         _run(entry, reply, alice)
         assert MEMORY in _sent()
         return alice, entry, reply, row
@@ -438,6 +456,179 @@ class TestNone:
         failed, = _entries(reply.id, "update_artifact")
         assert failed["error"] == _changes_task.WITHDRAWN_TEXT
         assert _latest(alice, "scratchpad") is None
+
+    # What was put into the prompt beside the thread itself.
+
+    def _quoting(self, world, whose, *scripts):
+        """The person's words quote an entry of *whose*, or a reference
+        they saved; the answer changes the scratchpad."""
+        alice, entry, reply = _turn()
+        if whose == "reference":
+            quoted = _mk_external_item(alice.id, "QUOTED", [1.0, 0.0])
+        else:
+            owner = alice if whose == "own" else _mk_user("bob")
+            quoted = _entry(owner, "QUOTED", "private" if owner is alice
+                            else "public")
+        mark = "quote_ext" if whose == "reference" else "quote"
+        entry.set_content(f"Keep this: {{{mark}:{quoted.id}}}")
+        _db.session.commit()
+        _Provider.reset(list(scripts) or [
+            _answers("Good to know.", _change("scratchpad"))])
+        return alice, entry, reply, quoted
+
+    CLOSED = [("own", "none"), ("own", "deleted"), ("bob", "none"),
+              ("bob", "deleted"), ("bob", "private"), ("bob", "account"),
+              ("reference", "gone")]
+
+    @staticmethod
+    def _close(quoted, how):
+        row = _db.session.get(type(quoted), quoted.id)
+        if how == "none":
+            row.ai_usage = "none"
+        elif how == "deleted":
+            row.deleted_at = datetime.utcnow()
+        elif how == "private":
+            row.privacy_level = "private"
+        elif how == "account":
+            row.user.default_ai_usage = "none"
+        else:
+            ExternalItemEmbedding.query.filter_by(item_id=row.id).delete()
+            _db.session.delete(row)
+        _db.session.commit()
+
+    def _nothing_more(self, world, alice, reply, sent=1):
+        """No request after those *sent*, and nothing written."""
+        _stays(reply, alice)
+        world.work()
+        assert _Provider.calls == sent
+        assert _entries(reply.id, "update_artifact")[0]["error"] == (
+            _changes_task.WITHDRAWN_TEXT)
+        assert _latest(alice, "scratchpad") is None
+
+    @pytest.mark.parametrize("whose,how", CLOSED)
+    def test_what_they_quoted_was_closed(self, world, whose, how):
+        alice, entry, reply, quoted = self._quoting(world, whose)
+        _run(entry, reply, alice)
+        assert "QUOTED" in _sent()
+        self._close(quoted, how)
+        self._nothing_more(world, alice, reply)
+
+    @pytest.mark.parametrize("whose,how", CLOSED)
+    def test_closed_while_the_answer_is_written(self, world, whose, how):
+        """It is in the prompt that is kept, whatever holds when it is
+        kept."""
+        alice, entry, reply, quoted = self._quoting(world, whose)
+        asked = _change("scratchpad")
+        _Provider.reset([(
+            ["Good to know.", lambda _: self._close(quoted, how),
+             _Tool("update_artifact")],
+            _resp("Good to know.", tool_calls=[asked]))])
+        _run(entry, reply, alice)
+        assert "QUOTED" in _sent()
+        self._nothing_more(world, alice, reply)
+
+    def test_a_document_closed_while_the_answer_is_written(self, world):
+        alice, entry, reply, row = self._kept(
+            world, lambda row: self._close(row, "none"))
+        self._nothing_more(world, alice, reply)
+
+    @pytest.mark.parametrize("whose,how", CLOSED)
+    def test_nor_does_a_step_of_the_same_answer_send_it(
+            self, world, whose, how):
+        """The answer read something first; its next request would hold
+        the quote again."""
+        alice, entry, reply, quoted = self._quoting(world, whose)
+        _mk_artifact(alice.id, "reading-list", "- Dune")
+        _db.session.commit()
+        read = {"id": "r", "name": "read_artifact",
+                "input": {"kind": "reading-list"}}
+        _Provider.reset([
+            (["One moment.", lambda _: self._close(quoted, how),
+              _Tool("read_artifact")],
+             _resp("One moment.", tool_calls=[read])),
+            _answers("Dune.")])
+        with pytest.raises(AIUsageRefused):
+            _run(entry, reply, alice)
+        assert _Provider.calls == 1
+
+    def test_what_a_search_found_was_closed(self, world, monkeypatch):
+        import backend.utils.embeddings as embeddings
+        monkeypatch.setattr(embeddings, "embed_texts",
+                            lambda texts, key, **kw: [[1.0, 0.0]])
+        alice, entry, reply = _turn()
+        found = _entry(alice, "FOUND")
+        _db.session.add(NodeEmbedding(
+            node_id=found.id, user_id=alice.id, model="test",
+            content_hash="h", vector=pack_vector([1.0, 0.0])))
+        _db.session.commit()
+        _Provider.reset([
+            _answers("Let me look.", {"id": "s", "name": "semantic_search",
+                                      "input": {"query": "zen"}}),
+            _answers("Good to know.", _change("scratchpad"))])
+        _run(entry, reply, alice)
+        assert "FOUND" in _sent() and _Provider.calls == 2
+        self._close(found, "none")
+        last = _fresh(_fresh(reply.id).continuation_node_id)
+        _stays(reply, alice)
+        world.work()
+        assert _Provider.calls == 2
+        assert _entries(last.id, "update_artifact")[0]["error"] == (
+            _changes_task.WITHDRAWN_TEXT)
+
+    def test_what_the_second_request_read_was_closed(
+            self, world, monkeypatch):
+        """Between its reading and its writing."""
+        alice, entry, reply, row = self._kept(world)
+        listed = _mk_artifact(alice.id, "reading-list", "- Dune")
+        _db.session.commit()
+        read = {"id": "r", "name": "read_artifact",
+                "input": {"kind": "reading-list"}}
+        _Provider.scripts = [_writes(read), _writes(_change(
+            "scratchpad", updated_content="Dune."))]
+        reads = _changes_task._Writer._read
+
+        def then_closed(writer, calls):
+            lines = reads(writer, calls)
+            assert "- Dune" in lines[0]
+            self._close(listed, "none")
+            return lines
+        monkeypatch.setattr(_changes_task._Writer, "_read", then_closed)
+        self._nothing_more(world, alice, reply, sent=2)
+
+    def test_the_recent_entries_too(self, world):
+        """And what the window leaves out doesn't stop a change: a deleted
+        entry, one set to None, a quote of one that is closed."""
+        alice, entry, reply = _turn()
+        root = _db.session.get(Node, entry.parent_id)
+        root.get_artifact("prompt").set_content(
+            "system prompt body {user_recent_raw}")
+        early = datetime.utcnow() - timedelta(days=2)
+        shown = _entry(alice, "SHOWN", at=early)
+        gone, none = _entry(alice, "GONE", at=early), _entry(
+            alice, "CLOSED", at=early)
+        _entry(alice, f"And {{quote:{none.id}}} and {{quote:{gone.id}}}",
+               at=early)
+        self._close(gone, "deleted")
+        self._close(none, "none")
+        note = _change("scratchpad")
+        write = _writes(_change("scratchpad", updated_content="One."))
+        _Provider.reset([_answers("Yes.", note), write])
+        _run(entry, reply, alice)
+        assert "SHOWN" in _sent()
+        assert "GONE" not in _sent() and "CLOSED" not in _sent()
+        _stays(reply, alice)
+        world.work()
+        assert _latest(alice, "scratchpad") == "One."
+        # The next turn takes the prompt from the cache of renders.
+        second, llm = _next_turn(alice, _fresh(reply.id))
+        _Provider.scripts = [_answers("Yes.", note), write]
+        _run(second, llm, alice)
+        self._close(shown, "none")
+        _stays(llm, alice)
+        world.work()
+        assert _Provider.calls == 3
+        assert _entries(llm.id, "update_artifact")[0]["error"] == (
+            _changes_task.WITHDRAWN_TEXT)
 
     def test_between_two_tries(self, world):
         alice, entry, reply, row = self._kept(world)

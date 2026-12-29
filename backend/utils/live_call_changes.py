@@ -27,7 +27,7 @@ import time
 from datetime import datetime, timedelta
 
 from backend.extensions import db
-from backend.models import Draft, Node, UserArtifact
+from backend.models import Draft, ExternalItem, Node, UserArtifact
 from backend.utils.encryption import decrypt_content, encrypt_with_dek
 from backend.utils.live_call import (
     REPLY_KEYS_SECONDS, _quietly, _s, lock_reply)
@@ -127,10 +127,17 @@ def is_staying(reply_id):
                          lambda r: r.get(_staying(reply_id))))
 
 
-def rows_shown(node_chain, user_id, *more):
-    """What a prompt made of *node_chain* shows beside the thread itself, as
-    {table: ids}: the documents the person's own nodes pin, and *more*, dicts
-    of the same form."""
+# ── What the kept prompt holds ───────────────────────────────────────────
+#
+# A setting can change while the conversation goes on, and the prompt is sent
+# again. So every row whose text it holds is noted when it is put in
+# ({table: ids}), and all of them are asked for before each request
+# (still_readable). One that is missing by then, for whatever reason, stops
+# the request; none is ever taken off the list.
+
+def pinned_rows(node_chain, user_id):
+    """The documents that the person's own nodes of *node_chain* pin and a
+    model may be given now. Taken before the prompt is made."""
     from backend.utils.context_artifacts import _ROW_MODELS
     rows = {}
     for node in node_chain:
@@ -141,70 +148,70 @@ def rows_shown(node_chain, user_id, *more):
             if pin.artifact_type != "prompt" and model is not None:
                 rows.setdefault(model.__tablename__, set()).add(
                     pin.artifact_id)
-    for held in more:
-        for table, ids in held.items():
-            rows.setdefault(table, set()).update(ids)
     return readable_rows(rows, user_id)
 
 
-def rows_read(result):
-    """{table: ids} of the rows whose text the result of a reading tool
-    gave the model."""
-    from backend.tasks.llm_completion import _reads_todo
-    if result.get("status") != "success":
-        return {}
-    rows = {"node": [m["node_id"] for m in result.get("matches") or ()]}
-    if result.get("name") == "read_full" and result.get("kind") == "node":
-        rows["node"].append(result.get("ref_id"))
-    if _reads_todo(result):
-        rows["user_todo"] = [result.get("todo_id")]
-    elif result.get("name") == "read_artifact":
-        rows["user_artifact"] = [result.get("artifact_id")]
-    return {table: [i for i in ids if i] for table, ids in rows.items()}
+def merged_rows(*rows):
+    """All of the {table: ids} *rows* in one."""
+    merged = {}
+    for held in rows:
+        for table, ids in (held or {}).items():
+            merged.setdefault(table, set()).update(ids)
+    return {table: sorted(ids) for table, ids in merged.items() if ids}
+
+
+def still_readable(rows, user_id):
+    """Whether a model may (still) be given every one of *rows* in an answer
+    to *user_id*: none deleted, taken from AI, or closed to them by its
+    owner."""
+    from backend.tasks.llm_completion import _turn_still_readable
+    return (all_readable(rows, user_id)
+            and _turn_still_readable(rows.get(Node.__tablename__) or ()))
+
+
+def all_readable(rows, user_id):
+    """Whether each of *rows* is among the readable ones."""
+    return readable_rows(rows, user_id) == merged_rows(rows)
 
 
 def readable_rows(rows, user_id):
-    """Those of *rows* a model may be given: not deleted, and their AI usage
-    allows it."""
+    """Those of *rows* that are there, are theirs (an entry: open to them)
+    and may be read by AI."""
     from backend.utils.context_artifacts import _ROW_MODELS
     from backend.utils.privacy import AI_ALLOWED
     from backend.utils.prompt_cache import _readable_entries
+    models = {m.__tablename__: m
+              for m in (*_ROW_MODELS.values(), ExternalItem)}
     found = {}
     for table, ids in rows.items():
         if table == Node.__tablename__:
-            found[table] = sorted(_readable_entries(ids, user_id))
+            found[table] = _readable_entries(ids, user_id)
             continue
-        model = next((m for m in _ROW_MODELS.values()
-                      if m.__tablename__ == table
-                      and hasattr(m, "ai_usage")), None)
+        model = models.get(table)
         if model is None:
             continue
-        rule = [model.id.in_(list(ids)), model.ai_usage.in_(AI_ALLOWED)]
+        rule = [model.id.in_(list(ids)), model.user_id == user_id]
+        # A saved reference has no setting of its own: the account's holds.
+        if hasattr(model, "ai_usage"):
+            rule.append(model.ai_usage.in_(AI_ALLOWED))
         if hasattr(model, "deleted_at"):
             rule.append(model.deleted_at.is_(None))
-        found[table] = sorted(
-            i for (i,) in db.session.query(model.id).filter(*rule))
-    return found
+        found[table] = {
+            i for (i,) in db.session.query(model.id).filter(*rule)}
+    return merged_rows(found)
 
 
 def may_go_out(work):
-    """Whether everything in the kept prompt may still reach a model: a
-    setting can change while the conversation goes on. Asked before every
-    request that sends the prompt again."""
+    """Whether everything in the kept prompt may still reach a model. Asked
+    before every request that sends it again."""
     from backend.models import User
     from backend.tasks import llm_completion as task
     from backend.utils.privacy import account_allows_ai
-    user_id, rows = work["user"], work["rows"]
+    user_id = work["user"]
     db.session.rollback()
-    if not account_allows_ai(db.session.get(
-            User, user_id, populate_existing=True)):
-        return False
-    with_text = [i for i in work["chain"] if i not in work["gone"]]
-    alive = db.session.query(Node.id).filter(
-        Node.id.in_(with_text), Node.deleted_at.is_(None)).count()
-    return (alive == len(with_text)
-            and task._turn_still_readable(with_text)
-            and readable_rows(rows, user_id) == rows
+    return (account_allows_ai(db.session.get(
+                User, user_id, populate_existing=True))
+            and still_readable(work["rows"], user_id)
             and task._render_variant(user_id) == work["variant"])
 
 

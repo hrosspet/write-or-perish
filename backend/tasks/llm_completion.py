@@ -4799,6 +4799,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             node_chain = _load_node_chain(parent_node, user_id)
             live_call_changes.wait_until_settled(node_chain)
+            # A live call sends this prompt again later. What it holds is
+            # noted while it is made (_held_rows), the pinned documents
+            # before that: one that is withdrawn while the prompt is made
+            # is on the list, and is missed when it is asked for again.
+            pinned_rows = (
+                live_call_changes.pinned_rows(node_chain, user_id)
+                if call_reply is not None else {})
             # The nodes read as "deleted" notices, without their text
             # (#269): a continuation's re-check (_turn_still_readable)
             # does not count their owners' deletion again.
@@ -5245,8 +5252,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The saved references a cached render's window names
             # (prompt_cache.CachedRender.references).
             cached_system_references = ()
-            # The entries it holds.
-            cached_system_nodes = ()
+            # The rows whose text it holds (CachedRender.held).
+            cached_system_held = {}
             # Its rows' unlicensed input kinds (#689), replayed with it.
             cached_system_inputs = ()
             if system_node is not None:
@@ -5269,12 +5276,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         flask_app.config, system_node, render_variant,
                         user_id=user_id,
                         call_root=(call_reply.render_key(system_node)
-                                   if call_reply is not None else None))
+                                   if call_reply is not None else None),
+                        with_held=call_reply is not None)
                     if _cached is not None:
                         cached_system_render = _cached.text
                         cached_system_unlicensed = _cached.unlicensed
                         cached_system_references = _cached.references
-                        cached_system_nodes = _cached.nodes
+                        cached_system_held = _cached.held or {}
                         cached_system_inputs = _cached.inputs
 
             def _placeholder_node(placeholder):
@@ -5568,7 +5576,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # mid-turn — joins the payload below and reports here; the
             # keys are re-read from it before every provider call (#325).
             licence = PayloadLicence(
-                key_type, logger=logger, label=f"Node {llm_node_id}")
+                key_type, logger=logger, label=f"Node {llm_node_id}",
+                track_rows=call_reply is not None)
             # X API posts, or replies written from them, in the chain
             # itself: no reply written from it may pass them on for
             # training (#689).
@@ -7287,6 +7296,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         for m in f_tool_meta if isinstance(m, dict)]
                 return f_result
 
+            def _held_rows():
+                """{table: ids} of every row whose text a live call's
+                prompt holds by now: the thread, and what was put in
+                (quoted entries, saved references, documents, the recent
+                entries, what a tool read), as each was noted when it was
+                put in."""
+                return live_call_changes.merged_rows(
+                    {"node": [n.id for n in node_chain
+                              if n.id not in chain_placeholder_ids]},
+                    pinned_rows, context_usage.rows(), cached_system_held,
+                    licence.rows)
+
             def _keep_for_later(target_node, work):
                 """What a live call's answer changes, with the prompt a
                 second request writes the texts from."""
@@ -7300,14 +7321,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         cache_key=f"loore-t{thread_root_id}",
                         stamps=artifact_copies.stamps(),
                         variant=_render_variant(user_id),
-                        rows=live_call_changes.rows_shown(
-                            node_chain, user_id, context_usage.rows(),
-                            {"node": cached_system_nodes,
-                             "user_artifact": replay_known},
-                            *call_reply.rows_read))
+                        rows=_held_rows())
                 work.update(
                     chain=[n.id for n in node_chain],
-                    gone=sorted(chain_placeholder_ids),
                     hold=write_hold.kinds if write_hold else [],
                     client=client)
                 live_call_changes.keep(call_reply.reply_id, work,
@@ -7413,9 +7429,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # (a setting can change mid-turn). A refusal fails this
                 # continuation node through the handler below; the
                 # interim step stays as it is.
+                # A live call's answer asks for all that was put in as
+                # well (quotes, references, documents, what a tool read).
+                put_in = (licence.rows or {}).get("node", ())
                 if not _turn_still_readable(
-                        [n.id for n in node_chain] + [llm_node.id],
-                        chain_placeholder_ids):
+                        [n.id for n in node_chain] + [llm_node.id, *put_in],
+                        chain_placeholder_ids) or (
+                            call_reply is not None
+                            and not live_call_changes.all_readable(
+                                _held_rows(), user_id)):
                     from backend.utils.llm_nodes import AIUsageRefused
                     raise AIUsageRefused()
 
@@ -7550,10 +7572,6 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     if interim_truncated:
                         for tr in tool_results:
                             tr["response_truncated"] = True
-                    if call_reply is not None:
-                        call_reply.rows_read += [
-                            live_call_changes.rows_read(tr)
-                            for tr in tool_results]
 
                     # Assign this turn's quote labels to fresh search results
                     # BEFORE building injections — the previews render them

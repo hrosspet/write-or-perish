@@ -313,8 +313,6 @@ class CallReply:
         # once it stays (utils/live_call_changes).
         self.changes = []
         self.proposal = ""
-        # The rows its tools read, {table: ids} for each result.
-        self.rows_read = []
         # The effort the person asked for, for this answer or from an
         # earlier one on; None: the call's.
         self.more_effort = None
