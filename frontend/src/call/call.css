@@ -230,7 +230,7 @@
 .call-changes {
   width: 100%;
   max-width: 640px;
-  padding: 22px 0 40px;
+  padding: 14px 0 40px;
   text-align: left;
 }
 .call-change {
@@ -244,6 +244,7 @@
   text-align: center;
   text-wrap: balance;
 }
+.call-lines { min-height: calc(1.35rem + 6px); }
 .call-change[data-state="writing"] { animation: call-said 0.5s ease; }
 .call-proposal,
 .call-approvals { animation: call-said 0.5s ease; }

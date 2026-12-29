@@ -16,9 +16,10 @@ jest.mock('./useAsyncTaskPolling', () => ({
   useAsyncTaskPolling: (url) => { mockPolled = url; return { data: null, status: 'idle', error: null }; },
 }));
 jest.mock('./useLlmTaskWarnings', () => ({ useLlmTaskWarnings: () => {} }));
+let mockSpeech;
 jest.mock('./useSSE', () => {
   const sse = { reset: jest.fn(), disconnect: jest.fn() };
-  return { useTTSStreamSSE: () => sse };
+  return { useTTSStreamSSE: (id, options) => { mockSpeech = options; return sse; } };
 });
 jest.mock('./useMediaSession', () => ({ useMediaSession: () => {} }));
 jest.mock('./useOnlineStatus', () => ({ useOnlineStatus: () => true }));
@@ -82,7 +83,7 @@ beforeEach(() => {
   records = true;
   mockSession = null;
   mockPolled = null;
-  [mockPost, mockAddToast, mockSay, mockAudio.stop].forEach((mock) => mock.mockReset());
+  [mockPost, mockAddToast, mockSay, mockAudio.stop, mockAudio.loadAudioQueue].forEach((mock) => mock.mockReset());
   mockPost.mockResolvedValue(STARTED);
   given = {
     onAiUsageRefused: jest.fn(), onEntrySaved: jest.fn(), onApprovalPending: jest.fn(),
@@ -180,6 +181,20 @@ test('Stop goes to the conversation; its answer is followed as the one after a r
   // Asked for once: no second reply for the same words.
   expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/call/start']);
   expect(mockStreaming.stopStreaming).not.toHaveBeenCalled();
+});
+
+test('Stop while Loore thinks on: what it had said aloud is not played again', async () => {
+  const result = await recording();
+  act(() => result.current.handleStop());
+  isOver({
+    reason: 'answered', replyId: 14, entryId: 13, node: 14, heard: ['/moment.mp3'],
+  });
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/moment.mp3', chunk_index: 0, duration: 1 }));
+  expect(mockAudio.loadAudioQueue).not.toHaveBeenCalled();
+  expect(result.current.phase).toBe('processing');
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/answer.mp3', chunk_index: 1, duration: 4 }));
+  expect(mockAudio.loadAudioQueue.mock.calls.map(([urls]) => urls)).toEqual([['/answer.mp3']]);
+  expect(result.current.phase).toBe('playback');
 });
 
 test.each([['stopped'], ['close']])('nothing unanswered (%s): the screen for another recording', async (reason) => {

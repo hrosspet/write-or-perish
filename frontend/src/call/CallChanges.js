@@ -18,9 +18,12 @@ export default function CallChanges({ held, approvals = null, onError }) {
   if (!held.proposals.length && !held.changes.length && !waiting.length) return null;
   return (
     <section className="call-changes" aria-label="Changes">
-      {held.changes.map(({ kind, state, text }) => (
-        <p key={kind} className="call-change" data-state={state}>{text}</p>
-      ))}
+      {/* It keeps the room of one line, so that nothing below it moves. */}
+      <div className="call-lines">
+        {held.changes.map(({ kind, state, text }) => (
+          <p key={kind} className="call-change" data-state={state}>{text}</p>
+        ))}
+      </div>
       {waiting.length > 0 && (
         <div className="call-approvals">
           <p className="call-change">

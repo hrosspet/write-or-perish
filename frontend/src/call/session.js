@@ -61,9 +61,10 @@ const within = (promise, ms) => Promise.race([promise, wait(ms)]);
  *   craftMode() whether timings are shown in the console
  *   onView(view)  what the page shows (engine.view), when it has changed
  *   onOver(how) the call is over. how.reason:
- *               answered {replyId, entryId}   the answer to Stop, to be
- *                   followed as the one after a recording; or the one Loore
- *                   was still thinking about then
+ *               answered {replyId, entryId, heard}   the answer to Stop, to
+ *                   be followed as the one after a recording; or the one
+ *                   Loore was still thinking about then. *heard*: the sound
+ *                   files of it that were played already
  *               refused {message, code, entryId}   there is none
  *               recording {why}   the recording goes on alone; *finalize*:
  *                   Stop was pressed, and it has the words
@@ -109,6 +110,8 @@ export function createSession({
   let sinceTurn = Promise.resolve(0);
   let lettingGo = Promise.resolve();
   let finalKey = null; // of the turn that Stop sent
+  // The sound files of the newest reply, and those that were played.
+  let sounds = { replyId: null, urls: [], heard: [] };
 
   const queue = [];
   let working = false;
@@ -120,7 +123,10 @@ export function createSession({
       timing.mark('firstSound', replyId);
       dispatch({ type: 'sounding', replyId });
     },
-    onHeard: (replyId, index) => dispatch({ type: 'heard', replyId, index }),
+    onHeard: (replyId, index) => {
+      if (replyId === sounds.replyId && sounds.urls[index]) sounds.heard.push(sounds.urls[index]);
+      dispatch({ type: 'heard', replyId, index });
+    },
   });
   wave.listenTo(player.analyser);
 
@@ -287,7 +293,13 @@ export function createSession({
 
   const onReply = ({ until_stop: untilStop, ...event }) => {
     if (event.type === 'text') timing.mark('firstText', event.replyId);
-    if (event.type === 'part') timing.mark('firstPart', event.replyId);
+    if (event.type === 'part') {
+      timing.mark('firstPart', event.replyId);
+      if (event.replyId !== sounds.replyId) {
+        sounds = { replyId: event.replyId, urls: [], heard: [] };
+      }
+      sounds.urls[event.index] = event.url;
+    }
     dispatch({
       ...event,
       ...(event.type === 'failed' ? { error: event.error || NO_ANSWER_TEXT } : {}),
@@ -551,7 +563,13 @@ export function createSession({
     // The last sound of it goes out first: onOver ends the recording.
     if (holdsWords) await within(stopped.then(() => recorder.saved()), SAVED_WITHIN_MS);
     onOver({
-      reason, message, code, node, ...(replyId ? { replyId, entryId } : {}),
+      reason,
+      message,
+      code,
+      node,
+      ...(replyId ? {
+        replyId, entryId, heard: replyId === sounds.replyId ? sounds.heard : [],
+      } : {}),
     });
     if (await isEnded(last) || holdsWords) return;
     // No call to end: what was recorded holds no word.

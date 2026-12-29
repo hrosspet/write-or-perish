@@ -32,8 +32,10 @@ test('asked again while something is under way, and not after it', async () => {
   changes.look(12, 'c');
   await flush();
   expect(shown).toEqual({ proposals: [], changes: [line], isWaiting: false });
-  await pass(1000);
+  await pass(300); // soon, and then every second
   expect(ask.mock.calls).toEqual([[12, 'c'], [12, 'c']]);
+  await pass(900);
+  expect(ask).toHaveBeenCalledTimes(2);
   ask.mockResolvedValue(found());
   await pass(1000);
   expect(shown).toEqual(NOTHING);

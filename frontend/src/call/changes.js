@@ -8,6 +8,7 @@ import { fetchChanges, mayPass } from './server';
 
 // INTRODUCED HEURISTICS.
 const BUSY_MS = 1000; // asked again while something is under way
+const SOON_MS = 300; // the first time: a proposal is there by then
 const TROUBLE_MS = 3000; // and after a request that failed
 // A proposal that was applied says so for this long, and then goes.
 export const DONE_MS = 4000;
@@ -26,6 +27,7 @@ export function createChanges({ onShow, ask = fetchChanges }) {
   let at = null; // {nodeId, callId}
   let asked = 0; // only the newest answer counts
   let found = NOTHING;
+  let isFirst = false; // of this answer
   let askTimer = null;
   let doneTimer = null;
   const edited = {}; // {node: its text as the person has changed it here}
@@ -58,7 +60,10 @@ export function createChanges({ onShow, ask = fetchChanges }) {
   // What the thread up to *nodeId* changes; without it, asked again there.
   // Without a call: the last one's, which may just have ended.
   async function look(nodeId = null, callId = null) {
-    if (nodeId) at = { nodeId, callId: callId ?? (at ? at.callId : null) };
+    if (nodeId) {
+      at = { nodeId, callId: callId ?? (at ? at.callId : null) };
+      isFirst = true;
+    }
     if (!at) return;
     clearTimeout(askTimer);
     asked += 1;
@@ -68,7 +73,8 @@ export function createChanges({ onShow, ask = fetchChanges }) {
       if (mine !== asked) return;
       found = answer;
       show();
-      if (found.busy) again(BUSY_MS);
+      if (found.busy) again(isFirst ? SOON_MS : BUSY_MS);
+      isFirst = false;
     } catch (error) {
       if (mine === asked && mayPass(error)) again(TROUBLE_MS);
     }

@@ -187,6 +187,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   const ttsAttemptAtRef = useRef(null);
   const sseDeliveredForNodeRef = useRef(null);
   const restDeliveredForNodeRef = useRef(null);
+  // Sound files of this turn's reply that were played in the live
+  // conversation already, before Stop: they are not played again.
+  const heardLiveRef = useRef([]);
   // Bumped by the recovery watchdog to re-run the TTS-trigger effect after
   // it re-arms ttsTriggeredForNodeRef (llm-status polling has already
   // stopped on 'completed', so no other dep will change).
@@ -745,6 +748,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // nodes have chunk URLs that differ from the full-file URL.)
       if (restDeliveredForNodeRef.current === llmNodeId) return;
       sseDeliveredForNodeRef.current = llmNodeId;
+      if (heardLiveRef.current.includes(data.audio_url)) return;
       audioTurnRef.current = turnRef.current;
       awaitingNextNodeRef.current = false;
       if (firstChunkRef.current) {
@@ -1372,6 +1376,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         setPhase('processing');
         audio.stop();
         if (onEntrySavedRef.current) onEntrySavedRef.current();
+        heardLiveRef.current = how.heard || [];
         voiceTiming.setTurnNode(how.replyId);
         voiceTiming.mark('llm_node_known');
         setLlmNodeId(how.replyId);
@@ -1409,6 +1414,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     ttsAttemptAtRef.current = null;
     sseDeliveredForNodeRef.current = null;
     restDeliveredForNodeRef.current = null;
+    heardLiveRef.current = [];
     // Keep threadParentIdRef — continues the conversation thread
 
     setTtsGenerating(false);
@@ -1464,6 +1470,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     ttsAttemptAtRef.current = null;
     sseDeliveredForNodeRef.current = null;
     restDeliveredForNodeRef.current = null;
+    heardLiveRef.current = [];
     setTtsGenerating(false);
     firstChunkRef.current = true;
     // New turn → fresh audio queue; drop any in-flight retrieval chain.

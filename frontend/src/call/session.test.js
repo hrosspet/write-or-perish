@@ -205,7 +205,7 @@ test('Stop while Loore thinks on: that answer is handed over, and the recording 
   expect(stopReply).not.toHaveBeenCalled();
   expect(sendTurn).toHaveBeenCalledTimes(1);
   expect(over).toEqual([{
-    reason: 'answered', message: null, code: null, node: 12, replyId: 12, entryId: 11,
+    reason: 'answered', message: null, code: null, node: 12, replyId: 12, entryId: 11, heard: ['/a'],
   }]);
   expect(endCall).toHaveBeenCalledWith(expect.objectContaining({ parentId: 12, text: null }));
 });
