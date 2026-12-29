@@ -370,6 +370,43 @@ final class CallControllerTests: XCTestCase {
         XCTAssertFalse(call.isOn)
     }
 
+    /// A phone call has the sound as the answer begins: it wouldn't be heard, and would wait.
+    func testStopDuringAPhoneCallIsSilenceAtOnce() async throws {
+        try start()
+        try await sayASentenceAndLetLooreSpeak()
+        call.interruptionBegan()
+        XCTAssertFalse(call.letsAnswerEnd)
+        XCTAssertTrue(call.stop())
+        XCTAssertEqual(overs.count, 1, "at once: everything was answered")
+        XCTAssertFalse(call.isOn)
+    }
+
+    /// It rings during the last answer: that goes on afterwards, but isn't waited for longer
+    /// than any other.
+    func testAPhoneCallDuringTheLastAnswer() async throws {
+        for isLong in [false, true] {
+            overs = []
+            try start()
+            try await sayASentenceAndLetLooreSpeak()
+            XCTAssertTrue(call.stop())
+            call.interruptionBegan()
+            time.pass(100_000)
+            XCTAssertTrue(call.isHeld)
+            XCTAssertEqual(overs.count, 0)
+            if isLong {
+                time.pass(100_000)
+            } else {
+                XCTAssertTrue(call.goOn())
+                XCTAssertEqual(call.picture?.last, true)
+                XCTAssertTrue(call.stop())
+                time.pass(3000)
+            }
+            XCTAssertEqual(overs.count, 1)
+            XCTAssertFalse(call.isOn)
+            call.reset()
+        }
+    }
+
     /// Its sound can't go on without the microphone: nobody waits for an answer that isn't
     /// heard, and no other microphone goes on.
     func testTheLastAnswerWithoutASound() async throws {
@@ -837,7 +874,7 @@ final class CallControllerTests: XCTestCase {
         now += 5000
         _ = engine.handle(.sound(since: 0, sure: true))
         now += 1000
-        _ = engine.handle(.stop)
+        _ = engine.handle(.stop())
         now += 300
         var how: [CallPlainReason] = []
         for command in engine.handle(.words(segment: 2, text: "And my brother?", final: true)) {

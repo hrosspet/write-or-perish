@@ -361,7 +361,7 @@ final class CallController: VoiceLive {
     func stop() -> Bool {
         if let session {
             RecordingLog.shared.note("call: Stop")
-            session.stop()
+            session.stop(atOnce: isHeld)
             return true
         }
         if pressed != nil {
@@ -371,7 +371,8 @@ final class CallController: VoiceLive {
         return false
     }
 
-    var letsAnswerEnd: Bool { session?.letsAnswerEnd == true }
+    /// Not while a phone call has the sound: nobody would hear it, and it would wait.
+    var letsAnswerEnd: Bool { !isHeld && session?.letsAnswerEnd == true }
 
     func stopEarly() {
         guard pressed != nil, let sound, !hasStoppedEarly else { return }

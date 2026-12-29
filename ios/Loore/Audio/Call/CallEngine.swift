@@ -1151,9 +1151,9 @@ final class CallEngine {
             guard let reply = reply(replyId) else { return }
             reply.played = max(reply.played, index + 1)
             finishReply()
-        case .stop:
+        case .stop(let atOnce):
             guard ending == nil else { return }
-            if !isForThisAnswer {
+            if atOnce || !isForThisAnswer {
                 stopCall(.stopped)
             } else if stopAt == nil {
                 stopAt = now

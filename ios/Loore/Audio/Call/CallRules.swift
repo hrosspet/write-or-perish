@@ -102,7 +102,9 @@ enum CallEvent: Equatable {
     case sounding(replyId: Int)
     case heard(replyId: Int, index: Int)
     /// The person presses Stop.
-    case stop
+    /// `atOnce`: another app has the sound (a phone call), so an answer that has just begun
+    /// would not be heard. Not on the web, where the page gives way to the recording then.
+    case stop(atOnce: Bool = false)
     /// Live cannot go on: the recording does, when Loore has said what it is saying.
     case plain(why: CallPlainReason, atOnce: Bool = false)
     /// The screen, or the app, closes.

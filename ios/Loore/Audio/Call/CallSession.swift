@@ -536,7 +536,7 @@ final class CallSession {
     // MARK: The end
 
     /// The person presses Stop.
-    func stop() { dispatch(.stop) }
+    func stop(atOnce: Bool = false) { dispatch(.stop(atOnce: atOnce)) }
 
     /// Stop now would let the answer that has just begun be said to its end.
     var letsAnswerEnd: Bool { !isOver && engine.letsAnswerEnd }

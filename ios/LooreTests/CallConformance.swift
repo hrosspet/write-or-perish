@@ -56,7 +56,7 @@ enum CallConformance {
         case "failed": return .failed(replyId: reply, error: text(json["error"]))
         case "sounding": return .sounding(replyId: reply)
         case "heard": return .heard(replyId: reply, index: int(json["index"]) ?? -1)
-        case "stop": return .stop
+        case "stop": return .stop()
         case "plain":
             return .plain(why: text(json["why"]).flatMap(CallPlainReason.init) ?? .lost, atOnce: flag(json["atOnce"]))
         case "leave": return .leave
