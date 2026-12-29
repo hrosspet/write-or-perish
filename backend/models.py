@@ -1379,14 +1379,16 @@ class Node(db.Model):
         prompt_artifact = self.get_artifact_row("prompt")
         if prompt_artifact is not None:
             prompt = UserPrompt.query.get(prompt_artifact.artifact_id)
-            return self._as_started(prompt.get_content()) if prompt else ""
+            return self.prompt_as_started(prompt.get_content()) if prompt else ""
         if self.content is None:
             return ""
         text = decrypt_content(self.content)
         # A prompt edited in its thread is the node's own text.
-        return self._as_started(text) if self.prompt_key else text
+        return self.prompt_as_started(text) if self.prompt_key else text
 
-    def _as_started(self, prompt_text):
+    def prompt_as_started(self, prompt_text):
+        """*prompt_text*, a prompt's stored text, as this session's prompt
+        node has it (utils/recent_entries)."""
         return fill_recent_markers(
             prompt_text, with_window=self.has_artifact(RAW_WINDOW_PIN))
 
