@@ -298,6 +298,67 @@ describe('Loore\'s own voice from an iPhone\'s loudspeaker', () => {
   });
 });
 
+// What is learned of the room can't come down while Loore speaks. A word over
+// its voice has to be sent all the same, or it can't stop Loore.
+describe('the room gets quieter while Loore speaks', () => {
+  // How long a voice is heard, in ms; *level*: a number or a function of i.
+  const heardIn = (detector, frames, level, tone = 0.2) => {
+    let ms = 0;
+    for (let i = 0; i < frames; i += 1) {
+      detector.push(typeof level === 'function' ? level(i) : level, tone);
+      if (detector.voice) ms += FRAME_MS;
+    }
+    return ms;
+  };
+  const words = (most) => (i) => most - 22 * Math.cos((Math.PI * i * 4) / 50) ** 2;
+
+  test.each([[-30, -20], [-30, -30], [-40, -30]])('a noise of %s dB comes and goes: words of %s dB after it are heard', (noise, most) => {
+    const detector = createVoiceDetector();
+    heardIn(detector, 50, -70);
+    detector.loore(true);
+    heardIn(detector, 50, -70);
+    heardIn(detector, 100, noise);
+    heardIn(detector, 150, -70);
+    expect(heardIn(detector, 100, words(most), 0.9)).toBeGreaterThan(1700);
+    expect(detector.sure).toBe(true);
+  });
+
+  test('a fan that was on stops: words over Loore are heard, and right after its voice', () => {
+    [true, false].forEach((isOver) => {
+      const detector = createVoiceDetector();
+      heardIn(detector, 200, (i) => -45 + (i % 3) - 1);
+      expect(detector.room).toBeGreaterThan(-47);
+      detector.loore(true);
+      heardIn(detector, 50, (i) => -45 + (i % 3) - 1);
+      heardIn(detector, 200, -70);
+      detector.loore(isOver);
+      heardIn(detector, 5, -70);
+      expect(heardIn(detector, 50, words(-35), 0.9)).toBeGreaterThan(800);
+      // It is the fan's room that was learned, until Loore is silent.
+      if (isOver) expect(detector.room).toBeGreaterThan(-47);
+    });
+  });
+
+  test('the microphone is turned down with the room: a soft word is sent, and does not make Loore quieter', () => {
+    const detector = createVoiceDetector();
+    detector.leaks(true);
+    heardIn(detector, 150, (i) => -55 + (i % 3) - 1);
+    detector.loore(true);
+    heardIn(detector, 100, (i) => -75 + (i % 3) - 1);
+    expect(heardIn(detector, 50, words(-40), 0.9)).toBeGreaterThan(800);
+    expect(detector.sure).toBe(false);
+  });
+
+  test('a noise that stays is still no voice', () => {
+    const detector = createVoiceDetector();
+    heardIn(detector, 50, -70);
+    detector.loore(true);
+    heardIn(detector, 50, -70);
+    // As long as it takes to know that it is steady, and not again.
+    expect(heardIn(detector, 500, (i) => -40 + (i % 3) - 1, 0.9)).toBeLessThan(1400);
+  });
+});
+
 // A computer's loudspeaker did not come back through its microphone (23
 // December 2026): there a quiet voice over Loore is noticed as ever.
 describe('over Loore where nothing leaks', () => {
