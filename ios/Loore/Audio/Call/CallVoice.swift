@@ -20,10 +20,8 @@ enum CallVoice {
     /// Loore's own voice reaches the microphone in spite of the echo
     /// cancellation: while it speaks the person has to be louder.
     static let overLoore = 6.0
-    static let overLooreStep = 5.0 // more, each time its voice was taken for theirs
-    static let overLooreMost = 21.0
-    // INTRODUCED HEURISTICS (measured on an iPhone 11, 29 December 2026), only where the
-    // detector knows of a leak: iOS turns the microphone far below the quiet room while
+    static let overLooreStep = 5.0 // so much louder it is known to be, each time it was taken for theirs
+    // INTRODUCED HEURISTICS (measured on an iPhone 11, 29 December 2026): iOS turns the microphone far below the quiet room while
     // Loore speaks (from -75 to -96 dB), and what leaks of its voice comes in bursts
     // between (up to -40 over a second; the person's voice -22 to -33).
     /// The loudest part of what leaks from the phone's own loudspeaker, until it is known.
@@ -170,10 +168,10 @@ final class CallVoiceDetector {
     }
 
     private(set) var room: Double?
-    /// The loudest part of Loore's own voice in the microphone, slowly forgotten. nil:
-    /// nothing is known of it, and all is as on the web.
-    private(set) var leak: Double?
-    /// The loudest of the voice that was sure over Loore's, since it was.
+    /// The loudest part of Loore's own voice in the microphone, slowly forgotten.
+    private(set) var leak = CallVoiceDetector.noLeak
+    private static let noLeak = -100.0
+    /// The loudest of the last voice that was sure over Loore's.
     private(set) var loudest = -100.0
     private var silent: [Double] = [] // as `recent`, but nothing of Loore's time
     private var sinceLoore = Int.max
@@ -191,53 +189,43 @@ final class CallVoiceDetector {
     private var whispers = false
     private var isSure = false
     private var isLoore = false
-    private var extra = 0.0
 
     /// What makes Loore quieter has to be this loud.
     var needed: Double? {
-        guard isLoore, let leak, let room else { return nil }
+        guard isLoore, let room else { return nil }
         return max(room + CallVoice.aboveRoom + CallVoice.overLoore, leak + CallVoice.overLeak)
     }
 
     /// Where Loore's voice comes from: the phone's own loudspeaker leaks from the first
     /// sentence on; what leaks from another place is learned.
     func leaks(fromTheLoudspeaker isLoud: Bool) {
-        leak = isLoud ? CallVoice.leakAtFirst : -100
-    }
-
-    /// Loore got quieter for a sound that was nothing: it was most likely its own.
-    func wasNothing() {
-        guard let leak, loudest > leak else { return }
-        self.leak = min(CallVoice.leakMost, loudest, leak + CallVoice.overLooreStep)
-        loudest = -100
+        leak = isLoud ? CallVoice.leakAtFirst : Self.noLeak
+        loudest = -100 // it belongs to the other place
     }
 
     private func learnLeak(_ level: Double) {
-        guard let leak, let needed else { return }
-        // Louder than that is somebody else, or `wasNothing`.
+        guard let needed else { return }
+        // Louder than that is somebody else, or `lessSensitive` says that it was nobody.
         if level > leak {
             // Slowly: a person's syllables pass here, too, on their way up.
             let step = CallVoice.learnLeak * CallVoice.frameMs / 1000
-            if level < needed { self.leak = min(CallVoice.leakMost, leak + min(level - leak, step)) }
+            if level < needed { leak = min(CallVoice.leakMost, leak + min(level - leak, step)) }
         } else {
-            self.leak = max(-100, leak - CallVoice.forgetLeak * CallVoice.frameMs / 1000)
+            leak = max(Self.noLeak, leak - CallVoice.forgetLeak * CallVoice.frameMs / 1000)
         }
     }
 
     private func learn(_ level: Double) {
         guard let room else {
             room = min(-45, max(-75, level))
+            silent = [level]
             return
         }
-        var least = recent.min()
-        if leak != nil {
-            // The room is not to be heard while Loore speaks.
-            sinceLoore = isLoore ? 0 : min(sinceLoore, Int.max - 1) + 1
-            guard sinceLoore > CallVoice.frames(CallVoice.recoverMs) else { return }
-            silent = Array((silent + [level]).suffix(CallVoice.frames(CallVoice.windowMs)))
-            least = silent.min()
-        }
-        let goal = (least ?? level) + CallVoice.lowest
+        // The room is not to be heard while Loore speaks.
+        sinceLoore = isLoore ? 0 : min(sinceLoore, Int.max - 1) + 1
+        guard sinceLoore > CallVoice.frames(CallVoice.recoverMs) else { return }
+        silent = Array((silent + [level]).suffix(CallVoice.frames(CallVoice.windowMs)))
+        let goal = (silent.min() ?? level) + CallVoice.lowest
         if goal < room {
             self.room = room + (goal - room) * 0.2
         } else {
@@ -300,7 +288,7 @@ final class CallVoiceDetector {
         let needed = needed
         // What is sent for its words stays as easy as it is: only a voice that is sure has
         // to be louder than the leak.
-        let more = isLoore ? CallVoice.overLoore + (needed == nil ? extra : 0) : 0
+        let more = isLoore ? CallVoice.overLoore : 0
         takeTone(level, tone >= CallVoice.tone && smooth > room + CallVoice.stillAbove + more,
                  isStrong: smooth >= needed ?? -.infinity)
         let hasSureTones = clearTones >= CallVoice.sureFrames && strongTones >= CallVoice.overLeakFrames
@@ -323,7 +311,7 @@ final class CallVoiceDetector {
             voice = true
             whispers = isWhisper
             isSure = !isLoore || hasSureTones
-            loudest = isLoore ? smooth : -100
+            if isSure, isLoore { loudest = smooth }
             quiet = 0
             toneless = 0
             func long(_ count: Int) -> Double { Double(max(CallVoice.beginFrames + 1, count)) * CallVoice.frameMs }
@@ -334,7 +322,7 @@ final class CallVoiceDetector {
         }
         if !isSure, hasSureTones {
             isSure = true
-            loudest = smooth
+            if isLoore { loudest = smooth }
             return Change(voice: true, since: Double(framesSinceTone) * CallVoice.frameMs, sure: true)
         }
         if isSteady {
@@ -343,8 +331,8 @@ final class CallVoiceDetector {
             return Change(voice: false, since: CallVoice.steadyMs)
         }
         // One that was sure ends with what was above the leak, or the leak would keep it on.
-        let least = isSure && needed != nil ? leak.map { $0 + CallVoice.stillOverLeak } : nil
-        quiet = smooth < max(room + CallVoice.stillAbove + more, least ?? -.infinity) ? quiet + 1 : 0
+        let least = isSure && isLoore ? leak + CallVoice.stillOverLeak : -.infinity
+        quiet = smooth < max(room + CallVoice.stillAbove + more, least) ? quiet + 1 : 0
         toneless = tone >= CallVoice.tone || whispers ? 0 : toneless + 1
         let isOver = quiet >= CallVoice.frames(CallVoice.endMs)
         guard isOver || toneless >= CallVoice.frames(CallVoice.tonelessMs) else { return nil }
@@ -354,8 +342,13 @@ final class CallVoiceDetector {
 
     /// Loore's voice is heard in the room now.
     func loore(_ on: Bool) { isLoore = on }
-    func lessSensitive() { extra = min(CallVoice.overLooreMost, extra + CallVoice.overLooreStep) }
-    func asSensitive() { extra = 0 }
+    /// What was taken for somebody was Loore's own voice.
+    func lessSensitive() {
+        if loudest > leak { leak = min(CallVoice.leakMost, loudest, leak + CallVoice.overLooreStep) }
+        loudest = -100
+    }
+    /// The leak is forgotten by itself.
+    func asSensitive() {}
 
     /// Muted: what comes after has nothing to do with what was before. The room
     /// stays as it was learned, and it counts as quiet until now.
