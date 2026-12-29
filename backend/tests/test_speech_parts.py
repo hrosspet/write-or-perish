@@ -67,7 +67,7 @@ def _set(row_class, row_id, **values):
     ("# Next steps\n\n- [ ] Call Marit\n* Sign\n2. Rest",
      "Next steps.\n\nCall Marit.\nSign.\n2. Rest."),
     ("| Day | Level |\n|---|---|\n| Monday | 212 cm |",
-     "Day, Levsp.\nMonday, 212 cm."),
+     "Day, Level.\nMonday, 212 cm."),
     ("> quoted\n\n---\n\nmore", "quoted\n\nmore"),
     ("Fine 🙂.", "Fine."),
     ("Ale (jak říkáš) ano.", "Ale, jak říkáš, ano."),
