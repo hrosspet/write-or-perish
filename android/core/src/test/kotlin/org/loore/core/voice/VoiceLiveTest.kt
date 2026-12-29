@@ -119,7 +119,7 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
         turn.continueConversation()
         wait("recording again") { turn.state == State.RECORDING }
-        assertEquals("live again", "open 101 glean", live.calls.last())
+        assertEquals("live again", "open 101", live.calls.last())
     }
 
     /** All was answered in the pauses: nothing thinks, and the screen is ready. */

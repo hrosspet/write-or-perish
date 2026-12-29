@@ -11,7 +11,6 @@ import org.junit.Test
 import org.loore.core.json.LooreJson
 import org.loore.core.json.bool
 import org.loore.core.json.int
-import org.loore.core.json.string
 
 /** What the app does around the live conversation of a recording: the press, phone calls, headsets, the end. */
 class CallControllerTest {
@@ -304,29 +303,27 @@ class CallControllerTest {
 
     // The end
 
+    /** The conversation heard nothing; the recording may hold more than it heard, so it is written down. */
     @Test
-    fun stopWithNothingUnanswered() {
+    fun stopBeforeAnythingWasHeard() {
         goLive()
         assertTrue(call.stop())
         assertEquals("the microphone goes off with the press", "stopped", phone.sound.state)
         assertFalse(phone.isOpen)
-        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertEquals(CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
         assertEquals(LiveState.Phase.OFF, live.phase)
         assertNull(call.wave)
         assertFalse(net.sockets.single().isOpen)
-        assertTrue("its end is on its way", call.isFinishing)
-        assertEquals("s1", net.asked.single().body.string("session"))
-        net.answer(CallPath.END, "{}")
+        assertTrue("the turn ends the recording, with the server", net.asked.isEmpty())
+        assertTrue(along.told.isEmpty())
         assertFalse(call.isFinishing)
-        assertEquals("all is sent", said.last())
-        assertEquals("the server has dropped the recording", listOf("stop"), along.told)
     }
 
     @Test
     fun threeQuietMinutes() {
         goLive()
         time.pass(CallRules.NOBODY_SPOKE_MS + 5000)
-        assertEquals(CallOver.Ended(CallEndReason.QUIET), outcomes.single().how)
+        assertEquals("as with Stop", CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
         assertFalse(phone.isOpen)
     }
 
@@ -500,7 +497,7 @@ class CallControllerTest {
         time.pass(170_000.0)
         assertNotNull(live.held)
         time.pass(15_000.0)
-        assertEquals(CallOver.Ended(CallEndReason.QUIET), outcomes.single().how)
+        assertEquals("as with Stop", CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
         assertFalse(phone.isOpen)
         assertFalse(call.goOn())
     }

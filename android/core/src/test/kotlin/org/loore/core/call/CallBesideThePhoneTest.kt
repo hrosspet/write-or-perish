@@ -232,6 +232,23 @@ class CallBesideThePhoneTest {
         assertEquals(LiveState.Phase.OFF, live.phase)
     }
 
+    /** Loore is speaking: its voice stops, and nothing is sent that would be answered again. */
+    @Test
+    fun stopWhileLooreSpeaks() {
+        goLive(node = 7)
+        sayASentenceAndLetLooreSpeak()
+        assertEquals(CallPicture.State.SPEAKING, live.picture?.state)
+        assertTrue(call.stop())
+        assertEquals("stopped", phone.sound.state)
+        time.pass(10_000.0)
+        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertEquals("one turn", 1, networks[0].arrived.count { it.first == CallPath.TURN })
+        assertEquals("and one end", 1, networks[0].ends())
+        assertFalse(call.isFinishing)
+        assertTrue(isSentAll)
+    }
+
     /** Stop while the connection is gone: the recording has it all, and is finalized. */
     @Test
     fun stopWithoutAConnection() {
@@ -334,7 +351,7 @@ class CallBesideThePhoneTest {
         assertEquals(CallPicture.State.LISTENING, live.picture?.state)
     }
 
-    /** Nothing was said, and the server never heard of it. */
+    /** The conversation never began: Stop is the recording's, as without it. */
     @Test
     fun stopWhileItStarts() {
         startTakes = 20_000.0
@@ -345,8 +362,8 @@ class CallBesideThePhoneTest {
         assertEquals("stopped", phone.sound.state)
         assertFalse(phone.isOpen)
         time.pass(30_000.0)
-        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
-        assertEquals("an empty recording is not offered", listOf("stop", "discard"), along.told)
+        assertEquals(CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
+        assertTrue("the turn ends the recording", along.told.isEmpty())
         assertFalse(call.isFinishing)
     }
 

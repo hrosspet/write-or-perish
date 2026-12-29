@@ -134,10 +134,10 @@ class VoiceRecorderTest {
         sources.last().feed(0.5)
         recorder.storeOnly = false
         sources.last().feed(0.3)
+        assertEquals("no sound is lost", 1.3, recorder.elapsed, 0.05)
         val outcome = recorder.stop()
         assertEquals("the header stands once", listOf(0 to true, 1 to false), sent.take(2))
         assertEquals(outcome.produced, sent.size)
-        assertEquals("no sound is lost", 1.3, recorder.elapsed, 0.05)
         assertEquals("the first piece", "1", storeOnly[0])
         assertEquals("the last one is written down with the rest", null, storeOnly.last())
     }
