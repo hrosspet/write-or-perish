@@ -263,9 +263,16 @@ final class CallSession {
         case .unfollow(let replyId): following.removeValue(forKey: replyId)?.stop()
         case .load(let replyId, let index, let url, _): player.load(replyId: replyId, index: index, url: url)
         case .begin(let replyId): player.begin(replyId)
-        case .quieter: player.quieter()
-        case .hold: player.hold()
-        case .louder: player.louder()
+        case .quieter:
+            noteLevels("Loore gets quieter")
+            player.quieter()
+        case .hold:
+            noteLevels("Loore waits")
+            player.hold()
+        case .louder:
+            noteLevels("Loore is as loud as before")
+            detector.wasNothing()
+            player.louder()
         case .silence: player.silence()
         case .stop(let replyId, let heard, let ended): server.stopReply(replyId, heard: heard, ended: ended)
         case .recording(let entryId, let segments): keepRecording(entryId, segments)
@@ -413,6 +420,18 @@ final class CallSession {
 
     // MARK: The microphone
 
+    /// For the recording's log: numbers only.
+    var onNote: ((String) -> Void)?
+
+    private func noteLevels(_ what: String) {
+        func dB(_ x: Double?) -> String { x.map { String(Int($0.rounded())) } ?? "unknown" }
+        onNote?("\(what): sound \(dB(detector.loudest)), room \(dB(detector.room)), leak \(dB(detector.leak)), "
+                + "needed \(dB(detector.needed)) dB")
+    }
+
+    /// Loore's voice comes from the phone's own loudspeaker, or from the ear or a headset.
+    func leaks(fromTheLoudspeaker isLoud: Bool) { detector.leaks(fromTheLoudspeaker: isLoud) }
+
     /// What the microphone brought since the press on Record, before there was a
     /// recording for a conversation to run along with. With the clock of then: a short
     /// pause in a sentence stays a short one, and a long one is over already.
@@ -545,6 +564,7 @@ final class CallSession {
     /// Stop was answered, or the recording goes on without the call.
     private func handOver(_ over: CallOver) {
         isOver = true
+        noteLevels("the conversation's levels at its end")
         let node = engine.view().node
         close()
         var outcome: CallOutcome
@@ -574,6 +594,7 @@ final class CallSession {
 
     private func finish(_ how: CallFinish) {
         isOver = true
+        noteLevels("the conversation's levels at its end")
         let holdsWords = how.text?.isEmpty == false || how.missing || how.unheard
         let node = engine.view().node
         close()
