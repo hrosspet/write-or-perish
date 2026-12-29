@@ -69,7 +69,7 @@ What Stop does depends on what is unanswered:
 **Stop never deletes a recording silently.** Live hears less than a recording holds: a voice less than 9 dB above the room is no voice to it, and words can be lost with the connection. So the page finalizes the recording, exactly as Stop does without live (it is written down whole and answered; one without a word is kept with its sound and a note, and that is said), when
 
 1. live has not sent one turn, whatever was heard or not (a lone "um" included). The end after 3 minutes without a word counts as Stop then;
-2. words are missing: a sound of 0.4 s or more whose words did not come (within 2 s, or because the connection broke), or a turn whose words were to come from its recording;
+2. words are missing: the transcription has not told within 2 s what a sound was, however short, or the connection broke during a sound of 0.4 s or more, or a turn's words were to come from its recording;
 3. there was a voice for 1.5 s or more in all since Loore's last answer, and no word of it came (`UNWRITTEN_MS`; one cough is shorter). Also when other words were heard since.
 
 The phone apps do the same; the engine decides it (`answerStop`, `isUnheard`), and the conformance files hold the cases. When the page is left without Stop, `POST /end` says `unheard: true` in cases 1 and 3, and the recording is offered as unfinished.
@@ -83,7 +83,7 @@ After the final turn the call takes no other turn. The same request sent again g
 - The final turn was first: its entry and its reply are the recording's too. Nothing is transcribed a second time. The page's finalize gets 400 (or 404 when the row is gone already), and the status of the recording names the entry and the reply, or why there is none; the page follows that reply as usual. A chunk that is refused meanwhile is no sign that the recording was ended elsewhere.
 - The recording was first: it goes on with the entry that is there, or becomes one, and a turn that comes later is answered with 404 `call_over` and writes nothing.
 
-**A change they ask for.** During the call the model has reading tools only. Asked for a change it says that it will prepare it when they press Stop, and begins that answer with the mark `[at stop]`, which is neither shown nor spoken. The page keeps the promise until Stop.
+**A change they ask for.** During the call the model has reading tools only. Asked for a change it says that it will prepare it when they press Stop, and begins that answer with the mark `[at stop]`, which is neither shown nor spoken. The page keeps the promise until Stop. When Stop is the recording's, the server knows of the promise and keeps it, also if nothing was said since.
 
 **"Just listen."** They can ask Loore, in their own words, only to listen. The model decides it from the meaning; there is no word list. The call's note (`backend/prompts/live_call_note.txt`) describes the intent and what it is not ("she never just listens to me"), and the model answers `[silent until stop]`. Nothing is said then, the page's state is "Listening until you press Stop", the call ends and the recording goes on alone: no pause is a question any more, nothing goes to the chat model, and the end after 3 minutes without a word does not apply. Only Stop ends it, and the usual reply answers all of it. Mute stays.
 

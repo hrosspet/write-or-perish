@@ -156,6 +156,21 @@ def test_a_long_silence_after_the_last_answer_is_kept(st, alice):  # noqa
     assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_WORDS
 
 
+@pytest.mark.parametrize("texts", [[""], ["Thank you."]])
+def test_a_promised_change_is_prepared(st, alice, texts):  # noqa: F811
+    """Stop went to the recording, with or without a word since Loore said
+    that it prepares the change then."""
+    call, entry, reply, root = _entry(alice, "Add milk to my list.")
+    live_call.promise_change(reply.id)
+    _, total = _rest(alice, texts, reply, let_go=4)
+    live_call.link_recording(SESSION, call, None)
+    draft = _finalize(st, alice, total, reply)
+    new = Node.query.filter_by(parent_id=reply.id).one()
+    assert _db.session.get(Node, draft.llm_node_id).parent_id == new.id
+    queued = st._fake_llm.generate_llm_response.si.call_args
+    assert queued.kwargs["promised"] is True
+
+
 def test_the_page_finalizes_what_stop_has_answered(
         st, alice, monkeypatch):  # noqa: F811
     """It did not hear the answer: nothing is written down a second time,

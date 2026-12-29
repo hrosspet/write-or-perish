@@ -1250,6 +1250,18 @@ describe('Stop', () => {
     expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize', parentId: 12 });
   });
 
+  test('or one short sound that the transcription never told of: it may have been "yes"', () => {
+    const c = heardAll();
+    c.send('sound', { since: 80 });
+    c.wait(200);
+    c.send('silence', { since: 0 });
+    c.wait(400);
+    c.send('stop');
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.count('finish')).toBe(0);
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
+  });
+
   test('and so it is when only a part of what was said has words', () => {
     const c = heardAll();
     c.noise(2000);

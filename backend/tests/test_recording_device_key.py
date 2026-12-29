@@ -563,6 +563,15 @@ class TestTranscriptionStream:
         _db.session.expire_all()
         assert (_db.session.get(Draft, kept) is not None) is waits
 
+    def test_the_link_may_go_between_two_looks(self, app, monkeypatch):
+        from backend.utils import call_recording, live_call
+        monkeypatch.setattr(call_recording, "waits_for_sound", lambda _: True)
+        monkeypatch.setattr(live_call, "linked_entry", lambda *_: None)
+        _, alice = _setup(app)
+        d = _make_session(alice, key=KEY_B, status="completed")
+        d.streaming_warning = "x"
+        assert call_recording.refused_entry(d) is None
+
     def test_a_page_that_was_offline_finds_its_reply(self, app, monkeypatch):
         from backend.utils import call_recording
         client, _ = _setup(app)

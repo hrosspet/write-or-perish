@@ -267,7 +267,8 @@ def refused_entry(draft):
     if draft.llm_node_id or not draft.streaming_warning \
             or not waits_for_sound(draft):
         return None
-    return linked_entry(draft.session_id, draft.user_id)[1]
+    linked = linked_entry(draft.session_id, draft.user_id)
+    return linked[1] if linked is not None else None
 
 
 def saved_as(session_id, user_id):

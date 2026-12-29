@@ -1840,12 +1840,18 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         # nothing) to the model.
         no_text = (user_id and model and label == 'Voice'
                    and not full_transcript.strip())
+        # Loore said during the call that it prepares a change at Stop.
+        promised = live is not None and _is_change_promised(live[0], parent_id)
         if no_text and live is not None:
             if (_live_entry(session_id, user_id) or live)[1] is not None:
                 # Its entry has words already, written down live: they are
                 # answered, with a note of what could not be.
                 full_transcript = (final_content if failed_chunks
                                    or untranscribed else "")
+                no_text, should_chain, untranscribed_note = False, True, ""
+            elif promised and chunks:
+                # Answered all the same: the promise is kept.
+                full_transcript = final_content
                 no_text, should_chain, untranscribed_note = False, True, ""
             elif (len(chunks) <= SILENT_REST_CHUNKS and not failed_chunks
                     and not untranscribed):
@@ -1904,6 +1910,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                     timing=timing,
                     client=client,
                     entry=entry,
+                    promised=promised,
                 )
             except Exception as e:
                 logger.error(
@@ -1944,6 +1951,17 @@ def _live_entry(session_id, user_id):
         logger.exception("Session %s: its live entry was not found",
                          session_id)
         return None
+
+
+def _is_change_promised(call, parent_id):
+    """live_call_turns.promised_change, never in the way of a recording."""
+    from backend.utils.live_call_turns import promised_change
+    try:
+        return promised_change(call, parent_id)
+    except Exception:  # noqa: BLE001 - the thread says so too
+        db.session.rollback()
+        logger.exception("A promised change was not looked for")
+        return False
 
 
 def _stop_was_answered(draft):
@@ -2038,7 +2056,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
                                  user_id, parent_id, model, label,
                                  cache_split_offset=None, timing=None,
                                  client=None, prewarm_token=None,
-                                 entry=None, skip_message=None):
+                                 entry=None, skip_message=None,
+                                 promised=False):
     """
     Create nodes and kick off LLM + TTS generation server-side.
 
@@ -2287,6 +2306,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             source_mode='voice',
             cache_split_offset=cache_split_offset,
             prewarm_token=prewarm_token,
+            **({"promised": True} if promised else {}),
         ).apply_async(),
         record_task_id=False)
 

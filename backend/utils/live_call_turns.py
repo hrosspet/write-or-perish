@@ -320,6 +320,19 @@ def entry_of_recording(session_id, user_id):
     return linked[0], call_entry(linked[1], linked[0])
 
 
+def promised_change(call, node_id):
+    """Whether one of Loore's answers in *call*, down to *node_id*, said that
+    a change is prepared at Stop."""
+    from backend.utils.live_call import is_promised
+    node = db.session.get(Node, node_id) if node_id else None
+    while (node is not None and node.human_owner_id == call.user_id
+            and node.created_at >= call.started):
+        if node.node_type == "llm" and is_promised(node.id):
+            return True
+        node = db.session.get(Node, node.parent_id) if node.parent_id else None
+    return False
+
+
 def words_of_recording(session_id, transcript, user):
     """The recording *session_id* ran along with a call and is what was
     left of it (the page was closed, live stopped working, or Loore was

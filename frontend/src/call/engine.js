@@ -695,7 +695,10 @@ export function createEngine({
     joinLost();
     const isOpen = entry.id !== null || !!entry.posting;
     const isSaid = isWorth(textOf(entry.segments));
-    if (entry.segments.some((n) => isLost(segments.get(n)))
+    // The transcription never said what it was: a short "yes", or nothing.
+    const isUnknown = loose().some((s) => (
+      !s.final && !s.aside && !s.echo && s.startedAt >= passedAt));
+    if (isUnknown || entry.segments.some((n) => isLost(segments.get(n)))
         || (entry.posting && entry.posting.missing) || (isOpen && !isSaid)
         || isUnwritten() || (turns === 0 && !isSaid)) {
       goOnRecording('finalize');
