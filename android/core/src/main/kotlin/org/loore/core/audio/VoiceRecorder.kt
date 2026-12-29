@@ -155,6 +155,9 @@ class VoiceRecorder(
     private var holdingChunks = false
     private var heldFirstIndex = 0
     private var indexShift = 0
+
+    /** Of the recording that runs now; none after Stop. */
+    @Volatile
     private var ownerToken: String? = null
 
     override var storeOnly = false
@@ -164,6 +167,12 @@ class VoiceRecorder(
             drainInbox()
             field = value
         }
+
+    /** Stopped, and its last chunks still go: a limit found then is said, unless the next recording has begun. */
+    private var stoppingId: String? = null
+
+    /** After Stop: the number after the last piece, for a [cut] that comes only then. */
+    private var afterLast = 0
 
     /** Seconds recorded, including the offset of a resumed session. */
     override val elapsed: Double get() = elapsedOffset + secondsBeforeWriter + (writer?.secondsWritten ?: 0.0)
@@ -192,6 +201,8 @@ class VoiceRecorder(
     private fun begin(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double, holdChunks: Boolean) {
         cancel()
         inbox = ChunkInbox()
+        stoppingId = null
+        afterLast = 0
         this.sessionId = sessionId
         val token = UUID.randomUUID().toString()
         ownerToken = token
@@ -202,8 +213,9 @@ class VoiceRecorder(
         holdingChunks = holdChunks
         heldFirstIndex = firstChunkIndex
         indexShift = 0
+        // Each answer belongs to the recording it was sent for (a stopped one's fatal answer is in its outcome).
         uploader.onFatal = { sid, message -> if (sid == this.sessionId) onFatal?.invoke(message) }
-        uploader.onLimit = { sid, message -> if (sid == this.sessionId) onLimit?.invoke(message) }
+        uploader.onLimit = { sid, message -> if (sid == this.sessionId || sid == stoppingId) onLimit?.invoke(message) }
         // Full storage (review 4, finding 2): the recording stops as at the recording's limit, with what it has.
         uploader.onStorageFull = { sid -> if (sid == this.sessionId) onLimit?.invoke(ChunkUploader.STORAGE_FULL_MESSAGE) }
         if (!holdChunks) indexShift = uploader.open(sessionId, uploadUrl, firstChunkIndex) - firstChunkIndex
@@ -211,12 +223,13 @@ class VoiceRecorder(
         writer = makeWriter(firstChunkIndex)
         val source = makeSource()
         source.onBuffer = { pcm, count ->
-            if (gateOpen) writer?.append(pcm, count)
+            if (gateOpen && ownerToken == token) writer?.append(pcm, count)
             onLevel?.invoke(level(pcm, count))
         }
-        source.onEnd = { scope.launch { onSourceEnded?.invoke() } }
+        source.onEnd = { scope.launch { if (ownerToken == token) onSourceEnded?.invoke() } }
         source.onFailure = { reason ->
             scope.launch {
+                if (ownerToken != token) return@launch
                 notes.note("microphone failed: $reason")
                 interrupt()
                 onSourceFailed?.invoke()
@@ -266,9 +279,10 @@ class VoiceRecorder(
      * the piece (the web's recorder has to start again for it).
      */
     override fun cut(): Int {
-        writer?.flush()
+        val writer = writer ?: return afterLast
+        writer.flush()
         drainInbox()
-        return (writer?.nextChunkIndex ?: 0) + indexShift
+        return writer.nextChunkIndex + indexShift
     }
 
     /** User pause: flushes the current segment; capture keeps running and the samples are dropped. */
@@ -300,7 +314,11 @@ class VoiceRecorder(
         source?.pause()
     }
 
-    /** Stops capture, uploads everything, reports what the server stored. */
+    /**
+     * Stops capture, uploads everything, reports what the server stored. The
+     * recorder is free before the uploads end, as in [leave]: the next
+     * recording may begin meanwhile, and nothing here touches it.
+     */
     override suspend fun stop(): UploadOutcome {
         gateOpen = false
         source?.stop()
@@ -311,11 +329,21 @@ class VoiceRecorder(
             return UploadOutcome(0, 0, emptyList(), CLAIM_FAILED_MESSAGE, prior = heldFirstIndex)
         }
         drainInbox()
+        writer?.let {
+            secondsBeforeWriter += it.secondsWritten
+            afterLast = it.nextChunkIndex + indexShift
+        }
+        writer = null
         val sid = sessionId ?: return UploadOutcome(0, 0, emptyList())
+        val token = ownerToken
+        inbox = ChunkInbox()
+        sessionId = null
+        ownerToken = null
+        stoppingId = sid
         val outcome = uploader.settle(sid)
         notes.note("recorder stop: ${outcome.produced} chunks produced, ${outcome.stored} stored, failed ${outcome.failed}")
-        writer = null
-        releaseOwnership()
+        if (stoppingId == sid) stoppingId = null
+        if (owners[sid] == token) owners.remove(sid)
         return outcome
     }
 
@@ -332,6 +360,7 @@ class VoiceRecorder(
         }
         sessionId?.let(uploader::close)
         releaseOwnership()
+        sessionId = null
     }
 
     /**
