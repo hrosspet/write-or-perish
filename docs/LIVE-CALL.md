@@ -80,7 +80,7 @@ After the final turn the call takes no other turn. The same request sent again g
 
 **Stop with a bad connection.** If the final turn gets no answer for 8 s, the page gives Stop to the recording: it is finalized, which has its own ways without a network. The server may have carried out the final turn all the same, or may still get it. One of the two counts, whichever the server came to first, decided under the account's lock (`live_call.take_rest`, `claim_recording`):
 
-- The final turn was first: its entry and its reply are the recording's too. Nothing is transcribed a second time. The page's finalize gets 400 (or 404 when the row is gone already), and the status of the recording names the entry and the reply, or why there is none; the page follows that reply as usual. A chunk that is refused meanwhile is no sign that the recording was ended elsewhere.
+- The final turn was first: its entry and its reply are the recording's too. Nothing is transcribed a second time. The page's finalize gets 400 (or 404 when the row is gone already), and the status of the recording names the entry and the reply, or why there is none; the page follows that reply as usual. A chunk that is refused meanwhile is no sign that the recording was ended elsewhere. When both the answer and the last piece of sound (15 s at most) are lost for longer than the page waits, the entry has all its words, and its sound ends before that piece.
 - The recording was first: it goes on with the entry that is there, or becomes one, and a turn that comes later is answered with 404 `call_over` and writes nothing.
 
 **A change they ask for.** During the call the model has reading tools only. Asked for a change it says that it will prepare it when they press Stop, and begins that answer with the mark `[at stop]`, which is neither shown nor spoken. The page keeps the promise until Stop. When Stop is the recording's, the server knows of the promise and keeps it, also if nothing was said since.
@@ -184,8 +184,8 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 ## How it is tested
 
 - `engine.test.js` and the conformance files (`frontend/src/call/conformance/`): the rules, for the phone apps too. `RECORD_CALL=1` writes them again.
-- `simulation.js` runs whole calls with invented speech, lost connections, slow servers and Stop at any moment, and checks that every word is in the thread once and answered once. Of 230 new calls on 29 December 2026 one was wrong (a last word missing: a mute and two broken connections within one second; its recording has it), and of 200 calls with the page left in the middle 2.
-- Walked through in Chrome with a fake microphone and mocked providers. Not tried: Safari, a real iPhone (lock, Bluetooth), real people. The wording of the "just listen" note has not been tried with a model yet.
+- `simulation.js` runs whole calls with invented speech, lost connections, slow servers and Stop at any moment, and checks that every word is in the thread once and answered once. Of 230 new calls on 29 December 2026 (seeds 12000 to 12229) one was wrong: a last word was missing, because the connection to the transcription broke before it was written; the call's recording has it. Of 200 calls with the page left in the middle (13000 to 13199) none.
+- Walked through in Chrome with a fake microphone and mocked providers, at 1440 and 390 px. For Stop: its answer lost while the last piece of sound was being sent again; the final turn arriving after the recording was finalized; live giving way to the recording after an answered entry; no word heard, with and without an answer before it; the page left before a word was heard. Not tried: Safari, a real iPhone (lock, Bluetooth), real people. The wording of the "just listen" note has not been tried with a model yet.
 
 ## Not in the first version
 
