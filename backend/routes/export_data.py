@@ -19,6 +19,7 @@ from backend.utils.quotes import (
     quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
     reference_markers_kept, reference_title_lines,
 )
+from backend.utils.interrupted import for_a_reader
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
 from backend.utils.encryption import dek_cached, prefetch_deks
@@ -587,7 +588,8 @@ def _add_artifact_free_entry(resolver, node):
 def _format_node_text(node, label, user_id, embedded_quotes,
                       ai_blocked_ids, licence=None, filter_ai_usage=False,
                       artifact_refs=True, quote_reference=None,
-                      hold_others_markers=False, reference_titles=None):
+                      hold_others_markers=False, reference_titles=None,
+                      for_reader=False):
     """The node's own text block: header, any pinned-artifact refs, then
     content. System-prompt nodes emit refs only (their content IS the
     prompt, shown as a ref). The node, the entries its quotes embed and
@@ -609,7 +611,11 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     reference is one line naming it (title or author, source; with
     ``named`` the name read_full opens it by, and its id goes into
     ``ids``) instead of its text (quotes.reference_title_lines), for the
-    recent raw window of a call with tools. None keeps the text."""
+    recent raw window of a call with tools. None keeps the text.
+
+    *for_reader*: the user's own download. An answer they spoke over says
+    where, and that the rest was never said (utils/interrupted). A model
+    gets the text as it is."""
     if not artifact_refs and _is_system_prompt_node(node):
         return ""
     result = _node_header_line(node, label)
@@ -636,6 +642,8 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     # reader of that text can read the quoted node, and a saved
     # reference stays as written (quotes_inside).
     content = node.get_content()
+    if for_reader:
+        content = for_a_reader(node, content, user_id)
     inside = only = keep_ext = None
     if user_id and (has_quotes(content) or has_ext_quotes(content)):
         inside = quotes_inside(user_id)
@@ -666,7 +674,7 @@ def _format_node_text(node, label, user_id, embedded_quotes,
             content, quoted_ids = resolve_quotes(
                 content, user_id, for_llm=False, max_depth=1,
                 block_ai_none=filter_ai_usage, only=only, inside=inside,
-                keep_ext=keep_ext)
+                keep_ext=keep_ext, for_reader=for_reader)
             if licence is not None:
                 licence.note_nodes(quoted_ids, what="archive quoted entry")
     # {quote_ext:ID} (saved references) resolve inline unconditionally —
@@ -754,6 +762,7 @@ def iter_node_tree(
     before_entry=None,
     hold_others_markers=False,
     reference_titles=None,
+    for_reader=False,
 ):
     """
     Yield the text of a node and its descendants piece by piece, in
@@ -815,6 +824,7 @@ def iter_node_tree(
                  and quotes resolved by reference leave its markers.
         hold_others_markers: see _format_node_text.
         reference_titles: see _format_node_text.
+        for_reader: see _format_node_text.
 
     Yields:
         str: pieces of the formatted text of the node tree, nothing for
@@ -935,7 +945,7 @@ def iter_node_tree(
                 artifact_refs=artifact_refs,
                 quote_reference=quote_reference,
                 hold_others_markers=hold_others_markers,
-                reference_titles=reference_titles)
+                reference_titles=reference_titles, for_reader=for_reader)
             if text and references is not None:
                 references.labels[current.id] = path
             stack.extend(_reply_frames(path, _children(current, True)))
@@ -3109,7 +3119,8 @@ def iter_user_export(user):
     built while it is sent (#591). The pieces join to the text of
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
-    drafts before the end (iter_drafts_part; the download only).
+    drafts before the end (iter_drafts_part; the download only). An answer
+    the person spoke over says so (*for_reader*; the download only).
 
     A piece is yielded once it is due (_Pieces). Every
     EXPORT_PAUSE_EVERY_SECONDS of work the generator sleeps briefly
@@ -3173,7 +3184,7 @@ def iter_user_export(user):
                 pieces = iter_node_tree(
                     node, index_path=str(thread_num + 1),
                     filter_ai_usage=False, user_id=user.id,
-                    before_entry=lookahead)
+                    before_entry=lookahead, for_reader=True)
                 first = next((p for p in pieces if p), None)
                 if first is not None:
                     rendered_any = True

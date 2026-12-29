@@ -15,18 +15,16 @@ export function useInterruptedRecovery() {
   const [checked, setChecked] = useState(false);
   const [recoveryState, setRecoveryState] = useState(null); // null | 'transcribing' | 'done'
 
-  useEffect(() => {
-    const checkInterrupted = async () => {
-      try {
-        const res = await api.get('/drafts/interrupted');
-        if (res.data.length > 0) {
-          setInterruptedDraft(res.data[0]);
-        }
-      } catch (_) { /* no interrupted drafts */ }
-      setChecked(true);
-    };
-    checkInterrupted();
+  const checkInterrupted = useCallback(async () => {
+    try {
+      const res = await api.get('/drafts/interrupted');
+      if (res.data.length > 0) {
+        setInterruptedDraft(res.data[0]);
+      }
+    } catch (_) { /* no interrupted drafts */ }
+    setChecked(true);
   }, []);
+  useEffect(() => { checkInterrupted(); }, [checkInterrupted]);
 
   // Trigger transcription of stored chunks and poll until done
   const handleRecover = useCallback(async () => {
@@ -71,6 +69,7 @@ export function useInterruptedRecovery() {
   return {
     interruptedDraft,
     checked,
+    checkInterrupted,
     recoveryState,
     handleRecover,
     handleDiscard,

@@ -11,7 +11,7 @@ jest.mock('./engine', () => {
 });
 jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('./microphone', () => ({
-  ...jest.requireActual('./microphone'), askForMicrophone: jest.fn(), listenTo: jest.fn(),
+  ...jest.requireActual('./microphone'), listenTo: jest.fn(),
 }));
 jest.mock('./player', () => ({ createPlayer: jest.fn() }));
 jest.mock('./server', () => ({ ...jest.requireActual('./server'), uploadRecording: jest.fn() }));

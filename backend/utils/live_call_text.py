@@ -2,8 +2,10 @@
 database, no Redis.
 
 - ``ListeningGate``: a reply that is only ``[listening]`` means "they are
-  not finished". It is recognised from the first characters of the
-  stream, before anything is shown or spoken.
+  not finished", one that is only ``[silent until stop]`` "they asked me to
+  only listen", and ``[at stop]`` in front of an answer "I said that I
+  prepare a change when they press Stop". They are recognised from the
+  first characters of the stream, before anything is shown or spoken.
 - ``with_heard_line``: what the model is told of an interrupted reply on
   every later turn.
 - ``silence_line`` and the call's note.
@@ -16,10 +18,14 @@ import functools
 import os
 import re
 
+from backend.utils.markdown_cut import cut_place, words_after
 from backend.utils.timefmt import _LEADING_STAMPS_RE
 from backend.utils.tts_stream_text import _is_stamp_prefix
 
 LISTENING = "[listening]"
+UNTIL_STOP = "[silent until stop]"
+AT_STOP = "[at stop]"
+MARKERS = (LISTENING, UNTIL_STOP, AT_STOP)
 
 # What the model reads at the place where the person began to speak over a
 # reply. The second sentence only where something follows.
@@ -31,16 +37,31 @@ HEARD_LINE_AT_END = "[They began to speak here.]"
 SILENCE_LINE = ("[They have been silent for a while now. Answer them, even "
                 "if their words sound unfinished.]")
 
-_NOTE_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                          "prompts", "live_call_note.txt")
+# The reply after Stop, when an answer before it said that Loore prepares a
+# change then (AT_STOP). In the turn's notes, never stored.
+PROMISED_LINE = (
+    "[They have pressed Stop. The live conversation is over, and you have "
+    "all your tools again. In it you told them that you would prepare a "
+    "change when they press Stop: prepare it now, unless they have taken it "
+    "back since, and say briefly what you prepared.]")
+
+_PROMPTS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "prompts")
 
 
-@functools.lru_cache(maxsize=1)
-def call_note():
+def _prompt(name):
+    with open(os.path.join(_PROMPTS, name), encoding="utf-8") as f:
+        return f.read().strip()
+
+
+@functools.lru_cache(maxsize=2)
+def call_note(tools=True):
     """The call's note for the model (prompts/live_call_note.txt), in
-    brackets as the mode notes are; the same bytes on every turn."""
-    with open(_NOTE_PATH, encoding="utf-8") as f:
-        return f"[Mode: Live call. {f.read().strip()}]"
+    brackets as the mode notes are; the same bytes on every turn. *tools*:
+    the thread's prompt has any; without them (the first reflection) nothing
+    is said about looking up and changing, which that prompt settles."""
+    changes = f"\n{_prompt('live_call_changes.txt')}\n" if tools else ""
+    note = _prompt("live_call_note.txt").replace("{changes}", changes)
+    return f"[Mode: Live conversation. {note}]"
 
 
 # INTRODUCED CONSTANTS (heuristics of joined_words). Two texts are the
@@ -401,32 +422,39 @@ def _same_words_of_long_texts(old, new):
     return blocks
 
 
-_LATER_MARKER_RE = re.compile(r"[ \t]*\[listening\]", re.IGNORECASE)
-_MARKER_START_RE = re.compile(r"[ \t]*\[[a-z]*$", re.IGNORECASE)
+_LATER_MARKER_RE = re.compile(
+    r"[ \t]*(?:%s)" % "|".join(map(re.escape, MARKERS)), re.IGNORECASE)
+_MARKER_START_RE = re.compile(r"[ \t]*\[[a-z ]*$", re.IGNORECASE)
 
 
 def without_marker(text):
-    """*text* without a ``[listening]`` written inside or after an answer:
+    """*text* without a mark (MARKERS) written inside or after an answer:
     it is no word for the person."""
-    return _LATER_MARKER_RE.sub("", text)
+    said = _LATER_MARKER_RE.sub("", text)
+    # Behind a mark at the very start the answer begins with its first word.
+    return said if text[:1].isspace() else said.lstrip()
 
 
 class ListeningGate:
-    """Holds a reply's first characters back while they could still be the
-    answer ``[listening]``.
+    """Holds a reply's first characters back while they could still be one
+    of the MARKERS.
 
-    ``feed(text)`` returns the text to pass on ("" while it is held);
-    ``listening`` turns True as soon as the marker is complete. Spaces and
-    an echoed timestamp in front of it are ignored, its case too. What a
-    model writes after the marker is dropped with it: the marker means
-    that nothing is said. One further on in an answer is only left out.
-    ``close()`` returns what is still held when the text ended without
-    becoming the marker."""
+    ``feed(text)`` returns the text to pass on ("" while it is held).
+    ``listening`` turns True as soon as the answer is known to be
+    ``[listening]`` or ``[silent until stop]`` (then ``until_stop`` too):
+    nothing is said, and what a model writes after the mark is dropped
+    with it. ``promised`` turns True with ``[at stop]``, which is left out
+    of the answer it stands in. Spaces and an echoed timestamp in front of
+    a mark are ignored, its case too; one further on in an answer is only
+    left out. ``close()`` returns what is still held when the text ended
+    without becoming a mark."""
 
     def __init__(self):
         self._held = ""
         self._open = True
         self.listening = False
+        self.until_stop = False
+        self.promised = False
 
     def feed(self, text):
         if self.listening:
@@ -435,22 +463,33 @@ class ListeningGate:
         if not self._open:
             return self._later()
         start = _LEADING_STAMPS_RE.sub("", self._held).lstrip().lower()
-        if start.startswith(LISTENING):
-            self._open, self.listening = False, True
-            self._held = ""
-            return ""
-        if not start or LISTENING.startswith(start) or (
+        for marker in (LISTENING, UNTIL_STOP):
+            if start.startswith(marker):
+                self._open, self.listening = False, True
+                self.until_stop = marker == UNTIL_STOP
+                self._held = ""
+                return ""
+        if start.startswith(AT_STOP):
+            # The answer comes after it.
+            self.promised = True
+            stamped = _LEADING_STAMPS_RE.sub("", self._held).lstrip()
+            self._held = stamped[len(AT_STOP):].lstrip()
+            return self.feed("") if self._held else ""
+        if not start or any(m.startswith(start) for m in MARKERS) or (
                 start.startswith("[") and _is_stamp_prefix(start)):
             return ""
         self._open = False
         return self._later()
 
     def _later(self):
-        """The answer has begun: all of it but a marker, or what may yet
+        """The answer has begun: all of it but a mark, or what may yet
         become one."""
+        if AT_STOP in self._held.lower():
+            self.promised = True
         text = without_marker(self._held)
         start = _MARKER_START_RE.search(text)
-        if start and LISTENING.startswith(start.group(0).strip().lower()):
+        begun = start.group(0).strip().lower() if start else ""
+        if begun and any(m.startswith(begun) for m in MARKERS):
             self._held = text[start.start():]
             return text[:start.start()]
         self._held = ""
@@ -462,32 +501,17 @@ class ListeningGate:
         return "" if self.listening else held
 
 
-# The end of a sentence: its mark, closing quotes or brackets, then a
-# space or the text's end; or an empty line.
-_SENTENCE_END_RE = re.compile(
-    r"[.!?…]+[\"'”’»)\]*_]*(?=\s|$)|\n\s*\n")
-
-
-def nearest_sentence_end(text, at):
-    """The place in *text* nearest to the character *at* where a sentence
-    ends (or the text's start or end). Of two equally near ones the
-    earlier. A pure function of its arguments, so the model reads the
-    same bytes on every later turn."""
-    end = len(text.rstrip())
-    at = max(0, min(int(at), end))
-    places = [0, end] + [m.end() if text[m.start()] != "\n" else m.start()
-                         for m in _SENTENCE_END_RE.finditer(text)]
-    return min((p for p in places if p <= end),
-               key=lambda p: (abs(p - at), p))
-
-
 def with_heard_line(content, heard):
     """*content*, an interrupted reply, with the line that says where the
-    person began to speak, as the model reads it. Unchanged with *heard*
-    None. Never stored, shown to the person or exported."""
+    person began to speak, as the model reads it: at the place where the
+    thread divides the reply for people (utils/interrupted), also in the
+    middle of a sentence. The text is cut there as it is; emphasis or a link
+    may stand open. A pure function of its arguments, so the model reads the
+    same bytes on every later turn. Unchanged with *heard* None. The line is
+    never stored, shown to the person or exported."""
     if heard is None or not content:
         return content
-    place = nearest_sentence_end(content, heard)
+    place = cut_place(content, heard)
     before, after = content[:place].rstrip(), content[place:].strip()
     if not after:
         return f"{before}\n{HEARD_LINE_AT_END}"
@@ -498,10 +522,13 @@ def with_heard_line(content, heard):
 def heard_value(text, heard, cut):
     """What to store as Node.heard_chars for a reply with *text* of which
     *heard* characters were heard when the person began to speak: None
-    when they had heard it to its end and it was finished. *cut*: the
-    reply was still being written and ends where it was stopped."""
+    when it was finished and they had heard it to its end. *heard* is an
+    estimate, so the last word of several may be missing. *cut*: the reply
+    was still being written and ends where it was stopped."""
     length = len(text.rstrip())
     heard = max(0, min(int(heard), length))
-    if not cut and nearest_sentence_end(text, heard) >= length:
+    missing = words_after(text, heard)
+    if not cut and (missing == 0
+                    or missing == 1 and words_after(text, 0) > 1):
         return None
     return heard
