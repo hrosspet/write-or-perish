@@ -35,7 +35,9 @@ class CallControllerTest {
             onSound?.invoke(samples)
             onFrame?.invoke(samples)
         }
+        var mixer: CallMixer? = null
         override fun start(mixer: CallMixer) {
+            this.mixer = mixer
             state = "on"
         }
 

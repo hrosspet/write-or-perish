@@ -38,7 +38,8 @@ enum class LiveWord(val text: String, val explanation: String? = null) {
         fun of(turn: VoiceTurnController.Snapshot, live: LiveState): LiveWord {
             val picture = live.picture
             return when {
-                turn.isStopping || live.phase == LiveState.Phase.STOPPING -> STOPPING
+                // Stop was pressed as Loore began to speak: this answer is said to its end.
+                !live.isLast && (turn.isStopping || live.phase == LiveState.Phase.STOPPING) -> STOPPING
                 live.isOn && live.held != null -> NO_MICROPHONE
                 live.phase == LiveState.Phase.LIVE -> of(picture?.state)
                 // Muted while it only starts: the microphone is off already.

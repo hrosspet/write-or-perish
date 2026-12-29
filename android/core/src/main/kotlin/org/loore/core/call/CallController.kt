@@ -23,6 +23,9 @@ data class LiveState(
     enum class Phase { OFF, STARTING, LIVE, STOPPING }
 
     val isOn: Boolean get() = phase != Phase.OFF
+
+    /** Stop was pressed as Loore began to speak: it says this answer to its end. */
+    val isLast: Boolean get() = isOn && picture?.isLast == true
 }
 
 /** What a live conversation needs of the phone. All of it on the call's thread. */
@@ -94,6 +97,8 @@ class CallController(
     override var onOver: ((CallOutcome) -> Unit)? = null
     override var onTaken: ((Boolean) -> Unit)? = null
     override var onHeadsetLost: (() -> Unit)? = null
+    override var onSaidLast: (() -> Unit)? = null
+    override val isSayingLast: Boolean get() = session != null && now.isLast
 
     /** Other sound stops. */
     var willStart: () -> Unit = {}
@@ -246,6 +251,7 @@ class CallController(
         wave = session.wave
         // From the press on Stop the microphone is off, also while the last words are
         // still on their way.
+        session.onMicrophoneOff = { if (this.session === session) closeMicrophone() }
         session.onDeaf = {
             last.begin()
             if (this.session === session) closeSound()
@@ -281,7 +287,9 @@ class CallController(
             view.state == CallPicture.State.ENDING || view.state == CallPicture.State.ENDED -> LiveState.Phase.STOPPING
             else -> now.phase
         }
+        val wasLast = now.isLast
         now = now.copy(phase = phase, picture = view)
+        if (wasLast && view.state == CallPicture.State.ENDING) onSaidLast?.invoke()
         val newest = view.node
         if (newest != null && newest != node) {
             node = newest
@@ -330,7 +338,11 @@ class CallController(
     // The end
 
     override fun stopEarly() {
-        if (pressed == null) return
+        if (pressed != null) closeMicrophone()
+    }
+
+    /** The loudspeaker stays: Loore may be speaking. */
+    private fun closeMicrophone() {
         // Muted, the microphone is off; [mute] would say so on the screen.
         sound?.onFrame = null
         sound?.mute(true)
@@ -451,7 +463,7 @@ class CallController(
         val session = session ?: return false
         if (now.held == null || time.now - heldSince < CallRules.NOBODY_SPOKE_MS) return false
         wasHeldTooLong = true
-        session.stop()
+        session.stop(atOnce = true)
         return true
     }
 

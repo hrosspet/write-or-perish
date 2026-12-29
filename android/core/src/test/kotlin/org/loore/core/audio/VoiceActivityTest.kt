@@ -50,6 +50,8 @@ class VoiceActivityTest {
         assertEquals(listOf(Button.MUTE, Button.STOP), live("Listening").buttons)
         assertEquals(listOf(Button.UNMUTE, Button.STOP), live("Muted", muted = true).buttons)
         assertEquals(listOf(Button.CONTINUE, Button.STOP), live("No microphone", held = true).buttons)
+        val last = VoiceActivityState(Phase.RECORDING, live = VoiceActivityState.Live("Speaking", isLast = true))
+        assertEquals("the microphone is off, and Stop ends the answer", listOf(Button.STOP), last.buttons)
         assertEquals("paused by its person", listOf(Button.UNMUTE, Button.STOP), live("Muted", muted = true, phase = Phase.PAUSED).buttons)
     }
 

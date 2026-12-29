@@ -403,6 +403,7 @@ class VoiceTurnController(
             value?.onOver = ::liveOver
             value?.onTaken = { began -> if (began) systemInterruptionBegan() else systemInterruptionEnded() }
             value?.onHeadsetLost = { headsetMicLost() }
+            value?.onSaidLast = { if (isLive && state == State.STOPPING) cueOn() }
         }
 
     /** Something that was said is only in an interrupted recording: the owner looks for it, to offer it. */
@@ -1176,11 +1177,17 @@ class VoiceTurnController(
             audio.refreshNowPlaying()
             return
         }
+        if (state == State.STOPPING && isLive && live?.isSayingLast == true) {
+            // Once more: Loore is to be silent.
+            live?.stop()
+            return
+        }
         if (state != State.RECORDING || sessionId == null) return
         beginStopping()
         // A live conversation sends what has no answer yet, and says how it goes on ([liveOver]).
         if (isLive && live?.stop() == true) {
-            if (state == State.STOPPING) cueOn()
+            // Not over Loore's voice, when it had just begun and says its answer to the end.
+            if (state == State.STOPPING && live?.isSayingLast != true) cueOn()
             return
         }
         // The cue first, so audio never stops between the mic and the reply.

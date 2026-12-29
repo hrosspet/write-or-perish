@@ -167,6 +167,7 @@ class CallEngine(
 
     private var promised = false // Loore said it will prepare a change at Stop
     private var plain: CallAlone? = null // why the recording is to go on alone
+    private var stopAt: Double? = null // Stop was pressed then; the answer is said to its end
 
     private var note: String? = null // what went wrong with the last reply
     private var ending: Ending? = null
@@ -681,6 +682,10 @@ class CallEngine(
         voiceEndedAt = now
     }
 
+    /** Whether Stop was pressed just as Loore began to speak (or a second time right after that). */
+    private val isForThisAnswer: Boolean
+        get() = speaking?.let { now - (stopAt ?: it.soundAt ?: now) < CallRules.STOP_HEARD_MS } == true
+
     // What time decides
 
     private fun commitSegment(segment: Segment) {
@@ -801,6 +806,10 @@ class CallEngine(
 
     private fun settle() {
         if (over != null) return
+
+        // The answer that Stop let go on was heard, or what the person had said before Stop has
+        // ended it: now it is as after any Stop.
+        if (stopAt != null && speaking == null) stopCall(CallEndReason.STOPPED)
 
         // The live time is used up with the answer that was just heard.
         val then = lastReply?.then
@@ -1125,10 +1134,23 @@ class CallEngine(
                 reply.played = maxOf(reply.played, event.index + 1)
                 finishReply()
             }
-            CallEvent.Stop -> stopCall(CallEndReason.STOPPED)
+            is CallEvent.Stop -> when {
+                over != null || ending != null -> Unit
+                event.atOnce || !isForThisAnswer -> stopCall(CallEndReason.STOPPED)
+                stopAt == null -> {
+                    stopAt = now
+                    take(CallEvent.Silence())
+                    command(CallCommand.Deaf)
+                }
+            }
             is CallEvent.Plain -> {
                 plain = event.why
-                if (event.atOnce && ending == null) goOnRecording(event.why)
+                when {
+                    !event.atOnce || ending != null -> Unit
+                    // Nothing is recorded any more: the answer can't be heard to its end.
+                    stopAt != null -> stopCall(CallEndReason.STOPPED)
+                    else -> goOnRecording(event.why)
+                }
             }
             CallEvent.Leave -> {
                 // The request that answers Stop outlives the screen.
@@ -1229,6 +1251,7 @@ class CallEngine(
             return when {
                 over != null -> CallPicture.State.ENDED
                 ending != null -> CallPicture.State.ENDING
+                stopAt != null -> CallPicture.State.SPEAKING
                 !microphone -> CallPicture.State.NO_MICROPHONE
                 offline != null && now - offline >= CallRules.RECONNECTING_AFTER_MS -> CallPicture.State.RECONNECTING
                 entry.posting?.trouble == true -> CallPicture.State.RECONNECTING
@@ -1259,6 +1282,7 @@ class CallEngine(
             state = state, muted = muted, blocked = blocked,
             words = words.takeUnless { speaking != null || it.isEmpty() }, loore = loore,
             note = note, over = over, node = reply?.id ?: entry.id ?: last?.id,
+            isLast = stopAt != null && speaking != null,
         )
     }
 

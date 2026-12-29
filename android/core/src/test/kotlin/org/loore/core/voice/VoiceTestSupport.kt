@@ -477,7 +477,12 @@ class FakeLive : VoiceLive {
     override var onOver: ((CallOutcome) -> Unit)? = null
     override var onTaken: ((Boolean) -> Unit)? = null
     override var onHeadsetLost: (() -> Unit)? = null
+    override var isSayingLast = false
+    override var onSaidLast: (() -> Unit)? = null
     val calls = mutableListOf<String>()
+
+    /** Stop comes just as Loore begins to speak. */
+    var stopsForLast = false
 
     /** Whether the phone gives its sound. */
     var givesSound = true
@@ -506,6 +511,7 @@ class FakeLive : VoiceLive {
 
     override fun stop(): Boolean {
         if (isOn) calls += "stop"
+        isSayingLast = isOn && stopsForLast && !isSayingLast
         return isOn
     }
 

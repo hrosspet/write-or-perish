@@ -330,7 +330,7 @@ private fun Buttons(word: LiveWord, turn: VoiceTurnController.Snapshot, live: Li
             }
             SideButton(
                 if (isMuted) "Unmute" else "Mute", "voice.live.mute", if (isMuted) LooreGlyphs.microphoneOff else LooreGlyphs.microphone,
-                isOn = isMuted, enabled = !isStopping,
+                isOn = isMuted, enabled = !isStopping && !live.isLast,
             ) { actions.mute(!isMuted) }
             VoiceRoundButton(
                 "Stop", "voice.stop",

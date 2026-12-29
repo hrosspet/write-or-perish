@@ -41,6 +41,13 @@ object CallRules {
     const val WRONG_STOPS = 3
     const val NO_ECHO_MS = 2000.0
 
+    /**
+     * Stop means "answer now". Pressed when less than this of an answer was heard, the person
+     * did not mean that answer but was still waiting for it: it is said to its end, and no
+     * other is made. From here on, or pressed once more after this long, it means silence.
+     */
+    const val STOP_HEARD_MS = 1000.0
+
     /** Stop waits this long for the last words. */
     const val ENDING_MS = 2000.0
 
@@ -130,8 +137,11 @@ sealed interface CallEvent {
     data class Sounding(val replyId: Int) : CallEvent
     data class Heard(val replyId: Int, val index: Int) : CallEvent
 
-    /** The person presses Stop. */
-    data object Stop : CallEvent
+    /**
+     * The person presses Stop. [atOnce]: the phone ends it (three minutes in a phone call);
+     * nobody waits for an answer that has only just begun.
+     */
+    data class Stop(val atOnce: Boolean = false) : CallEvent
 
     /** Live cannot go on: the recording does, when Loore has said what it is saying, or at once. */
     data class Plain(val why: CallAlone, val atOnce: Boolean = false) : CallEvent
@@ -217,6 +227,12 @@ sealed interface CallCommand {
      */
     data class Stop(val replyId: Int, val heard: Int, val ended: Boolean = false) : CallCommand
 
+    /**
+     * Stop, as Loore began to speak: nothing more is heard, the microphone goes off, and the
+     * answer goes on.
+     */
+    data object Deaf : CallCommand
+
     /** The entry is complete. */
     data class Recording(val entryId: Int, val segments: List<Int>) : CallCommand
 
@@ -276,6 +292,8 @@ data class CallPicture(
     val over: CallOver?,
     /** Where the thread opens: the newest node this call made. */
     val node: Int?,
+    /** Stop was pressed: the microphone is off, and this is the last answer. */
+    val isLast: Boolean = false,
 ) {
     enum class State(val raw: String) {
         LISTENING("listening"), THINKING("thinking"), SPEAKING("speaking"), MUTED("muted"),

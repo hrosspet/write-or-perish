@@ -216,6 +216,12 @@ interface VoiceLive {
     /** The recording that goes on alone lost its headset. */
     var onHeadsetLost: (() -> Unit)?
 
+    /** Stop was pressed just as Loore began to speak: the microphone is off, and this answer is said to its end. */
+    val isSayingLast: Boolean
+
+    /** That answer is over, and something is still to be answered ([onOver] follows). */
+    var onSaidLast: (() -> Unit)?
+
     /**
      * In the press on Record: takes the phone's sound and asks the server, whose answer is
      * not waited for. False: the phone doesn't give it, and the recording is all there is.

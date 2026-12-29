@@ -227,6 +227,14 @@ class CallBesideThePhoneTest {
         time.pass(500.0)
     }
 
+    /** The loudspeaker plays for so long. */
+    private fun looreIsHeard(ms: Double) {
+        repeat((ms / 20).toInt()) {
+            phone.sound.mixer!!.render(FloatArray(CallMixer.RATE / 50))
+            time.pass(20.0)
+        }
+    }
+
     // The end, and the next one
 
     /** Without a pause of its own: the press on Stop sends what was said, and the usual reply comes. */
@@ -246,11 +254,93 @@ class CallBesideThePhoneTest {
         assertEquals(LiveState.Phase.OFF, live.phase)
     }
 
+    /**
+     * Stop just as Loore begins to speak: the person was still waiting for it. The microphone
+     * goes off, the answer is heard to its end, and no other is made.
+     */
+    @Test
+    fun stopAsLooreBeginsToSpeak() {
+        goLive(node = 7)
+        sayASentenceAndLetLooreSpeak()
+        looreIsHeard(300.0)
+        assertTrue(call.stop())
+        assertTrue("the microphone is off", phone.sound.isMuted)
+        assertNull("nobody listens any more", phone.sound.onFrame)
+        assertEquals("the recording ends", listOf("stop"), along.told)
+        assertEquals("and Loore's voice goes on", "on", phone.sound.state)
+        assertTrue(phone.isOpen)
+        assertTrue(live.isLast)
+        assertTrue(call.isSayingLast)
+        assertEquals(CallPicture.State.SPEAKING, live.picture?.state)
+        // A double tap changes nothing.
+        looreIsHeard(200.0)
+        assertTrue(call.stop())
+        assertTrue(call.isSayingLast)
+
+        looreIsHeard(700.0)
+        assertTrue(outcomes.isEmpty())
+        networks[0].news!!(CallStreamNews.Event("done", """{"text":"You could tell her on Sunday.","speech":true}"""))
+        looreIsHeard(1000.0)
+        time.pass(5000.0)
+        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertEquals("one turn", 1, networks[0].arrived.count { it.first == CallPath.TURN })
+        assertEquals("nothing of it was cut off", 0, networks[0].arrived.count { it.first == CallPath.STOP })
+        assertEquals(1, networks[0].ends())
+        assertEquals("the recording ended once", 1, along.told.count { it == "stop" })
+        assertEquals("stopped", phone.sound.state)
+        assertFalse(phone.isOpen)
+        assertFalse(call.isSayingLast)
+        assertFalse(call.isFinishing)
+    }
+
+    /** Pressed once more: Loore is silent. */
+    @Test
+    fun stopOnceMoreWhileItIsSaid() {
+        goLive(node = 7)
+        sayASentenceAndLetLooreSpeak()
+        looreIsHeard(200.0)
+        call.stop()
+        looreIsHeard(700.0)
+        time.pass(400.0)
+        assertTrue(call.isSayingLast)
+        assertTrue(call.stop())
+        assertEquals("stopped", phone.sound.state)
+        time.pass(5000.0)
+        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertEquals("the server knows where", 1, networks[0].arrived.count { it.first == CallPath.STOP })
+    }
+
+    /** A phone call during it: it waits, and goes on without the microphone. */
+    @Test
+    fun aPhoneCallWhileTheLastAnswerIsSaid() {
+        goLive(node = 7)
+        sayASentenceAndLetLooreSpeak()
+        looreIsHeard(200.0)
+        call.stop()
+        phone.onTaken!!(true)
+        time.pass(20_000.0)
+        assertNotNull(live.held)
+        assertTrue(call.isSayingLast)
+        phone.onTaken!!(false)
+        time.pass(1000.0)
+        assertNull(live.held)
+        assertEquals("on", phone.sound.state)
+        assertTrue("the microphone stays off", phone.sound.isMuted)
+        assertNull(phone.sound.onFrame)
+        networks[0].news!!(CallStreamNews.Event("done", """{"text":"You could tell her on Sunday.","speech":true}"""))
+        looreIsHeard(1500.0)
+        time.pass(5000.0)
+        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertFalse(phone.isOpen)
+    }
+
     /** Loore is speaking: its voice stops, and nothing is sent that would be answered again. */
     @Test
     fun stopWhileLooreSpeaks() {
         goLive(node = 7)
         sayASentenceAndLetLooreSpeak()
+        looreIsHeard(900.0)
+        time.pass(200.0)
         assertEquals(CallPicture.State.SPEAKING, live.picture?.state)
         assertTrue(call.stop())
         assertEquals("stopped", phone.sound.state)

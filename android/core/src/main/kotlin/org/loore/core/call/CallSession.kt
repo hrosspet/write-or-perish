@@ -110,7 +110,10 @@ class CallSession(
     private var isFirstSecret = true // that came with the start
     private val callKey = "$callKey-"
 
-    /** The microphone isn't needed any more, by the call or by the recording. */
+    /** The microphone isn't needed any more, by the call or by the recording. Loore still says its last answer. */
+    var onMicrophoneOff: (() -> Unit)? = null
+
+    /** Nor the loudspeaker: the phone's sound isn't needed any more. */
     var onDeaf: (() -> Unit)? = null
 
     /** Everything that was said is saved, or given up. */
@@ -133,6 +136,7 @@ class CallSession(
 
     private var isOver = false
     private var isDeaf = false // the call ends: nothing more is heard
+    private var isSilent = false // nor said
     private var isDropped = false // signed out: what still comes changes nothing
     private var isMuted = false
     private var segment = 1 // the one sound goes to now
@@ -257,6 +261,10 @@ class CallSession(
             CallCommand.Louder -> player.louder()
             CallCommand.Silence -> player.silence()
             is CallCommand.Stop -> server.stopReply(command.replyId, command.heard, command.ended)
+            CallCommand.Deaf -> {
+                microphoneOff()
+                onMicrophoneOff?.invoke()
+            }
             is CallCommand.Recording -> keepRecording(command.entryId, command.segments)
             is CallCommand.Passed -> passed(command)
             CallCommand.LessSensitive -> {
@@ -514,11 +522,17 @@ class CallSession(
      * words may still be on their way.
      */
     private fun stopHearing() {
+        microphoneOff()
+        if (isSilent) return
+        isSilent = true
+        onDeaf?.invoke()
+    }
+
+    private fun microphoneOff() {
         if (isDeaf) return
         isDeaf = true
         stopped = CallLater()
         along.stop { stopped.set(Unit) }
-        onDeaf?.invoke()
     }
 
     // The network
@@ -530,7 +544,7 @@ class CallSession(
     // The end
 
     /** "Stop". */
-    fun stop() = dispatch(CallEvent.Stop)
+    fun stop(atOnce: Boolean = false) = dispatch(CallEvent.Stop(atOnce))
 
     /**
      * The screen is gone, or the app was swiped away. What is unanswered stays in the

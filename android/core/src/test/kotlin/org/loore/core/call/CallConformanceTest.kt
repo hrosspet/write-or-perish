@@ -94,7 +94,7 @@ class CallConformanceTest {
             "failed" -> CallEvent.Failed(reply, json.string("error"))
             "sounding" -> CallEvent.Sounding(reply)
             "heard" -> CallEvent.Heard(reply, json.int("index") ?: -1)
-            "stop" -> CallEvent.Stop
+            "stop" -> CallEvent.Stop()
             "plain" -> CallEvent.Plain(CallAlone.of(json.string("why")) ?: error("$json"), json.bool("atOnce") ?: false)
             "leave" -> CallEvent.Leave
             "tick" -> CallEvent.Tick(json.double("dip") ?: 0.0)
@@ -133,6 +133,7 @@ class CallConformanceTest {
             obj("type" to "recording", "entryId" to command.entryId, "segments" to command.segments)
         is CallCommand.Passed ->
             obj("type" to "passed", "entryId" to command.entryId, "parentId" to command.parentId, "clean" to command.clean)
+        CallCommand.Deaf -> obj("type" to "deaf")
         CallCommand.LessSensitive -> obj("type" to "lessSensitive")
         CallCommand.AsSensitive -> obj("type" to "asSensitive")
         is CallCommand.Finish -> command.finish.let { f ->
@@ -160,6 +161,7 @@ class CallConformanceTest {
         "state" to view.state.raw, "muted" to view.muted, "blocked" to view.blocked, "words" to view.words,
         "loore" to view.loore, "note" to view.note,
         "over" to view.over?.let { obj(*plain(it)) }, "node" to view.node,
+        *(if (view.isLast) arrayOf("last" to true) else emptyArray()),
     )
 
     private fun position(json: JsonElement): CallPosition? =

@@ -25,7 +25,11 @@ data class VoiceActivityState(
      * What happens, in a word (`LiveWord`), and what its buttons depend on.
      * None of the words that are said: everybody sees a locked phone.
      */
-    data class Live(val word: String, val isMuted: Boolean = false, val isHeld: Boolean = false)
+    data class Live(
+        val word: String, val isMuted: Boolean = false, val isHeld: Boolean = false,
+        /** Loore says its last answer: the microphone is off, and Stop ends the answer. */
+        val isLast: Boolean = false,
+    )
 
     enum class Phase { READY, STARTING, RECORDING, PAUSED, INTERRUPTED, SENDING, THINKING, REPLYING, FINISHED, GLEANING }
 
@@ -74,10 +78,11 @@ data class VoiceActivityState(
     /** The buttons, as the widget shows them. */
     val buttons: List<Button>
         get() = when (phase) {
-            Phase.RECORDING -> listOf(
+            Phase.RECORDING -> listOfNotNull(
                 when {
                     live == null -> Button.PAUSE
                     live.isHeld -> Button.CONTINUE
+                    live.isLast -> null
                     live.isMuted -> Button.UNMUTE
                     else -> Button.MUTE
                 },

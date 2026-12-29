@@ -311,7 +311,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         v.onLeftUnopened = container.uploads.unopened::keep
         scope.launch {
             // Not with every word that is said.
-            call.state.map { listOf(it.phase, it.picture?.state, it.isMuted, it.held) }.distinctUntilChanged().collect { refreshNotification() }
+            call.state.map { listOf(it.phase, it.picture?.state, it.isLast, it.isMuted, it.held) }.distinctUntilChanged().collect { refreshNotification() }
         }
         scope.launch {
             v.snapshot.collect {
@@ -410,7 +410,8 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
                 s.isPaused -> VoiceActivityState.Phase.PAUSED
                 else -> VoiceActivityState.Phase.RECORDING
             }
-            VoiceTurnController.State.STOPPING -> VoiceActivityState.Phase.SENDING
+            VoiceTurnController.State.STOPPING ->
+                if (hasCall && call.isSayingLast) VoiceActivityState.Phase.RECORDING else VoiceActivityState.Phase.SENDING
             VoiceTurnController.State.TRANSCRIBING, VoiceTurnController.State.AWAITING_AUDIO -> VoiceActivityState.Phase.THINKING
             VoiceTurnController.State.DRAINING -> if (s.awaitingNextNode) VoiceActivityState.Phase.THINKING else VoiceActivityState.Phase.REPLYING
             VoiceTurnController.State.PLAYING -> VoiceActivityState.Phase.REPLYING
@@ -431,7 +432,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     private fun liveActivity(s: VoiceTurnController.Snapshot): VoiceActivityState.Live? {
         if (s.phase != VoiceTurnController.Phase.RECORDING || !(s.isLive || s.alone != null)) return null
         val now = call.state.value
-        return VoiceActivityState.Live(LiveWord.of(s, now).text, isMuted = now.isMuted, isHeld = now.isOn && now.held != null)
+        return VoiceActivityState.Live(
+            LiveWord.of(s, now).text, isMuted = now.isMuted, isHeld = now.isOn && now.held != null, isLast = now.isLast,
+        )
     }
 
     /** At most ~3 updates a second, the last always posted (Android drops updates past 5 a second). */

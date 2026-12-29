@@ -125,6 +125,18 @@ class LiveRecordingTest {
         assertTrue(pressed.isEmpty())
     }
 
+    /** Stop as Loore began to speak: its answer goes on, nobody listens, and Stop can end it. */
+    @Test
+    fun theLastAnswerIsSaidToItsEnd() {
+        val last = picture(CallPicture.State.SPEAKING, loore = "And then?").copy(isLast = true)
+        show(live(last), Snapshot(state = State.STOPPING, isLive = true))
+        compose.onNodeWithText("Speaking").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Loore: And then?").assertIsDisplayed()
+        compose.onNodeWithTag("voice.live.mute").assertIsNotEnabled()
+        compose.onNodeWithTag("voice.stop").performClick()
+        assertEquals(listOf("stop"), pressed)
+    }
+
     /** Live isn't there: it records, and one quiet sentence says when Loore answers. */
     @Test
     fun theRecordingGoesOnAlone() {

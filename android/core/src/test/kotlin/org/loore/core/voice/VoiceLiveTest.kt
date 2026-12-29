@@ -127,6 +127,37 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertEquals("live again", "open 101", live.calls.last())
     }
 
+    /** Stop just as Loore begins to speak: this answer is said to its end, and nothing sounds over it. */
+    @Test
+    fun stopAsLooreBeginsToSpeak() = test {
+        live.stopsForLast = true
+        record()
+        live.onNode!!(77)
+        turn.stop()
+        assertEquals(State.STOPPING, turn.state)
+        assertFalse("the sound of thinking is not played over Loore's voice", audio.cueOn)
+        turn.stop()
+        assertEquals("a second press reaches the conversation", 2, live.calls.count { it == "stop" })
+        live.over(CallOver.Ended(CallEndReason.STOPPED), node = 77)
+        assertEquals(Phase.READY, turn.phase)
+        assertEquals(77, turn.threadParentId)
+    }
+
+    /** Loore had promised a change: after that answer the reply that prepares it is waited for. */
+    @Test
+    fun somethingIsLeftAfterTheLastAnswer() = test {
+        aReplyComes()
+        live.stopsForLast = true
+        record()
+        turn.stop()
+        assertFalse(audio.cueOn)
+        live.isSayingLast = false
+        live.onSaidLast!!()
+        assertTrue("now Loore thinks", audio.cueOn)
+        live.over(CallOver.Answered(replyId = 101, entryId = 100), node = 100)
+        assertEquals(State.AWAITING_AUDIO, turn.state)
+    }
+
     /** All was answered in the pauses: nothing thinks, and the screen is ready. */
     @Test
     fun stopWithNothingUnanswered() = test {
