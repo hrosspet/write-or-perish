@@ -26,7 +26,7 @@ test('a call starts in a thread or without one, and takes the last secret while 
   expect(api.post).toHaveBeenLastCalledWith('/call/start', { node_id: 5 });
   api.post.mockResolvedValue({ data: { call_id: 'b', transcription: null } });
   const again = await startCall(null);
-  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true });
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true, secret_of: 'a' });
   expect(again).toMatchObject({ call_id: 'b', transcription: { value: 's' } });
   // A connection can't be opened with an old one, and a fresh one replaces it.
   jest.advanceTimersByTime(SECRET_KEPT_MS);
@@ -36,6 +36,30 @@ test('a call starts in a thread or without one, and takes the last secret while 
   expect(await freshSecret('b')).toMatchObject({ value: 'new', since: Date.now() });
   api.post.mockResolvedValue({ data: { call_id: 'c', transcription: null } });
   expect((await startCall(null)).transcription.value).toBe('new');
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true, secret_of: 'b' });
+});
+
+test('a secret that comes for somebody who has signed out meanwhile is not the next account\'s', async () => {
+  // The press of one account; its answer is still on the way when another
+  // tab signs out and in again.
+  let answer;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const theirs = startCall(null);
+  jest.advanceTimersByTime(SECRET_KEPT_MS); // nothing of another test is kept
+  answer({ data: { call_id: 'theirs', transcription: { value: 'their secret' } } });
+  await theirs;
+  // The server is told whose it is, and gives this account its own.
+  api.post.mockResolvedValueOnce({ data: { call_id: 'mine', transcription: { value: 'my secret' } } });
+  expect((await startCall(null)).transcription.value).toBe('my secret');
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true, secret_of: 'theirs' });
+  // A late one doesn't take the place of the one the server was told of.
+  let late;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+  const mine = startCall(null);
+  api.post.mockResolvedValueOnce({ data: { value: 'their secret' } });
+  await freshSecret('theirs');
+  late({ data: { call_id: 'mine again', transcription: null } });
+  expect((await mine).transcription.value).toBe('my secret');
 });
 
 test('the running recording lets go of what was answered; that may fail', async () => {
