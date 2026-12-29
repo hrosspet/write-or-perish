@@ -807,7 +807,10 @@ def tell(draft, memory, device_key, moved=None):
         return state, piece_message(draft)
     if state == CONTINUED:
         return state, CONTINUED_TEXT
-    if ended_by_its_writer(draft, memory, device_key):
+    # The end of a live conversation is no news either: the page that ended
+    # it still sends the last sound, and an app that records on has a
+    # sentence of its own.
+    if ended_by_its_writer(draft, memory, device_key) or answered_live(memory):
         return state, None
     return state, ENDED_TEXT
 

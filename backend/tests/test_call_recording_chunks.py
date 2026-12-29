@@ -125,9 +125,15 @@ def test_a_chunk_after_the_answered_stop_is_no_recording(  # noqa: F811
         return client.post(
             f"/api/drafts/streaming/{SESSION}/audio-chunk", data=data,
             content_type="multipart/form-data")
-    assert late(2).status_code == 200
+
+    def is_silent(response):
+        """It did not end in another tab or on another device."""
+        assert response.status_code == 200
+        assert response.get_json()["recording"] == "ended"
+        assert "message" not in response.get_json()
+    is_silent(late(2))
     assert _rows() == [(1, "completed", None)]
     call_recording.drop(Draft.query.one())
-    assert late(3).status_code == 200
+    is_silent(late(3))
     assert Draft.query.count() == 0 and _rows() == []
     assert not folder.exists()
