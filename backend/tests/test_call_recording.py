@@ -276,7 +276,12 @@ class TestTheTaskAfterStop:
             _db.session.commit()
             return call_recording.look_after_left_behind()
         assert look(30) == 0
+        # Only a recording that still runs is linked.
+        Draft.query.update({"streaming_status": "recording"})
+        _db.session.commit()
         live_call.link_recording(SESSION, call, entry.id)
+        assert look(30) == 0
+        Draft.query.update({"streaming_status": "completed"})
         assert look(0) == 0 and not queued.called
         assert look(30) == 1
         assert queued.call_args.kwargs["args"] == (SESSION, entry.id)
