@@ -1004,10 +1004,6 @@ final class VoiceTurnController {
         endTurnWithError(message, sound: true)
     }
 
-    /// Polls `/status` (~1 s) after finalize; never the draft SSE in voice mode
-    /// (it deletes the draft at `all_complete`, C §10.3).
-    /// - Parameter ranAlong: a live conversation ran along, and Stop may have been
-    ///   answered in it: the ids of its entry and answer count without a transcript.
     /// The server takes no more of a recording that ran along with a live conversation.
     /// Whether Stop's turn ended it, whose answer never came here: the entry has all the
     /// words then, only its sound ends before the last piece, and its reply is spoken as
@@ -1040,6 +1036,10 @@ final class VoiceTurnController {
         return false
     }
 
+    /// Polls `/status` (~1 s) after finalize; never the draft SSE in voice mode
+    /// (it deletes the draft at `all_complete`, C §10.3).
+    /// - Parameter ranAlong: a live conversation ran along, and Stop may have been
+    ///   answered in it: the ids of its entry and answer count without a transcript.
     private func waitForTranscript(_ sid: String, _ gen: Int, ranAlong: Bool) async {
         let deadline = Date().addingTimeInterval(timings.statusGiveUp)
         var notFound = 0
