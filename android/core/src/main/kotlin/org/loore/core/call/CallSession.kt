@@ -115,8 +115,11 @@ class CallSession(
     /** Everything that was said is saved, or given up. */
     var onSettled: (() -> Unit)? = null
 
+    /** The moment that is gone through ([begin]); null: now. */
+    private var replayed: Double? = null
+
     private val engine = CallEngine(
-        clock = { time.now }, position = player::position, keyPrefix = this.callKey, parentId = nodeId,
+        clock = { replayed ?: time.now }, position = player::position, keyPrefix = this.callKey, parentId = nodeId,
     )
     private val recordings = CallRecordings()
     private val detector = CallVoiceDetector()
@@ -397,9 +400,24 @@ class CallSession(
      * for the conversation to run along with.
      */
     fun begin(early: List<CallHeard>) {
-        val first = early.firstOrNull() ?: return
-        engine.heard(since = first.at - CallVoice.FRAME_MS)
-        for (heard in early) frame(heard.samples, ago = maxOf(0.0, time.now - heard.at))
+        var last = early.firstOrNull()?.at ?: return
+        engine.heard(since = last - CallVoice.FRAME_MS)
+        // With the clock of then: a short pause in a sentence stays a short one.
+        for (heard in early) {
+            if (heard.at - last > GAP_MS) nothingMoreHeard()
+            last = heard.at
+            replayed = last
+            frame(heard.samples, ago = maxOf(0.0, time.now - last))
+        }
+        // Stopped, muted or taken by another app before it was open.
+        if (time.now - last > GAP_MS) nothingMoreHeard()
+        replayed = null
+        engine.caughtUp()
+    }
+
+    private fun nothingMoreHeard() {
+        if (detector.voice) dispatch(CallEvent.Silence())
+        quietMicrophone()
     }
 
     /** The conversation's sound brings nothing, and the recording goes on with the ordinary microphone. */
@@ -415,8 +433,7 @@ class CallSession(
             val change = detector.push(meter.level(samples), toneMeter.tone(samples))
             drawVoice(detector.voice && (detector.sure || !isLoore), change)
             if (change != null) {
-                val since = change.since + ago
-                dispatch(if (change.voice) CallEvent.Sound(since, change.sure) else CallEvent.Silence(since))
+                dispatch(if (change.voice) CallEvent.Sound(change.since, change.sure) else CallEvent.Silence(change.since))
             }
             if (isOver) return
             for (frame in gate.push(samples, detector.voice, change?.from ?: 0.0)) {
@@ -582,6 +599,7 @@ class CallSession(
 
     companion object {
         // INTRODUCED HEURISTICS (the web's).
+        const val GAP_MS = 500.0 // so long without a frame before it began: the microphone was off (only on the phones)
         const val TICK_FRAMES = 5 // a tick with every fifth frame: ten a second
         const val TICK_MS = 250.0 // and without frames (no microphone), from a timer
         val END_RETRY_MS = doubleArrayOf(1000.0, 3000.0, 8000.0, 20_000.0)

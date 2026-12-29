@@ -346,6 +346,30 @@ class CallBesideThePhoneTest {
         assertEquals("the pause was long enough already", 1, networks[0].timesArrived(SAID))
     }
 
+    /** The sound from before is cut into the same segments as if it had come live: not at every short pause. */
+    @Test
+    fun aShortPauseBeforeItWasOpenIsNoEndOfASentence() {
+        fun speak() {
+            for (pause in listOf(240.0, 240.0, 700.0, 240.0, 1500.0)) {
+                hear(voice = true, 500.0)
+                hear(voice = false, pause)
+            }
+        }
+        goLive(node = 7)
+        speak()
+        time.pass(1000.0)
+        val live = networks.last().items
+        call.reset()
+        time.pass(1000.0)
+
+        assertTrue(call.press(7))
+        speak()
+        open(7)
+        time.pass(1000.0)
+        assertTrue(live > 0)
+        assertEquals(live, networks.last().items)
+    }
+
     /** Some of the words from before it was open never came back: Stop notices, and the recording answers. */
     @Test
     fun wordsFromBeforeItWasOpenAreMissedAtStop() {

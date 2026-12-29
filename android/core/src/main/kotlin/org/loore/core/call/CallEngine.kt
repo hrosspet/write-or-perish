@@ -1169,13 +1169,19 @@ class CallEngine(
         }
     }
 
-    /**
-     * Only on the phones, not in the web's: the microphone is on before the recording is
-     * open, and what was said since then counts as said in this conversation.
-     */
+    // Only on the phones, not in the web's: the microphone is on before the recording is
+    // open. What it heard is gone through with the clock of then.
+
+    /** What was said since then counts as said in this conversation. */
     fun heard(since: Double) {
         passedAt = minOf(passedAt, since)
         heldSince = minOf(heldSince, since)
+    }
+
+    /** The clock is right again. That sound goes out only now: its words may take as long as ever. */
+    fun caughtUp() {
+        now = clock()
+        for (s in loose) if (!s.final && s.committedAt != null) s.committedAt = now
     }
 
     /** What happened; answers what has to be done. */
