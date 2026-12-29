@@ -154,7 +154,6 @@ final class AudioSessionController {
 
     private func startCallSession(_ config: Configuration) throws {
         try session.setCategory(config.category, mode: config.mode, options: config.options)
-        isForced = false
         try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
         try session.setActive(true)
         mode = .call
@@ -177,7 +176,6 @@ final class AudioSessionController {
         let config = place.kind == .speaker ? Self.call : Self.callAtTheEar
         if session.categoryOptions != config.options {
             try? session.setCategory(config.category, mode: config.mode, options: config.options)
-            isForced = false
         }
         switch place.kind {
         case .speaker:
@@ -198,7 +196,8 @@ final class AudioSessionController {
 
     private var isForced = false
     private func force(_ on: Bool) {
-        guard on != isForced else { return }
+        // iOS takes it back by itself at some changes of the route.
+        guard on != isForced || (on && currentCallPlace().kind != .speaker) else { return }
         isForced = on
         try? session.overrideOutputAudioPort(on ? .speaker : .none)
     }
