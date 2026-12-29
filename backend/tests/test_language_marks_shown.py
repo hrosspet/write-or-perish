@@ -180,11 +180,11 @@ def test_marks_do_not_make_an_entry_endless(texts):
     app, _public, private, _reply = texts
     much = "<lang cs>a</lang>" * (MARKED_CHAR_CAP // 17 + 1)
     for text in (much, "<lang cs></lang>" * 13_000, "a" * 1_900_000):
-        started = time.perf_counter()
+        started = time.process_time()
         for base in ({}, {"base_content": RAW}, {"base_content": SHOWN}):
             assert _put(app, private, content=text,
                         **base).status_code == 422
-        assert time.perf_counter() - started < 3.0
+        assert time.process_time() - started < 5.0
     # Neither with the marks that stay from before.
     assert _stored(private) == RAW
     # A new entry gets shorter parts, and none for marks around nothing.

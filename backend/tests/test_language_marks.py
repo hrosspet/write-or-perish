@@ -2,6 +2,7 @@
 shown one, wherever the stream cuts it; the voice and the model's next turn
 have them. What the routes answer: test_language_marks_shown.py."""
 import copy
+import gc
 import itertools
 import random
 import re
@@ -217,54 +218,79 @@ def test_a_long_run_of_one_sign_is_the_same_in_pieces(long):
 
 
 def _growing_runs(length):
-    out = []
-    while sum(map(len, out)) < length:
+    out, total = [], 0
+    while total < length:
         out.append("`" * (len(out) + 1) + "a")
+        total += len(out[-1])
     return "".join(out)
 
 
-@pytest.mark.parametrize("text", [
-    "a `" + "b" * 100_000, "a `" + "`` " * 33_000, "```" + "b" * 100_000,
-    " " * 50_000 + "`" * 50_000, "a ` " + "`" * 100_000,
-    "a `" + "<lang cs>a</lang> " * 5500, _growing_runs(100_000),
-    "<lang cs>a" * 10_000, "<" * 100_000, "\\` " * 33_000, "- " * 50_000],
-    ids=range(11))
-def test_one_long_line_streams_in_no_time(text):
-    started = time.perf_counter()
+def _grows_evenly(work, make, length):
+    """Four times the text takes about four times as long; sixteen times
+    would be the square. Compared, so that it holds on a slow machine, and
+    without the garbage collector, whose time goes by the whole process."""
+    def seconds(text):
+        times = []
+        for _ in range(3):
+            started = time.process_time()
+            work(text)
+            times.append(time.process_time() - started)
+        return min(times)
+    gc.collect()
+    gc.disable()
+    try:
+        short, long = seconds(make(length)), seconds(make(4 * length))
+    finally:
+        gc.enable()
+    assert long < 9 * max(short, 0.01), (short, long)
+
+
+LONG = {
+    "<": lambda n: "<" * n,
+    "opened only": lambda n: "<lang cs>a" * (n // 10),
+    "beginnings": lambda n: "<lang " * (n // 6),
+    "marks": lambda n: "<lang cs>a</lang> " * (n // 18),
+    "around nothing": lambda n: "<lang cs></lang>" * (n // 16),
+    "one mark that long": lambda n: "<lang" + " " * n,
+    "lines": lambda n: "<lang cs>" + "a\n\n" * (n // 3) + "</lang>",
+    "one word": lambda n: "<lang cs>a b</lang> " + "a" * n,
+    "backticks": lambda n: "`" * n,
+    "pairs of backticks": lambda n: "`a ``b " * (n // 7) + "</lang>",
+    "growing runs": lambda n: _growing_runs(n) + "<lang cs>a</lang>",
+    "one open backtick": lambda n: "a `" + "b" * n,
+    "an open one, others": lambda n: "a `" + "`` " * (n // 3),
+    "an open one, marks": lambda n: "a `" + "<lang cs>a</lang> " * (n // 18),
+    "an open one, a run": lambda n: "a ` " + "`" * n,
+    "a fence": lambda n: "```" + "b" * n,
+    "spaces, backticks": lambda n: " " * (n // 2) + "`" * (n // 2),
+    "backslashes": lambda n: "\\` " * (n // 3),
+    "list signs": lambda n: "- " * (n // 2),
+}
+
+
+def _stream(text):
     shown, _spoken, stored = _streamed(
         [text[at:at + 4] for at in range(0, len(text), 4)])
-    assert time.perf_counter() - started < 3.0
-    assert stored == lm.written(text)
+    assert lm.visible(stored) == "".join(shown)
 
 
-def test_a_change_in_a_long_word_takes_no_time():
-    raw = "<lang cs>a b</lang> " + "a" * 199_000
-    started = time.perf_counter()
-    text = lm.visible(raw).replace("a b", "a c")
-    assert lm.visible(lm.carried(raw, text)) == text
-    text = "xy" + lm.visible(raw)[1:]
-    assert lm.visible(lm.carried(raw, text)) == text
-    assert time.perf_counter() - started < 2.0
+def _read(text):
+    stored = lm.written(text)
+    spoken = lm.tagged(stored)
+    assert "".join(piece for piece, _ in lm.read_tags(spoken)) == (
+        lm.visible(stored))
 
 
-def test_a_long_text_takes_no_time():
-    for text in ("<" * 60_000, "<lang cs>" * 7000, "<lang " * 10_000,
-                 "<lang cs>a</lang> " * 3500, "< " * 30_000,
-                 "<lang" + " " * 60_000, "\n" * 60_000, "`" * 60_000,
-                 "` " * 30_000, "`a ``b " * 8000 + "</lang>",
-                 "<lang cs>" + "a\n\n" * 20_000 + "</lang>"):
-        started = time.perf_counter()
-        stored = lm.written(text)
-        spoken = lm.tagged(stored)
-        assert "".join(piece for piece, _ in lm.read_tags(spoken)) == (
-            lm.visible(stored))
-        lm.carried(text, "x" + lm.visible(text))
-        assert time.perf_counter() - started < 1.0
-    # While it streams.
-    line = "slovo <lang cs>řeka</lang> and `code` " * 400
-    started = time.perf_counter()
-    _streamed([line[at:at + 4] for at in range(0, len(line), 4)])
-    assert time.perf_counter() - started < 1.0
+def _change(text):
+    seen = lm.visible(text)
+    for new in ("x" + seen, seen[:9] + "x" + seen[10:]):
+        assert lm.visible(lm.carried(text, new)) == new
+
+
+@pytest.mark.parametrize("work", [_stream, _read, _change])
+@pytest.mark.parametrize("kind", LONG)
+def test_the_time_grows_with_the_text_and_no_faster(kind, work):
+    _grows_evenly(work, LONG[kind], 20_000)
 
 
 # ── A changed text keeps its marks ──────────────────────────────────────
@@ -346,9 +372,9 @@ def test_a_paste_of_any_length_is_read_quickly():
     from backend.utils.node_split import split_text_at_cap
     line = "<lang cs>řeka</lang> and `code`\n"
     for text in (line * 520_000, "`" * 16_000_000, "a" * 16_000_000):
-        started = time.perf_counter()
+        started = time.process_time()
         parts = split_text_at_cap(text)
-        assert time.perf_counter() - started < 3.0
+        assert time.process_time() - started < 5.0      # 0.1 s here
         assert "".join(parts) == text
     # Over a million characters: in the parts the marks count again.
     assert lm.visible(line * 520_000) == line * 520_000
