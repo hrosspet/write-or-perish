@@ -2,7 +2,8 @@ name: Android
 
 # Builds the native Android app and runs its unit tests (JVM, and Robolectric
 # for Android-bound code) and lint, for pull requests that touch android/**,
-# the files it shares with the iPhone app, or the web's Terms text.
+# the files it shares with the iPhone app, the web's Terms text, or the web's
+# recorded rules of a live call.
 # Independent of ci.yml and the deploy workflows, like ios.yml. No emulator:
 # UI flows run locally against the local backend (android/README.md).
 on:
@@ -13,6 +14,8 @@ on:
       - "ios/LooreTests/Fixtures/**"
       - "ios/Loore/Resources/Fonts/**"
       - "frontend/src/legal/terms.json"
+      # The app's call tests replay the web's own rules (docs/LIVE-CALL.md).
+      - "frontend/src/call/conformance/**"
   workflow_dispatch:
 
 concurrency:

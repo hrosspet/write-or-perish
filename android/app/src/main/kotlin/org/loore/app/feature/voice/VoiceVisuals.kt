@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreType
@@ -56,8 +57,11 @@ import kotlin.random.Random
 // The Voice page's visuals (port of `VoiceVisuals.swift`, web `EcgAnimation`,
 // `WaveformBars`, `PulsingDot`). Decorative: hidden from accessibility.
 
-/** The ECG line's points in its 280 × 168 box (the web's SVG paths). */
-private val ecgLine = listOf(24f to 81.6f, 64f to 81.6f, 84f to 74.4f, 100f to 86.4f, 132f to 16.8f, 168f to 127.2f, 192f to 50.4f, 208f to 81.6f, 224f to 81.6f, 256f to 81.6f)
+/** The ECG line's box. */
+internal val ECG_BOX = DpSize(280.dp, 168.dp)
+
+/** The ECG line's points in its box (the web's SVG paths); a call's line goes on from it (`CallLine`). */
+internal val ECG_LINE = listOf(24f to 81.6f, 64f to 81.6f, 84f to 74.4f, 100f to 86.4f, 132f to 16.8f, 168f to 127.2f, 192f to 50.4f, 208f to 81.6f, 224f to 81.6f, 256f to 81.6f)
 private val ecgPulse = listOf(100f to 86.4f, 132f to 16.8f, 168f to 127.2f, 192f to 50.4f)
 
 private fun DrawScope.polyline(points: List<Pair<Float, Float>>): Path = Path().apply {
@@ -76,10 +80,10 @@ private fun trimmed(path: Path, fraction: Float): Path {
 
 /**
  * The ECG line (web `EcgAnimation`, viewBox 280 × 168): drawn in once, then the
- * peak breathes and a scan line sweeps while [active].
+ * peak breathes and a scan line sweeps while [active]. [below]: the room under it.
  */
 @Composable
-fun EcgView(active: Boolean, showScanline: Boolean = true, dim: Boolean = false) {
+fun EcgView(active: Boolean, showScanline: Boolean = true, dim: Boolean = false, below: Dp = 32.dp) {
     val accent = Loore.colors.accent
     val drawn = remember { Animatable(if (active) 0f else 1f) }
     LaunchedEffect(active) {
@@ -104,13 +108,13 @@ fun EcgView(active: Boolean, showScanline: Boolean = true, dim: Boolean = false)
     val opacity by animateFloatAsState(if (dim) 0.4f else 1f, tween(400), label = "dim")
     Canvas(
         Modifier
-            .padding(bottom = 32.dp)
-            .size(280.dp, 168.dp)
+            .padding(bottom = below)
+            .size(ECG_BOX)
             .alpha(opacity)
             .clearAndSetSemantics { },
     ) {
         val fraction = if (active) drawn.value else 1f
-        val line = trimmed(polyline(ecgLine), fraction)
+        val line = trimmed(polyline(ECG_LINE), fraction)
         val pulse = trimmed(polyline(ecgPulse), fraction)
         fun stroke(width: Dp) = Stroke(width.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         // The glow under the line (the iPhone blurs a wide stroke).

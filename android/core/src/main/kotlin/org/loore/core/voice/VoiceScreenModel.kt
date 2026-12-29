@@ -43,6 +43,9 @@ interface VoiceScreenHost {
     /** Notification permission (Android 13 and later), asked once at the first record tap. */
     suspend fun requestNotificationPermission()
 
+    /** "Start a call" was pressed: the call's screen, which opens next, starts it. */
+    fun callPressed() = Unit
+
     /** The Voice screen shows (true) or went away (false): the mini-player hides meanwhile. */
     fun voiceScreenVisible(visible: Boolean)
 
@@ -219,6 +222,15 @@ class VoiceScreenModel(
     }
 
     // MARK: Presses
+
+    /** "Start a call" is offered (`docs/LIVE-CALL.md`). */
+    val offersCall: Boolean get() = app.capabilities.liveCall
+
+    /** A live call in this thread, or a new one. The press starts it, once a call has been explained. */
+    fun startCall() {
+        host.callPressed()
+        app.open(AppRoute.Call(voice.lastReplyNodeId ?: voice.threadParentId ?: routeThreadId))
+    }
 
     /** Record. Blocked before any recording starts (a long recording stopped only at the end would be lost work, web #85). */
     fun startRecording() {

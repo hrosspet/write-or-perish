@@ -91,6 +91,24 @@ class ListenAloudTest : StubbedAppTest() {
         assertFalse(queue.isLoaded)
     }
 
+    /** A live call starts while the sound of an entry is being fetched. */
+    @Test
+    fun whatHasNotBegunToPlayDoesNotBeginAfterwards() = test {
+        backend.stub { r ->
+            if (r.call == "GET /api/nodes/7/audio") json(200, """{"original_url":"/media/a.mp3"}""") else json(404, "{}")
+        }
+        val l = listen()
+        l.listen(ListenTarget.Node(7), "text")
+        l.stopLoading()
+        assertNull(l.loading.value)
+        kotlinx.coroutines.delay(300)
+        assertFalse(queue.isLoaded)
+        l.listen(ListenTarget.Node(7), "text")
+        assertTrue("the next tap works", eventually { queue.isLoaded })
+        l.stopLoading()
+        assertTrue(queue.isPlaying)
+    }
+
     @Test
     fun generatedSpeechPlaysAsItStreamsIn() = test {
         var generated = 0
