@@ -948,7 +948,8 @@ def gated_voice_tools(config):
     any divergence here silently busts the whole cache — the warm writes a
     tool set generation never reads (observed as read=0 with the warm
     keeping semantic_search while generation dropped it). The list depends
-    on config only, so the two callers cannot diverge."""
+    on config only, so the two callers cannot diverge. What depends on the
+    thread's prompt is decided after it, by both (tools_for_prompt)."""
     dropped = set()
     if not config.get("SEMANTIC_SEARCH_AGENTIC", True):
         dropped.add("semantic_search")
@@ -958,6 +959,24 @@ def gated_voice_tools(config):
     if not dropped:
         return VOICE_TOOLS
     return [t for t in VOICE_TOOLS if t.get("name") not in dropped]
+
+
+def tools_for_prompt(tools, node_chain):
+    """*tools* as the session in *node_chain* gets them: without
+    read_recent where its prompt carries the recent entries themselves
+    ({user_recent_raw}: a thread that began without a memory, a prompt a
+    person edited, a thread from before the tool). The tool's description
+    says that they are not in the context.
+
+    The prompt keeps its window, or its lack of one, for the thread's life
+    (utils/recent_entries), so the list doesn't change on the way. Only
+    session prompts count, not a message that names the placeholder: the
+    pre-warm sees the prompt alone, and its list must be the reply's."""
+    if any(node.get_prompt_key() in AGENTIC_PROMPT_KEYS
+           and USER_RECENT_RAW_PLACEHOLDER in (node.get_content() or "")
+           for node in node_chain):
+        return [t for t in tools if t.get("name") != "read_recent"]
+    return tools
 
 
 _ARTIFACT_KIND_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,47}$')
@@ -3517,8 +3536,7 @@ def _recent_raw_reference_lines(tools):
 
 def get_user_recent_raw_content(user_id, created_before=None, usage=None,
                                 reference_titles=None, max_tokens=10000,
-                                licence=None, for_tool=False,
-                                conditions=()):
+                                licence=None, window=None):
     """Get the most recent ~10K tokens of raw user writing: the
     {user_recent_raw} window, and what the read_recent tool reads.
 
@@ -3545,12 +3563,12 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
             the same bytes either way. The ids of the references named
             by the name read_full opens them by go into
             *usage*.named_references.
-        max_tokens, licence, for_tool: for read_recent, the amount to
+        max_tokens, licence, window: for read_recent, the amount to
             read, the turn's PayloadLicence its entries report to in
-            place of *usage*, and the text as that tool gives it: the
-            newest thread first, the entries without the lines that
-            name each session's prompt and artifacts.
-        conditions: more SQL conditions on the entries.
+            place of *usage*, and the entries it chose (export_data.
+            ChosenWindow): they come with the newest thread first and
+            without the lines that name each session's prompt and
+            artifacts.
 
     The markers left as written in other people's text come back held
     (quotes.hold_quotes); the caller releases them (quotes.release_quotes)
@@ -3558,7 +3576,7 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
 
     Returns:
         dict with keys (content, earliest, latest, token_count,
-        reference_ids) or None if no data.
+        reference_ids, node_ids) or None if no data.
     """
     from backend.routes.export_data import (
         build_user_export_content as _build_export,
@@ -3581,9 +3599,8 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
                  if usage is not None else licence),
         hold_others_markers=True,
         reference_titles=lines,
-        newest_thread_first=for_tool,
-        omit_artifacts=for_tool,
-        window_conditions=conditions,
+        omit_artifacts=window is not None,
+        window=window,
     )
     if not result:
         return None
@@ -3596,6 +3613,7 @@ def get_user_recent_raw_content(user_id, created_before=None, usage=None,
         "latest": result.get("latest_node_created_at"),
         "token_count": result.get("token_count", 0),
         "reference_ids": lines.ids if lines is not None else set(),
+        "node_ids": result.get("node_ids") or set(),
     }
 
 
@@ -4493,7 +4511,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # A prompt without tools (session_helpers.
                 # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
                 # replies are sent.
-                tools=(gated_voice_tools(flask_app.config)
+                tools=(tools_for_prompt(gated_voice_tools(flask_app.config),
+                                        [system_node])
                        if chain_has_agentic_prompt([system_node]) else None),
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
@@ -5316,9 +5335,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # killswitch (#329); the "External references" Account toggle
             # only decides, inside the handler, whether the search also
             # returns saved references. The pre-warm builds the same
-            # config-only list so the cached tool prefix matches (#187).
+            # list, from the config and the thread's prompt, so the cached
+            # tool prefix matches (#187).
             agentic_tools = (
-                gated_voice_tools(flask_app.config)
+                tools_for_prompt(gated_voice_tools(flask_app.config),
+                                 [n for n in node_chain if _alive(n)])
                 if is_agentic and not in_others_thread else None)
             # The history holds text the requester did not write (another
             # person's node or quote, a saved reference, a Glean reply's

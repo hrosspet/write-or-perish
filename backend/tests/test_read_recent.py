@@ -5,11 +5,16 @@
    with a memory the AI may read, and has it as before in one that starts
    without. The thread keeps what it started with; the reply, the pre-warm
    and the thread page agree on it. A prompt that names {user_recent_raw}
-   itself keeps the window.
+   itself keeps the window. Where the prompt has the window, the thread
+   doesn't get the tool.
 2. read_recent(tokens) reads recent entries on demand by the window's
    rules, the newest conversation first.
-3. It reads up to now, also what other threads got since this one began,
-   and never the thread it is called in.
+3. It reads up to now, also what other conversations got since this one
+   began, and never what the reply has in its context: the entries above
+   it.
+4. What it can't show (entries in other people's threads, a long quote,
+   deleted entries, a prompt edited in its thread) takes no room from the
+   person's own entries.
 
 Runs the real task body through the test_retrieval_loop harness; nothing
 reaches a real model.
@@ -132,6 +137,7 @@ def test_a_thread_without_a_memory_carries_the_window(app, ann, prepare):  # noq
     window = _window(text)
     assert "YESTERDAY ENTRY" in window and "YESTERDAY REPLY" in window
     assert SHOWN_BELOW in text and READ_WITH_TOOL not in text
+    assert "read_recent" not in text
     assert "{recent_entries" not in text and MEMORY not in text
 
 
@@ -181,14 +187,18 @@ def test_the_reply_and_the_pre_warm_send_the_same_bytes(
     assert ("YESTERDAY ENTRY" in sent) is not remembers
 
 
-def test_a_prompt_that_names_the_window_keeps_it(app, ann):  # noqa: F811
+def _prompt_with_the_window(user):
     """A person's own edited prompt, and the prompt of every thread that
     was running before the change."""
+    row = UserPrompt.query.filter_by(
+        user_id=user.id, prompt_key="textmode").one()
+    row.set_content(AGENTIC)
+
+
+def test_a_prompt_that_names_the_window_keeps_it(app, ann):  # noqa: F811
     _remember(ann)
     _yesterday(ann)
-    row = UserPrompt.query.filter_by(
-        user_id=ann.id, prompt_key="textmode").one()
-    row.set_content(AGENTIC)
+    _prompt_with_the_window(ann)
     system, _entry, _reply = _new_session(ann)
 
     assert "YESTERDAY ENTRY" in _window(_render(system, ann))
@@ -229,15 +239,106 @@ def test_a_message_that_names_a_marker_stays_as_written(app, ann):  # noqa: F811
     assert entry.get_content() == "what is {recent_entries_window}?"
 
 
+def _tools_of(user, entry, reply):
+    """The names of the tools the reply is offered."""
+    _answer(user, entry, reply)
+    return [t["name"] for t in _ScriptedProvider.calls[0]["tools"]]
+
+
+def _started_without_a_memory(user):
+    return _new_session(user)
+
+
+def _under_an_edited_prompt(user):
+    _remember(user)
+    _prompt_with_the_window(user)
+    return _new_session(user)
+
+
+def _with_the_window_edited_into_the_thread(user):
+    _remember(user)
+    system, entry, reply = _new_session(user)
+    system.prompt_key = "textmode"
+    NodeContextArtifact.query.filter_by(
+        node_id=system.id, artifact_type="prompt").delete()
+    system.set_content("MINE. {user_recent_raw}")
+    _db.session.commit()
+    return system, entry, reply
+
+
+@pytest.mark.parametrize("start", [
+    _started_without_a_memory, _under_an_edited_prompt,
+    _with_the_window_edited_into_the_thread])
+def test_a_thread_with_the_window_gets_no_tool(app, ann, start):  # noqa: F811
+    """The tool says that the entries aren't in the context. The other
+    tools stay, in their order: a thread from before the change sends the
+    list it had."""
+    _yesterday(ann)
+    _system, entry, reply = start(ann)
+
+    names = _tools_of(ann, entry, reply)
+
+    assert names == [
+        t["name"] for t in _llm_task_mod.gated_voice_tools(app.config)
+        if t["name"] != "read_recent"]
+
+
+def test_the_tool_neither_comes_nor_goes_in_a_running_thread(app, ann):  # noqa: F811,E501
+    """A memory written, or kept from AI, while the thread runs."""
+    _system, entry, reply = _new_session(ann)
+    memory = _remember(ann)
+    assert "read_recent" not in _tools_of(ann, entry, reply)
+
+    _system, entry, reply = _new_session(ann)
+    memory.ai_usage = "none"
+    _db.session.commit()
+    assert "read_recent" in _tools_of(ann, entry, reply)
+
+
+def test_a_message_that_names_the_window_leaves_the_tool(app, ann):  # noqa: F811
+    """Only the session's prompt decides: it is all the pre-warm sees."""
+    _remember(ann)
+    _system, entry, reply = _new_session(ann)
+    entry.set_content("what do you make of {user_recent_raw}")
+    _db.session.commit()
+    assert "read_recent" in _tools_of(ann, entry, reply)
+
+
+@pytest.mark.parametrize("remembers", [True, False])
+def test_the_pre_warm_offers_the_replys_tools(
+        app, ann, fake_redis, monkeypatch, remembers):  # noqa: F811
+    monkeypatch.setitem(app.config, "SUPPORTED_MODELS", {
+        **app.config["SUPPORTED_MODELS"],
+        "claude-test": {"provider": "anthropic", "api_model": "claude-x"},
+    })
+    warmed = []
+
+    def _call_anthropic(api_model, messages, api_key, **kw):
+        warmed.append(kw["tools"])
+        return {"content": "", "input_tokens": 1, "output_tokens": 1,
+                "total_tokens": 2}
+    monkeypatch.setattr(_ScriptedProvider, "_call_anthropic",
+                        staticmethod(_call_anthropic), raising=False)
+    if remembers:
+        _remember(ann)
+    system, entry, reply = _new_session(ann)
+
+    result = _llm_task_mod.prewarm_anthropic_cache(
+        system.id, ann.id, "claude-test")
+    assert result["status"] == "ok", result
+    _answer(ann, entry, reply, model="claude-test")
+
+    assert warmed == [_ScriptedProvider.calls[0]["tools"]]
+    assert ("read_recent" in [t["name"] for t in warmed[0]]) is remembers
+
+
 # ── 2. The tool ──────────────────────────────────────────────────────────
 
-def test_it_is_a_reading_tool_every_call_with_tools_gets(app, ann, monkeypatch):  # noqa: F811,E501
+def test_it_is_a_reading_tool_with_or_without_search(app, ann, monkeypatch):  # noqa: F811,E501
     assert "read_recent" in _llm_task_mod.RETRIEVAL_TOOLS
     _remember(ann)
     _system, entry, reply = _new_session(ann)
-    _answer(ann, entry, reply)
-    assert "read_recent" in [
-        t["name"] for t in _ScriptedProvider.calls[0]["tools"]]
+    assert "read_recent" in _tools_of(ann, entry, reply)
     monkeypatch.setitem(app.config, "SEMANTIC_SEARCH_AGENTIC", False)
     assert "read_recent" in [
         t["name"] for t in _llm_task_mod.gated_voice_tools(app.config)]
@@ -354,7 +455,7 @@ def test_an_entry_longer_than_the_most_is_named_not_denied(app, ann):  # noqa: F
 
     assert text == (
         "[read_recent: the most recent entry alone is about 12000 tokens "
-        "long, and the tool reads at most 10000. read_full opens it "
+        "long, more than the tool reads at once. read_full opens it "
         f"(ref {last.id}).]")
 
 
@@ -440,15 +541,15 @@ def test_what_it_reads_decides_the_key(app, ann, keys):  # noqa: F811
 
 def test_a_call_delivered_on_the_next_turn(app, ann):  # noqa: F811
     """A turn that ran out of rounds leaves its last call to the next one:
-    its own thread stays out there too, and it names no reference by a
+    what was above it stays out there too, and it names no reference by a
     name that turn could not open."""
     _remember(ann)
     clip = _clip(ann)
     _session(ann, "textmode", NOW - timedelta(days=1), [
         ("MY NOTE on {quote_ext:%d}" % clip.id, 20, False)])
-    system, _entry, _reply = _new_session(ann)
+    _system, _entry, reply = _new_session(ann)
     record = {"name": "read_recent",
-              **read_recent.call_record({"tokens": 1000}, system)}
+              **read_recent.call_record({"tokens": 1000}, reply)}
 
     text = _llm_task_mod._retrieval_injection_text(record, ann.id)
 
@@ -456,7 +557,7 @@ def test_a_call_delivered_on_the_next_turn(app, ann):  # noqa: F811
     assert f'read_full "{reference_name(clip.id)}"' not in text
 
 
-# ── 3. Recent now, and never the thread itself ───────────────────────────
+# ── 3. Recent now, and never what the reply has in its context ───────────
 
 def _thread_of_three_days(user):
     """A thread started three days ago whose reply is asked for now, and a
@@ -502,27 +603,31 @@ def test_the_prompt_of_a_thread_ignores_a_newer_one(
     assert _render(system, ann) == before
 
 
-def test_no_branch_of_the_thread_comes_back(app, ann):  # noqa: F811
-    """Not the other answers to an entry, not a session started from an
-    entry of the thread, and not what is above the session's prompt."""
+def test_what_is_beside_the_replys_own_line_is_read(app, ann):  # noqa: F811
+    """The entries above the reply are in its context, also those above
+    its session's prompt. Another session under the same entry, and
+    another answer to it, are in neither: they are read like any other
+    conversation."""
     _remember(ann)
     first = _node(ann, None, "OWN FIRST ENTRY", NOW - timedelta(days=4), 20)
-    _node(ann, first, "OWN OTHER BRANCH", NOW - timedelta(days=2), 20)
     session, last = _session(ann, "voice", NOW - timedelta(days=3), [
-        ("OWN SESSION ENTRY", 20, False)])
+        ("OWN SESSION ENTRY", 20, False), ("OWN SESSION REPLY", 20, True)])
     session.parent_id = first.id
+    _node(ann, first, "ANOTHER ANSWER", NOW - timedelta(days=2), 20, llm=True)
     beside, _last = _session(ann, "textmode", NOW - timedelta(days=1), [
-        ("OWN SESSION BESIDE", 20, False)])
+        ("SESSION BESIDE", 20, False), ("REPLY BESIDE", 20, True)])
     beside.parent_id = first.id
-    _yesterday(ann)
-    reply = _node(ann, last, "[pending]", NOW, llm=True)
+    entry = _node(ann, last, "OWN QUESTION", NOW - timedelta(minutes=5), 20)
+    reply = _node(ann, entry, "[pending]", NOW, llm=True)
     reply.llm_task_status = "pending"
     _db.session.commit()
 
-    text = _read(ann, last, reply, tokens=10000)
+    text = _read(ann, entry, reply, tokens=10000)
 
-    assert "YESTERDAY ENTRY" in text
+    for shown in ("ANOTHER ANSWER", "SESSION BESIDE", "REPLY BESIDE"):
+        assert shown in text, shown
     assert "OWN" not in text
+    assert "There is nothing earlier that you may read." in text
 
 
 def test_the_thread_alone_is_nothing_to_read(app, ann):  # noqa: F811
@@ -617,3 +722,190 @@ def test_a_thread_with_a_new_entry_comes_before_a_later_one(app, ann):  # noqa: 
     text = _read(ann, entry, reply, tokens=1000)
     assert (text.index("LONG THREAD START") < text.index("LONG THREAD TODAY")
             < text.index("YESTERDAY ENTRY"))
+
+
+# ── 4. What it can't show takes no room ──────────────────────────────────
+
+def _in_bobs_thread(user, *entries, when=NOW - timedelta(hours=5)):
+    """*user*'s public *entries*, (text, tokens), under Bob's page."""
+    bob = _mk_user("bob", approved=True)
+    page = _node(bob, None, "BOB'S PAGE", when - timedelta(hours=1), 20)
+    mine = [_node(user, page, text, when + timedelta(minutes=i), tokens)
+            for i, (text, tokens) in enumerate(entries)]
+    for node in [page, *mine]:
+        node.privacy_level = "public"
+    _db.session.commit()
+    return bob
+
+
+def test_entries_in_other_peoples_threads_hide_nothing(app, ann):  # noqa: F811
+    """However many tokens of them are the newest."""
+    _remember(ann)
+    _yesterday(ann)
+    _in_bobs_thread(ann, ("A LONG COMMENT", 12000), ("ANOTHER ONE", 30000),
+                    ("A SHORT ONE", 5))
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "YESTERDAY ENTRY" in text and "YESTERDAY REPLY" in text
+    assert "COMMENT" not in text and "ONE" not in text
+    assert "There is nothing earlier that you may read." in text
+
+
+def test_it_fills_the_amount_past_them(app, ann):  # noqa: F811
+    """With own entries before and after: both are there, and the next one
+    back is an own one."""
+    _remember(ann)
+    _session(ann, "voice", NOW - timedelta(days=3), [
+        (_text("THREE DAYS AGO", 1500), 1500, False)])
+    _yesterday(ann)
+    _in_bobs_thread(ann, ("A LONG COMMENT", 25000))
+    _session(ann, "voice", NOW - timedelta(hours=3), [
+        ("THIS MORNING", 20, False)])
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "THIS MORNING" in text and "YESTERDAY ENTRY" in text
+    assert "the next entry back is about 1500 tokens long" in text
+
+
+def test_the_walk_back_has_an_end_and_says_so(app, ann, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(read_recent, "MAX_PASSES", 1)
+    monkeypatch.setattr(read_recent, "FIRST_PASS_TOKENS", 1000)
+    _remember(ann)
+    _yesterday(ann)
+    comment = NOW - timedelta(hours=5)
+    _in_bobs_thread(ann, ("A LONG COMMENT", 1500), when=comment)
+    _system, entry, reply = _new_session(ann)
+    assert _read(ann, entry, reply, tokens=1000) == (
+        f"[read_recent: there is nothing to read back to "
+        f"{comment:%Y-%m-%d}, and the tool looks no further.]")
+
+    _start, _last = _session(ann, "voice", NOW - timedelta(hours=3), [
+        ("THIS MORNING", 20, False)])
+    _system, entry, reply = _new_session(ann)
+    text = _read(ann, entry, reply, tokens=1000)
+    assert "THIS MORNING" in text and "YESTERDAY" not in text
+    assert f"The tool looked no further back than {comment:%Y-%m-%d}." in text
+
+
+def test_a_long_quote_is_cut_not_the_entry_that_quotes_it(app, ann):  # noqa: F811
+    _remember(ann)
+    _yesterday(ann)
+    long_one = _node(ann, None, _text("AN OLD ESSAY", 12000),
+                     NOW - timedelta(days=90), 12000)
+    _node(ann, None, "WHAT I WROTE THEN: {quote:%d}" % long_one.id,
+          NOW - timedelta(hours=3), 10)
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "WHAT I WROTE THEN" in text and "AN OLD ESSAY" in text
+    assert "YESTERDAY ENTRY" in text and "YESTERDAY REPLY" in text
+    assert ("[The quote is cut here: the quoted entry is about 12000 tokens "
+            f"long. read_full opens it (ref {long_one.id}).]") in text
+    assert ("the next entry back is about 12000 tokens long. read_full "
+            f"opens it (ref {long_one.id}).") in text
+    # A quarter of the amount, and not the text it was cut from.
+    assert 900 < text.count("w" * 10) * 10 < 1100
+
+
+def test_the_quotes_of_one_entry_share_the_room(app, ann):  # noqa: F811
+    """Also with a quote inside a quote. What gets no room is named."""
+    _remember(ann)
+    _yesterday(ann)
+    old = NOW - timedelta(days=90)
+    inner = _node(ann, None, _text("INNER", 4000), old, 4000)
+    outer = _node(ann, None, "OUTER {quote:%d}" % inner.id,
+                  old + timedelta(days=1), 5)
+    last = _node(ann, None, _text("LAST QUOTED", 4000),
+                 old + timedelta(days=2), 4000)
+    _node(ann, None, "LOOK {quote:%d} AND {quote:%d}" % (outer.id, last.id),
+          NOW - timedelta(hours=3), 10)
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "LOOK" in text and "OUTER" in text and "YESTERDAY ENTRY" in text
+    # One of the two long ones has the room that is left; the other is
+    # named by its author and time.
+    assert ("INNER" in text) is not ("LAST QUOTED" in text)
+    assert text.count("[Quoted entry by User (alice)") == 1
+    assert text.count("The quote is cut here") == 1
+
+
+def test_an_entry_as_long_as_the_amount_keeps_its_place(app, ann):  # noqa: F811
+    """With no room left for what it quotes."""
+    _remember(ann)
+    quoted = _node(ann, None, _text("AN OLD ESSAY", 2000),
+                   NOW - timedelta(days=90), 2000)
+    _node(ann, None, _text("ALL MORNING {quote:%d}" % quoted.id, 9880),
+          NOW - timedelta(hours=3), 9880)
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=10000)
+
+    assert "ALL MORNING [Quoted entry by User (alice)" in text
+    assert "AN OLD ESSAY" not in text
+
+
+def test_an_entry_only_quoted_does_not_come_back_whole(app, ann):  # noqa: F811
+    """An older entry that lost its place to a quote, and is quoted
+    itself: the text stays within the amount, and names it as the next
+    one back."""
+    _remember(ann)
+    note = _node(ann, None, _text("OLD NOTE", 190), NOW - timedelta(days=90),
+                 190)
+    own = _node(ann, None, _text("TWO DAYS AGO", 720), NOW - timedelta(days=2),
+                720)
+    _node(ann, None, "SEE {quote:%d} AND {quote:%d}" % (note.id, own.id),
+          NOW - timedelta(hours=3), 10)
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "SEE" in text and "OLD NOTE" in text
+    assert text.count("TWO DAYS AGO") == 1   # in the quote, cut
+    assert text.count("w" * 10) * 10 < 4 * 260
+    assert ("the next entry back is about 720 tokens long. To read on, call "
+            "read_recent with a larger amount.") in text
+
+
+def test_a_prompt_edited_in_its_thread_takes_no_room(app, ann):  # noqa: F811
+    """Its text is the node's own, with its size; the tool doesn't show
+    it."""
+    _remember(ann)
+    system, _last = _yesterday(ann)
+    system.prompt_key = "textmode"
+    NodeContextArtifact.query.filter_by(
+        node_id=system.id, artifact_type="prompt").delete()
+    system.set_content(_text("MY OWN PROMPT", 9000))
+    system.token_count = 9000
+    _session(ann, "voice", NOW - timedelta(days=3), [
+        (_text("THREE DAYS AGO", 1500), 1500, False)])
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=10000)
+
+    assert "YESTERDAY ENTRY" in text and "THREE DAYS AGO" in text
+    assert "MY OWN PROMPT" not in text
+    assert "Continuation of thread" not in text
+
+
+def test_deleted_entries_are_not_walked_through(app, ann, monkeypatch):  # noqa: F811,E501
+    """More of them than one selection passes hide nothing."""
+    import backend.routes.export_data as export_data
+    monkeypatch.setattr(export_data, "MAX_WINDOW_DELETED_ROWS", 2)
+    _remember(ann)
+    _yesterday(ann)
+    for i in range(4):
+        _node(ann, None, "DELETED", NOW - timedelta(hours=5, minutes=i), 10,
+              deleted=True)
+    _db.session.commit()
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=1000)
+
+    assert "YESTERDAY ENTRY" in text and "DELETED" not in text

@@ -4,7 +4,8 @@ The prompt carried the last ~10,000 tokens of them word for word, on every
 turn. Now they are read with the read_recent tool when the conversation
 needs them (Peter, 2026-12-29): the memory artifact holds most of the same
 facts. A thread that starts while there is no memory the AI may read (no
-memory yet, an empty one, or its AI usage is None) still carries the window.
+memory yet, an empty one, or its AI usage is None) still carries the window,
+and doesn't get the tool (llm_completion.tools_for_prompt).
 
 The default prompt therefore has two markers, filled in when a node's prompt
 is read (Node.get_content), so the reply, the pre-warm, the thread page and
@@ -37,8 +38,7 @@ RAW_WINDOW_PIN = "recent_raw"
 READ_WITH_TOOL = "They are not shown here; `read_recent` opens them."
 SHOWN_BELOW = (
     "The last ~10,000 tokens from before this conversation are below, in "
-    "`<recent_raw_data>`; `read_recent` also opens what was written in "
-    "other conversations since.")
+    "`<recent_raw_data>`.")
 
 RAW_WINDOW_BLOCK = (
     "<recent_raw_data>\n"

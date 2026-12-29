@@ -30,6 +30,7 @@ from bisect import bisect_left, bisect_right
 from collections import namedtuple
 from datetime import datetime
 from operator import attrgetter, itemgetter
+from typing import Callable, NamedTuple
 import re
 import secrets
 import time
@@ -112,6 +113,24 @@ TOMBSTONE_UNITS = approximate_token_count(TOMBSTONE_TEXT)
 # "Delete all my content" waits out its 30 days, every row of the
 # account is deleted. INTRODUCED CONSTANT.
 MAX_WINDOW_DELETED_ROWS = 2000
+# What a budgeted window keeps free of entries, for its header and footer.
+WINDOW_RESERVE_TOKENS = 100
+
+
+class ChosenWindow(NamedTuple):
+    """The rows of a budgeted window, chosen by the caller (the read_recent
+    tool, utils/read_recent) and not the newest that fit, for
+    build_user_export_content with ``omit_artifacts``. Its threads come by
+    their newest entry, newest first; inside a thread the order is the
+    usual one.
+
+    ids: the entries, and the system prompts right above them, which hold
+        their place and neither render nor cost anything.
+    quote_tokens, quote_note: how far a quoted text is shown
+        (ExportQuoteResolver)."""
+    ids: list
+    quote_tokens: int
+    quote_note: Callable[[int, int], str]
 
 
 def _alive_units(model):
@@ -1809,7 +1828,7 @@ def get_raw_data_date_range(user_id, max_tokens=10000, created_before=None):
     Runs only the SQL window function — no nodes are loaded or decrypted.
     Returns (earliest, latest, total_tokens) or (None, None, 0).
     """
-    budget = max_tokens - 100  # header/footer reserve
+    budget = max_tokens - WINDOW_RESERVE_TOKENS
     selected_ids = _preselect_node_ids(
         user_id, budget, filter_ai_usage=True,
         created_before=created_before, chronological_order=False,
@@ -2450,8 +2469,7 @@ def build_user_export_content(
     scope=None,
     hold_others_markers=False,
     reference_titles=None,
-    newest_thread_first=False,
-    window_conditions=(),
+    window=None,
 ):
     """
     Core export logic: Build a human-readable text export of threads for a user.
@@ -2572,11 +2590,9 @@ def build_user_export_content(
                raw window of a call with tools (Peter, voice review
                2026-11-12); None, for the data download, {user_export}
                and the background jobs, keeps the text.
-        newest_thread_first: the budgeted window's threads by their
-               newest entry, newest first (the read_recent tool); default
-               oldest first. Inside a thread the order stays.
-        window_conditions: more SQL conditions on the budgeted window's
-               rows (the read_recent tool leaves out its own thread).
+        window: Optional ChosenWindow (the read_recent tool): the rows
+               the budgeted window is made of. Needs max_tokens,
+               omit_artifacts and the "authored_threads" scope.
 
     Returns:
         str or dict: Formatted export content (or None if no threads found).
@@ -2664,13 +2680,11 @@ def build_user_export_content(
         # top-level node and running the per-thread alive check on each
         # (61k rows, 61k queries) OOM-killed the 512 MB worker on a large
         # imported archive before the 10k-token budget was even consulted.
-        header_footer_tokens = 100
-        budget = max_tokens - header_footer_tokens
-        selected_ids = _preselect_node_ids(
+        budget = max_tokens - WINDOW_RESERVE_TOKENS
+        selected_ids = window.ids if window else _preselect_node_ids(
             user.id, budget, filter_ai_usage=filter_ai_usage,
             created_before=created_before, created_after=created_after,
             chronological_order=chronological_order,
-            conditions=window_conditions,
         )
         if not selected_ids:
             return None
@@ -2712,10 +2726,16 @@ def build_user_export_content(
             chronological=chronological_order,
             with_preamble=not collapse_artifacts,
             inside=quotes_inside(user.id),
+            quote_tokens=window.quote_tokens if window else None,
+            quote_note=window.quote_note if window else None,
         )
 
         # Add only the pre-selected nodes to the resolver (decrypts here)
+        prompt_ids = set()
         for node in selected_nodes:
+            if window and _is_system_prompt_node(node):
+                prompt_ids.add(node.id)
+                continue
             if node.deleted_at is not None:
                 # Its text is never read. Shown as its placeholder line
                 # only where it holds an entry's place.
@@ -2763,12 +2783,17 @@ def build_user_export_content(
 
         # Get the results
         included_ids, embedded_quotes, ai_blocked_ids = resolver.get_resolution_result()
+        if window:
+            # The entries that fit, not those only quoted in them: such a
+            # one would come back whole here, past the budget.
+            included_ids = prompt_ids | {
+                e.node_id for e in resolver.get_included_entries()}
 
         # Every row in the window renders, also in a thread whose start
         # is older than the window (#525), oldest block first.
         top_level_nodes, continued_from, shown_ids = _window_blocks(
             [n for n in selected_nodes if n.id in included_ids], places,
-            newest_first=newest_thread_first)
+            newest_first=window is not None)
     else:
         # §5a per-thread skip: drop fully-deleted threads so the export
         # doesn't show a chain of `[Node deleted by author]` placeholders
