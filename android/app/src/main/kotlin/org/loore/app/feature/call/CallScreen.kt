@@ -91,6 +91,7 @@ import org.loore.app.call.CallPermissions
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreType
+import org.loore.app.designsystem.NameOnLongPress
 import org.loore.app.feature.voice.ECG_BOX
 import org.loore.app.feature.voice.EcgView
 import org.loore.app.feature.voice.RecoveryButton
@@ -455,44 +456,51 @@ private fun CallStateText(text: String, isWord: Boolean, tag: String) {
     }
 }
 
-/** The Voice screen's round button, with its name under it. */
+/**
+ * The Voice screen's round button. Where [isNamed], its name is under it;
+ * otherwise a long press shows it.
+ */
 @Composable
 private fun CallRing(
     name: String, tag: String, onClick: () -> Unit,
     label: String = name, width: Dp = 96.dp, isQuiet: Boolean = false, enabled: Boolean = true,
-    icon: @Composable () -> Unit,
+    isNamed: Boolean = false, icon: @Composable () -> Unit,
 ) {
     val c = Loore.colors
     val touches = remember { MutableInteractionSource() }
     val isPressed by touches.collectIsPressedAsState()
-    Column(
-        Modifier
-            .widthIn(min = width, max = width)
-            .alpha(if (enabled) 1f else 0.4f)
-            .clickable(touches, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = label }
-            .testTag(tag),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
+    val ring: @Composable () -> Unit = {
+        Column(
             Modifier
-                .size(72.dp)
-                .clip(CircleShape)
-                .background(if (isPressed) c.accentGlow else Color.Transparent)
-                .border(2.dp, if (isQuiet) c.borderHover else c.accent, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) { icon() }
-        // Three stand side by side at every text size.
-        val density = LocalDensity.current
-        CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.4f))) {
-            Text(
-                name, style = LooreType.sans(13.6f, FontWeight.Light), color = c.textSecondary,
-                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, // a headset's name
-                modifier = Modifier.clearAndSetSemantics { }, // said once, by the button
-            )
+                .widthIn(min = width, max = width)
+                .alpha(if (enabled) 1f else 0.4f)
+                .clickable(touches, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+                .semantics(mergeDescendants = true) { contentDescription = label }
+                .testTag(tag),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(if (isPressed) c.accentGlow else Color.Transparent)
+                    .border(2.dp, if (isQuiet) c.borderHover else c.accent, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { icon() }
+            if (!isNamed) return@Column
+            // They stand side by side at every text size.
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.4f))) {
+                Text(
+                    name, style = LooreType.sans(13.6f, FontWeight.Light), color = c.textSecondary,
+                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics { }, // said once, by the button
+                )
+            }
         }
     }
+    if (isNamed) ring() else NameOnLongPress(name, ring)
 }
 
 @Composable
@@ -523,7 +531,7 @@ private fun CallStartButtons(state: CallScreenState, actions: CallActions) {
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         CallStateText(line, isWord = false, tag = "call.starting")
-        CallRing("Start the call", "call.start", actions.start, width = 200.dp, enabled = !isStarting) {
+        CallRing("Start the call", "call.start", actions.start, width = 200.dp, enabled = !isStarting, isNamed = true) {
             Box(Modifier.size(16.dp).clip(CircleShape).background(Loore.colors.accent))
         }
     }
@@ -556,9 +564,13 @@ private fun CallButtons(state: CallScreenState, actions: CallActions) {
             CallStateText(word, isWord = true, tag = "call.state")
             Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = aloud })
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // The room of a ring with its name under it, as before the call: on its
+        // side the screen's middle would move without it.
+        Row(Modifier.heightIn(min = 101.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (state.held != null) {
-                CallRing("Continue", "call.continue", actions.goOn, enabled = !isEnding) { RingIcon(LooreGlyphs.microphone) }
+                CallRing("Continue", "call.continue", actions.goOn, enabled = !isEnding, isNamed = true) {
+                    RingIcon(LooreGlyphs.microphone)
+                }
             } else {
                 CallRing(
                     if (isMuted) "Unmute" else "Mute", "call.mute", { actions.mute(!isMuted) }, isQuiet = !isMuted, enabled = !isEnding,

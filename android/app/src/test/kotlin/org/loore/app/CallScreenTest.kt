@@ -106,6 +106,10 @@ class CallScreenTest {
         compose.onNodeWithText("Reconnecting").assertIsDisplayed()
         assertEquals("the buttons stay in their place", end, compose.onNodeWithTag("call.end").getUnclippedBoundsInRoot())
 
+        // Icons alone: their names are not written out.
+        compose.onNodeWithContentDescription("End").assertExists()
+        compose.onNodeWithText("End").assertDoesNotExist()
+        compose.onNodeWithText("Mute").assertDoesNotExist()
         compose.onNodeWithTag("call.mute").performClick()
         compose.runOnIdle { state = live(picture(CallPicture.State.MUTED, muted = true)) }
         compose.onNodeWithContentDescription("Unmute").performClick()

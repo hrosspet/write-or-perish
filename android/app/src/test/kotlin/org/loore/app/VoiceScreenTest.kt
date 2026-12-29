@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,7 +21,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.annotation.Config
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.voice.VoiceScreen
@@ -70,6 +70,7 @@ import org.loore.core.voice.VoiceScreenModel
 import org.loore.core.voice.VoiceSessionResponse
 import org.loore.core.voice.VoiceTurnController
 import org.loore.core.voice.VoiceTurnController.State
+import org.robolectric.annotation.Config
 
 /**
  * The Voice screen under Robolectric (no emulator, no audio, no network):
@@ -273,6 +274,8 @@ class VoiceScreenTest {
         assertEquals(false, model(user = USER).offersCall)
         assertEquals("a call needs voice mode", false, model(user = USER.copy(liveCall = true, voiceModeEnabled = false)).offersCall)
         show(state(call = true), model)
+        compose.onNodeWithContentDescription("Start a call").assertExists()
+        compose.onNodeWithText("Start a call").assertDoesNotExist()
         compose.onNodeWithTag("voice.startCall").assertIsDisplayed().assertIsEnabled().performClick()
         assertEquals("the press reaches the call before its screen opens", 1, host.callPresses)
     }

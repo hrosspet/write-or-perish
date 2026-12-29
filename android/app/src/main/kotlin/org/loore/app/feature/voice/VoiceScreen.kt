@@ -53,14 +53,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.StateFlow
 import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
+import org.loore.app.designsystem.NameOnLongPress
 import org.loore.app.feature.listen.Glyphs
 import org.loore.app.feature.thread.ToolApprovalDialog
 import org.loore.core.audio.AudioTimeFormat
@@ -568,21 +569,22 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
 /** A live call instead of recording turns (`docs/LIVE-CALL.md`). Off where Record is. */
 @Composable
 private fun StartCallLink(enabled: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .padding(top = 20.dp)
-            .alpha(if (enabled) 1f else 0.5f)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp)
-            .testTag("voice.startCall"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            "Start a call",
-            style = LooreType.sans(14.4f, FontWeight.Light).copy(textDecoration = TextDecoration.Underline),
-            color = Loore.colors.textSecondary,
-        )
+    NameOnLongPress("Start a call") {
+        Box(
+            Modifier
+                .padding(top = 20.dp)
+                .alpha(if (enabled) 1f else 0.5f)
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = "Start a call" }
+                .testTag("voice.startCall"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(44.dp).border(1.dp, Loore.colors.borderHover, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(LooreGlyphs.handset, contentDescription = null, tint = Loore.colors.textSecondary, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 
