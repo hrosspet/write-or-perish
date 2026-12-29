@@ -131,8 +131,10 @@ export default function CallScreen({
             </button>
           ) : (
             <>
+              {/* It stands where Record was: the second click of a double click
+                  on Record is no Stop. */}
               <button type="button" className="call-ring" aria-label="Stop" aria-busy={isStopping}
-                onClick={() => { if (!isStopping) onStop(); }}>
+                onClick={(event) => { if (!isStopping && event.detail < 2) onStop(); }}>
                 {isStopping ? (
                   <svg className="call-spinner" width="20" height="20" viewBox="0 0 20 20"
                     aria-hidden="true">

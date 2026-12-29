@@ -252,10 +252,12 @@ export function createSession({
 
   // An entry was answered, and what comes now is the next one's. Once its
   // own recording is saved, the running one holds nothing of it any more.
+  // At an end with nothing unanswered the server drops all of it (/end).
+  let nothingLeft = false;
   const passed = ({ entryId, parentId, clean }) => {
     const cut = clean ? recorder.next() : sinceTurn;
     lettingGo = Promise.all([cut, saved[entryId], lettingGo]).then(([before, isSaved]) => (
-      isSaved ? letGo({
+      isSaved && !nothingLeft ? letGo({
         callId, session: recording, before, entryId, parentId,
       }) : null));
   };
@@ -508,6 +510,7 @@ export function createSession({
       if (callId) endCallNow(end());
       return;
     }
+    nothingLeft = !holdsWords;
     const last = end();
     // The last sound of it goes out first: onOver ends the recording.
     if (holdsWords) await within(stopped.then(() => recorder.saved()), SAVED_WITHIN_MS);

@@ -49,8 +49,11 @@ class FakeRecorder {
 
   stop() {
     this.state = 'inactive';
-    if (this.ondataavailable) this.give();
-    if (this.onstop) this.onstop();
+    if (this.silent) return;
+    setTimeout(() => {
+      if (this.ondataavailable) this.give();
+      if (this.onstop) this.onstop();
+    }, 0);
   }
 }
 
@@ -134,19 +137,71 @@ test('an ordinary recording says nothing of it', async () => {
   expect(chunks()[1]).toEqual(['1', null]);
 });
 
-test('it can be cut where an answer was heard: the number of the chunk that begins there', async () => {
+test('it is cut where an answer was heard: a new recorder begins the chunk of that number', async () => {
   const { along } = await record();
   let next;
   await act(async () => { next = await along.next(); });
   expect(next).toBe(1);
+  // On the same microphone, both for a moment; the chunk before is out.
+  expect(recorders).toHaveLength(2);
+  expect(recorders[1].stream).toBe(recorders[0].stream);
+  expect(recorders.map((r) => r.state)).toEqual(['inactive', 'recording']);
+  expect(asked).toHaveLength(1);
   await act(async () => { next = await along.next(); });
   expect(next).toBe(2);
   // Nothing was recorded since: no chunk, and the number stays.
-  recorders[0].held = '';
+  recorders[2].held = '';
   await act(async () => { next = await along.next(); });
   expect(next).toBe(2);
+  // Two that ask at once get one cut.
+  let both;
+  await act(async () => { both = await Promise.all([along.next(), along.next()]); });
+  expect(both).toEqual([3, 3]);
   await act(async () => { await along.saved(); });
-  expect(chunks().map(([index]) => index)).toEqual(['0', '1', '2']);
+  expect(chunks().map(([index]) => index)).toEqual(['0', '1', '2', '3']);
+});
+
+test('Stop during a cut stops the new recorder, and a recorder that says nothing holds nobody up', async () => {
+  jest.useFakeTimers();
+  try {
+    const hook = renderHook(() => useStreamingTranscription({}));
+    await act(async () => { await hook.result.current.startStreaming(5, { audio: SOUND, live: true }); });
+    const { along } = hook.result.current;
+    recorders[0].silent = true;
+    let next = null;
+    act(() => { along.next().then((n) => { next = n; }); });
+    let stopped = false;
+    act(() => { along.stop().then(() => { stopped = true; }); });
+    await act(async () => { jest.advanceTimersByTime(1900); });
+    expect([next, stopped]).toEqual([null, false]);
+    await act(async () => { jest.advanceTimersByTime(200); });
+    expect(next).toBe(0);
+    await act(async () => { jest.advanceTimersByTime(10); });
+    expect(recorders.map((r) => r.state)).toEqual(['inactive', 'inactive']);
+    expect(stopped).toBe(true);
+  } finally { jest.useRealTimers(); }
+});
+
+test('a browser that starts no second recorder is not cut: the words stay in one piece', async () => {
+  const { along } = await record();
+  global.MediaRecorder = class extends FakeRecorder { start() { throw new Error('one at a time'); } };
+  let next;
+  await act(async () => { next = await along.next(); });
+  expect(next).toBe(0);
+  expect(recorders[0].state).toBe('recording');
+  act(() => recorders[0].give());
+  await flush();
+  expect(chunks()).toEqual([['0', '1']]);
+});
+
+test('the microphone goes away during a cut: the recording waits, as at any other time', async () => {
+  const { along, result } = await record();
+  act(() => { along.next(); });
+  tracks[0].readyState = 'ended';
+  act(() => recorders[1].stop());
+  await flush();
+  act(() => along.goOn());
+  expect(result.current.isPaused || result.current.isInterrupted).toBe(true);
 });
 
 test('Mute silences the microphone for both, also a new one', async () => {
@@ -209,6 +264,22 @@ test('a chunk refused after Stop, because its answer ended the session, is no er
   await flush();
   expect(onError).not.toHaveBeenCalled();
   expect(result.current.sessionState).toBe('recording');
+});
+
+test('offline while the reply was made: the 404 of the recording names it', async () => {
+  const onComplete = jest.fn();
+  const { along, result } = await record({ onComplete });
+  await act(async () => { await along.stop(); });
+  along.goOn({ stopped: true });
+  mockGet.mockRejectedValue(Object.assign(new Error('gone'), {
+    response: { status: 404, data: { error: 'x', user_node_id: 11, llm_node_id: 12 } },
+  }));
+  await act(async () => { await result.current.stopStreaming({ label: 'Voice' }); });
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  await flush();
+  expect(onComplete).toHaveBeenCalledTimes(1);
+  expect(onComplete).toHaveBeenCalledWith(
+    expect.objectContaining({ llmNodeId: 12, userNodeId: 11, warning: null }));
 });
 
 test('Stop alone: finalized as ever. An answer that came to the thread meanwhile is taken', async () => {

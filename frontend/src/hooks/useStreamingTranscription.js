@@ -71,6 +71,8 @@ const CLAIM_REFUSED_MESSAGES = {
   session_not_active: CLAIM_ENDED_MESSAGE,
   session_not_found: CLAIM_ENDED_MESSAGE,
 };
+// A live conversation's recording that is in the thread, without a reply.
+const SAVED_WITHOUT_REPLY_TEXT = "What you said is saved, but Loore didn't answer it.";
 const CLAIM_FAILED_MESSAGE = 'The recording could not be continued. Please try again.';
 
 /**
@@ -560,7 +562,7 @@ export function useStreamingTranscription(options = {}) {
     getTotalChunks,
     getPartialBlob,
     getStream,
-    flushRecording,
+    cutRecording,
     setMuted,
     reacquire,
   } = useStreamingMediaRecorder({
@@ -726,6 +728,24 @@ export function useStreamingTranscription(options = {}) {
     let inFlight = false;
     let done = false;
 
+    const finish = (answer) => {
+      done = true;
+      disconnectSSE();
+      setSessionState('complete');
+      setTranscript(answer.content || '');
+      if (onCompleteRef.current) {
+        onCompleteRef.current({
+          draftId: draftIdRef.current,
+          sessionId: sessionIdRef.current,
+          content: answer.content,
+          llmNodeId: answer.llm_node_id || null,
+          userNodeId: answer.user_node_id || null,
+          warning: answer.warning || null,
+          warningCode: answer.warning_code || null,
+        });
+      }
+    };
+
     const checkStatus = async () => {
       if (cancelled || done || inFlight || !sessionIdRef.current) return;
       inFlight = true;
@@ -735,24 +755,23 @@ export function useStreamingTranscription(options = {}) {
         if (res.data.streaming_status === 'completed'
             && (res.data.content || (liveRef.current && res.data.llm_node_id))) {
           console.log('[StreamingTranscription] Polling recovery: transcription already complete');
-          done = true;
-          disconnectSSE();
-          setSessionState('complete');
-          setTranscript(res.data.content || '');
-          if (onCompleteRef.current) {
-            onCompleteRef.current({
-              draftId: draftIdRef.current,
-              sessionId: sessionIdRef.current,
-              content: res.data.content,
-              llmNodeId: res.data.llm_node_id || null,
-              userNodeId: res.data.user_node_id || null,
-              warning: res.data.warning || null,
-              warningCode: res.data.warning_code || null,
-            });
-          }
+          finish(res.data);
           return; // Done — don't schedule another poll
         }
       } catch (err) {
+        // The stream that says so removes the recording's row, also when it
+        // reached nobody (offline at that moment): the 404 names the entry
+        // and the reply.
+        const saved = err.response?.status === 404 && err.response.data;
+        if (!cancelled && saved
+            && (saved.llm_node_id || (liveRef.current && saved.user_node_id))) {
+          finish({
+            ...saved,
+            content: '',
+            warning: saved.llm_node_id ? null : SAVED_WITHOUT_REPLY_TEXT,
+          });
+          return;
+        }
         console.error('[StreamingTranscription] Polling status check failed:', err);
       } finally {
         inFlight = false;
@@ -1261,7 +1280,7 @@ export function useStreamingTranscription(options = {}) {
     session: () => sessionIdRef.current,
     stream: getStream,
     // The number of the chunk that begins now.
-    next: flushRecording,
+    next: cutRecording,
     mute: setMuted,
     // The microphone was lost: another one, or the error that says why not.
     again: async () => {
@@ -1275,7 +1294,7 @@ export function useStreamingTranscription(options = {}) {
     },
     // Everything recorded so far is on the server, or was given up.
     saved: async () => {
-      await flushRecording();
+      await cutRecording();
       await Promise.allSettled([...pendingUploadsRef.current]);
     },
     // The recording goes on without the conversation, as any does. Not when
