@@ -2,7 +2,8 @@
 // numbers in, answers out, no browser. The level of each 20 ms frame (in
 // the band of a voice) is compared with the room's own level, which is
 // learned while Loore is silent: a fan or a street raises it, quiet speech
-// in a quiet room still stands out from it.
+// in a quiet room still stands out from it. While Loore speaks it can only
+// be lower than that.
 
 export const RATE = 24000;
 export const FRAME_MS = 20;
@@ -24,8 +25,8 @@ export const VOICE = {
   // cancellation (measured on an iPhone 11, 29 December 2026): the microphone
   // is turned far below the quiet room meanwhile (from -75 to -96 dB), and
   // what leaks of the voice comes in bursts between (-40 to -55 over a
-  // second; the person's voice -22 to -33). So the room is not learned then,
-  // nor until the microphone is itself again,
+  // second; the person's voice -22 to -33). So what is learned of the room
+  // stays as it is then, and until the microphone is itself again,
   RECOVER_MS: 500,
   // and the leak is: its loudest part, at first where the loudspeaker is
   // known to leak. More than LEAK_MOST is not believed: a person must still
@@ -195,9 +196,17 @@ export function createVoiceDetector() {
     else room += Math.min(goal - room, (VOICE.LEARN_UP * FRAME_MS) / 1000);
   };
 
+  // What a voice has to stand out from now. While Loore speaks the learned
+  // room can't come down, though a fan may have stopped or the microphone may
+  // be turned down: the quietest of the last seconds counts then, or words
+  // would not be sent before Loore has finished. (That a leak stands out from
+  // it, too, is what the leak is learned for.)
+  const floor = () => (sinceLoore > frames(VOICE.RECOVER_MS) ? room
+    : Math.min(room, Math.min(...recent) + LOWEST));
+
   // Over Loore's voice, a voice that is sure is this loud.
   const needed = () => (loore ? Math.max(
-    room + VOICE.ABOVE_ROOM + VOICE.OVER_LOORE, leak + VOICE.OVER_LEAK) : NOTHING);
+    floor() + VOICE.ABOVE_ROOM + VOICE.OVER_LOORE, leak + VOICE.OVER_LEAK) : NOTHING);
 
   const learnLeak = (level) => {
     if (!loore) return;
@@ -242,10 +251,11 @@ export function createVoiceDetector() {
       recent.push(smooth);
       if (recent.length > frames(VOICE.WINDOW_MS)) recent.shift();
       learn(smooth);
+      const least = floor();
       // What is sent for its words does not depend on the leak: a soft word
       // over Loore's voice still counts by what it says.
       const more = loore ? VOICE.OVER_LOORE : 0;
-      takeTone(level, tone >= VOICE.TONE && smooth > room + VOICE.STILL_ABOVE + more,
+      takeTone(level, tone >= VOICE.TONE && smooth > least + VOICE.STILL_ABOVE + more,
         smooth >= needed());
       const isSure = countTones(2) >= VOICE.SURE_FRAMES && isLouderThanLeak();
       learnLeak(smooth);
@@ -253,7 +263,7 @@ export function createVoiceDetector() {
 
       if (!voice) {
         const risen = smooth - Math.min(...last(VOICE.RISE_MS)) >= VOICE.RISE;
-        const isOver = (x) => x > room + VOICE.ABOVE_ROOM + more && x > VOICE.FAINTEST;
+        const isOver = (x) => x > least + VOICE.ABOVE_ROOM + more && x > VOICE.FAINTEST;
         const loud = isOver(smooth);
         above = [...above, loud && (risen || above.some(Boolean))].slice(-5);
         const isLoud = above.filter(Boolean).length >= VOICE.BEGIN_FRAMES;
@@ -294,8 +304,9 @@ export function createVoiceDetector() {
       }
       // One that is sure ends with what is above the leak, or the leak would
       // keep it on.
-      const least = sure && loore ? leak + VOICE.STILL_OVER_LEAK : NOTHING;
-      quiet = smooth < Math.max(room + VOICE.STILL_ABOVE + more, least) ? quiet + 1 : 0;
+      const lasts = Math.max(least + VOICE.STILL_ABOVE + more,
+        sure && loore ? leak + VOICE.STILL_OVER_LEAK : NOTHING);
+      quiet = smooth < lasts ? quiet + 1 : 0;
       toneless = tone >= VOICE.TONE || whispers ? 0 : toneless + 1;
       const isOver = quiet >= frames(VOICE.END_MS);
       if (!isOver && toneless < frames(VOICE.TONELESS_MS)) return null;

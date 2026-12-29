@@ -51,16 +51,17 @@ The words are those the transcription wrote on the day of the recording, when ev
 
 Measured on an iPhone 11 with its loudspeaker (the app, 29 December 2026, one level a second): while Loore speaks, the system's echo cancellation turns the microphone about 20 dB below the quiet room (from -75 to -96 dB), and what leaks of Loore's voice comes in bursts of -40 to -55 dB between. The person's own voice was -22 to -33. The page learned the room all the time, took -96 for the room, and every burst for somebody speaking: Loore got quieter although nobody made a sound. Safari on an iPhone most likely uses the same echo cancellation (not measured). So:
 
-- The room is learned only while Loore is silent, from half a second after its voice on.
+- The room is learned only while Loore is silent, from half a second after its voice on. While Loore speaks, and for that half second, a sound is compared with the lower of the learned room and the quietest of the last 3 s: a fan may stop, a noise may come and go, the microphone may be turned down, and a word has to be sent all the same.
 - How loud Loore's voice comes back is learned, too (the leak): its loudest part, up by at most 5 dB a second of its voice, down by 0.3. On an iPhone or iPad it begins at -35 dB, elsewhere at nothing: with -35 a computer would have noticed only 12 of the 28 voices below. A page can't know whether a headset is connected; with one the -35 falls only by those 0.3 dB a second, and until then a soft voice stops Loore by its words.
 - Only a sound 7 dB above the leak, for three frames of its tone, makes Loore quieter or wait, and that lasts while it is 3 dB above it. **What is sent for its words does not depend on the leak:** a soft "stop" still ends the answer, by its word, about a second later.
-- When a sound that made Loore quieter was its own words, or, from the second time on, held no word (`lessSensitive`), the leak goes up by 5 dB, at most to that sound, and never above -30. A person's "mhm" changes nothing.
+- When a sound that made Loore quieter was its own words, or, from the second time on, held no word (`lessSensitive`), the leak goes up by 5 dB, at most to that sound, and never above -30. A person's "mhm" changes nothing, nor do Loore's own words that did not make it quieter.
 
 | The same sounds through the detector, before / after | |
 |---|---|
 | the iPhone's quiet room, 75 s of Loore's voice: times it got quieter | 18 / 0 |
 | the iPhone with a noise in the room, 21 s | 0 / 0 |
-| a computer: 24 real recordings of the page's sound (23 December, 41 minutes): voices that made Loore quieter | 28 / the same 28, 24 of them in the same 20 ms, three 20 ms later, one earlier |
+| a computer: 24 real recordings of the page's sound (23 December, 41 minutes): voices that made Loore quieter | 28 / the same 28, 26 of them in the same 20 ms, one 20 ms later, one earlier |
+| a computer, a noise of 2 s or a fan that stops while Loore speaks: of 16 words after it (eight synthetic voices), sent | 15 / 15 (14 / 14 right after Loore's voice) |
 | made levels, a voice over Loore 18 to 40 dB above the room: until Loore gets quieter | 140 to 180 ms / 140 to 180 ms, also the tenth time |
 
 The iPhone's levels are played as made syllables, four a second. On an iPhone a person has to reach about -28 dB before Loore's first answer to make it quieter, after three answers about -33. Not tried: Safari on a real iPhone, a headset there, an Android phone's browser (it begins with no leak, as a computer does, and learns).
