@@ -1,0 +1,428 @@
+/* Loore's voice (VoiceChoicePage): the layout of the listening page the
+   owner used, in Loore's colours and type. The accent stands for two
+   things only: a card filled with it is the voice that speaks, a card
+   outlined in it is the voice in use. Everything else stays quiet. */
+.voice-choice {
+  --voice-lit: var(--accent);
+  --voice-on-lit: var(--bg-deep);
+  --voice-on-lit-soft: #33261a;
+  --voice-mark: var(--accent);
+  --voice-side: 28px;
+  --voice-top: 56px;   /* the navigation bar */
+  --voice-foot: 100px; /* the player, about */
+  box-sizing: border-box;
+  max-width: 1176px;
+  margin: 0 auto;
+  padding: 28px var(--voice-side) calc(var(--voice-foot) + 56px);
+  font-family: var(--sans);
+  font-weight: 300;
+  color: var(--text-primary);
+}
+/* Light: the darker accent, so that words on it and in it can be read. */
+[data-theme="light"] .voice-choice {
+  --voice-lit: var(--accent-hover);
+  --voice-on-lit: var(--bg-input);
+  --voice-on-lit-soft: #f4eadb;
+  --voice-mark: color-mix(in srgb, var(--accent-hover) 88%, black);
+}
+.voice-choice button { font-family: var(--sans); font-weight: 300; }
+.voice-choice button:focus-visible,
+.voice-choice a:focus-visible {
+  outline: 2px solid var(--voice-mark);
+  outline-offset: 2px;
+}
+
+/* The words at the top, and beside them what the voices read. */
+.voice-choice-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 32px 72px; }
+.voice-choice-head > div { flex: 1 1 34rem; }
+.voice-choice-back {
+  display: inline-block;
+  padding: 4px 0;
+  font-size: 0.86rem;
+}
+.voice-choice .voice-choice-back { color: var(--text-secondary); }
+.voice-choice .voice-choice-back:hover { color: var(--text-primary); }
+.voice-choice h1 {
+  margin: 10px 0 14px;
+  font-family: var(--serif);
+  font-weight: 300;
+  font-size: clamp(2rem, 5vw, 2.75rem);
+  line-height: 1.1;
+}
+.voice-choice-head p {
+  max-width: 38rem;
+  font-size: 1rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.voice-choice .voice-choice-quiet {
+  max-width: 42rem;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.voice-choice-head .voice-choice-quiet { margin-top: 8px; }
+.voice-choice-wait { margin-top: 32px; color: var(--text-secondary); }
+.voice-choice-wait .voice-choice-button { margin-top: 12px; }
+.voice-choice-text { flex: 0 1 26rem; margin: 0; }
+.voice-choice-text figcaption { font-size: 0.88rem; color: var(--text-secondary); }
+.voice-choice-text blockquote {
+  margin: 4px 0 0;
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: 1rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.voice-choice-gone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  max-width: 42rem;
+  margin-top: 22px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-hover);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+.voice-choice-gone p { flex: 1 1 18rem; }
+
+/* Always in reach while the list scrolls: the voice in use, to hear a
+   candidate against it, and which voices are shown. */
+.voice-choice-top {
+  position: sticky;
+  top: var(--voice-top);
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 32px;
+  margin: 18px calc(-1 * var(--voice-side)) 0;
+  padding: 12px var(--voice-side);
+  background: var(--bg-deep);
+}
+.voice-choice-now { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+.voice-choice .voice-choice-in-use {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 6px 16px;
+  overflow: hidden;
+  border: 1px solid var(--voice-mark);
+  border-radius: 8px;
+  background: var(--accent-subtle);
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+.voice-choice-in-use svg { width: 11px; height: 11px; color: var(--voice-mark); }
+.voice-choice-in-use b {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.25rem;
+  line-height: 1.2;
+  color: var(--text-primary);
+}
+.voice-choice .voice-choice-in-use:hover { background: var(--accent-glow); color: var(--text-secondary); }
+.voice-choice .voice-choice-to-default {
+  min-height: 42px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-hover);
+  text-underline-offset: 0.25em;
+}
+.voice-choice .voice-choice-to-default:hover { color: var(--text-primary); }
+.voice-choice-sexes {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.voice-choice .voice-choice-sexes button {
+  min-height: 40px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+.voice-choice .voice-choice-sexes button:hover { color: var(--text-primary); }
+.voice-choice .voice-choice-sexes button[aria-pressed="true"] {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+/* The voices. */
+.voice-choice section { margin-top: 14px; }
+.voice-choice section + section { margin-top: 48px; }
+.voice-choice h2 {
+  margin: 0 0 2px;
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 1.6rem;
+  line-height: 1.25;
+}
+.voice-choice-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(252px, 1fr));
+  gap: 9px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.voice-choice-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+/* Brought into view, or reached with the Tab key, a voice stands between the
+   bar above and the player below, clear of a message over the player. */
+.voice-choice-card,
+.voice-choice-card button {
+  scroll-margin: calc(var(--voice-top) + 78px) 0 calc(var(--voice-foot) + 66px);
+}
+.voice-choice .voice-choice-say {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 9px 12px 11px 16px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+.voice-choice .voice-choice-say:hover { background: none; color: inherit; }
+.voice-choice .voice-choice-say:focus-visible { outline-offset: -3px; }
+.voice-choice-say b {
+  display: block;
+  font-family: var(--serif);
+  font-weight: 600;
+  font-size: 1.35rem;
+  line-height: 1.25;
+}
+.voice-choice-say small { display: block; font-size: 0.84rem; line-height: 1.4; color: var(--text-secondary); }
+/* Heard already: the name steps back, so what is new stands out. */
+.voice-choice-card[data-heard] b { font-weight: 400; }
+.voice-choice-default {
+  margin-left: 9px;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+@media (hover: hover) {
+  .voice-choice-card:hover { background: var(--bg-card); }
+}
+.voice-choice-card[data-current] { border-color: var(--text-muted); background: var(--bg-card); }
+.voice-choice-card[data-in-use] {
+  border-color: var(--voice-mark);
+  background: linear-gradient(var(--accent-subtle), var(--accent-subtle)), var(--bg-surface);
+}
+.voice-choice-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding-right: 16px;
+  font-size: 0.84rem;
+  font-weight: 400;
+  color: var(--voice-mark);
+}
+.voice-choice-mark svg { width: 12px; height: 12px; }
+.voice-choice .voice-choice-take {
+  flex: none;
+  min-width: 56px;
+  min-height: 40px;
+  margin-right: 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--voice-mark);
+  background: none;
+  color: var(--voice-mark);
+  font-size: 0.88rem;
+}
+.voice-choice .voice-choice-take:hover { background: var(--accent-subtle); color: var(--voice-mark); }
+
+/* The one light on the page: the voice that speaks. */
+.voice-choice-card[data-sounding],
+.voice-choice .voice-choice-in-use[data-sounding] {
+  border-color: var(--voice-lit);
+  background: var(--voice-lit);
+  color: var(--voice-on-lit);
+  box-shadow: 0 0 28px var(--accent-glow);
+}
+[data-sounding] .voice-choice-say small,
+[data-sounding] .voice-choice-default,
+[data-sounding] .voice-choice-mark,
+.voice-choice-in-use[data-sounding] > span,
+.voice-choice-in-use[data-sounding] .voice-choice-key { color: var(--voice-on-lit-soft); }
+.voice-choice-in-use[data-sounding] b,
+.voice-choice-in-use[data-sounding] svg { color: var(--voice-on-lit); }
+.voice-choice [data-sounding] .voice-choice-take {
+  border-color: var(--voice-on-lit);
+  color: var(--voice-on-lit);
+}
+.voice-choice [data-sounding] .voice-choice-take:hover { background: var(--voice-on-lit); color: var(--voice-lit); }
+.voice-choice [data-sounding] button:focus-visible,
+.voice-choice .voice-choice-in-use[data-sounding]:focus-visible { outline-color: var(--voice-on-lit); outline-offset: -4px; }
+/* How far it has read. */
+.voice-choice-card > i,
+.voice-choice-in-use > i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--voice-on-lit-soft);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.25s linear;
+}
+
+/* The player at the foot, above the app's own floating player if there is one. */
+.voice-choice-foot {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--floating-player-offset, 0px);
+  z-index: 4;
+}
+.voice-choice-says {
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+.voice-choice-says p {
+  max-width: 38rem;
+  margin-bottom: 12px;
+  padding: 10px 18px;
+  border: 1px solid var(--border-hover);
+  border-radius: 8px;
+  background: var(--bg-card);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.voice-choice-says p[data-problem] { border-color: var(--error); }
+.voice-choice-player {
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.voice-choice-player > div {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(9.5rem, auto);
+  align-items: center;
+  gap: 8px 22px;
+  max-width: 1176px;
+  min-height: 84px;
+  margin: 0 auto;
+  padding: 10px var(--voice-side) 12px;
+}
+.voice-choice-what { min-width: 0; font-size: 0.86rem; line-height: 1.4; color: var(--text-secondary); }
+.voice-choice-what p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-choice-what .voice-choice-name {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.45rem;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+.voice-choice-row { display: flex; gap: 8px; }
+.voice-choice .voice-choice-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 14px;
+  border: 1px solid var(--border-hover);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.voice-choice .voice-choice-button:hover { background: var(--bg-card); }
+.voice-choice .voice-choice-button[aria-pressed="true"] { background: var(--bg-card); border-color: var(--text-secondary); }
+.voice-choice .voice-choice-use {
+  border-color: var(--voice-mark);
+  color: var(--voice-mark);
+  font-weight: 400;
+}
+.voice-choice .voice-choice-use:hover { background: var(--accent-subtle); }
+.voice-choice .voice-choice-use[aria-disabled] { cursor: default; }
+.voice-choice .voice-choice-use[data-in-use] { border-color: transparent; background: none; }
+.voice-choice-use svg { width: 12px; height: 12px; }
+.voice-choice-key {
+  padding: 0 5px;
+  border: 1px solid var(--border-hover);
+  border-radius: 4px;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.voice-choice-in-use[data-sounding] .voice-choice-key { border-color: currentColor; }
+/* Keys are named where there is a keyboard and room for them. */
+@media (max-width: 1120px), (hover: none) {
+  .voice-choice-key { display: none; }
+}
+@media (max-width: 900px) {
+  .voice-choice-long { display: none; }
+  .voice-choice-head { display: block; }
+  .voice-choice-text { max-width: 38rem; margin-top: 20px; }
+}
+
+@media (max-width: 720px) {
+  .voice-choice {
+    --voice-side: 16px;
+    --voice-foot: 128px;
+    padding-top: 14px;
+  }
+  .voice-choice-text { display: none; }
+  /* The voice in use stays at the top; which voices are shown scrolls away. */
+  .voice-choice-top { display: contents; }
+  .voice-choice-sexes { width: max-content; margin-top: 4px; }
+  .voice-choice-now {
+    position: sticky;
+    top: var(--voice-top);
+    z-index: 3;
+    justify-content: space-between;
+    margin: 10px calc(-1 * var(--voice-side)) 0;
+    padding: 8px var(--voice-side);
+    background: var(--bg-deep);
+  }
+  .voice-choice-cards { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .voice-choice-player > div {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px 12px;
+    padding-top: 9px;
+  }
+  .voice-choice-row { grid-row: 2; grid-column: 1 / -1; gap: 7px; }
+  .voice-choice-row .voice-choice-button { flex: 1 1 auto; min-height: 44px; padding: 6px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-choice button,
+  .voice-choice-card > i,
+  .voice-choice-in-use > i { transition: none; }
+}

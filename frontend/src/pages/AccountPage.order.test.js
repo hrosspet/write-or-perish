@@ -20,6 +20,7 @@ jest.mock('../components/ModelSelector', () => () => null);
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import api from '../api';
 import AccountPage from './AccountPage';
 import { TWEET_SEED_LABEL } from '../utils/tweetSeed';
 
@@ -52,6 +53,17 @@ test('the settings come in this order, privacy and AI usage together', () => {
       & Node.DOCUMENT_POSITION_FOLLOWING;
     expect([ORDER[i - 1], ORDER[i], Boolean(follows)]).toEqual([ORDER[i - 1], ORDER[i], true]);
   }
+});
+
+test("Loore's voice stands between the default model and the background tasks", async () => {
+  mockUserCtx = { user, setUser: jest.fn() };
+  api.get.mockImplementation((path) => (path === '/voices'
+    ? Promise.resolve({ data: { current: null, default: 's', voices: [{ id: 's', name: 'Seraphina' }] } })
+    : new Promise(() => {})));
+  render(<MemoryRouter><AccountPage /></MemoryRouter>);
+  const voice = (await screen.findByText("Loore's voice")).parentElement;
+  expect(voice.previousElementSibling).toHaveTextContent('Default model');
+  expect(voice.nextElementSibling).toHaveTextContent('Background tasks');
 });
 
 test('without Glean, External references and Public sharing nothing else moves', () => {
