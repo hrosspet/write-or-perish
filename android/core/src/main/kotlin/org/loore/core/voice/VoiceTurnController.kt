@@ -22,6 +22,7 @@ import org.loore.core.audio.PcmSource
 import org.loore.core.audio.RecordingDevice
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.ToneSynth
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.audio.VoiceRecorder
 import org.loore.core.call.CallAlone
@@ -407,7 +408,7 @@ class VoiceTurnController(
     /** Something that was said is only in an interrupted recording: the owner looks for it, to offer it. */
     var onInterruptedLeft: (() -> Unit)? = null
 
-    /** Left before the server had opened the recording: what was heard, the node it goes under, and the AI usage. */
+    /** Left before the server had opened the recording, or it could not be reached: what was heard, the node it goes under, and the AI usage. */
     var onLeftUnopened: ((PcmSource, Int?, String) -> Unit)? = null
 
     /** Whether the app is in the foreground; the glean wait counts its limits only then. */
@@ -727,7 +728,7 @@ class VoiceTurnController(
                 val error = result.exceptionOrNull()
                 if (error != null) {
                     if (gen != generation) return@launch
-                    startRefused(error, parentId, gen)
+                    startRefused(error, parentId, usage, gen)
                     return@launch
                 }
                 sid = result.getOrThrow().sessionId
@@ -950,7 +951,7 @@ class VoiceTurnController(
     }
 
     /** `streaming/init` refused (no session exists and the microphone never opened). */
-    private suspend fun startRefused(error: Throwable, parentId: Int?, gen: Int) {
+    private suspend fun startRefused(error: Throwable, parentId: Int?, usage: String, gen: Int) {
         val block = VoiceAIBlock.from(error, if (threadParentId == null) VoiceAIBlock.Scope.ACCOUNT else VoiceAIBlock.Scope.THREAD)
         when {
             (error as? ApiError)?.isSpendCap == true -> {
@@ -992,7 +993,18 @@ class VoiceTurnController(
                 audio.refreshNowPlaying()
                 speakThenDeactivate(SpokenRefusal.APPROVAL_WAITING)
             }
-            else -> failStart((error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE)
+            else -> {
+                // The microphone was on already: what was said is not lost with a server that can't be reached.
+                val kept = if (UnopenedRecordings.isRefusal(error)) null else live?.takeKept()
+                kept?.let { onLeftUnopened?.invoke(it, parentId, usage) }
+                failStart(
+                    if (kept != null) {
+                        SAID_IS_KEPT_MESSAGE
+                    } else {
+                        (error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE
+                    },
+                )
+            }
         }
     }
 
@@ -2660,6 +2672,9 @@ class VoiceTurnController(
         private const val ANNOUNCEMENT_POLL_MS = 50L
 
         const val START_FAILED_MESSAGE = "Could not start recording. Please try again."
+
+        /** In its place when the microphone had heard something before the start failed. */
+        const val SAID_IS_KEPT_MESSAGE = "Loore can't be reached right now. What you said is kept and will be sent later."
         const val MICROPHONE_FAILED_MESSAGE =
             "The microphone could not start. Close other apps using it (calls, voice memos) and try again."
         const val OTHER_FORMAT_MESSAGE = "This recording was started in a browser that records in another format, " +

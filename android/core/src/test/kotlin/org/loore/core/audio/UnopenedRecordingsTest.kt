@@ -172,6 +172,18 @@ class UnopenedRecordingsTest {
         assertEquals(0, offered)
     }
 
+    /** The entry it was said under is deleted meanwhile: it becomes a recording of its own. */
+    @Test
+    fun aDeletedThreadDoesNotTakeTheWordsWithIt() = runTest {
+        server.answers += listOf(answers(404, """{"error":"Not found"}"""), opens)
+        val (_, unopened) = app()
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        assertEquals(listOf<Pair<Int?, String>>(7 to "chat", null to "chat"), server.asked)
+        assertEquals(1, offered)
+        assertTrue(refused.isEmpty())
+    }
+
     @Test
     fun whatMayPassIsNoRefusal() = runTest {
         server.answers += listOf(answers(429, """{"error":"Slow down."}"""), answers(408, "{}"), answers(502, ""), opens)

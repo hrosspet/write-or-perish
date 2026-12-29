@@ -21,7 +21,7 @@ import kotlin.coroutines.CoroutineContext
 
 /**
  * What was said before the server had opened a recording for it, when Voice was left
- * meanwhile (docs/LIVE-CALL.md). It is written to the phone's storage as the usual
+ * meanwhile or the server could not be reached (docs/LIVE-CALL.md). It is written to the phone's storage as the usual
  * pieces. A recording is opened for it as soon as the server does that, the usual queue
  * sends the pieces, and it is offered as unfinished, like any recording that was left.
  *
@@ -126,14 +126,19 @@ class UnopenedRecordings(
 
     /** False: the server could not be reached, or could not do it now. */
     private suspend fun send(name: String, recording: Recording): Boolean {
-        val answer = runCatching { backend.startSession(recording.parentId, recording.aiUsage) }
+        var answer = runCatching { backend.startSession(recording.parentId, recording.aiUsage) }
+        if (recording.parentId != null && (answer.exceptionOrNull() as? ApiError)?.isNotFound == true) {
+            // The entry it was said under is deleted: the words don't go with it.
+            answer = runCatching { backend.startSession(null, recording.aiUsage) }
+        }
         val error = answer.exceptionOrNull()
         if (error != null) {
             if (error is CancellationException) throw error
-            if (error !is ApiError || !isRefusal(error)) return false
-            notes.note("unopened recording: refused (${error.status} ${error.code ?: ""})")
+            if (!isRefusal(error)) return false
+            val refusal = error as ApiError
+            notes.note("unopened recording: refused (${refusal.status} ${refusal.code ?: ""})")
             forget(name)
-            onRefused(error.userMessage(error.message ?: ""))
+            onRefused(refusal.userMessage(refusal.message ?: ""))
             return true
         }
         val sid = answer.getOrThrow().sessionId
@@ -149,16 +154,6 @@ class UnopenedRecordings(
         }
         onOffered()
         return true
-    }
-
-    /** Pressing Record again would not help either. Signed out (401) is none: it waits for its account. */
-    private fun isRefusal(error: ApiError): Boolean {
-        val status = error.status ?: return false
-        return when (status) {
-            401, 408 -> false
-            429 -> error.code == TOO_MANY_RECORDINGS_CODE
-            else -> status in 400..499
-        }
     }
 
     private fun pieces(sound: PcmSource): List<RecordedChunk> {
@@ -213,6 +208,16 @@ class UnopenedRecordings(
         val WAITS_SECONDS = listOf(0.0, 2.0, 6.0, 20.0, 60.0)
         const val TOO_MANY_RECORDINGS_CODE = "too_many_recordings"
         private const val ABOUT = "recording.json"
+
+        /** Pressing Record again would not help either. Signed out (401) is none: it waits for its account. */
+        fun isRefusal(error: Throwable): Boolean {
+            val status = (error as? ApiError)?.status ?: return false
+            return when (status) {
+                401, 408 -> false
+                429 -> error.code == TOO_MANY_RECORDINGS_CODE
+                else -> status in 400..499
+            }
+        }
         private const val PIECE = ".piece"
     }
 }

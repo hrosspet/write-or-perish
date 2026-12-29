@@ -13,6 +13,7 @@ import org.loore.core.call.CallAlone
 import org.loore.core.call.CallControllerTest
 import org.loore.core.call.CallEndReason
 import org.loore.core.call.CallOver
+import org.loore.core.net.ApiError
 import org.loore.core.voice.VoiceTurnController.Phase
 import org.loore.core.voice.VoiceTurnController.State
 
@@ -257,6 +258,47 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertEquals(1, notices.toasts.size)
         assertEquals(listOf("press 50", "stop early", "reset"), live.calls)
         assertTrue(recorder.calls.none { it.startsWith("start") })
+    }
+
+    /** The server can't be reached while they are still there: what they said waits on the phone, and they are told so. */
+    @Test
+    fun aStartThatFailsKeepsWhatWasSaid() = test {
+        for (error in listOf(apiError(503, "{}"), ApiError.Transport(ApiError.TransportKind.OFFLINE, "timeout"))) {
+            live.calls.clear()
+            notices.toasts.clear()
+            val kept = CallControllerTest.Microphone()
+            live.kept = kept
+            val waiting = mutableListOf<Triple<PcmSource, Int?, String>>()
+            turn.onLeftUnopened = { sound, parentId, usage -> waiting += Triple(sound, parentId, usage) }
+            backend.startDelay = 4.0
+            backend.startResult = Result.failure(error)
+            turn.live = live
+            turn.start()
+            wait("failed", timeout = 5.0) { turn.state == State.IDLE }
+            assertEquals(listOf(Triple<PcmSource, Int?, String>(kept, 50, "chat")), waiting)
+            assertEquals(listOf(VoiceTurnController.SAID_IS_KEPT_MESSAGE), notices.toasts)
+            assertTrue(turn.hasError)
+            assertEquals(listOf("press 50", "take kept", "reset"), live.calls)
+        }
+    }
+
+    /** Too little to keep, or the server's refusal: today's message, and nothing waits. */
+    @Test
+    fun aStartThatFailsWithNothingToKeepIsAsBefore() = test {
+        turn.onLeftUnopened = { _, _, _ -> error("nothing is kept") }
+        turn.live = live
+        backend.startResult = Result.failure(apiError(503, "{}"))
+        turn.start()
+        wait("failed") { turn.state == State.IDLE }
+        assertEquals(1, notices.toasts.size)
+        assertFalse(VoiceTurnController.SAID_IS_KEPT_MESSAGE in notices.toasts)
+
+        live.kept = CallControllerTest.Microphone()
+        backend.startResult = Result.failure(apiError(429, """{"error":"Too many recordings.","code":"too_many_recordings"}"""))
+        turn.start()
+        wait("refused") { turn.state == State.IDLE }
+        assertEquals("Too many recordings.", notices.toasts.last())
+        assertFalse("take kept" in live.calls)
     }
 
     /** Without the conversation the microphone is not on yet: there is nothing to stop. */
