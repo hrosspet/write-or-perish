@@ -26,7 +26,7 @@ from datetime import datetime
 from sqlalchemy.exc import IntegrityError
 
 from backend.extensions import db
-from backend.models import Draft, NodeTranscriptChunk
+from backend.models import Draft, Node, NodeTranscriptChunk
 from backend.utils import audio_storage, recording_limits
 from backend.utils.audio_storage import is_storage_id, storage_path
 
@@ -152,11 +152,45 @@ def drop(draft):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def waits_for_sound(draft):
+    """Whether the recording was over with Stop's answer in the thread
+    (``close``): its row and its sound stay until the entry has its own
+    recording (tasks/call_recording). One that was finalized has given its
+    sound to the entry, and its chunks name it."""
+    from backend.utils.live_call import linked_entry
+    return linked_entry(draft.session_id, draft.user_id) is not None \
+        and NodeTranscriptChunk.query.filter(
+            NodeTranscriptChunk.session_id == draft.session_id,
+            NodeTranscriptChunk.node_id.isnot(None)).first() is None
+
+
+def saved_as(session_id, user_id):
+    """Where a recording is that is over and has no row any more: the ids
+    of its entry and of Loore's answer to it, as far as there are any. A
+    page that was offline when they were made asks for them."""
+    from backend.utils.live_call import linked_entry
+    chunk = NodeTranscriptChunk.query.filter(
+        NodeTranscriptChunk.session_id == session_id,
+        NodeTranscriptChunk.node_id.isnot(None)).first()
+    linked = linked_entry(session_id, user_id) if chunk is None else None
+    entry_id = chunk.node_id if chunk else linked[1] if linked else None
+    entry = db.session.get(Node, entry_id) if entry_id else None
+    if entry is None or entry.user_id != user_id \
+            or entry.deleted_at is not None:
+        return {}
+    reply = Node.query.filter_by(
+        parent_id=entry.id, node_type="llm", human_owner_id=user_id,
+        deleted_at=None).order_by(Node.id.desc()).first()
+    return {"user_node_id": entry.id,
+            **({"llm_node_id": reply.id} if reply else {})}
+
+
 def merged_sound(draft):
     """The sound the recording still holds as one file, or None:
     (path of a temporary file, its extension). The caller deletes it."""
     from backend.utils.encryption import decrypt_file_to_temp
-    from backend.utils.webm_utils import concat_fragmented_media
+    from backend.utils.webm_utils import (
+        concat_audio_files, concat_fragmented_media)
     ext = (".mp4" if (draft.streaming_mime_type or "").startswith("audio/mp4")
            else ".webm")
     folder, temporary = session_folder(draft), []
@@ -171,15 +205,31 @@ def merged_sound(draft):
             NodeTranscriptChunk.chunk_index).filter(
             NodeTranscriptChunk.session_id == draft.session_id, not_let_go())
             .order_by(NodeTranscriptChunk.chunk_index)]
-        paths = [p for p in (readable(f"chunk_{i:04d}{ext}")
-                             for i in indexes) if p]
-        if not paths:
-            return None
         # A recorder that was started again brings its own stream header
-        # (#124); one conversation has one recorder, so one is enough.
-        init = readable(f"init{ext}") if indexes[0] > 0 else None
-        return concat_fragmented_media(
-            paths, init_segment_path=init, output_suffix=ext), ext
+        # (#124), and every cut starts it again: a stream each.
+        streams = []
+        for i in indexes:
+            path = readable(f"chunk_{i:04d}{ext}")
+            if path is None:
+                continue
+            own = readable(f"init.{i}{ext}") if i > 0 else None
+            if own or not streams:
+                streams.append(
+                    (own or (readable(f"init{ext}") if i > 0 else None), []))
+            streams[-1][1].append(path)
+        if not streams:
+            return None
+        parts = []
+        for init, paths in streams:
+            parts.append(concat_fragmented_media(
+                paths, init_segment_path=init, output_suffix=ext))
+            temporary.append(parts[-1])
+        if len(parts) == 1:
+            temporary.remove(parts[0])
+            return parts[0], ext
+        return concat_audio_files(
+            parts, output_suffix=ext,
+            reencode_codec="aac" if ext == ".mp4" else None), ext
     finally:
         for path in temporary:
             try:

@@ -1765,7 +1765,11 @@ def get_streaming_status(session_id):
     ).first()
 
     if not draft:
-        return jsonify({"error": "Streaming session not found"}), 404
+        # The stream that told a page of its reply removes the row, also
+        # when the page was offline and never heard it.
+        return jsonify({"error": "Streaming session not found",
+                        **call_recording.saved_as(session_id,
+                                                  current_user.id)}), 404
 
     # Get all chunks
     chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(

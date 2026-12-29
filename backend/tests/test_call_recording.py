@@ -4,6 +4,9 @@ were said in, and the task after Stop keeps its sound
 (utils/call_recording, tasks/call_recording)."""
 import importlib
 import json
+import os
+import shutil
+import subprocess
 import sys
 from datetime import datetime
 from unittest.mock import MagicMock
@@ -81,6 +84,10 @@ def _finalize(st, user, total, parent):  # noqa: F811
     assert result["status"] == "completed", result
     _db.session.expire_all()
     return Draft.query.filter_by(session_id=SESSION).first()
+
+
+def db_get(node_id):
+    return _db.session.get(Node, node_id)
 
 
 def _entries(user):
@@ -196,3 +203,85 @@ class TestTheTaskAfterStop:
         assert task.keep_call_recording(SESSION, entry.id) == {
             "status": "gone"}
         assert Draft.query.count() == 1
+
+
+class TestWhereItIsWhenItIsOver:
+    """The stream that tells a page of its reply takes the recording's row
+    away, also when it reached nobody."""
+
+    def test_a_finalized_one(self, st, alice):  # noqa: F811
+        call, entry, reply, _ = _entry(alice, "Hello.")
+        draft, total = _rest(alice, ["More words."], reply, let_go=1)
+        draft = _finalize(st, alice, total, reply)
+        # Its sound went to the entry: nothing waits for it.
+        assert not call_recording.waits_for_sound(draft)
+        answer = db_get(draft.llm_node_id)
+        _db.session.delete(draft)
+        _db.session.commit()
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "user_node_id": answer.parent_id, "llm_node_id": answer.id}
+        assert db_get(answer.parent_id).get_content() == "More words."
+        assert call_recording.saved_as(SESSION, alice.id + 1) == {}
+
+    def test_one_whose_words_the_conversation_sent(self, st, alice):  # noqa
+        call, entry, reply, _ = _entry(alice, "Hello.")
+        draft, _ = _rest(alice, ["Hello."])
+        live_call.link_recording(SESSION, call, entry.id)
+        call_recording.close(draft, reply.id)
+        _db.session.commit()
+        # Its row stays until the entry has a recording of its own.
+        assert call_recording.waits_for_sound(draft)
+        call_recording.drop(draft)
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "user_node_id": entry.id, "llm_node_id": reply.id}
+        reply.deleted_at = datetime.utcnow()
+        _db.session.commit()
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "user_node_id": entry.id}
+        entry.deleted_at = datetime.utcnow()
+        _db.session.commit()
+        assert call_recording.saved_as(SESSION, alice.id) == {}
+
+    def test_a_recording_without_a_call(self, st, alice):  # noqa: F811
+        draft, _ = _rest(alice, ["words"])
+        assert not call_recording.waits_for_sound(draft)
+        assert call_recording.saved_as(SESSION, alice.id) == {}
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                    reason="needs ffmpeg")
+def test_the_sound_after_two_cuts_is_one_file(st, alice, tmp_path):  # noqa
+    """Every cut starts the recorder again: chunks 1 and 2 are a stream of
+    their own, and so is chunk 3. Chunk 0 was let go of."""
+    from backend.utils.webm_utils import (
+        extract_webm_init_segment, find_all_cluster_offsets)
+
+    def recorded(seconds):
+        path = tmp_path / f"{seconds}.webm"
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+             f"sine=duration={seconds}", "-c:a", "libopus",
+             "-cluster_time_limit", "1000", str(path)], check=True)
+        return path.read_bytes()
+
+    draft, _ = _rest(alice, ["", "", ""], let_go=1)
+    folder = call_recording.session_folder(draft)
+    folder.mkdir(parents=True)
+    first, second = recorded(4), recorded(2)
+    (folder / "init.webm").write_bytes(extract_webm_init_segment(first))
+    middle = find_all_cluster_offsets(first)[2]
+    (folder / "chunk_0001.webm").write_bytes(first[:middle])
+    (folder / "init.1.webm").write_bytes(extract_webm_init_segment(first))
+    (folder / "chunk_0002.webm").write_bytes(first[middle:])
+    (folder / "chunk_0003.webm").write_bytes(second)
+    (folder / "init.3.webm").write_bytes(extract_webm_init_segment(second))
+    path, ext = call_recording.merged_sound(draft)
+    try:
+        # Decoded: what is there to hear.
+        sound = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-i", path, "-ar", "8000",
+             "-ac", "1", "-f", "s16le", "-"], capture_output=True, check=True)
+        assert ext == ".webm"
+        assert len(sound.stdout) / 16000 == pytest.approx(6, abs=0.2)
+    finally:
+        os.unlink(path)
