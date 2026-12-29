@@ -68,7 +68,7 @@ The two requests of steps 2 and 4 begin with the same bytes, so the second one r
 
 What ends at a `{...}` mark is a **piece**: a sentence, or two or three that can only be understood together. It is stored with the ids of all entries it was written from, and it is the least that can be missing.
 
-- An entry is deleted, set to None or withheld: every piece that was written from it goes, whether it quotes the entry or only tells something from it. So no sentence is left with a hole in it, and nothing the entry told stays on the page. "[…]" stands in its place, and a line above the text says why. A paragraph or a section without a piece left goes with its heading.
+- An entry is deleted, set to None or withheld: every piece that was written from it goes, whether it quotes the entry or only tells something from it. So no sentence is left with a hole in it, and nothing the entry told stays on the page. "[…]" stands in its place, also for a whole paragraph, and a line above the text says why. A section without a piece left goes with its heading, which would tell what it was about.
 - An entry is edited: a piece that quotes it stays as long as the words stand there. One that only tells something from it goes, because nobody has looked again whether it is still so.
 - That the rest can be read without a piece is part of the writer's instructions: a sentence that begins with "he" or "that evening" shares its mark with the one before it, and the next one names the person again. The second reader leaves out each piece in thought and joins those that need each other; joined pieces stay or go together.
 - Opened to AI again, an entry brings its pieces back.

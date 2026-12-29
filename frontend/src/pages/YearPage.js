@@ -487,7 +487,7 @@ function Review({ page, review, edit }) {
       {review.something_gone && (
         <p className="year-small" role="note">
           Something that stood here is gone, because an entry it was written from was deleted,
-          changed or set to AI usage None. […] stands in its place.
+          changed or set to AI usage None. Inside a section […] stands in its place.
         </p>
       )}
       <article className="year-text">

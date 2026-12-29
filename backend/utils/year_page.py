@@ -426,16 +426,19 @@ def _entries_of(user, data):
 
 def _shown_section(s, entries):
     """A stored section as it may be shown. In "paragraphs" stands None
-    once wherever pieces are gone. Without a piece of it left it has no
-    heading either: that says what the pieces were about."""
+    once wherever pieces are gone, also in place of a whole paragraph.
+    Without a piece of it left it has no heading either: that says what
+    the pieces were about."""
     paragraphs, whole = [], True
     for paragraph in s["paragraphs"]:
         now = [entries.piece(p) for p in paragraph]
         whole = whole and None not in now
         now = [p for i, p in enumerate(now)
                if p is not None or not i or now[i - 1] is not None]
-        if any(now):
+        if any(now) or not paragraphs or paragraphs[-1][-1] is not None:
             paragraphs.append(now)
+    if not any(p for paragraph in paragraphs for p in paragraph):
+        paragraphs = []
     return {"id": s["id"], "kind": s["kind"],
             "heading": s["heading"] if paragraphs else None,
             "paragraphs": paragraphs,
@@ -550,7 +553,8 @@ def _export_version(user, row, is_newest):
     if page["something_gone"]:
         blocks.append("Something that stood here is gone, because an entry "
                       "it was written from was deleted, changed or set to "
-                      "AI usage None. \"[...]\" stands in its place.")
+                      "AI usage None. Inside a section \"[...]\" stands in "
+                      "its place.")
     for s in page["sections"]:
         if s["out"]:
             continue
@@ -723,13 +727,13 @@ def _forgotten(data):
     there = {str(n) for n in _text_there(_rests_on(data))}
     kept = []
     for s in data["sections"]:
-        s["paragraphs"] = [some for paragraph in s["paragraphs"] if any(
-            some := [p if p and set(p["rests_on"]) <= there else None
-                     for p in paragraph])]
-        if s["paragraphs"]:
+        s["paragraphs"] = [
+            [p if p and set(p["rests_on"]) <= there else None
+             for p in paragraph] for paragraph in s["paragraphs"]]
+        if any(p for paragraph in s["paragraphs"] for p in paragraph):
             kept.append(s)
         elif s.get("own"):
-            kept.append({**s, "heading": None})
+            kept.append({**s, "heading": None, "paragraphs": []})
     data["sections"] = kept
     if not {str(n) for n in (data.get("question") or {}).get(
             "rests_on") or []} <= there:

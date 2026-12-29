@@ -730,6 +730,19 @@ def test_a_changed_entry_keeps_its_quote_while_the_words_stand(
     assert "without you now" not in everything(page)
 
 
+def test_a_whole_paragraph_that_is_gone_leaves_a_mark(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch, draft(p4="It rained. {4}"))
+    left = "Six people came in June. It rained.\n\n[...]"
+    close(DAY, "none")
+    assert yp.plain_text(section(yp.shown(ines, row), "The café")) == left
+    # Also when the entry is purged later.
+    purge(DAY)
+    assert yp.forget_deleted() == (1, 0)
+    assert yp.plain_text(section(yp.shown(ines, fresh(row)),
+                                 "The café")) == left
+
+
 def test_an_entry_opened_again_brings_its_pieces_back(
         app, ines, monkeypatch):
     row = made(app, ines, monkeypatch)

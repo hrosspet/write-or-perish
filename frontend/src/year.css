@@ -86,7 +86,7 @@
 .year-entry-head a:hover { color: var(--accent-hover); }
 .year-entry-head > span:last-child { display: flex; align-items: baseline; gap: 1.2em; flex-shrink: 0; }
 .year-entry-text { display: block; white-space: pre-wrap; max-height: 60vh; overflow-y: auto; }
-.year-entry-text mark { background: none; color: var(--text-primary); }
+.year-entry-text mark { background: none; padding: 0; color: var(--text-primary); }
 
 /* What is small: the person's answers, and what stands around the text. */
 .year-page .year-small { font-size: 0.75rem; line-height: 1.6; color: var(--text-muted); }
