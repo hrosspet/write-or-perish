@@ -839,7 +839,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // connect-before-pending race.
   const advanceChain = useCallback((nextId) => {
     pendingContinuationRef.current = null;
-    continuingChainRef.current = true;
+    // Nothing of it was queued (all of it was heard before Stop): the next
+    // step begins the queue, and with it the playing.
+    continuingChainRef.current = queueLengthRef.current > 0;
     awaitingNextNodeRef.current = true;
     // Deliberately NOT clearing ttsTriggeredForNodeRef here: it still
     // holds the JUST-TTS'd node's id, which keeps the trigger effect from
@@ -1384,6 +1386,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         audio.stop();
         if (onEntrySavedRef.current) onEntrySavedRef.current();
         heardLiveRef.current = how.heard || [];
+        queueLengthRef.current = 0;
         voiceTiming.setTurnNode(how.replyId);
         voiceTiming.mark('llm_node_known');
         setLlmNodeId(how.replyId);
