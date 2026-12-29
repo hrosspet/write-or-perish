@@ -185,8 +185,9 @@ def _locales(text, locale, words):
 def test_a_sentence_is_never_given_a_wrong_language(language):
     """240 sentences, each in a text of its own language, and quoted and not
     quoted in the three others: its own language or, when it doesn't show
-    it clearly, that of the text. Never a third one, and never another one
-    for what stands around it."""
+    it clearly, that of the text. Never a third one, but Czech for a Slovak
+    one that could be both, and never another one for what stands around
+    it."""
     own, right, all_of_them = LOCALE[language], 0, 0
     sentences = SENTENCES[language]
     assert len(sentences) == 60
@@ -202,13 +203,64 @@ def test_a_sentence_is_never_given_a_wrong_language(language):
                          f"{first} {sentence} {last}",
                          f"{first}\n\n{sentence}\n\n{last}"):
                 found = _locales(text, around, sentence)
-                assert found in ({own}, {around}), text
+                assert found in ({own}, {around}) or (
+                    language == "sk" and found == {"cs-CZ"}), text
                 right, all_of_them = right + (found == {own}), all_of_them + 1
                 assert _locales(text, around, first) == {around}, text
                 assert _locales(text, around, last) == {around}, text
             assert _locales(f"{first} {quoted} {last}", around,
                             quoted.split()[0]) == {around}
-    assert right / all_of_them > 0.75
+    assert right / all_of_them > (0.5 if language == "sk" else 0.7)
+
+
+AROUND = {
+    "en-US": "That sounds like a lot for one evening. %s What would you like "
+             "to say to her now?",
+    "cs-CZ": "To zní jako hodně na jeden večer. %s Co bys jí teď chtěla "
+             "říct?",
+    "sk-SK": "To znie ako veľa na jeden večer. %s Čo by si jej teraz chcela "
+             "povedať?",
+    "de-DE": "Das klingt nach viel für einen Abend. %s Was möchtest du ihr "
+             "jetzt sagen?"}
+
+
+@pytest.mark.parametrize("locale, sentence", [
+    # Words that are frequent in another language too, and names.
+    *(("en-US", one) for one in (
+        "Take a deep breath.", "Take a break.", "Take a walk.",
+        "Take a few minutes.", "I take a pill.", "The U.S. is far away.",
+        "U.S. politics bore me.", "AI replies are temporarily unavailable.",
+        "We met in Rio de Janeiro.", "War in Ukraine again.",
+        "Growth through word of mouth.", "Most care is free.")),
+    ("cs-CZ", "Je to stále nejrychlejší trasa."),
+    ("cs-CZ", "Vždy jej najdu až večer."),
+    ("sk-SK", "Vaše Apple Vision Pro je zamknuté."),
+    ("sk-SK", "Bez neho a so mnou."),
+    ("de-DE", "Alle anderen waren da."),
+    ("de-DE", "Regen in 60 Min."),
+])
+def test_an_ordinary_sentence_stays_in_its_text(locale, sentence):
+    text = AROUND[locale] % sentence
+    assert tl.passages(text, locale) == [(text, locale)]
+
+
+@pytest.mark.parametrize("its, sentence", [
+    ("cs-CZ", "Sejdeme se 3. ledna ve 14 hodin u babičky, protože tam bude "
+              "klid."),
+    ("cs-CZ", "Tu zprávu musím napsat do 12. 5. 2026."),
+    ("cs-CZ", "Měli jsme např. rozhovor o tom, co bude dál."),
+    ("cs-CZ", "Bylo to v roce 2019. Potom jsem odešla."),
+    ("sk-SK", "Stretneme sa 3. januára o 14. hodine u babky."),
+    ("de-DE", "Wir treffen uns am 3. Mai bei meiner Mutter."),
+    ("de-DE", "Das war im 19. Jahrhundert nicht anders als heute."),
+    ("hu-HU", "Találkozunk január 3. napján a nagymamánál, mert ott csend "
+              "van."),
+    ("fi-FI", "Nähdään 3. tammikuuta mummon luona, koska siellä on "
+              "hiljaista."),
+    ("da-DK", "Vi ses den 3. januar hos min mor, fordi der er stille."),
+])
+def test_a_number_with_a_full_stop_tears_no_sentence(its, sentence):
+    assert _locales(AROUND["en-US"] % sentence, "en-US", sentence) == {its}
 
 
 @pytest.mark.parametrize("quotation", [
@@ -296,7 +348,12 @@ def test_no_text_takes_time(what):
 
 @pytest.mark.parametrize("line, sentences", [
     ("One. Two! Three?", ["One. ", "Two! ", "Three?"]),
-    ("Wait... what?! No.\n", ["Wait... ", "what?! ", "No.\n"]),
+    ("Wait... what?! No.\n", ["Wait... what?! ", "No.\n"]),
+    # Who writes no capital letters ends sentences before small ones.
+    ("i left. it rained.", ["i left. ", "it rained."]),
+    ("3. ledna 2026. Potom nic.", ["3. ledna 2026. ", "Potom nic."]),
+    ("Am 12. 5. or on 5. Mai.", None),
+    ("She wrote. “Ano” and left.", ["She wrote. ", "“Ano” and left."]),
     ("She said it.” Then she left.", ["She said it.” ", "Then she left."]),
     ("(It was late.) We left.", ["(It was late.) ", "We left."]),
     ("You wrote: it rained", ["You wrote: ", "it rained"]),

@@ -1030,8 +1030,9 @@ OpenAI for reading aloud).
    ```
 
    Listen to the beginning of each file, and to how "Loore" is said.
-3. In the server's environment file, for the web server and the workers, on
-   staging first:
+3. **Only when the code with this engine is deployed and runs** (older code
+   doesn't start with `TTS_ENGINE=azure`): in the server's environment file,
+   for the web server and the workers, on staging first:
 
    ```bash
    TTS_ENGINE=azure
@@ -1041,8 +1042,8 @@ OpenAI for reading aloud).
    TTS_AZURE_VOICE=de-DE-SeraphinaMultilingualNeural
    ```
 
-4. Restart the web and worker services (or deploy). A wrong name or a missing
-   key stops the app at its start and names the setting.
+4. Restart the web and worker services. A wrong name or a missing key stops
+   the app at its start and names the setting.
 5. Check: make one spoken reply and one long reading in the language of most
    entries. The worker's log shows `Azure speech <request id>: N chars, S s of
    audio, first audio ...` per part; the admin's spending shows an amount for
@@ -1058,8 +1059,11 @@ OpenAI for reading aloud).
 
 From Microsoft's voice: set `TTS_ENGINE` to another engine and restart the web
 and worker services; the key can stay. What Microsoft's voice has read stays
-and plays. From the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE`
-(or set `speech`) and restart both. Audio made with the realtime engine stays and
+and plays. **Do this before going back to code from before this engine**: with
+`TTS_ENGINE=azure` that code refuses to start.
+
+From the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE` (or set
+`speech`) and restart both. Audio made with the realtime engine stays and
 plays; a run retried after switching back makes its parts again with the
 Speech API engine. After 2027-01-06 the Speech API engine fails every
 call; switch the realtime model or voice instead.

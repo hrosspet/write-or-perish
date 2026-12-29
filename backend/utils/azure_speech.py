@@ -390,8 +390,8 @@ def _check(text, pcm):
 
 def _silent(pcm):
     import numpy as np
-    samples = np.frombuffer(bytes(pcm[:len(pcm) // 2 * 2]), dtype="<i2")
-    return _voiced_db(samples / 32768.0) is None
+    return _voiced_db(
+        np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)) is None
 
 
 # ── One part ────────────────────────────────────────────────────────────
