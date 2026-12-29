@@ -1018,7 +1018,9 @@ OpenAI for reading aloud).
    for n, text in enumerate((
            "I hear you. You wrote it down in Loore, and that was enough.",
            "Rozumím ti. Zapsala sis to v Loore a na dnešek to stačilo.",
-           "Rozumiem ti. Zapísala si si to v Loore a na dnešok to stačilo.")):
+           "Rozumiem ti. Zapísala si si to v Loore a na dnešok to stačilo.",
+           "I hear you. You wrote: “Někde u starého mostu mě přešel strach "
+           "z odchodu.” What made you sure?")):
        reading = speaker.speak(text)
        with wave.open(f"azure-{n}.wav", "wb") as f:
            f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000)
