@@ -1011,12 +1011,21 @@ def test_somebody_who_came_in_november_has_no_year(app):
     assert ye.span(user, 2026)["kind"] == "part"
 
 
+def assert_deleted(user):
+    """Nothing is left of the year but that it was deleted, so that Loore
+    makes no other one by itself (utils/year_ahead)."""
+    row = YearReview.query.filter_by(user_id=user.id).one()
+    assert (row.year, row.state) == (2026, "deleted")
+    assert (row.content, row.quoted_nodes, row.model_id) == (None,) * 3
+
+
 def test_the_year_can_be_deleted_and_the_entries_stay(
         app, ines, client, monkeypatch):
     made(app, ines, monkeypatch)
     before = Node.query.count()
     page = client.delete("/api/year/2026").get_json()
-    assert page["review"] is None and YearReview.query.count() == 0
+    assert page["review"] is None and page["run"] is None
+    assert_deleted(ines)
     assert Node.query.count() == before
 
 
@@ -1553,7 +1562,7 @@ def test_a_press_that_meets_the_deletion_is_told_so(
                             json={"out": True})
     assert answer.status_code == 404
     assert answer.get_json()["error"].startswith("This look back is no")
-    assert YearReview.query.count() == 0
+    assert_deleted(ines)
 
 
 def test_two_presses_open_one_session(app, ines, client, monkeypatch):
@@ -1726,7 +1735,7 @@ def test_what_is_not_finished_or_was_deleted_is_not_in_the_download(
     assert WISH in "".join(yp.iter_export_part(ines))
     # The year alone: gone at once.
     assert client.delete("/api/year/2026").status_code == 200
-    assert YearReview.query.filter_by(user_id=ines.id).count() == 0
+    assert_deleted(ines)
     assert download(client)[1] == ""
 
 

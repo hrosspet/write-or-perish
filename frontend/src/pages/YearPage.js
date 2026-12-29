@@ -11,7 +11,8 @@ import '../year.css';
  * year with the person, in their own words. What stands here is what the
  * server says may be shown at this moment: it looks at every quoted entry
  * again at each request, so the page asks again when it comes back to the
- * front. Without a finished look back the page starts nothing by itself.
+ * front. The page starts nothing by itself; a finished look back may be
+ * there already, because Loore made it in advance.
  */
 const POLL_MS = 4000;
 const BECAME = {

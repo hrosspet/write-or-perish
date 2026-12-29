@@ -2173,11 +2173,16 @@ class YearReview(db.Model):
     display. Encrypted at rest; private always."""
     __tablename__ = "year_review"
 
-    STATES = ("waiting", "running", "done", "failed")
+    # "deleted": the person deleted this year. An empty row, so that Loore
+    # does not make them another one by itself (utils/year_ahead).
+    STATES = ("waiting", "running", "done", "failed", "deleted")
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
                         index=True)
+    # Loore began this making by itself (utils/year_ahead), not the person
+    # at the button: its cost is not theirs, and a failure is not shown.
+    by_itself = db.Column(db.Boolean, nullable=False, default=False)
     # The calendar year looked back at, in the person's time zone.
     year = db.Column(db.Integer, nullable=False)
     state = db.Column(db.String(16), nullable=False, default="waiting")
@@ -2200,7 +2205,7 @@ class YearReview(db.Model):
     # X API, among others.
     unlicensed_input = db.Column(db.String(16), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
-                           nullable=False)     # the press
+                           nullable=False)     # asked for, or begun
     started_at = db.Column(db.DateTime, nullable=True)    # the work
     finished_at = db.Column(db.DateTime, nullable=True)
     # The root of the session started from this year, or NULL. No foreign

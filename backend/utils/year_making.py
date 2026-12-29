@@ -1,7 +1,7 @@
 """Making somebody's year (YEAR_V1, A.232; docs/YOUR-YEAR.md): the requests
 and what code keeps of their answers.
 
-One making, started by the person only:
+One making, started by the person or by Loore (utils/year_ahead):
 
 1. ``collect`` their own entries of the year (utils/year_entries).
 2. Up to DIRECT_TOKENS of them go to their chat model whole. More: the
@@ -82,15 +82,24 @@ MIN_ANSWERED = 0.5
 # "What kept coming back" needs this many entries of different months.
 MIN_RETURNS = 3
 
+# For the estimate of a making's cost (estimated_microdollars): what the
+# prompts add to the entries, what the two answers together hold (the one
+# real run wrote 8,447 tokens), and what the small model writes about one
+# window (a guess).
+PROMPT_TOKENS, ANSWER_TOKENS, WINDOW_ANSWER_TOKENS = 3_000, 8_500, 1_500
+
 BECAME = ("happened", "changed", "let_go", "open")
 
 
 class YearFailed(Exception):
-    """The run stops; *code* is one of year_page.FAILURES."""
+    """The run stops; *code* is one of year_page.FAILURES. *account*: the
+    provider refuses every request of Loore's account (no credit, a wrong
+    key), so the next person's making would fail too."""
 
-    def __init__(self, code):
+    def __init__(self, code, account=False):
         super().__init__(code)
         self.code = code
+        self.account = account
 
 
 # ── Models and requests ─────────────────────────────────────────────────
@@ -119,6 +128,45 @@ def provider_of(model_id):
     from flask import current_app
     return (current_app.config["SUPPORTED_MODELS"].get(model_id)
             or {}).get("provider")
+
+
+def _in_model_tokens(units, origin, model_id):
+    """Loore's estimate *units* of a text in tokens as *model_id* counts
+    them. The ratios are the upper ends of what was measured
+    (utils/tokens)."""
+    from backend.utils.tokens import TOKENS_PER_UNIT_PRIOR, tokenizer_family
+    kind = "tweets" if origin == "twitter" else "threads"
+    return int(units * TOKENS_PER_UNIT_PRIOR[kind][
+        tokenizer_family(model_id)])
+
+
+def estimated_microdollars(user, year):
+    """About what one making of *year* costs, from the token counts stored
+    with the entries: none is opened."""
+    from sqlalchemy import func
+    from backend.models import Node
+    from backend.utils.cost import calculate_llm_cost_microdollars as cost
+    chat, small = models_for(user)
+    sums = ye.own_entries(user, year).with_entities(
+        Node.origin, func.sum(Node.token_count)).group_by(Node.origin).all()
+    whole = sum(_in_model_tokens(units or 0, origin, chat)
+                for origin, units in sums)
+    read = min(whole, DIRECT_TOKENS)
+    if provider_of(chat) == "anthropic":
+        first, second = {"cache_write_tokens": read}, {
+            "cache_read_tokens": read}
+        prompt = PROMPT_TOKENS
+    else:
+        first, second = {}, {"cached_input_tokens": read}
+        prompt = PROMPT_TOKENS + read
+    total = (cost(chat, prompt, ANSWER_TOKENS, **first)
+             + cost(chat, prompt, 0, **second))
+    if whole > DIRECT_TOKENS:
+        units = min(sum(n or 0 for _origin, n in sums), MAX_TOKENS)
+        parts = units // WINDOW_TOKENS + 1
+        total += 2 * parts * cost(
+            small, whole // parts + PROMPT_TOKENS, WINDOW_ANSWER_TOKENS)
+    return total
 
 
 def prompt_text(name, **values):
@@ -170,10 +218,14 @@ def json_in(text):
 class Making:
     """One run: its models, its requests and their cost rows."""
 
-    def __init__(self, user, year, on_step=None, may_go_on=None):
+    def __init__(self, user, year, on_step=None, may_go_on=None,
+                 payer_id=None):
+        """*payer_id*: the account its cost goes to, when that is not
+        *user*."""
         from flask import current_app
         self.app = current_app._get_current_object()
         self.user_id = user.id
+        self.payer_id = payer_id or user.id
         self.year = year
         self.chat, self.small = models_for(user)
         self.provider = provider_of(self.chat)
@@ -195,13 +247,8 @@ class Making:
         return ye.as_they_are_now(self.user(), entries)
 
     def size(self, entry):
-        """*entry* in tokens as the chat model counts them. The ratios are
-        the upper ends of what was measured (utils/tokens)."""
-        from backend.utils.tokens import (
-            TOKENS_PER_UNIT_PRIOR, tokenizer_family)
-        kind = "tweets" if entry.origin == "twitter" else "threads"
-        return int(entry.tokens * TOKENS_PER_UNIT_PRIOR[kind][
-            tokenizer_family(self.chat)])
+        """*entry* in tokens as the chat model counts them."""
+        return _in_model_tokens(entry.tokens, entry.origin, self.chat)
 
     def period(self):
         return ye.period_text(self.user(), self.year)
@@ -238,10 +285,10 @@ class Making:
             resp = _call_model(model_id, messages, keys, self.user_id)
         except Exception as e:  # noqa: BLE001 - the page says it stopped
             soft_limit.reraise(e)
-            note_account_failure(e, self.provider, model=model_id)
+            account = note_account_failure(e, self.provider, model=model_id)
             logger.warning("Year of user %s: a request to %s failed: %s",
                            self.user_id, model_id, describe_exception(e))
-            raise YearFailed("model")
+            raise YearFailed("model", account=account is not None)
         self._log_cost(model_id, resp)
         return resp
 
@@ -250,8 +297,8 @@ class Making:
         from backend.models import APICostLog
         from backend.utils.cost import llm_cost_log_fields
         db.session.add(APICostLog(
-            user_id=self.user_id, model_id=model_id,
-            request_type=REQUEST_TYPE,
+            user_id=self.payer_id, model_id=model_id,
+            request_type=REQUEST_TYPE, request_ref=f"year:{self.year}",
             **llm_cost_log_fields(model_id, resp)))
         db.session.commit()
 

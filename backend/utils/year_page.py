@@ -177,13 +177,42 @@ def latest_done(user_id, year):
 
 
 def newest(user_id, year):
-    return _rows(user_id, year).order_by(YearReview.id.desc()).first()
+    return _rows(user_id, year).filter(YearReview.state != "deleted"
+                                       ).order_by(
+        YearReview.id.desc()).first()
 
 
 def finished(user_id, year):
     """The finished years, oldest first (their versions)."""
     return _rows(user_id, year).filter_by(state="done").order_by(
         YearReview.id).all()
+
+
+def delete(user_id, year):
+    """Delete the year with all its versions, for good. An empty row says
+    that it was deleted."""
+    with changing(user_id):
+        _rows(user_id, year).delete()
+        db.session.add(YearReview(user_id=user_id, year=year,
+                                  state="deleted"))
+
+
+def refusal(user):
+    """Why no (further) request may be made for *user* now: a key of
+    FAILURES, or None."""
+    from backend.utils.hidden_rows import account_on_hold
+    from backend.utils.privacy import account_allows_ai
+    from backend.utils.spend import user_is_capped
+    from backend.utils.subscriptions import ai_replies_allowed
+    if account_on_hold(user.id):
+        return "changed"
+    if not account_allows_ai(user):
+        return "ai_off"
+    if not ai_replies_allowed(user):
+        return "no_access"
+    if user_is_capped(user):
+        return "capped"
+    return None
 
 
 def under_way(row):

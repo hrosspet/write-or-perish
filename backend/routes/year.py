@@ -1,7 +1,8 @@
 """Your year (YEAR_V1, A.232; docs/YOUR-YEAR.md): the person's own routes.
 Every one answers 404 while the setting is off, and reads only the account
-that is signed in. Nothing here starts by itself: a year is made at the
-press of its button, a session at the press of another."""
+that is signed in. Here a year is made at the press of its button, and a
+session at the press of another; the years Loore makes by itself begin in
+utils/year_ahead."""
 import logging
 from functools import wraps
 
@@ -42,7 +43,10 @@ def _on(view):
 
 
 def _run_json(row):
-    if row is None or row.state == "done":
+    """The making the page speaks of. One that Loore began by itself and
+    that failed is none of the person's business."""
+    if row is None or row.state == "done" or (
+            row.state == "failed" and row.by_itself):
         return None
     return {"state": row.state, "step": row.step, "error": row.error,
             "message": yp.FAILURES.get(row.error, yp.FAILURES["stopped"])
@@ -198,10 +202,9 @@ def _send(user_id, row_id):
 @_on
 def delete(year):
     """Delete this year with all its versions, for good. The entries stay,
-    and a session started from it stays an ordinary session."""
-    with yp.changing(current_user.id):
-        YearReview.query.filter_by(
-            user_id=current_user.id, year=year).delete()
+    and a session started from it stays an ordinary session. Loore makes
+    no other one of this year by itself."""
+    yp.delete(current_user.id, year)
     return jsonify(_page(year)), 200
 
 
@@ -211,7 +214,7 @@ def close_message(year):
     """The person has read why a making stopped: the message goes."""
     with yp.changing(current_user.id):
         YearReview.query.filter_by(user_id=current_user.id, year=year,
-                                   state="failed").delete()
+                                   state="failed", by_itself=False).delete()
     return jsonify(_page(year)), 200
 
 

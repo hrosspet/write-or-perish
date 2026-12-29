@@ -1,12 +1,12 @@
 # Your year
 
-Loore looks back at a calendar year with a person, in their own words. Setting `YEAR_V1`, off by default: every route answers 404, no entry among the artifacts, and nobody is shown the section in What's new. Roadmap number A.232.
+Loore looks back at a calendar year with a person, in their own words. Setting `YEAR_V1`, off by default: every route answers 404, no entry among the artifacts, nobody is shown the section in What's new, and nothing is made in advance. Roadmap number A.232.
 
 ## What the person meets
 
 1. **What's new** has a section "Your look back on 2026" with a link to the page. It lies in `backend/user_changelog.md` with the mark `<!-- needs: year 2026 -->`, and somebody is shown it once their look back on 2026 is finished (`utils/changelog.needs_met`): nobody is sent to an empty page, and somebody without one never sees it. Only on the web, see "What the phone apps need". Nothing about it stands on Home or in the menu.
 2. **Artifacts** is its lasting place: "Your 2026" in the row, after the built-in artifacts, for everybody with a year or part of a year to look back on (`year_page.years_in_artifacts`). Every finished look back keeps its entry, so in December 2027 "Your 2026" stands beside "Your 2027". It is a page and a table of its own and no artifact: an artifact's text is read as it is stored.
-3. **The page** `/year/2026`. A finished look back is there at once, and its end says what was read and what was not, and which model wrote it. Without one the page says the same before anything is made, and that it counts toward their usage; it starts when they press "Look back on 2026", takes a few minutes, and goes on when they leave.
+3. **The page** `/year/2026`. A finished look back is there at once, and its end says what was read and what was not, and which model wrote it. Somebody who had the whole year in Loore doesn't have to ask for it, see "Ready in advance". Without one (part of a year, an older year, or before Loore has made it) the page says the same before anything is made, and that it counts toward their usage; it starts when they press "Look back on 2026", takes a few minutes, and goes on when they leave.
 4. **Three parts.**
    - *What you wanted*: their own sentence with its day, what came of it (it happened, it became something else, you let it go, still open), and the entries that show it.
    - *What you may not have noticed*: at most three pairs, a wish and a day on which something of it was already true, next to each other. Often there is none; then the part is not there.
@@ -24,6 +24,23 @@ One making at a time for each person: pressing for another year meanwhile answer
 
 Somebody whose writing begins in July or later has no year: the page says since when they have been writing and offers the time since then. With fewer than five entries it offers nothing.
 
+## Ready in advance
+
+Once a year is over, Loore makes the look back by itself (`utils/year_ahead.py`), so that it is there when What's new speaks of it. For whom: somebody with a whole year (`year_entries.span` "year") and no look back on it, neither made nor deleted. When:
+
+- **`flask make-years 2026`** for the people who wrote something themselves in the last 30 days (`WROTE_WITHIN`; typed or spoken, imports don't count). One after the other in the background queue, each a message of its own (`tasks/year.make_years`), so other background work gets its turn in between. `--look` counts the people and estimates the dollars, and starts nothing, opens no entry and asks no model. The command can be given again at any time: what is made already is told from the rows, and a run that goes on ends after the person it is at.
+- **When they next open Loore** for everybody else, and for those the command has not reached (`on_open` in `GET /api/updates`, which the web and both apps ask at the start; `tasks/year.make_ahead`). An opening looks at most once in 12 hours. Only the page's year (`current_year`): an older one is made at the button only.
+
+Not before 1 January where the person is, because days would be missing. The command passes over whoever is still in the old year; theirs comes when they open Loore.
+
+**The gates** are those of the profile Loore builds by itself: an approved account on a plan with profiles (`User.profile_eligible_query`), its AI usage, no deletion under way, `PROFILE_UPDATES_PAUSED` off, no import running or just ended (`import_settling`), under its usage limit, and a key for the person's own model and provider. Which entries are read is `may_be_read`'s, as at the button.
+
+**The cost is Loore's.** The rows (`request_type` "year_review", `request_ref` "year:2026") go to the system account `loore-years`, as those of poll drafts go to `loore-polls`: they count toward nobody's usage or limit, and the admin sees them as that account's. A look back the person makes at the button is booked on them. The profile's own background work is booked on the person today; this is not, because nobody turned it on or asked for it.
+
+**When it fails** the person sees nothing of it, and the page offers its button. It is tried again once, 12 hours later or more (`AGAIN_AFTER`), when they open Loore or the command is given again; then no more. When the provider refuses Loore's account as a whole (no credit, a wrong key), nobody loses a try, and the command stops.
+
+**Whoever deletes their look back** gets no other one by itself: an empty row in state "deleted" stays, with the year and nothing else. The button makes one whenever they want.
+
 ## What is read
 
 `utils/year_entries.may_be_read` is the one rule, for what a request reads and for what a stored quote rests on: their own entries (typed, spoken, and what came in through Import: posts, notes, Word and PDF documents), with AI usage Chat or Train, not deleted. Not read: Loore's replies, saved references (other people's texts), session prompts, public copies made by Share, tweets a pre-fill brought in after the person said no to them. Inside an entry, quoted lines and quote markers are replaced by `[quoted]`, so nobody else's words can come back as the person's. For somebody who only has tweets, the year is made of those.
@@ -40,7 +57,7 @@ Somebody whose writing begins in July or later has no year: the page says since 
 
 The two requests of steps 2 and 4 begin with the same bytes, so the second one reads the entries from the prompt cache. Never another provider, not as a fallback either; without a key for the person's provider the page says so. Always the chat key, never the training key.
 
-**Cost**: two requests to the chat model, the second mostly read from the prompt cache; for a longer year also two small ones for every 25,000 tokens. `DIRECT_TOKENS` is what bounds it, and a test keeps the longest year that is read whole within the bound (`test_the_longest_year_read_whole_stays_within_its_cost`). It counts toward the usage limit (`request_type` "year_review").
+**Cost**: two requests to the chat model, the second mostly read from the prompt cache; for a longer year also two small ones for every 25,000 tokens. `DIRECT_TOKENS` is what bounds it, and a test keeps the longest year that is read whole within the bound (`test_the_longest_year_read_whole_stays_within_its_cost`). What the person makes at the button counts toward their usage limit (`request_type` "year_review"); what Loore makes in advance does not. The one real run (Ines, 24,500 tokens) cost 0.31 dollars; `year_making.estimated_microdollars` gives the estimate `make-years --look` adds up, from the token counts stored with the entries.
 
 ## What is kept, and when it is gone
 
@@ -55,7 +72,7 @@ The two requests of steps 2 and 4 begin with the same bytes, so the second one r
 
 ## Numbers somebody chose
 
-In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry; 5 imported files of one day. In `year_making.py`: 120,000 tokens of the chat model read directly, windows of 25,000 and 1.5 million in all (both by Loore's own estimate, characters divided by four), at most 40 wishes taken into the second reading by the small model, the first ten from the start of the year and the rest spread over it, an answer for at least half of the passages, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. In `tasks/year.py`: a making that finds another one's lock asks again every 20 seconds, for at most two hours. In `year_page.py`: a request waits at most 5 seconds for another change of the same person's years, prepares its own again for at most 10 seconds and a finished making for at most 5 minutes; a making that still waits after 10 minutes is sent again, at most once in 10 minutes.
+In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry; 5 imported files of one day. In `year_making.py`: 120,000 tokens of the chat model read directly, windows of 25,000 and 1.5 million in all (both by Loore's own estimate, characters divided by four), at most 40 wishes taken into the second reading by the small model, the first ten from the start of the year and the rest spread over it, an answer for at least half of the passages, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. In `tasks/year.py`: a making that finds another one's lock asks again every 20 seconds, for at most two hours. In `year_page.py`: a request waits at most 5 seconds for another change of the same person's years, prepares its own again for at most 10 seconds and a finished making for at most 5 minutes; a making that still waits after 10 minutes is sent again, at most once in 10 minutes. In `year_ahead.py`: written within 30 days for the command, a second try after 12 hours and no third, an opening that looks at most once in 12 hours.
 
 ## What the phone apps need
 

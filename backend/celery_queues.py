@@ -158,6 +158,10 @@ TASK_QUEUES = {
     # and may leave; it holds a worker for all of them, so not among the
     # voice turns.
     "backend.tasks.year.make_year": _B,
+    # The same by itself: for one person who opened Loore, and one after
+    # the other for `flask make-years`.
+    "backend.tasks.year.make_ahead": _B,
+    "backend.tasks.year.make_years": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.

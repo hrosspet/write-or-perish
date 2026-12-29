@@ -1,9 +1,11 @@
 """Your year (YEAR_V1, A.232): one making of somebody's year, in the
 background (utils/year_making; docs/YOUR-YEAR.md).
 
-Only the person starts it (routes/year.py). It ends as a saved year, or as
-a row that says why it stopped, and is never started again by itself: a
-message delivered twice finds the row past "waiting" and does nothing.
+The person starts it (routes/year.py, ``make_year``), or Loore does once
+the year is over (utils/year_ahead: ``make_ahead`` for one person who opened
+Loore, ``make_years`` for one after the other). It ends as a saved year, or
+as a row that says why it stopped. A message delivered twice finds the row
+past "waiting" and does nothing.
 
 One run for each person at a time. A year deleted while it was made still
 holds the lock until its last request returns; a new one started meanwhile
@@ -23,29 +25,18 @@ LOCK_RETRY_SECONDS = 20
 LOCK_RETRIES = 360      # two hours
 
 
-def _stop(row_id, code):
+def _stop(row_id, code, account=False):
+    """The run is over without a year. When nobody could have had one
+    (*account*, year_making.YearFailed), one that Loore began by itself
+    does not count as a try: its row goes."""
     db.session.rollback()
     row = db.session.get(YearReview, row_id)
     if row is not None and row.state in ("waiting", "running"):
-        row.state, row.step, row.error = "failed", None, code
+        if account and row.by_itself:
+            db.session.delete(row)
+        else:
+            row.state, row.step, row.error = "failed", None, code
         db.session.commit()
-
-
-def _refusal(user):
-    """Why no (further) request may be made for *user* now, or None."""
-    from backend.utils.hidden_rows import account_on_hold
-    from backend.utils.privacy import account_allows_ai
-    from backend.utils.spend import user_is_capped
-    from backend.utils.subscriptions import ai_replies_allowed
-    if account_on_hold(user.id):
-        return "changed"
-    if not account_allows_ai(user):
-        return "ai_off"
-    if not ai_replies_allowed(user):
-        return "no_access"
-    if user_is_capped(user):
-        return "capped"
-    return None
 
 
 def _run(row):
@@ -54,6 +45,8 @@ def _run(row):
     from backend.utils import year_page as yp
     from backend.utils.privacy import (
         X_API_INPUT, X_API_PROVENANCES, x_api_account)
+    from backend.utils.system_accounts import get_years_system_user
+    payer_id = get_years_system_user().id if row.by_itself else None
     row_id, user_id, year = row.id, row.user_id, row.year
 
     def may_go_on():
@@ -65,7 +58,7 @@ def _run(row):
         if state != "running":
             raise ym.YearFailed("stopped")
         user = db.session.get(User, user_id, populate_existing=True)
-        code = "stopped" if user is None else _refusal(user)
+        code = "stopped" if user is None else yp.refusal(user)
         if code is None and making is not None and ym.provider_of(
                 ym.models_for(user)[0]) != making.provider:
             # The person chose a model of another provider meanwhile: what
@@ -86,7 +79,8 @@ def _run(row):
     entries = ye.collect(user, year)
     if len(entries) < ye.MIN_ENTRIES:
         raise ym.YearFailed("too_little")
-    making = ym.Making(user, year, on_step=on_step, may_go_on=may_go_on)
+    making = ym.Making(user, year, on_step=on_step, may_go_on=may_go_on,
+                       payer_id=payer_id)
     before = yp.latest_done(user_id, year)
     earlier = yp.content_of(before)["passages"] if before else []
     data = ym.write_year(
@@ -102,7 +96,8 @@ def _run(row):
 
 def make(row_id):
     """The run, or None while another run of this person's holds the
-    lock."""
+    lock. Returns "done", or why it stopped: a key of year_page.FAILURES,
+    or "account" (year_making.YearFailed)."""
     from backend.utils import run_locks, soft_limit
     from backend.utils import year_page as yp
     from backend.utils.year_making import YearFailed
@@ -125,9 +120,9 @@ def make(row_id):
             db.session.commit()
             return _run(row) if mine else "nothing to do"
     except YearFailed as e:
-        _stop(row_id, e.code)
+        _stop(row_id, e.code, account=e.account)
         logger.info("Year %s stopped: %s", row_id, e.code)
-        return e.code
+        return "account" if e.account else e.code
     except Exception as e:  # noqa: BLE001 - the page says it stopped
         from backend.utils.error_privacy import describe_exception
         _stop(row_id, "stopped")
@@ -148,3 +143,72 @@ def make_year(self, row_id):
         if done is None:
             _stop(row_id, "stopped")
         return done or "running elsewhere"
+
+
+# ── By itself (utils/year_ahead) ────────────────────────────────────────
+
+def _make_begun(row_id):
+    """``make`` for a year Loore began by itself. When another run of the
+    person's goes on, this one makes room and does not wait."""
+    done = make(row_id)
+    if done is None:
+        YearReview.query.filter_by(id=row_id, state="waiting").delete()
+        db.session.commit()
+    return done or "running elsewhere"
+
+
+def ahead(user_id, year):
+    """The year of one person who opened Loore, if there is one to
+    make."""
+    from backend.utils import year_ahead
+    user = db.session.get(User, user_id)
+    if user is None or year_ahead.switched_off() \
+            or not year_ahead.is_over(user, year):
+        return "nothing to do"
+    why = year_ahead.why_not(user, year)
+    if why is not None:
+        return why
+    row_id = year_ahead.begin(user_id, year)
+    return "nothing to do" if row_id is None else _make_begun(row_id)
+
+
+def next_of_all(year, token, after=0):
+    """``flask make-years``: the year of the next person with an account
+    number above *after*, then a message for the one after them, so that
+    other background work gets its turn in between. It ends when nobody is
+    left, when the command was given again (*token*), when the pause
+    switch is on, or when the provider refuses Loore's account. A message
+    lost with its worker ends it too. Given again, the command goes on
+    where it was."""
+    from backend.utils import year_ahead
+    if year_ahead.switched_off():
+        return "switched off"
+    if not year_ahead.still_mine(token):
+        return "the command was given again"
+    begun = year_ahead.next_one(year, after)
+    if begun is None:
+        logger.info("Years %s: nobody is left", year)
+        return "nobody is left"
+    user_id, row_id = begun
+    done = None
+    try:
+        done = _make_begun(row_id)
+    finally:
+        if done == "account":
+            logger.error("Years %s stop here: the provider refuses Loore's "
+                         "account", year)
+        else:
+            make_years.delay(year, token, user_id)
+    return done
+
+
+@celery.task(name="backend.tasks.year.make_ahead")
+def make_ahead(user_id, year):
+    with flask_app.app_context():
+        return ahead(user_id, year)
+
+
+@celery.task(name="backend.tasks.year.make_years")
+def make_years(year, token, after=0):
+    with flask_app.app_context():
+        return next_of_all(year, token, after)
