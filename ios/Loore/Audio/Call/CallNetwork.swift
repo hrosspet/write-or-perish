@@ -110,6 +110,8 @@ struct CallSecret: Equatable {
     var url: String
     /// Since when it is known here, when that was not now.
     var since: Double?
+    /// The call it came with: the server gives it to nobody but that call's account.
+    var callId: String?
 
     init(value: String, url: String, since: Double? = nil) {
         self.value = value
@@ -135,9 +137,10 @@ final class CallSecretKept {
 
     private var secret: CallSecret?
 
-    func keep(_ new: CallSecret?, now: Double) -> CallSecret? {
+    func keep(_ new: CallSecret?, of callId: String, now: Double) -> CallSecret? {
         secret = new
         secret?.since = now
+        secret?.callId = callId
         return secret
     }
 
@@ -215,12 +218,15 @@ struct CallServer {
         let have = kept.good(now: time.now)
         var body: [String: JSONValue] = [:]
         if let nodeId { body["node_id"] = .from(nodeId) }
-        if have != nil { body["have_secret"] = true }
+        if let have {
+            body["have_secret"] = true
+            body["secret_of"] = have.callId.map { .string($0) }
+        }
         let timer = time.after(Self.startWithin) { started.set(nil) }
         network.post(CallPath.start, body, timeout: 60) { answer in
             timer.cancel()
             guard case .success(let body) = answer, var start = CallStart(body) else { return started.set(nil) }
-            start.secret = start.secret.map { kept.keep($0, now: time.now) } ?? have
+            start.secret = start.secret.flatMap { kept.keep($0, of: start.callId, now: time.now) } ?? have
             started.set(start)
         }
         return started
@@ -231,7 +237,7 @@ struct CallServer {
             switch answer {
             case .success(let body):
                 let secret = CallSecret(body["transcription"] ?? .object(body))
-                guard let secret = kept.keep(secret, now: time.now) else { return done(.failure(CallFailure())) }
+                guard let secret = kept.keep(secret, of: callId, now: time.now) else { return done(.failure(CallFailure())) }
                 done(.success(secret))
             case .failure(let failure): done(.failure(failure))
             }

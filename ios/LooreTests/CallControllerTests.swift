@@ -421,6 +421,7 @@ final class CallControllerTests: XCTestCase {
         call.reset()
         try start()
         XCTAssertEqual(networks[1].starts.first?["have_secret"], true)
+        XCTAssertEqual(networks[1].starts.first?["secret_of"], "call12", "the call it came with")
         XCTAssertEqual(networks[1].opened, ["secret 1"])
         call.reset()
         call.signedOut()
