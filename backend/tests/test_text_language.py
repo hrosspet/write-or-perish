@@ -219,7 +219,9 @@ def test_every_kind_of_quotation_mark(quotation):
     text = f"I still think about {quotation % words} when I walk by the river."
     pieces = tl.passages(text, "en-US")
     assert [its for _piece, its in pieces] == ["en-US", "cs-CZ", "en-US"]
-    assert pieces[1][0] == words
+    # With its marks.
+    own = quotation if "She" not in quotation else "‘%s’”"
+    assert pieces[1][0].strip() == own % words
 
 
 @pytest.mark.parametrize("text, around", [
@@ -249,6 +251,16 @@ def test_what_is_no_other_language_stays(text, locale):
     assert "".join(piece for piece, _its in tl.passages(text, locale)) == text
 
 
+@pytest.mark.parametrize("text, locale", [
+    ("Možná je to přesně ten fresh start, o kterém mluvíš už od jara.",
+     "cs-CZ"),
+    ("You called it Někde u starého mostu, and it stayed with me.", "en-US"),
+])
+def test_foreign_words_in_a_sentence_have_the_sentences_language(text,
+                                                                 locale):
+    assert tl.passages(text, locale) == [(text, locale)]
+
+
 LONG = {
     "dots": "a" + "." * 4000 + "a",
     "dots and a space": "a" + "." * 4000 + " a",
@@ -274,6 +286,7 @@ def test_no_text_takes_time(what):
         started = time.perf_counter()
         pieces = tl.passages(LONG[what], "en-US")
         tl.language_around_quotations(LONG[what])
+        assert "".join(tl.sentences(LONG[what])) == LONG[what]
         took = time.perf_counter() - started
         assert "".join(piece for piece, _its in pieces) == LONG[what]
         return took
@@ -296,3 +309,22 @@ def test_no_text_takes_time(what):
 def test_where_a_sentence_ends(line, sentences):
     assert [line[start:end] for start, end in tl._sentences(line)] == (
         [line] if sentences is None else sentences)
+
+
+@pytest.mark.parametrize("text, sentences", [
+    ("One. Two! Three?\n\nFour.", ["One. ", "Two! ", "Three?\n\n", "Four."]),
+    # In doubt it is one: torn, it would be heard.
+    ("On 5. Mai Dr. Smith met J. Novák. He left.",
+     ["On 5. Mai Dr. Smith met J. Novák. ", "He left."]),
+    ("It was... well, late. Three things: One. two", [
+        "It was... well, late. ", "Three things: One. two"]),
+    ("“No!” she said. “(Yes.) No.” And", [
+        "“No!” she said. ", "“(Yes.) ", "No.” ", "And"]),
+    ("雨だ。川へ行く。「雨だ。」と言った。", [
+        "雨だ。", "川へ行く。", "「雨だ。」と言った。"]),
+    # A line of signs belongs to what stands before it.
+    ("— \nOne.\n***\nTwo.", ["— \nOne.\n***\n", "Two."]),
+    ("", []), ("...", ["..."]),
+])
+def test_the_sentences_a_request_names(text, sentences):
+    assert tl.sentences(text) == sentences

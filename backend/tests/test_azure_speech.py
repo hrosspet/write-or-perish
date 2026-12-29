@@ -15,6 +15,7 @@ more, which wait and which fail at once; the checks of the sound; the ten
 minutes; None and a deletion before every request, the spending limit at a
 job's start only; a live call; the whole job.
 """
+import itertools
 import logging
 import re
 import shutil
@@ -58,15 +59,24 @@ class Request:
         self.speak = ElementTree.fromstring(body)
         (self.voice,) = self.speak
         # [(language, its words)], and the one language of a text in one.
+        # The service reads one sentence in one language: in a text with
+        # two, each <lang> is alone in an <s>.
         self.passages = []
-        for element in self.voice:
+        sentences = self.voice.findall(SYNTHESIS + "s")
+        assert len(sentences) in (0, len(self.voice))
+        assert len(sentences) != 1
+        for sentence in sentences or [self.voice] * len(self.voice):
+            (element,) = sentence
             assert element.tag == SYNTHESIS + "lang"
             assert not list(element) and not element.tail
             assert not self.voice.text and re.search(r"\w", element.text)
+            assert not sentences or element.text == element.text.strip()
+            assert not (sentence is not self.voice and sentence.tail)
             self.passages.append((element.get(XML_LANG), element.text))
-        self.lang = (self.passages[0][0] if len(self.passages) == 1
-                     else [lang for lang, _text in self.passages] or None)
-        self.text = "".join(self.voice.itertext())
+        langs = [lang for lang, _again in itertools.groupby(
+            lang for lang, _text in self.passages)]
+        self.lang = langs[0] if len(langs) == 1 else langs or None
+        self.text = " ".join(self.voice.itertext())
 
     @property
     def billed(self):
@@ -429,22 +439,33 @@ WALK = ("That walk by the river after the rain sounds like it gave you room "
         "to breathe.")
 BRIDGE = "Někde u starého mostu mě přešel strach z odchodu."
 MIXED = [
-    # The text heard on 2026-12-29, marked as there.
+    # The two texts heard on 2026-12-29, marked as in the requests that read
+    # "You wrote:" and "Píšeš:" in their own languages.
     (f"{WALK} You wrote: “{BRIDGE}” What made you sure it was time to go?",
-     [("en-US", f"{WALK} You wrote: “"), ("cs-CZ", BRIDGE),
-      ("en-US", "” What made you sure it was time to go?")]),
-    # The closing mark is no passage of its own.
-    (f"You wrote: “{BRIDGE}”", [("en-US", "You wrote: “"),
-                                ("cs-CZ", f"{BRIDGE}”")]),
+     [("en-US", WALK), ("en-US", "You wrote:"), ("cs-CZ", f"“{BRIDGE}”"),
+      ("en-US", "What made you sure it was time to go?")]),
+    ("Ta procházka podél řeky zní, jako by ti dala prostor se nadechnout. "
+     "Píšeš: „Somewhere by the old bridge I stopped being afraid of "
+     "leaving.“ Co tě tam venku přesvědčilo nejvíc?",
+     [("cs-CZ", "Ta procházka podél řeky zní, jako by ti dala prostor se "
+       "nadechnout."), ("cs-CZ", "Píšeš:"),
+      ("en-US", "„Somewhere by the old bridge I stopped being afraid of "
+       "leaving.“"), ("cs-CZ", "Co tě tam venku přesvědčilo nejvíc?")]),
+    # A quotation inside a sentence, and what stands right behind it.
+    (f"{WALK} Your line (“{BRIDGE}”), and the day after it, stayed with me.",
+     [("en-US", WALK), ("en-US", "Your line,"), ("cs-CZ", f"“{BRIDGE}”,"),
+      ("en-US", "and the day after it, stayed with me.")]),
+    (f"You wrote: “{BRIDGE}”", [("en-US", "You wrote:"),
+                                ("cs-CZ", f"“{BRIDGE}”")]),
     # A quotation that isn't marked as one.
     (f"{WALK}\n\nYou wrote:\n\n> {BRIDGE}\n\nWhat made you sure?",
-     [("en-US", f"{WALK}\n\nYou wrote:\n\n"), ("cs-CZ", f"{BRIDGE}\n\n"),
+     [("en-US", WALK), ("en-US", "You wrote:"), ("cs-CZ", BRIDGE),
       ("en-US", "What made you sure?")]),
     # The name as each language says it, and signs that mean something.
     (f"{WALK} She wrote in Loore: “V Loore <tu> byla & řeka klidná, "
      "když jsme tam přišli.”",
-     [("en-US", f"{WALK} She wrote in Lore: “"),
-      ("cs-CZ", "V Lór tu byla & řeka klidná, když jsme tam přišli.”")]),
+     [("en-US", WALK), ("en-US", "She wrote in Lore:"),
+      ("cs-CZ", "“V Lór tu byla & řeka klidná, když jsme tam přišli.”")]),
 ]
 
 
@@ -459,7 +480,7 @@ def test_a_passage_in_another_language_is_read_in_it(
     reading = s.speak(text)
     (request,) = server.requests
     assert request.passages == passages
-    assert request.speak.get(XML_LANG) == "en-US"
+    assert request.speak.get(XML_LANG) == passages[0][0]
     # The marks are billed; the time it may take is that of the words.
     assert reading.chars == request.billed > len(request.text) + 60
     assert reading.seconds == pytest.approx(
@@ -469,9 +490,11 @@ def test_a_passage_in_another_language_is_read_in_it(
 @pytest.mark.parametrize("text", [
     EN, CS, SK, JA, f"{WALK} {EN}\n\n{WALK}", "Karel, Jana, Petr.",
     "OK.", "Mám ráda „Yesterday“ a taky „Ústí“, ale dnes ne.",
+    # Foreign words in a sentence that aren't quoted.
+    "Možná je to přesně ten fresh start, o kterém mluvíš už od jara.",
     "設定\n\n" + JA])
 def test_a_text_in_one_language_is_sent_as_it_was(azure, speaker, text):
-    """One <lang> around all of it, or none."""
+    """One <lang> around all of it, or none; no <s>."""
     server = azure()
     speaker(server).speak(text)
     locale = text_language.language_of(text)
