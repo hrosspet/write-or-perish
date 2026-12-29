@@ -368,11 +368,13 @@ class _CutResp(_Resp):
 
 class _DripResp(_Resp):
     """A body that keeps arriving, slowly."""
+    sent = 0
 
     def iter_content(self, chunk_size=65536):
         import time as _t
         while True:
             _t.sleep(0.05)
+            self.sent += 1
             yield b" "
 
 
@@ -399,12 +401,13 @@ def test_a_body_too_deep_to_parse_is_a_plain_failure(site, monkeypatch):
 
 def test_a_request_ends_by_its_time_limit(site, monkeypatch):
     monkeypatch.setattr(sentinel, "SENTINEL_REQUEST_SECONDS", 0.3)
-    _install(monkeypatch, {("GET", "/x"): [_DripResp(200)]})
-    import time as _t
-    started = _t.monotonic()
+    body = _DripResp(200)
+    _install(monkeypatch, {("GET", "/x"): [body]})
     with pytest.raises(sentinel.SentinelError, match="took too long"):
         sentinel.request("GET", SITE + "/x")
-    assert _t.monotonic() - started < 1.0
+    # A piece takes at least 0.05 s, so 0.3 s hold six at most, on a slow
+    # machine fewer; the next one ends it.
+    assert body.sent <= 7
 
 
 def test_the_whole_fetch_has_a_time_limit(site, monkeypatch):

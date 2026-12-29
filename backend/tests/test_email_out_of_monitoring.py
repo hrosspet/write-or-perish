@@ -10,7 +10,6 @@ defence.
 import logging
 import os
 import sys
-import time
 from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("SECRET_KEY", "test-secret")
@@ -22,6 +21,7 @@ sys.modules.setdefault("celery.result", MagicMock())
 import pytest  # noqa: E402
 from flask import Flask  # noqa: E402
 
+from backend.tests.growth import grows_evenly  # noqa: E402
 from backend.utils import error_privacy  # noqa: E402
 from backend.utils.error_privacy import EMAIL_REMOVED  # noqa: E402
 
@@ -56,10 +56,8 @@ class TestMaskEmails:
 
     def test_a_long_text_is_scanned_quickly(self):
         # Bounded repetitions: no backtracking blow-up on a near miss.
-        text = ("a" * 60 + "@" + "b" * 60 + ".") * 2000
-        start = time.monotonic()
-        error_privacy.mask_emails(text)
-        assert time.monotonic() - start < 2
+        near_miss = "a" * 60 + "@" + "b" * 60 + "."
+        grows_evenly(error_privacy.mask_emails, lambda n: near_miss * n, 500)
 
     def test_nested_data_is_masked_keys_included(self):
         out = error_privacy.mask_emails_in(

@@ -10,6 +10,7 @@ model's lowest effort.
 - score_articles waits for no batch past its deadline, the first batch
   included (it runs on a worker like the others).
 """
+import threading
 import time
 from types import SimpleNamespace
 
@@ -88,6 +89,7 @@ class _SlowStream:
 
     def __init__(self, every):
         self.every = every
+        self.sent = 0
 
     def __enter__(self):
         return self
@@ -98,6 +100,7 @@ class _SlowStream:
     def __iter__(self):
         while True:
             time.sleep(self.every)
+            self.sent += 1
             yield SimpleNamespace(type="response.in_progress")
 
 
@@ -117,19 +120,21 @@ def _openai_with(stream_factory):
 
 
 def test_a_stream_still_running_stops_at_its_deadline(app):  # noqa: F811
-    providers, calls = _openai_with(lambda: _SlowStream(0.05))
-    started = time.monotonic()
+    stream = _SlowStream(0.05)
+    providers, calls = _openai_with(lambda: stream)
     with pytest.raises(providers.CallDeadlinePassed):
         providers.LLMProvider.get_completion(
             "gpt-5.6-luna", ONE, {"openai": "k"}, user_id=7,
             deadline=time.monotonic() + 0.3)
-    assert time.monotonic() - started < 1.0
+    # An event takes at least 0.05 s, so 0.3 s hold six at most, on a slow
+    # machine fewer; the next one ends it.
+    assert stream.sent <= 7
     assert len(calls) == 1
 
 
-def test_no_retry_once_the_deadline_has_passed(app):  # noqa: F811
+def test_no_retry_once_the_deadline_has_passed(app, monkeypatch):  # noqa: F811
     """A stall ends in a read error; with the deadline in less than the
-    first retry wait (2 s) it is not sent again."""
+    first retry wait (2 s) it is not sent again, nor waited for."""
 
     class Stalled:
         def __enter__(self):
@@ -143,12 +148,13 @@ def test_no_retry_once_the_deadline_has_passed(app):  # noqa: F811
             yield  # pragma: no cover
 
     providers, calls = _openai_with(Stalled)
-    started = time.monotonic()
+    waits = []
+    monkeypatch.setattr(providers.time, "sleep", waits.append)
     with pytest.raises(providers.ProviderUnavailableError):
         providers.LLMProvider.get_completion(
             "gpt-5.6-luna", ONE, {"openai": "k"}, user_id=7,
             deadline=time.monotonic() + 1.0)
-    assert time.monotonic() - started < 0.5
+    assert waits == []
     assert len(calls) == 1
 
 
@@ -188,16 +194,20 @@ def test_a_stalled_first_batch_does_not_hold_the_step():
     """The first batch runs on a worker too: the step returns at its
     deadline, the stalled batch counted as failed and its articles left
     unscored (listable)."""
+    over, ended = threading.Event(), []
+
     def call(msgs, seconds_left, cap):
-        time.sleep(3)
+        over.wait(30)
+        ended.append(cap)
         raise RuntimeError("never answered in time")
 
-    started = time.monotonic()
-    scores, responses, failed, unscored, _ = news_glean.score_articles(
-        [{"role": "user", "content": [{"type": "text", "text": "P"}]}],
-        _refs(3), call, batch_size=2, deadline=0.5)
-    took = time.monotonic() - started
-    assert took < 1.5, took
+    try:
+        scores, responses, failed, unscored, _ = news_glean.score_articles(
+            [{"role": "user", "content": [{"type": "text", "text": "P"}]}],
+            _refs(3), call, batch_size=2, deadline=0.5)
+        assert ended == []      # Back while the first call still stalls.
+    finally:
+        over.set()
     assert failed == 2 and sorted(unscored) == [1, 2, 3]
     assert responses == []
 
