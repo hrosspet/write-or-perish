@@ -762,6 +762,23 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertFalse(backend.log.contains { $0.hasPrefix("finalize") })
     }
 
+    // Left during Stop, opened again and recording before the last uploads are through:
+    // the late end of the first turn changes nothing of the second.
+    func testTheEndOfALeftStopLeavesTheNextRecordingAlone() async throws {
+        recorder.stopDelay = 0.3
+        await recordAndStop()
+        turn.tearDown()
+        turn.start()
+        await wait("recording again") { turn.state == .recording }
+        let events = audio.events
+        let requests = backend.log
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertFalse(turn.hasError)
+        XCTAssertEqual(audio.events, events, "neither the session nor a sound")
+        XCTAssertEqual(backend.log, requests, "neither a finalize nor a discard")
+    }
+
     // M10: returning to the Voice screen must not apply its route parameters again.
 
     // Device test: a new Voice screen continued the last thread, which had been deleted.

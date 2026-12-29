@@ -60,6 +60,8 @@ final class DictationController {
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "dictation")
     /// The upload queue (`.shared`; tests pass their own).
     @ObservationIgnored private let uploader: ChunkUploader?
+    /// This recording's use of the audio session (`AudioSessionController.use`).
+    @ObservationIgnored private var sessionUse = 0
 
     init(app: AppState, uploader: ChunkUploader? = nil) {
         self.app = app
@@ -140,6 +142,7 @@ final class DictationController {
             self.sessionId = sid
             do {
                 try app.audio.session.activateForRecording(microphone: !app.audio.usesDebugAudioFile)
+                self.sessionUse = app.audio.session.use
                 let recorder = self.makeRecorder()
                 try recorder.start(sessionId: sid, uploadURL: app.api.environment.url(path: APIPath.streamingChunk(sid)),
                                    firstChunkIndex: 0, elapsedOffset: 0)
@@ -283,8 +286,10 @@ final class DictationController {
         endInterruption()
         flowTask = Task { [weak self] in
             guard let self else { return }
+            let sessionUse = self.sessionUse
             let outcome = await recorder.stop()
-            app.audio.session.deactivate()
+            // The form may be closed by now, and another recording have begun.
+            app.audio.session.deactivate(ifStill: sessionUse)
             if app.audio.activeDictation === self { app.audio.activeDictation = nil }
             guard gen == self.generation else { return }
             self.elapsed = recorder.elapsed
