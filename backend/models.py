@@ -1431,8 +1431,8 @@ class Node(db.Model):
 
     def get_raw_content(self) -> str:
         """Get decrypted content, with its language marks: only for the edit
-        window, the model that reads the thread, the voice and the person's
-        own download. Resolves from linked UserPrompt if set."""
+        window, the voice and the person's own download. A model gets
+        ``get_content_for_model``. Resolves from linked UserPrompt if set."""
         # Artifact-based prompt resolution
         prompt_artifact = self.get_artifact_row("prompt")
         if prompt_artifact is not None:
@@ -1441,6 +1441,12 @@ class Node(db.Model):
         if self.content is None:
             return ""
         return decrypt_content(self.content)
+
+    def get_content_for_model(self) -> str:
+        """The text for a model that reads the thread: as people see it, and
+        which passages are in another language (language_marks.for_model).
+        The same bytes every time (the prompt cache)."""
+        return language_marks.for_model(self.get_raw_content())
 
     def get_streaming_content(self) -> str:
         """The reply's partial text while it is generated (#367), or ""."""
