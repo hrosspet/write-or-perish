@@ -14,6 +14,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 import java.util.Locale
+import java.util.TreeMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -54,7 +55,8 @@ class SimulatedTime : CallTime {
 /**
  * A whole call without a phone: the app's side as it is (session, engine,
  * transcriber, recordings, server) against a simulated person, microphone,
- * transcription, Loore server and loudspeaker, with everything that can break.
+ * recording that runs along, transcription, Loore server and loudspeaker, with
+ * everything that can break.
  * The web's `call/simulation.js`, with a phone's own troubles beside (as in the
  * iPhone's `CallSimulation.swift`): another network, and a microphone that goes
  * away. Every spoken word carries its number in its sound, so that each can be
@@ -74,11 +76,17 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         val phoneTroubles: Boolean = true,
         val leaves: Boolean = false, // the call ends because its screen goes
         val listening: Double = 0.15,
+        val untilStop: Double = 0.1, // of these: that it was asked to only listen
+        /** From here on an answer says that the live time is used up. */
+        val limitAfterMs: Double? = null,
         val failed: Double = 0.08,
         val lateFinal: Double = 0.05,
     )
 
-    class Result(val problems: List<String>, val log: List<String>, val waits: List<Double>, val turns: Int, val dropped: Int)
+    class Result(
+        val problems: List<String>, val log: List<String>, val waits: List<Double>, val turns: Int, val dropped: Int,
+        val over: List<CallOutcome>,
+    )
 
     // Chance, always the same for the same seed
 
@@ -246,7 +254,8 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
 
     // Loore's server
 
-    private enum class ServerIs { UP, GONE, HANGS, BROKEN }
+    /** Deaf: it does what it is asked, and its answer is lost. */
+    private enum class ServerIs { UP, GONE, HANGS, BROKEN, DEAF }
 
     private class Entry(val id: Int, var text: String, val parent: Int?, var waits: Boolean = false)
 
@@ -254,6 +263,20 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         val events = ArrayList<Pair<String, String>>()
         val streams = ArrayList<Stream>()
         var isStopped = false
+        var isDone = false
+    }
+
+    /** The recording that runs along, as the server has it: its chunks, and the entry it belongs to. */
+    private class Running {
+        var status = "recording"
+        val chunks = TreeMap<Int, List<Int>>()
+        var gone = 0
+        var link: Int? = null
+        var parent: Int? = 5
+
+        fun take(index: Int, words: List<Int>) {
+            if (status == "recording" && index >= gone) chunks[index] = words
+        }
     }
 
     private class Stream(val news: (CallStreamNews) -> Unit) : CallStream {
@@ -277,6 +300,10 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
     private val answers = HashMap<String, JsonObject>()
     private val replies = LinkedHashMap<Int, Reply>()
     private val requests = ArrayList<Pair<Double, String>>()
+    private val recording = Running()
+
+    /** The turn that Stop sent, or the recording's own end: no turn comes after it. */
+    private var final: String? = null
 
     private fun newReply(entryId: Int): Int {
         val reply = Reply(++newest, entryId)
@@ -289,7 +316,8 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         val kind = random()
         var at = between(900.0, 2200.0)
         if (kind < options.listening) {
-            time.after(at) { say("listening") {} }
+            val isUntilStop = chance(options.untilStop)
+            time.after(at) { say("listening") { if (isUntilStop) put("until_stop", true) } }
         } else if (kind < options.listening + options.failed) {
             time.after(at) { say("failed") { put("error", "Loore failed here.") } }
         } else {
@@ -308,6 +336,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
                 }
             }
             time.after(at + between(20.0, 300.0)) {
+                reply.isDone = !reply.isStopped
                 say("done") {
                     put("text", text)
                     put("speech", true)
@@ -325,35 +354,80 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         }
     }
 
+    private fun replaceReply(entryId: Int?) =
+        replies.values.filter { it.entryId == entryId }.forEach { it.isStopped = true }
+
+    /** What the recording holds, joined with the entry it belongs to (`live_call_turns.words_of_recording`). */
+    private fun finalize() {
+        if (recording.status != "recording") return
+        recording.status = "completed"
+        final = "the recording"
+        val frames = recording.chunks.values.flatten()
+        val heard = frames.distinct().filter { id -> frames.count { it == id } >= HEARD_FRAMES }
+        val entry = entries.firstOrNull { it.id == recording.link }
+        note("FINALIZED", "entry ${recording.link} parent ${recording.parent} $heard")
+        fun write(words: List<Int>, parent: Int?) {
+            if (words.isNotEmpty()) entries += Entry(++newest, words.joinToString(" ", transform = ::name), parent)
+        }
+        if (entry == null) return write(heard, recording.parent)
+        val known = numbers(entry.text)
+        val answer = replies.values.firstOrNull { it.entryId == entry.id && !it.isStopped }
+        if (answer != null && answer.isDone) return write(heard - known.toSet(), answer.id)
+        replaceReply(entry.id)
+        entry.text = (known.filter { it !in heard } + heard).joinToString(" ", transform = ::name)
+        entry.waits = false
+    }
+
     private fun takeTurn(body: JsonObject): JsonObject {
         val text = body.string("text") ?: ""
-        val recording = body.bool("recording") == true
-        val replaced = body.int("replaces")?.let { id -> entries.firstOrNull { it.id == id } }
+        val isMissing = body.bool("recording") == true
+        val isFinal = body.bool("final") == true
+        val replaces = body.int("replaces") ?: body.string("after")?.let { answers[it]?.int("entry_id") }
+        val replaced = replaces?.let { id -> entries.firstOrNull { it.id == id } }
         val entry = replaced ?: Entry(++newest, text, body.int("parent_id")).also { entries += it }
         if (replaced != null) {
-            replies.values.filter { it.entryId == entry.id }.forEach { it.isStopped = true }
+            replaceReply(entry.id)
             entry.text = text
         }
-        if (recording) entry.waits = true
-        val replyId = if (recording) null else newReply(entry.id)
-        note("TURN", "${entry.id} reply $replyId $text${if (recording) " + recording" else ""}")
+        if (isMissing) entry.waits = true
+        if (body.string("session") != null && recording.status == "recording") {
+            recording.link = entry.id
+            if (isFinal) recording.status = "completed"
+        }
+        if (isFinal) final = body.string("key")
+        val replyId = if (isMissing) null else newReply(entry.id)
+        note("TURN", "${entry.id} reply $replyId $text${if (isMissing) " + recording" else ""}${if (isFinal) " at Stop" else ""}")
         return buildJsonObject {
             put("entry_id", entry.id)
             put("reply_id", replyId)
+            if (options.limitAfterMs != null && !isFinal && time.now - beganAt > options.limitAfterMs) put("then", "record")
         }
     }
 
     private fun takeEnd(body: JsonObject): JsonObject {
         val text = body.string("text")
-        val recording = body.bool("recording") == true
+        val isMissing = body.bool("recording") == true
+        val isUnsent = text != null || isMissing
         val parent = body.int("parent_id")
+        val isThere = recording.status == "recording"
+        val isUnheard = body.bool("unheard") == true || entries.isEmpty()
+        if (isThere && if (isUnsent) recording.chunks.isNotEmpty() else isUnheard) {
+            if (parent != null) recording.parent = parent
+            note("END", "the recording is left; $text")
+            return buildJsonObject {
+                put("entry_id", null as Int?)
+                put("recording", true)
+            }
+        }
+        if (isThere && !isUnsent) recording.status = if (recording.link != null) "completed" else "dropped"
         val last = entries.lastOrNull()
         val id = when {
-            text == null && !recording -> null
+            !isUnsent -> null
             last != null && last.text == text && last.parent == parent -> last.id
-            else -> Entry(++newest, text ?: "", parent, waits = recording).also { entries += it }.id
+            else -> Entry(++newest, text ?: "", parent, waits = isMissing).also { entries += it }.id
         }
-        note("END", "$id $text${if (recording) " + recording" else ""} under $parent")
+        if (isThere && isUnsent) recording.link = id
+        note("END", "$id $text${if (isMissing) " + recording" else ""} under $parent")
         return buildJsonObject { put("entry_id", id) }
     }
 
@@ -374,10 +448,21 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
                         put("code", "empty")
                     }
                 }
+                if (final != null) return failed(404) { put("code", "call_over") }
                 takeTurn(body)
             }
             CallPath.STOP -> {
                 replies[body.int("reply_id")]?.isStopped = true
+                JsonObject(emptyMap())
+            }
+            CallPath.RECORDING -> {
+                if (recording.status != "recording") return failed(404)
+                val before = body.int("before") ?: 0
+                recording.gone = maxOf(recording.gone, before)
+                recording.chunks.headMap(before).clear()
+                recording.parent = body.int("parent_id")
+                if (recording.link == body.int("entry_id")) recording.link = null
+                note("LETS GO", "before $before of ${body.int("entry_id")}")
                 JsonObject(emptyMap())
             }
             CallPath.END -> takeEnd(body)
@@ -394,7 +479,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
     private val network = object : CallNetwork {
         private fun isBroken(timeoutMs: Double, done: (CallAnswer) -> Unit): Boolean {
             when (serverIs) {
-                ServerIs.UP -> return false
+                ServerIs.UP, ServerIs.DEAF -> return false
                 ServerIs.GONE -> time.after(between(5.0, 200.0)) { done(failed(null)) }
                 ServerIs.HANGS -> time.after(timeoutMs) { done(failed(null)) }
                 ServerIs.BROKEN -> time.after(between(20.0, 200.0)) { done(failed(502)) }
@@ -407,14 +492,18 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             if (isBroken(minOf(timeoutMs, 20_000).toDouble(), done)) return
             val ms = between(60.0, 500.0)
             val answer = answer(path, body)
-            time.after(ms) { done(answer) }
+            respond(ms, answer, done)
+        }
+
+        private fun respond(ms: Double, answer: CallAnswer, done: (CallAnswer) -> Unit) {
+            time.after(ms) { done(if (serverIs == ServerIs.DEAF) failed(null) else answer) }
         }
 
         override fun upload(upload: CallUpload, done: (CallAnswer) -> Unit) {
             requests += time.now to "recording"
             if (isBroken(15_000.0, done)) return
             if (!upload.transcribe) {
-                time.after(300.0) { done(CallAnswer.Ok(buildJsonObject { put("entry_id", upload.entryId) })) }
+                respond(300.0, CallAnswer.Ok(buildJsonObject { put("entry_id", upload.entryId) }), done)
                 return
             }
             val text = words(samples(upload.file.copyOfRange(44, upload.file.size))).joinToString(" ") { name(it.id) }
@@ -438,19 +527,15 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
                 entry.text = (stays.map(::name) + text).joinToString(" ")
                 entry.waits = false
             }
-            val replyId = if (upload.reply) newReply(upload.entryId) else null
+            val started = replies.values.firstOrNull { it.entryId == upload.entryId && !it.isStopped }?.id
+            val replyId = if (upload.reply) started ?: if (final != null) null else newReply(upload.entryId) else null
             note("TRANSCRIBED", "${upload.entryId} $text")
-            time.after(between(1000.0, 3000.0)) {
-                done(
-                    CallAnswer.Ok(
-                        buildJsonObject {
-                            put("entry_id", upload.entryId)
-                            put("text", text)
-                            put("reply_id", replyId)
-                        },
-                    ),
-                )
+            val answer = buildJsonObject {
+                put("entry_id", upload.entryId)
+                put("text", text)
+                put("reply_id", replyId)
             }
+            respond(between(1000.0, 3000.0), CallAnswer.Ok(answer), done)
         }
 
         override fun follow(replyId: Int, news: (CallStreamNews) -> Unit): CallStream {
@@ -550,6 +635,87 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         override fun close() = silence()
     }
 
+    // The recording that runs along
+
+    /**
+     * As the app has it: its chunks go out until the server has them, and a cut
+     * begins a new one. It hears what the microphone hears, before the call does.
+     */
+    private inner class Tape : CallAlong {
+        var isOn = true
+            private set
+        private var words = ArrayList<Int>()
+        private var next = 0
+        private var since = 0.0
+        private var onTheWay = 0
+        private val failed = ArrayList<Pair<Int, List<Int>>>()
+        private val waiting = ArrayList<() -> Unit>()
+
+        override val sessionId = "rec"
+
+        fun hear(word: Int?) {
+            if (!isOn) return
+            if (word != null) words += word
+            since += CallVoice.FRAME_MS
+            if (since >= CHUNK_MS) cut()
+        }
+
+        private fun cut() {
+            if (since > 0) {
+                onTheWay += 1
+                upload(next, words, 0)
+                next += 1
+            }
+            words = ArrayList()
+            since = 0.0
+        }
+
+        private fun upload(index: Int, words: List<Int>, i: Int) {
+            val isHeard = serverIs == ServerIs.UP || serverIs == ServerIs.DEAF
+            time.after(if (isHeard) between(100.0, 500.0) else 200.0) {
+                if (isHeard) recording.take(index, words)
+                when {
+                    isHeard && serverIs == ServerIs.UP -> arrived()
+                    i < UPLOAD_AGAIN_MS.size -> time.after(UPLOAD_AGAIN_MS[i]) { upload(index, words, i + 1) }
+                    else -> {
+                        failed += index to words
+                        arrived()
+                    }
+                }
+            }
+        }
+
+        private fun arrived() {
+            onTheWay -= 1
+            if (onTheWay > 0) return
+            waiting.toList().also { waiting.clear() }.forEach { it() }
+        }
+
+        /** The network is back. */
+        fun tryAgain() = failed.toList().also { failed.clear() }.forEach { (index, words) ->
+            onTheWay += 1
+            upload(index, words, 0)
+        }
+
+        override fun next(): Int {
+            cut()
+            return next
+        }
+
+        override fun stop(saved: () -> Unit) {
+            if (isOn) cut()
+            isOn = false
+            if (onTheWay == 0) saved() else waiting += saved
+        }
+
+        override fun answered(before: Int) = Unit
+        override fun left() = note("LEFT")
+        override fun discard() {
+            note("DISCARDED")
+            recording.status = "dropped"
+        }
+    }
+
     // The call
 
     val time = SimulatedTime()
@@ -557,6 +723,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
     private val log = ArrayList<String>()
     private val spoken = ArrayList<Word>()
     private val begins = ArrayList<Double>()
+    private val tape = Tape()
 
     private fun note(what: String, data: String = "") {
         log += String.format(Locale.US, "%.2f %s %s", (time.now - beganAt) / 1000, what, data)
@@ -598,7 +765,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
     private fun server(how: ServerIs) {
         note("SERVER", how.name)
         serverIs = how
-        if (how == ServerIs.UP) return
+        if (how == ServerIs.UP) return tape.tryAgain()
         for (reply in replies.values.toList()) {
             val streams = reply.streams.toList()
             reply.streams.clear()
@@ -637,7 +804,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         }
         if (options.networkFails && chance(0.5)) {
             breaks(
-                listOf({ server(ServerIs.GONE) }, { server(ServerIs.HANGS) }, { server(ServerIs.BROKEN) }),
+                listOf(ServerIs.GONE, ServerIs.HANGS, ServerIs.BROKEN, ServerIs.DEAF).map { how -> { server(how) } },
             ) { server(ServerIs.UP) }
         }
 
@@ -646,12 +813,24 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         var isMuted = false
         var isTaken = false // a phone call has the microphone
         var isEnded = false
+        var isAlone = false // the recording goes on without the call
         val player = Player()
+
+        // The app around the call: the usual Stop of a recording.
+        fun stopRecording() {
+            isAlone = false
+            isMicrophoneOn = false
+            note("FINALIZES")
+            tape.stop {
+                requests += time.now to "finalize"
+                if (serverIs == ServerIs.UP || serverIs == ServerIs.DEAF) finalize()
+            }
+        }
         var state = ""
         val session = CallSession(
-            time = time, network = network, queue = CallRecordingQueue(network, time), player = player,
-            timing = CallTiming(time) { _, _ -> },
-            started = CallStart("c", 5, CallSecret("s", "wss://x")), nodeId = 5, callKey = "k",
+            time = time, network = network, server = CallServer(network, time), along = tape,
+            queue = CallRecordingQueue(network, time), player = player, timing = CallTiming(time) { _, _ -> },
+            starting = CallLater(Result.success(CallStart("c", CallSecret("s", "wss://x")))), nodeId = 5, callKey = "k",
             onView = { view ->
                 val next = view.state.raw + (view.note?.let { " (${it.take(30)})" } ?: "")
                 if (next != state) note("state", next)
@@ -660,6 +839,8 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             onOver = {
                 outcomes += it
                 note("OVER", "$it")
+                val how = it.how
+                if (how is CallOver.Recording) if (how.why == CallAlone.FINALIZE) stopRecording() else isAlone = true
             },
         )
         session.onDeaf = { isMicrophoneOn = false }
@@ -712,7 +893,17 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             if (!isEnded && t >= endAt) {
                 isEnded = true
                 note("ENDS")
-                session.end(if (options.leaves) CallEndReason.LEAVE else CallEndReason.PERSON)
+                when {
+                    options.leaves -> {
+                        session.leave()
+                        if (isAlone) {
+                            isMicrophoneOn = false
+                            tape.stop {}
+                        }
+                    }
+                    isAlone -> stopRecording()
+                    else -> session.stop()
+                }
             }
             val word = spoken.firstOrNull { t >= it.from && t < it.from + WORD_MS }
             val loud = word?.let { 5000 + 6000 * abs(sin((t - it.from) / 40 + 0.4)) } ?: 12.0
@@ -725,11 +916,15 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             }
             time.pass(CallVoice.FRAME_MS)
             player.step()
-            if (isMicrophoneOn && !isTaken) session.frame(if (isMuted) ShortArray(CallVoice.FRAME) else samples)
+            if (isMicrophoneOn && !isTaken) {
+                tape.hear(word?.id.takeIf { !isMuted })
+                session.frame(if (isMuted) ShortArray(CallVoice.FRAME) else samples)
+            }
             t += CallVoice.FRAME_MS
         }
 
         // Everything works again, and time passes.
+        val isStillOn = isMicrophoneOn || tape.isOn
         val requestsDuring = requests.size
         service(true, false)
         server(ServerIs.UP)
@@ -737,6 +932,8 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         val requestsThen = requests.size
         val socketsLeft = sockets.size
         time.pass(300_000.0)
+        // What the app could not finish it offers when it is opened again.
+        if (recording.status == "recording" && recording.chunks.isNotEmpty()) finalize()
 
         // What must be true.
         val problems = ArrayList<String>()
@@ -748,12 +945,14 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         }
         val order = entries.flatMap { numbers(it.text) }
         if (order.zipWithNext().any { (a, b) -> a > b }) problems += "ORDER $order"
-        if (isMicrophoneOn) problems += "MICROPHONE ON"
+        if (isStillOn) problems += "MICROPHONE ON"
         if (socketsLeft > 0) problems += "SOCKET OPEN"
         if (requests.size != requestsThen) problems += "REQUESTS GO ON"
-        if (requestsDuring > 40 + 12 * exchanges.size) problems += "REQUESTS $requestsDuring"
-        val last = outcomes.lastOrNull()
-        if (last == null || last.trying) problems += "NOT OVER" else last.unsaved?.let { problems += "UNSAVED $it" }
+        if (requestsDuring > 45 + 14 * exchanges.size) problems += "REQUESTS $requestsDuring"
+        if (outcomes.size != if (options.leaves && !isAlone) 0 else 1) problems += "OVER $outcomes"
+        // One answer to an entry.
+        val twice = replies.values.filter { !it.isStopped }.groupBy { it.entryId }.filter { it.value.size > 1 }.keys
+        if (twice.isNotEmpty()) problems += "TWO REPLIES $twice"
 
         // How well it went.
         val turns = requests.filter { it.second == CallPath.TURN }.map { it.first - beganAt }
@@ -767,7 +966,7 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             own.lastOrNull { it >= exchange.until && it <= (began.lastOrNull() ?: Double.POSITIVE_INFINITY) }
                 ?.let { waits += it - exchange.until }
         }
-        return Result(problems, log, waits, exchanges.size, dropped)
+        return Result(problems, log, waits, exchanges.size, dropped, outcomes)
     }
 
     private companion object {
@@ -776,6 +975,8 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
         const val WORD_MS = WORD_FRAMES * CallVoice.FRAME_MS
         const val HEARD_FRAMES = 12 // of a word; with fewer it is not understood
         const val MARK: Short = 32001 // the next sample is a word's number
+        const val CHUNK_MS = 15_000.0 // of the running recording
+        val UPLOAD_AGAIN_MS = doubleArrayOf(2000.0, 4000.0, 8000.0, 16_000.0)
         val SYLLABLES = listOf("ba", "ko", "mi", "tu", "re", "sha", "lo", "ni", "pe", "gu", "va", "zo", "di")
         val NUMBERED = Regex("[a-z]+(\\d+)")
 

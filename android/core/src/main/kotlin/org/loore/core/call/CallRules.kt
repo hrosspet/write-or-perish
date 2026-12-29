@@ -40,10 +40,24 @@ object CallRules {
     const val HOLD_MS = 700.0
     const val WRONG_STOPS = 3
     const val NO_ECHO_MS = 2000.0
+
+    /** Stop waits this long for the last words. */
     const val ENDING_MS = 2000.0
+
+    /**
+     * A final turn that does not get through for this long: Stop is that of the
+     * recording, which has its own ways without a network.
+     */
+    const val STOP_TROUBLE_MS = 8000.0
+
+    /** Without the transcription for this long the recording goes on alone. */
+    const val PLAIN_AFTER_MS = 20_000.0
     const val WORDLESS = 2
     const val SENSITIVE_AGAIN_MS = 60_000.0
     const val UNHEARD_SOUND_MS = 400.0
+
+    /** As much sound of a voice without a word since the last answer is not a cough: the recording has it. */
+    const val UNWRITTEN_MS = 1500.0
     const val ECHO_BEGINS_MS = 100.0
     const val ECHO_LASTS_MS = 400.0
     const val BACK_MS = 4000.0
@@ -82,8 +96,13 @@ sealed interface CallEvent {
     data object Mute : CallEvent
     data object Unmute : CallEvent
 
-    /** The server made the entry; text: its words from the recording. */
-    data class Answered(val key: String, val entryId: Int, val replyId: Int?, val text: String? = null) : CallEvent
+    /**
+     * The server made the entry; text: its words from the recording. then: after
+     * this answer live is over: "record" (the recording goes on) or "close".
+     */
+    data class Answered(
+        val key: String, val entryId: Int?, val replyId: Int?, val text: String? = null, val then: String? = null,
+    ) : CallEvent
 
     /** A try to send the turn failed; it is tried again. */
     data class Trouble(val key: String) : CallEvent
@@ -92,22 +111,32 @@ sealed interface CallEvent {
     data class Taken(val key: String) : CallEvent
 
     /** There is no reply; entryId: what was said is in the thread. */
-    data class Refused(val key: String, val message: String?, val ends: Boolean, val entryId: Int? = null) : CallEvent
+    data class Refused(
+        val key: String, val message: String?, val ends: Boolean, val entryId: Int? = null, val code: String? = null,
+    ) : CallEvent
 
-    // The reply's stream.
-    data class Text(val replyId: Int, val text: String) : CallEvent
+    // The reply's stream. atStop: Loore says that it prepares a change at Stop.
+    data class Text(val replyId: Int, val text: String, val atStop: Boolean = false) : CallEvent
     data class Part(val replyId: Int, val index: Int, val url: String, val seconds: Double?, val text: String) :
         CallEvent
-    data class Listening(val replyId: Int) : CallEvent
-    data class Done(val replyId: Int, val text: String? = null, val speech: Boolean = true) : CallEvent
+
+    /** untilStop: they asked it to only listen. */
+    data class Listening(val replyId: Int, val untilStop: Boolean = false) : CallEvent
+    data class Done(val replyId: Int, val text: String? = null, val speech: Boolean = true, val atStop: Boolean = false) :
+        CallEvent
     data class Failed(val replyId: Int, val error: String?) : CallEvent
 
     /** Its first sound left the player / that part was played to its end. */
     data class Sounding(val replyId: Int) : CallEvent
     data class Heard(val replyId: Int, val index: Int) : CallEvent
-    data class End(val reason: CallEndReason = CallEndReason.PERSON, val message: String? = null) : CallEvent
 
-    /** The app closes. */
+    /** The person presses Stop. */
+    data object Stop : CallEvent
+
+    /** Live cannot go on: the recording does, when Loore has said what it is saying, or at once. */
+    data class Plain(val why: CallAlone, val atOnce: Boolean = false) : CallEvent
+
+    /** The screen is left, or the app closes. */
     data object Leave : CallEvent
 
     /**
@@ -117,12 +146,52 @@ sealed interface CallEvent {
     data class Tick(val dip: Double = 0.0) : CallEvent
 }
 
-enum class CallEndReason(val raw: String) {
-    PERSON("person"), QUIET("quiet"), REFUSED("refused"), LEAVE("leave");
+/** Why the recording goes on without the call. */
+enum class CallAlone(val raw: String) {
+    /** Stop was pressed, and its words are needed. */
+    FINALIZE("finalize"),
+
+    /** The person asked Loore only to listen. */
+    UNTIL_STOP("until-stop"),
+
+    /** The live time is used up. */
+    LIMIT("limit"),
+
+    /** The live transcription is gone. */
+    LOST("lost"),
+
+    /** The call did not start. */
+    REFUSED("refused"),
+
+    /** The web's: nothing is heard in the background there. */
+    HIDDEN("hidden");
 
     companion object {
-        fun of(raw: String?): CallEndReason? = entries.firstOrNull { it.raw == raw }
+        fun of(raw: String?): CallAlone? = entries.firstOrNull { it.raw == raw }
     }
+}
+
+/** A call that ends without an answer to wait for. */
+enum class CallEndReason(val raw: String) {
+    STOPPED("stopped"), QUIET("quiet"), REFUSED("refused"), CLOSE("close"), LEAVE("leave")
+}
+
+/** How a call is over. */
+sealed interface CallOver {
+    /** With the usual answer, to all that had none. */
+    data class Answered(val replyId: Int?, val entryId: Int?) : CallOver
+
+    /** Stop's answer was refused; entryId: what was said is in the thread. */
+    data class Refused(val message: String?, val code: String?, val entryId: Int?) : CallOver
+
+    /** The recording goes on, or is finalized, without it. */
+    data class Recording(val why: CallAlone) : CallOver
+
+    /** Nothing is unanswered, or nothing can be. */
+    data class Ended(val reason: CallEndReason, val message: String? = null, val code: String? = null) : CallOver
+
+    /** Left while Stop's answer was on its way: that request outlives the screen. */
+    data object Left : CallOver
 }
 
 /** What has to be done (engine.js, "Commands"). */
@@ -142,14 +211,28 @@ sealed interface CallCommand {
     data object Louder : CallCommand
     data object Silence : CallCommand
 
-    /** Tell the server; heard in characters. */
-    data class Stop(val replyId: Int, val heard: Int) : CallCommand
+    /**
+     * Tell the server; heard in characters. ended: not the person's voice stopped
+     * it (Stop, the screen left, live gave way).
+     */
+    data class Stop(val replyId: Int, val heard: Int, val ended: Boolean = false) : CallCommand
 
     /** The entry is complete. */
     data class Recording(val entryId: Int, val segments: List<Int>) : CallCommand
+
+    /**
+     * And answered: what is recorded now belongs to the next one, under parentId.
+     * All since the last turn, or (clean) from now on.
+     */
+    data class Passed(val entryId: Int?, val parentId: Int?, val clean: Boolean) : CallCommand
     data object LessSensitive : CallCommand
     data object AsSensitive : CallCommand
+
+    /** The call ends without an answer. */
     data class Finish(val finish: CallFinish) : CallCommand
+
+    /** The answer to Stop, or why there is none, or the recording goes on (under parentId). */
+    data class Over(val how: CallOver, val parentId: Int? = null) : CallCommand
 }
 
 data class CallTurn(
@@ -161,19 +244,25 @@ data class CallTurn(
     val segments: List<Int>,
     val missing: Boolean,
     val pausedAt: Double,
+    /** Stop: the usual reply, to all of it. */
+    val final: Boolean = false,
+    /** Loore said that it prepares a change at Stop. */
+    val promised: Boolean = false,
+    /** The turn that is still on its way, whose entry this one goes on with. */
+    val after: String? = null,
 )
 
 data class CallFinish(
     val reason: CallEndReason,
     val message: String?,
+    val code: String?,
+    /** What the thread doesn't have. */
     val text: String?,
     val parentId: Int?,
-    val segments: List<Int>,
+    /** Something was said whose words are not known here. */
     val missing: Boolean,
-    /** The turn still on its way, under which the text belongs. */
-    val after: String?,
-    /** The text with that turn's words. */
-    val unsaved: String?,
+    /** Maybe something was, and live has no word of it. */
+    val unheard: Boolean,
 )
 
 /** What the screen shows. */
@@ -184,7 +273,7 @@ data class CallPicture(
     val words: String?,
     val loore: String?,
     val note: String?,
-    val over: Over?,
+    val over: CallOver?,
     /** Where the thread opens: the newest node this call made. */
     val node: Int?,
 ) {
@@ -192,8 +281,6 @@ data class CallPicture(
         LISTENING("listening"), THINKING("thinking"), SPEAKING("speaking"), MUTED("muted"),
         RECONNECTING("reconnecting"), NO_MICROPHONE("no-microphone"), ENDING("ending"), ENDED("ended"),
     }
-
-    data class Over(val reason: CallEndReason, val message: String?)
 }
 
 /** How far Loore's voice has come: which part of the speech, and the share of it that was heard. */

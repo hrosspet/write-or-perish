@@ -924,7 +924,11 @@ internal object Multipart {
         line("")
         out.write(chunk.data)
         line("")
-        for ((name, value) in listOf("chunk_index" to chunk.index.toString(), "mime_type" to "audio/mp4", "device_key" to deviceKey)) {
+        val fields = listOfNotNull(
+            "chunk_index" to chunk.index.toString(), "mime_type" to "audio/mp4", "device_key" to deviceKey,
+            ("store_only" to "1").takeIf { chunk.storeOnly },
+        )
+        for ((name, value) in fields) {
             line("--$boundary")
             line("Content-Disposition: form-data; name=\"$name\"")
             line("")

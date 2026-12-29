@@ -21,6 +21,50 @@ class CallTimer {
     }
 }
 
+/**
+ * Something that is known later. What waits for it is called when it is known, at
+ * once if it is already. On the call's thread.
+ */
+class CallLater<T : Any>() {
+    constructor(value: T) : this() {
+        known = value
+    }
+
+    private var known: T? = null
+    private val waiting = ArrayList<(T) -> Unit>()
+
+    fun set(value: T) {
+        if (known != null) return
+        known = value
+        waiting.toList().forEach { it(value) }
+        waiting.clear()
+    }
+
+    fun then(act: (T) -> Unit) {
+        val value = known
+        if (value != null) act(value) else waiting += act
+    }
+}
+
+/** [then] when all of these are known, or after [ms] without them. */
+fun CallTime.within(ms: Double, vararg all: CallLater<*>, then: () -> Unit) {
+    var missing = all.size
+    var isDone = false
+    fun done() {
+        if (isDone) return
+        isDone = true
+        then()
+    }
+    val timer = after(ms, ::done)
+    fun known() {
+        missing -= 1
+        if (missing > 0) return
+        timer.cancel()
+        done()
+    }
+    if (all.isEmpty()) known() else all.forEach { later -> later.then { known() } }
+}
+
 /** Again and again until cancelled. */
 fun CallTime.every(ms: Double, act: () -> Unit): CallTimer {
     val timer = CallTimer()

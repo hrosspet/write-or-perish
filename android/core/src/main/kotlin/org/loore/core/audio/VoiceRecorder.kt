@@ -157,6 +157,14 @@ class VoiceRecorder(
     private var indexShift = 0
     private var ownerToken: String? = null
 
+    override var storeOnly = false
+        set(value) {
+            if (field == value) return
+            // What was cut before goes out as it was meant then.
+            drainInbox()
+            field = value
+        }
+
     /** Seconds recorded, including the offset of a resumed session. */
     override val elapsed: Double get() = elapsedOffset + secondsBeforeWriter + (writer?.secondsWritten ?: 0.0)
 
@@ -245,11 +253,22 @@ class VoiceRecorder(
         val sid = sessionId ?: return
         if (holdingChunks) return
         for (c in inbox.popAll()) {
-            val chunk = RecordedChunk(c.index + indexShift, c.data, c.duration)
+            val chunk = RecordedChunk(c.index + indexShift, c.data, c.duration, storeOnly)
             notes.note("chunk ${chunk.index}: ${"%.1f".format(chunk.duration)} s, ${chunk.data.size / 1024} KB")
             chunkObserver?.invoke(chunk)
             uploader.enqueue(sid, chunk)
         }
+    }
+
+    /**
+     * A piece is a fragment, which can be read with the recording's header alone, and
+     * the server keeps that when it lets go of the pieces before. So a cut only closes
+     * the piece (the web's recorder has to start again for it).
+     */
+    override fun cut(): Int {
+        writer?.flush()
+        drainInbox()
+        return (writer?.nextChunkIndex ?: 0) + indexShift
     }
 
     /** User pause: flushes the current segment; capture keeps running and the samples are dropped. */
@@ -337,6 +356,7 @@ class VoiceRecorder(
         val writer = writer
         val inbox = inbox
         val shift = indexShift
+        val storeOnly = storeOnly
         val recorded = secondsBeforeWriter + (writer?.secondsWritten ?: 0.0)
         val keep = (writer?.nextChunkIndex ?: 0) > 0 || recorded >= SHORTEST_KEPT_RECORDING
         this.writer = null
@@ -346,7 +366,7 @@ class VoiceRecorder(
         return scope.async {
             val left: RecordingLeft = if (keep) {
                 writer?.finish()
-                for (c in inbox.popAll()) uploader.enqueue(sid, RecordedChunk(c.index + shift, c.data, c.duration))
+                for (c in inbox.popAll()) uploader.enqueue(sid, RecordedChunk(c.index + shift, c.data, c.duration, storeOnly))
                 val outcome = uploader.settle(sid)
                 notes.note("recorder left: ${outcome.produced} chunks produced, ${outcome.stored} stored, failed ${outcome.failed}")
                 when {

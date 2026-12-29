@@ -11,9 +11,12 @@ class RecordedChunk(
     val data: ByteArray,
     /** Seconds of audio in this chunk (from the sample count). */
     val duration: Double,
+    /** A live conversation goes on and writes its words down: the server only keeps the sound (docs/LIVE-CALL.md). */
+    val storeOnly: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean =
-        other is RecordedChunk && other.index == index && other.duration == duration && other.data.contentEquals(data)
+        other is RecordedChunk && other.index == index && other.duration == duration && other.storeOnly == storeOnly &&
+            other.data.contentEquals(data)
 
     override fun hashCode(): Int = 31 * (31 * index + data.contentHashCode()) + duration.hashCode()
 

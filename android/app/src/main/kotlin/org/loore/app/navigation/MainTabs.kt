@@ -81,8 +81,7 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
     Scaffold(
         containerColor = c.bgDeep,
         bottomBar = {
-          // A call has the screen to itself.
-          if (stack.lastOrNull() !is AppRoute.Call) Column {
+          Column {
             // The global player, above the tab bar on every screen except Voice (§3.20).
             val audio = container.audio
             val voiceVisible by audio.voiceScreenVisible.collectAsState()
@@ -137,11 +136,9 @@ fun MainTabs(container: AppContainer, models: SessionModels) {
                     }
                 } else {
                     Column(Modifier.fillMaxSize().background(c.bgDeep)) {
-                        if (top !is AppRoute.Call) {
-                            BackRow(onBack = { router.pop() })
-                            org.loore.app.feature.account.DataDeletionNoticeBar(app, top)
-                            FreePeriodNoticeBar(app, top)
-                        }
+                        BackRow(onBack = { router.pop() })
+                        org.loore.app.feature.account.DataDeletionNoticeBar(app, top)
+                        FreePeriodNoticeBar(app, top)
                         Box(Modifier.weight(1f)) { RouteScreen(top, selected, stack.size - 1, container, models) }
                     }
                 }
@@ -328,7 +325,6 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         )
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
         is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, container, models)
-        is AppRoute.Call -> org.loore.app.feature.call.CallRoute(route, container)
         is AppRoute.ImportData -> org.loore.app.feature.importdata.ImportScreen(app, route.anchor)
         is AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app, route.anchor)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)

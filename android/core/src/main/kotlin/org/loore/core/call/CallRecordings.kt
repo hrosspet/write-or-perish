@@ -41,6 +41,22 @@ object CallPcm {
         floor((samples[2 * i].toDouble() + samples[2 * i + 1]) / 2 + 0.5).toInt().toShort()
     }
 
+    /** 24 kHz to the recorder's 48: between two samples their mean. The last one is kept for the next frame. */
+    class Doubler {
+        private var last = 0
+
+        fun doubled(samples: ShortArray): ShortArray {
+            val twice = ShortArray(2 * samples.size)
+            for (i in samples.indices) {
+                val now = samples[i].toInt()
+                twice[2 * i] = ((last + now) / 2).toShort()
+                twice[2 * i + 1] = samples[i]
+                last = now
+            }
+            return twice
+        }
+    }
+
     /**
      * Samples at [rate] brought to [CallVoice.RATE]: speech files come at 24, 44.1
      * or 48 kHz. Each new sample from its neighbours, and nothing above half the
@@ -187,35 +203,41 @@ class CallRecordings {
  * up quietly.
  */
 class CallRecordingQueue(private val network: CallNetwork, private val time: CallTime) {
-    private val waiting = ArrayDeque<CallUpload>()
+    private class Waiting(val upload: CallUpload, val done: (Boolean) -> Unit)
+
+    private val waiting = ArrayDeque<Waiting>()
     private var isSending = false
 
     /** Called when the last one is saved or given up. */
     var onEmpty: (() -> Unit)? = null
     val isEmpty: Boolean get() = !isSending && waiting.isEmpty()
 
-    fun send(upload: CallUpload) {
-        waiting += upload
+    /** [done]: it is saved (true), or given up. */
+    fun send(upload: CallUpload, done: (Boolean) -> Unit = {}) {
+        waiting += Waiting(upload, done)
         if (!isSending) next()
     }
 
     private fun next() {
-        val upload = waiting.removeFirstOrNull()
-        isSending = upload != null
-        if (upload != null) attempt(upload, 0) else onEmpty?.invoke()
+        val next = waiting.removeFirstOrNull()
+        isSending = next != null
+        if (next != null) attempt(next, 0) else onEmpty?.invoke()
     }
 
-    private fun attempt(upload: CallUpload, i: Int) {
-        network.upload(upload) { answer ->
+    private fun attempt(next: Waiting, i: Int) {
+        network.upload(next.upload) { answer ->
             if (answer is CallAnswer.Failed && answer.failure.mayPass && i < RETRY_MS.size) {
-                time.after(RETRY_MS[i]) { attempt(upload, i + 1) }
+                time.after(RETRY_MS[i]) { attempt(next, i + 1) }
             } else {
+                next.done(answer is CallAnswer.Ok)
                 next()
             }
         }
     }
 
-    data class Heard(val replyId: Int? = null, val text: String? = null, val failure: CallFailure? = null)
+    data class Heard(
+        val replyId: Int? = null, val text: String? = null, val failure: CallFailure? = null, val then: String? = null,
+    )
 
     /**
      * The live words were not usable: the entry's words come from its recording.
@@ -230,7 +252,12 @@ class CallRecordingQueue(private val network: CallNetwork, private val time: Cal
                     answer is CallAnswer.Ok && answer.body.string("code") == "still_transcribing" ->
                         if (i >= RETRY_MS.size) done(Heard()) else attempt(i + 1)
                     answer is CallAnswer.Ok ->
-                        done(Heard(answer.body.int("reply_id"), answer.body.string("text")?.ifEmpty { null }))
+                        done(
+                            Heard(
+                                answer.body.int("reply_id"), answer.body.string("text")?.ifEmpty { null },
+                                then = answer.body.string("then"),
+                            ),
+                        )
                     answer is CallAnswer.Failed ->
                         if (!answer.failure.mayPass || i >= RETRY_MS.size) {
                             done(Heard(failure = answer.failure))

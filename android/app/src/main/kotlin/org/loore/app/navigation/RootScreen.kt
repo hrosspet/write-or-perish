@@ -101,16 +101,12 @@ fun RootScreen(container: AppContainer) {
             val model = models.keep("updates/${System.identityHashCode(updates)}") { UpdatesModel(updates, app.api, models.scope) }
             UpdatesSheet(app, model, onClose = app::updatesClosed)
         }
-        // A call's page says itself why it stops: the banner would lie over its buttons, and waits.
-        val tab by app.router.selectedTab.collectAsState()
-        val paths by app.router.paths.collectAsState()
-        val isOnCall = screen == Screen.TABS && paths[tab]?.lastOrNull() is org.loore.core.nav.AppRoute.Call
         BottomNotices(
             toasts = toasts,
             onDismissToast = app.toasts::dismiss,
-            spendCapMessage = spendCap.takeUnless { isOnCall },
+            spendCapMessage = spendCap,
             onDismissSpendCap = { app.spendCapBannerMessage.value = null },
-            subscriptionMessage = subscription.takeUnless { isOnCall },
+            subscriptionMessage = subscription,
             onDismissSubscription = { app.subscriptionBannerMessage.value = null },
             modifier = Modifier
                 .align(Alignment.BottomCenter)

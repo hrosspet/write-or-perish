@@ -16,6 +16,7 @@ import kotlin.random.Random
  */
 class FileCallSound(private val folder: File, private val time: CallTime) : CallSound {
     override var onFrame: ((ShortArray) -> Unit)? = null
+    override var onSound: ((ShortArray) -> Unit)? = null
     override var onLost: (() -> Unit)? = null
     override var onBack: (() -> Unit)? = null
 
@@ -99,6 +100,7 @@ class FileCallSound(private val folder: File, private val time: CallTime) : Call
             both[2 * i + 1] = (loore[i].coerceIn(-1f, 1f) * 32767).toInt().toShort()
         }
         heard += both
+        if (!isMuted) onSound?.invoke(frame)
         onFrame?.invoke(frame)
     }
 

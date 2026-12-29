@@ -16,12 +16,10 @@ import kotlin.math.roundToInt
  * when the connection breaks, a new one is opened with a fresh secret and gets
  * it again, so nothing spoken is lost.
  *
- * [secret]: the one that came with the call's start. [dispatch] takes
- * [CallEvent.Words], [CallEvent.Offline] and [CallEvent.Online].
+ * [dispatch] takes [CallEvent.Words], [CallEvent.Offline] and [CallEvent.Online].
  */
 class CallTranscriber(
     private val time: CallTime,
-    secret: CallSecret?,
     private val getSecret: ((CallSecret?) -> Unit) -> Unit,
     private val openSocket: (CallSecret) -> CallSocket,
     private val dispatch: (CallEvent) -> Unit,
@@ -55,7 +53,7 @@ class CallTranscriber(
     private var failures = 0
     private var timer: CallTimer? = null
     private var isClosed = false
-    private var kept: Secret? = secret?.let { Secret(it, time.now) }
+    private var kept: Secret? = null
 
     private var current = 1
     private val segments = ArrayList<Segment>() // those without their final words, in order
@@ -216,7 +214,7 @@ class CallTranscriber(
             if (value == null) {
                 giveUp(attempt)
             } else {
-                val fresh = Secret(value, since)
+                val fresh = Secret(value, value.since ?: since)
                 this.kept = fresh
                 open(attempt, fresh)
             }

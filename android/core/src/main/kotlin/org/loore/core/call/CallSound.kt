@@ -8,6 +8,12 @@ interface CallSound {
     /** 20 ms of the person's sound ([CallVoice.FRAME] samples at 24 kHz). */
     var onFrame: ((ShortArray) -> Unit)?
 
+    /**
+     * The same frames for the recording that runs along ([CallMicrophone]), on the
+     * microphone's own thread: whatever the call is doing, they are recorded.
+     */
+    var onSound: ((ShortArray) -> Unit)?
+
     /** The microphone is gone for the moment, and back. */
     var onLost: (() -> Unit)?
     var onBack: (() -> Unit)?
@@ -56,17 +62,28 @@ class PhoneCallSound(
     private val makeEngine: () -> CallSoundEngine,
 ) : CallSound {
     override var onFrame: ((ShortArray) -> Unit)? = null
+
+    @Volatile
+    override var onSound: ((ShortArray) -> Unit)? = null
     override var onLost: (() -> Unit)? = null
     override var onBack: (() -> Unit)? = null
 
     private var engine: CallSoundEngine? = null
     private var mixer: CallMixer? = null
     private var isMuted = false
+
+    @Volatile
     private var isHeld = false
+
+    @Volatile
     private var isStopped = false
     override var isLost = false
         private set
+
+    @Volatile
     private var isSilenced = false
+
+    @Volatile
     private var generation = 0 // of the engine: what an old one still sends is ignored
     private var retry: CallTimer? = null
     private var watch: CallTimer? = null
@@ -91,7 +108,10 @@ class PhoneCallSound(
         try {
             engine.start(
                 mixer,
-                heard = { frame -> onThread { take(frame, number) } },
+                heard = { frame ->
+                    if (number == generation && !isStopped && !isHeld && !isSilenced) onSound?.invoke(frame)
+                    onThread { take(frame, number) }
+                },
                 silenced = { on -> onThread { silenced(on, number) } },
                 broken = { why -> onThread { broke(why, number) } },
             )
