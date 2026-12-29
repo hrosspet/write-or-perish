@@ -222,9 +222,11 @@ def _quote_note(read_full):
     return note
 
 
-def _what_is_earlier(entry, shown, back, read_full):
+def _what_is_earlier(entry, shown, tokens, back, read_full):
     """What to say about *entry*, the next one back from what is shown
-    (None: there is none). *shown*: the tokens of the entries shown."""
+    (None: there is none). *shown*: the tokens of the entries shown;
+    *tokens*: the amount read. At the maximum a larger one can't be asked
+    for, also where quotes took the room that *shown* leaves."""
     if entry is None:
         if back.looked_back_to is not None:
             return (f" The tool looked no further back than "
@@ -233,7 +235,7 @@ def _what_is_earlier(entry, shown, back, read_full):
     size = _size(entry)
     text = (f" There is more before these; the next entry back is about "
             f"{size} tokens long.")
-    if shown + size <= _room(MAX_TOKENS):
+    if tokens < MAX_TOKENS and shown + size <= _room(MAX_TOKENS):
         return text + " To read on, call read_recent with a larger amount."
     return text + _open_with(entry.id, read_full)
 
@@ -296,7 +298,7 @@ def result_text(tr, user_id, licence=None, reference_titles=None,
     following = next(
         (row for row in chosen if row.id not in read["node_ids"]), following)
     earlier = _what_is_earlier(
-        following, sum(map(_size, shown)), back, read_full)
+        following, sum(map(_size, shown)), tokens, back, read_full)
     return (
         f"[The user's most recent entries and your replies, word for word, "
         f"from other conversations than this one, up to now "

@@ -873,6 +873,30 @@ def test_an_entry_only_quoted_does_not_come_back_whole(app, ann):  # noqa: F811
             "read_recent with a larger amount.") in text
 
 
+@pytest.mark.parametrize("tokens, larger", [(9000, True), (10000, False)])
+def test_no_larger_amount_is_named_at_the_most(app, ann, tokens, larger):  # noqa: F811,E501
+    """Also where a long quote took the older entries' room, so that what
+    is shown is far below the amount."""
+    _remember(ann)
+    essay = _node(ann, None, _text("AN OLD ESSAY", 6000),
+                  NOW - timedelta(days=90), 6000)
+    older = [_node(ann, None, _text(f"ENTRY {i}", 200),
+                   NOW - timedelta(days=1, minutes=i), 200)
+             for i in range(60)]
+    _node(ann, None, "WHAT I WROTE THEN: {quote:%d}" % essay.id,
+          NOW - timedelta(hours=3), 10)
+    _system, entry, reply = _new_session(ann)
+
+    text = _read(ann, entry, reply, tokens=tokens)
+
+    assert "WHAT I WROTE THEN" in text and "ENTRY 0 " in text
+    shown = [n for i, n in enumerate(older) if f"ENTRY {i} " in text]
+    following = older[len(shown)]
+    assert "the next entry back is about 200 tokens long." in text
+    assert ("call read_recent with a larger amount" in text) is larger
+    assert (f"read_full opens it (ref {following.id})." in text) is not larger
+
+
 def test_a_prompt_edited_in_its_thread_takes_no_room(app, ann):  # noqa: F811
     """Its text is the node's own, with its size; the tool doesn't show
     it."""
