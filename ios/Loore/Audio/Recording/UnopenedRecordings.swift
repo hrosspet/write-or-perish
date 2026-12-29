@@ -8,11 +8,12 @@ protocol EarlySound: AnyObject {
     func takeKept() -> [AVAudioPCMBuffer]
 }
 
-/// Keeps what was said into a recording whose screen was left before the server had
-/// opened it (live: `UnopenedRecordings`).
+/// Keeps what was said into a recording that the server has not opened (live:
+/// `UnopenedRecordings`).
 @MainActor
 protocol KeepsUnopened: AnyObject {
-    func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String)
+    /// False: too short to be kept.
+    func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) -> Bool
 }
 
 /// What it needs of the server (live: `LiveVoiceBackend`).
@@ -24,8 +25,8 @@ protocol UnopenedBackend: AnyObject {
     func release(sessionId: String) async
 }
 
-/// Voice was left while it still said "Starting" (docs/LIVE-CALL.md, "From the press on"):
-/// what was said since the press on Record waits in the upload queue, on the phone and
+/// Voice was left while it still said "Starting", or the server could not be reached for the
+/// start (docs/LIVE-CALL.md, "From the press on"): what was said since the press on Record waits in the upload queue, on the phone and
 /// under its account, until the server opens a recording for it. Then it is sent, and
 /// offered as unfinished like any recording that was left. Never finalized by itself.
 @MainActor
@@ -33,6 +34,8 @@ final class UnopenedRecordings: KeepsUnopened {
     // INTRODUCED HEURISTIC (seconds): the waits between tries. After them, at the next
     // start of the app and each time Voice is opened. The Android app has the same.
     static let retry = [2.0, 6, 20, 60]
+    /// backend/utils/recording_limits.py
+    private static let tooManyRecordings = "too_many_recordings"
 
     private let uploader: ChunkUploader
     private let backend: UnopenedBackend
@@ -51,10 +54,11 @@ final class UnopenedRecordings: KeepsUnopened {
         (self.uploader, self.backend, self.sleep) = (uploader, backend, sleep)
     }
 
-    func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) {
+    @discardableResult
+    func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) -> Bool {
         let seconds = sound.reduce(0) { $0 + Double($1.frameLength) / $1.format.sampleRate }
-        guard seconds >= VoiceRecorder.shortestKeptRecording else { return }
-        RecordingLog.shared.note("left before the recording was open: \(String(format: "%.1f", seconds)) s are kept")
+        guard seconds >= VoiceRecorder.shortestKeptRecording else { return false }
+        RecordingLog.shared.note("the recording was never open: \(String(format: "%.1f", seconds)) s are kept")
         // At once: a sign-out that follows deletes or holds it as it does the others.
         let id = uploader.openLater(.init(parentId: parentId, aiUsage: aiUsage))
         background.begin()
@@ -72,6 +76,7 @@ final class UnopenedRecordings: KeepsUnopened {
             uploader.close(sessionId: id)
             send()
         }
+        return true
     }
 
     /// Tries to open what waits.
@@ -133,6 +138,8 @@ final class UnopenedRecordings: KeepsUnopened {
         switch error {
         case .transport, .decoding, .unauthorized: return nil
         case .server(let status, _) where status >= 500 || status == 408: return nil
+        // Too many requests just now, not too many open recordings.
+        case .server(429, let body) where body?.code != tooManyRecordings: return nil
         case .spendCap: return SpendCap.toastMessage(.record)
         case .notApproved, .subscriptionRequired, .server:
             return error.userMessage(fallback: "Could not start recording. Please try again.")

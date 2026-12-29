@@ -227,7 +227,8 @@ final class VoiceTurnController {
     /// Stop was pressed while the server still opened the recording. The microphone has
     /// heard everything since the press on Record: Stop follows as soon as it is open.
     private var isStopWaiting = false
-    /// What was said into a recording that isn't open yet, when the screen is left.
+    /// What was said into a recording that isn't open yet, when the screen is left or the
+    /// server can't be reached.
     @ObservationIgnored var unopened: KeepsUnopened?
     @ObservationIgnored private var early: (sound: EarlySound, parentId: Int?, aiUsage: String)?
     var isActive: Bool { state != .idle && state != .done }
@@ -504,6 +505,8 @@ final class VoiceTurnController {
                     }.value.sessionId
                 } catch {
                     guard gen == self.generation else { return }
+                    let isKept = UnopenedRecordings.refusal(error) == nil && self.keepEarlySound()
+                    self.early = nil
                     self.live?.reset()
                     if SpendCap.isSpendCapError(error) {
                         self.notices.spendCapped()
@@ -544,6 +547,8 @@ final class VoiceTurnController {
                         self.state = .idle
                         self.audio.refreshNowPlaying()
                         self.speakThenDeactivate(.approvalWaiting)
+                    } else if isKept {
+                        self.failStart(Self.startKeptMessage)
                     } else {
                         self.failStart((error as? APIError)?.userMessage(fallback: "Could not start recording. Please try again.")
                                        ?? "Could not start recording. Please try again.")
@@ -608,6 +613,19 @@ final class VoiceTurnController {
                 self.stop()
             }
         }
+    }
+
+    /// The start failed for a reason that may pass, after something was said (the Android
+    /// app says the same).
+    static let startKeptMessage =
+        "Loore can't be reached right now. What you said is kept and will be sent later."
+
+    /// What was said since the press on Record, before the recording was open: a session of
+    /// its own is opened for it. False when there is nothing, or too little.
+    private func keepEarlySound() -> Bool {
+        defer { early = nil }
+        guard state == .starting, let early, let unopened else { return false }
+        return unopened.keep(early.sound.takeKept(), parentId: early.parentId, aiUsage: early.aiUsage)
     }
 
     private func failStart(_ message: String) {
@@ -2124,12 +2142,8 @@ final class VoiceTurnController {
         // for a continued session waiting for its claim, which sends nothing
         // (#388); `sessionId` may still name the last turn's session, and a
         // new session created meanwhile is discarded by the start flow.
-        // What was said before that, into a live conversation's microphone, is kept, and
-        // a session of its own is opened for it.
-        if state == .starting, let early {
-            unopened?.keep(early.sound.takeKept(), parentId: early.parentId, aiUsage: early.aiUsage)
-        }
-        early = nil
+        // What was said before that, into a live conversation's microphone, is kept.
+        _ = keepEarlySound()
         // A live conversation sends its last words by itself; the request that answers
         // Stop outlives the screen.
         live?.reset()

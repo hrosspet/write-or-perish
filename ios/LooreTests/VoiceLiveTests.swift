@@ -53,8 +53,10 @@ final class VoiceLiveTests: XCTestCase {
 
     private final class Kept: KeepsUnopened {
         var log: [String] = []
-        func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) {
-            log.append("\(sound.count) under \(parentId ?? 0) \(aiUsage)")
+        var isLongEnough = true
+        func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) -> Bool {
+            if isLongEnough { log.append("\(sound.count) under \(parentId ?? 0) \(aiUsage)") }
+            return isLongEnough
         }
     }
 
@@ -169,6 +171,34 @@ final class VoiceLiveTests: XCTestCase {
         await record()
         turn.tearDown()
         XCTAssertEqual(kept.log.count, 1)
+    }
+
+    /// The server can't be reached, and the person is still there: kept, and said.
+    func testAStartThatFailsKeepsWhatWasSaid() async {
+        func fails(_ error: APIError) async {
+            backend.startResult = .failure(error)
+            turn.start()
+            await wait("failed") { turn.state == .idle }
+        }
+        func tooMany(_ code: String?) -> APIError {
+            var body = ServerErrorBody(extra: [:])
+            body.code = code
+            return .server(status: 429, body: body)
+        }
+        await fails(.transport(code: NSURLErrorNotConnectedToInternet, description: "offline"))
+        await fails(.server(status: 502, body: nil))
+        await fails(tooMany(nil))
+        XCTAssertEqual(kept.log, Array(repeating: "1 under 50 none", count: 3))
+        XCTAssertEqual(notices.toasts, Array(repeating: VoiceTurnController.startKeptMessage, count: 3))
+        XCTAssertFalse(live.isOn)
+
+        // Refused, or too short: as ever.
+        await fails(tooMany("too_many_recordings"))
+        kept.isLongEnough = false
+        await fails(.server(status: 502, body: nil))
+        XCTAssertEqual(kept.log.count, 3)
+        XCTAssertEqual(notices.toasts.count, 5)
+        XCTAssertFalse(notices.toasts[3...].contains(VoiceTurnController.startKeptMessage))
     }
 
     func testStopAndTheRecordingNeverOpens() async {
