@@ -66,6 +66,12 @@ class OpenAITTSAudio:
         from backend.tasks.tts import open_speech_engine
         self._engine = open_speech_engine(api_key, user_id)
 
+    @property
+    def chosen_voice(self):
+        """The voice the person chose, as it was when the turn began: the
+        whole turn is read in it (A.259). "" for the server's."""
+        return getattr(self._engine, "chosen_voice", "")
+
     def about_reply(self, reply_text, read_node):
         if hasattr(self._engine, "about_reply"):
             self._engine.about_reply(reply_text, read_node)
@@ -374,8 +380,9 @@ class VoiceTTSStream:
                        section_index=chunk.section_index,
                        section_title=(chunk.section_title or None)
                        and chunk.section_title[:256],
-                       text_digest=tts_chunk_digest(chunk.text,
-                                                    chunk.section_end),
+                       text_digest=tts_chunk_digest(
+                           chunk.text, chunk.section_end,
+                           getattr(self._audio, "chosen_voice", "")),
                        status="processing")
         db.session.add(row)
         db.session.commit()

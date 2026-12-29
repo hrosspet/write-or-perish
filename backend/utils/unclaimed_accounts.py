@@ -175,6 +175,7 @@ _COLUMN_SIGNALS = (
         bool(u.profile_both_providers)
         or u.profile_both_providers_answered_at is not None)),
     ("chose a Glean setting", lambda u: u.glean_enabled is not None),
+    ("chose Loore's voice", lambda u: u.speech_voice is not None),
     # Not External references: new accounts start with it on while
     # EXTERNAL_REFERENCES_DEFAULT_ON is on, and `flask
     # external-references-on` turns it on for accounts nobody has used

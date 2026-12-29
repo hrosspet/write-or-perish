@@ -26,6 +26,7 @@ import {
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
 import Switch from "../components/Switch";
 import { isReviewAccount, REVIEW_ACCOUNT_TEXT } from "../utils/reviewAccount";
+import VoiceRow from "../components/VoiceRow";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
@@ -845,6 +846,10 @@ export default function AccountPage() {
           Used for profile generation and LLM responses.
         </div>
       </div>
+
+      {/* The voice Loore reads in: not there while the server has no
+          choice of voices. Anchor: /account#voice */}
+      <VoiceRow rowStyle={rowStyle} labelStyle={labelStyle} inputStyle={inputStyle} helperStyle={helperStyle} />
 
       {/* Both providers for background tasks (#599). Anchor for the
           question's link: /account#background-tasks. Until the user

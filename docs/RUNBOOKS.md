@@ -1047,7 +1047,18 @@ reading aloud).
    entries. The worker's log shows `Azure speech: N chars, S s of audio,
    first audio ...` per part; the admin's spending shows an amount for
    Azure.
-6. When speech fails, `Azure speech failed after ...` in the log carries the
+6. So that people can choose their own voice (A.259), make the samples once,
+   on the server, with its key. Until then there is no choice, and everybody
+   hears the default:
+
+   ```bash
+   flask voice-samples          # what is missing, and the price
+   flask voice-samples --make   # 0.42 dollars, about 0.48 billed; 115 requests
+   ```
+
+   `Azure refused the voice ...` in the log or in Sentry later on: Microsoft
+   took a voice away. Remove its line from `backend/utils/speech_voices.json`.
+7. When speech fails, `Azure speech failed after ...` in the log carries the
    status. `wrong_key_or_region (HTTP 401)`: the key belongs to another
    region. `bad_request (HTTP 400)`: the voice's name, or a sign the service
    does not take. `too_many_requests (HTTP 429)` after five waits: the service

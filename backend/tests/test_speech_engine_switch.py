@@ -342,7 +342,7 @@ class FakeEngine:
         self.name, self.fail_at, self.calls = name, fail_at, []
 
     def __call__(self, api_key, cost_user_id=None, request_type="tts",
-                 config=None):
+                 config=None, voice=None):
         return self
 
     def synthesize(self, text, path, section_end=False, mark=None):
@@ -434,7 +434,7 @@ def test_clips_are_made_by_the_engine_and_billed_to_the_asker(
 
     class Engine(FakeEngine):
         def __call__(self, api_key, cost_user_id=None, request_type="tts",
-                     config=None):
+                     config=None, voice=None):
             opened.append((cost_user_id, request_type))
             return self
 

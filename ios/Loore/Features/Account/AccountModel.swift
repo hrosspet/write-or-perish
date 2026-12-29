@@ -400,6 +400,24 @@ final class AccountModel {
 
     func isSaving(_ field: String) -> Bool { savingFields.contains(field) }
 
+    // MARK: Loore's voice
+
+    /// The name of the voice Loore reads in, for the row that opens the web's
+    /// voices page. Nil, and no row, while the server has no choice of voices.
+    private(set) var voiceName: String?
+
+    /// Read when the page opens and when a web sheet over it closes (the voice
+    /// is chosen there). No choice on the server takes the row away; no answer
+    /// leaves what is shown.
+    func loadVoice() async {
+        do {
+            let choice: VoiceChoice = try await app.api.get(APIPath.voices)
+            voiceName = choice.inUse?.name
+        } catch let error as APIError where error.status == 404 {
+            voiceName = nil
+        } catch {}
+    }
+
     /// The line under a switch whose change did not save, when the server gives no words.
     static let saveFailed = "Couldn't save your choice. Please try again."
 
