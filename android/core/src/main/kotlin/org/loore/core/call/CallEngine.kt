@@ -61,6 +61,7 @@ class CallEngine(
         var stopped = false
         var fixed: String? = null
         var resent = false
+        var isKept = false // begun before the server had answered the start
         var place: Place? = null
         var known: Known? = null
         var shares: List<String> = emptyList()
@@ -141,6 +142,8 @@ class CallEngine(
     private val stops = ArrayList<Boolean>() // Loore held by the voice alone: whether each was right
     private var noEcho = false // Loore's voice doesn't come back through the microphone
     private var offlineSince: Double? = null
+    private var starting = false // the server has not answered the start yet
+    private var startedAt = 0.0 // since when the sound kept until then is being sent
     private var lastOffline: Break? = null // the break before
     private var isQuieter = false
     private var isHeld = false
@@ -263,7 +266,8 @@ class CallEngine(
      */
     private val isNoise: Boolean
         get() = voice && offlineSince == null &&
-            now - maxOf(voiceSince, lastWordAt, if (isSure) sureSince else 0.0) > CallRules.NOISE_MS
+            now - maxOf(maxOf(voiceSince, lastWordAt, if (isSure) sureSince else 0.0), startedAt, keptWordAt(current)) >
+            CallRules.NOISE_MS
 
     /** Since when the person has said nothing. */
     private val quietSince: Double
@@ -287,7 +291,7 @@ class CallEngine(
         }
         if (patience != null) return now - committedAt < patience
         val offline = offlineSince ?: return now - waitsSince(segment, committedAt) < CallRules.LAST_WORDS_MS
-        return now - offline < CallRules.OFFLINE_MS || now - committedAt < CallRules.PAUSE_MS
+        return starting || now - offline < CallRules.OFFLINE_MS || now - committedAt < CallRules.PAUSE_MS
     }
 
     /**
@@ -296,7 +300,15 @@ class CallEngine(
      * which was the last one.
      */
     private fun waitsSince(segment: Segment, committedAt: Double): Double =
-        if (segment.resent) maxOf(committedAt, segment.wordAt) else committedAt
+        maxOf(committedAt, if (segment.resent) segment.wordAt else 0.0, keptWordAt(segment.number))
+
+    /**
+     * When the last word came of what was kept until the start was answered, up to this
+     * segment: much sound at once is understood for some seconds, and what is said meanwhile
+     * waits behind it.
+     */
+    private fun keptWordAt(number: Int): Double =
+        loose.filter { it.isKept && it.number <= number }.maxOfOrNull { it.wordAt } ?: 0.0
 
     private fun isLongEnough(segment: Segment): Boolean = CallWords.hasWords(newWords(segment)) ||
         (segment.endedAt ?: now) - segment.startedAt >= CallRules.UNHEARD_SOUND_MS
@@ -719,6 +731,9 @@ class CallEngine(
         while (true) {
             val s = segments[n] ?: break
             if (s.closed || s.aside || s.echo || s.lost || s.unheard || s.settled) break
+            // Kept until the start was answered: with its pauses it is longer than its sound, so
+            // nobody knows which words the last seconds of it hold.
+            if (s.isKept) break
             // Loore's own words were cut off its beginning.
             if (s.from != null && ownWords(s) != CallWords.trimmed(s.text)) break
             if (n in entry.segments || !s.final) {
@@ -744,6 +759,7 @@ class CallEngine(
     private fun openSegment(): Segment {
         val again = soundAgain()
         val segment = Segment(current, voiceSince, again, isSure)
+        segment.isKept = starting
         segments[current] = segment
         if (again.numbers.isNotEmpty()) {
             val seconds = if (again.skip > 0) CallRules.AGAIN_MS / 1000 else null
@@ -820,7 +836,9 @@ class CallEngine(
         }
 
         segments[current]?.takeIf { it.committedAt == null }?.let { open ->
-            val quiet = quietFor >= CallRules.COMMIT_MS && (!voice || CallWords.hasWords(newWords(open)))
+            // What is said before the server has answered stays in one piece: it is understood
+            // better as a whole, and nothing waits for it.
+            val quiet = !starting && quietFor >= CallRules.COMMIT_MS && (!voice || CallWords.hasWords(newWords(open)))
             if (quiet || ending != null) commitSegment(open)
         }
 
@@ -839,7 +857,7 @@ class CallEngine(
             return
         }
 
-        offlineSince?.let { if (now - it >= CallRules.PLAIN_AFTER_MS) plain = plain ?: CallAlone.LOST }
+        offlineSince?.let { if (!starting && now - it >= CallRules.PLAIN_AFTER_MS) plain = plain ?: CallAlone.LOST }
         plain?.let { why ->
             if (reply == null && entry.posting?.trouble != false) return goOnRecording(why)
         }
@@ -891,7 +909,7 @@ class CallEngine(
         }
 
         val heardAll = loose.none { !it.aside && !it.echo && isWaiting(it) }
-        if (reply == null && entry.posting == null && heardAll) {
+        if (reply == null && entry.posting == null && heardAll && !starting) {
             val lost = loose.any { isMissing(it) && !it.unheard && it.committedAt != null }
             val text = textOf(entry.segments)
             val usual = if (CallWords.endsSentence(text)) CallRules.SENTENCE_PAUSE_MS else CallRules.PAUSE_MS
@@ -1003,19 +1021,25 @@ class CallEngine(
                 if (speaking != null) segments[current]?.place = Place(position(), if (isHeld) 0.0 else event.since)
             }
             is CallEvent.Words -> heardWords(event.segment, event.text, event.final, event.lost)
-            CallEvent.Offline -> {
-                if (offlineSince != null) return
+            is CallEvent.Offline -> {
+                if (offlineSince != null && !starting) return
+                starting = event.starting
                 offlineSince = lastOffline?.takeIf { now - it.until < CallRules.BACK_MS }?.since ?: now
             }
             CallEvent.Online -> {
                 val since = offlineSince ?: return
                 lastOffline = Break(since, now)
                 offlineSince = null
+                starting = false
                 // The kept sound is on its way: its words may take as long as ever.
                 for (s in loose) {
                     if (s.final || s.committedAt == null) continue
                     s.committedAt = now
                     s.resent = true
+                }
+                segments[current]?.takeIf { it.isKept }?.let {
+                    it.resent = true
+                    startedAt = now
                 }
             }
             is CallEvent.Microphone -> {
@@ -1253,7 +1277,7 @@ class CallEngine(
                 ending != null -> CallPicture.State.ENDING
                 stopAt != null -> CallPicture.State.SPEAKING
                 !microphone -> CallPicture.State.NO_MICROPHONE
-                offline != null && now - offline >= CallRules.RECONNECTING_AFTER_MS -> CallPicture.State.RECONNECTING
+                offline != null && !starting && now - offline >= CallRules.RECONNECTING_AFTER_MS -> CallPicture.State.RECONNECTING
                 entry.posting?.trouble == true -> CallPicture.State.RECONNECTING
                 muted -> CallPicture.State.MUTED
                 speaking != null -> CallPicture.State.SPEAKING

@@ -601,6 +601,43 @@ class CallBesideThePhoneTest {
         assertEquals(listOf(true), taken)
     }
 
+    // The server takes long to answer the start
+
+    /** "Starting" stays, what is said is kept as one piece, and the conversation has it all when the answer comes. */
+    @Test
+    fun aSlowStartCatchesUp() {
+        startTakes = 12_000.0
+        record(node = 7)
+        hear(voice = true, 1500.0)
+        hear(voice = false, 1500.0)
+        hear(voice = true, 2000.0)
+        hear(voice = false, 5000.0)
+        assertEquals(LiveState.Phase.STARTING, live.phase)
+        assertEquals("nothing says that a connection is lost", CallPicture.State.LISTENING, live.picture?.state)
+        assertTrue(outcomes.isEmpty())
+        assertEquals("nothing is sent before", 0, networks[0].sent)
+        hear(voice = false, 3000.0)
+        assertEquals(LiveState.Phase.LIVE, live.phase)
+        assertEquals(1, networks[0].timesArrived(SAID))
+        assertEquals("in one piece", 1, networks[0].items)
+        assertTrue(outcomes.isEmpty())
+    }
+
+    /** Stop while it still starts: the recording has it all. */
+    @Test
+    fun stopDuringASlowStart() {
+        startTakes = 12_000.0
+        record(node = 7)
+        hear(voice = true, 1500.0)
+        assertTrue(call.stop())
+        assertEquals("stopped", phone.sound.state)
+        time.pass(5000.0)
+        assertEquals(CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
+        time.pass(20_000.0)
+        assertEquals("the late answer changes nothing", 1, outcomes.size)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+    }
+
     // While it starts
 
     /** Another app has the microphone, or Android's own switch is off, before the server has answered. */

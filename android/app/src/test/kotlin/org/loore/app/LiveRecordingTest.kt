@@ -147,6 +147,11 @@ class LiveRecordingTest {
         compose.onNodeWithTag("voice.stop").performClick()
         assertEquals(listOf("stop"), pressed)
 
+        // The start got no answer.
+        change(LiveState(), Snapshot(state = State.RECORDING, elapsed = 43.0, alone = CallAlone.SLOW))
+        compose.onNodeWithText("Recording  00:43").assertIsDisplayed()
+        compose.onNodeWithText("The connection is slow. Loore answers after Stop.").assertIsDisplayed()
+
         // "Just listen": the person asked for it, and nothing has to be explained.
         change(LiveState(), Snapshot(state = State.RECORDING, elapsed = 43.0, alone = CallAlone.UNTIL_STOP))
         compose.onNodeWithText("Listening until you press Stop", substring = true).assertIsDisplayed()

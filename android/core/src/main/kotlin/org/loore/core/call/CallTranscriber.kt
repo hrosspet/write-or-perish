@@ -16,10 +16,12 @@ import kotlin.math.roundToInt
  * when the connection breaks, a new one is opened with a fresh secret and gets
  * it again, so nothing spoken is lost.
  *
- * [dispatch] takes [CallEvent.Words], [CallEvent.Offline] and [CallEvent.Online].
+ * [dispatch] takes [CallEvent.Words], [CallEvent.Offline] and [CallEvent.Online], that one
+ * also for the first connection. Before [ready] nothing is opened, and the sound is kept.
  */
 class CallTranscriber(
     private val time: CallTime,
+    ready: CallLater<Boolean>,
     private val getSecret: ((CallSecret?) -> Unit) -> Unit,
     private val openSocket: (CallSecret) -> CallSocket,
     private val dispatch: (CallEvent) -> Unit,
@@ -59,8 +61,14 @@ class CallTranscriber(
     private val segments = ArrayList<Segment>() // those without their final words, in order
     private var sent = 0L // samples, for the bill
 
+    private var isReady = false
+    private var isFirst = true
+
     init {
-        connect()
+        ready.then {
+            isReady = it
+            connect()
+        }
     }
 
     // Sending
@@ -96,6 +104,15 @@ class CallTranscriber(
         dispatch(CallEvent.Words(segment.number, text, final = true, lost = lost))
     }
 
+    /**
+     * What was kept is sent at once, and understood one after another, about four times as
+     * fast as it was spoken: those that wait for their turn, and the rest of this one, are not
+     * late while words come.
+     */
+    private fun goesOn(segment: Segment) {
+        for (s in segments) if (s.number >= segment.number && s.committedAt != null) s.committedAt = time.now
+    }
+
     /** The service names a segment by its own id, in the order they were sent. */
     private fun segmentOf(itemId: String?): Segment? {
         if (itemId != null) segments.firstOrNull { it.itemId == itemId }?.let { return it }
@@ -112,6 +129,7 @@ class CallTranscriber(
             type == "input_audio_buffer.committed" -> segmentOf(item)
             type.endsWith("input_audio_transcription.delta") -> {
                 val segment = segmentOf(item) ?: return
+                goesOn(segment)
                 segment.text += json.string("delta") ?: ""
                 // Sent again after a break, a segment's words begin anew: what was
                 // understood before stays until there is more.
@@ -122,6 +140,7 @@ class CallTranscriber(
             }
             type.endsWith("input_audio_transcription.completed") -> {
                 val segment = segmentOf(item) ?: return
+                goesOn(segment)
                 finished(segment, CallWords.trimmed(json.string("transcript") ?: ""))
             }
             type.endsWith("input_audio_transcription.failed") -> {
@@ -145,7 +164,7 @@ class CallTranscriber(
     private fun goOffline() {
         if (isOffline || isClosed) return
         isOffline = true
-        dispatch(CallEvent.Offline)
+        dispatch(CallEvent.Offline())
     }
 
     private fun change(next: CallSocket) {
@@ -159,10 +178,9 @@ class CallTranscriber(
             sendSound(CallPcm.joined(segment.sound))
             if (segment.committed) sendCommit(segment)
         }
-        if (isOffline) {
-            isOffline = false
-            dispatch(CallEvent.Online)
-        }
+        if (isFirst || isOffline) dispatch(CallEvent.Online)
+        isFirst = false
+        isOffline = false
     }
 
     private fun retry() {
@@ -200,7 +218,7 @@ class CallTranscriber(
     }
 
     private fun connect() {
-        if (isClosed || opening != null) return
+        if (isClosed || opening != null || !isReady) return
         val attempt = Attempt()
         opening = attempt
         attempt.timer = time.after(OPEN_TIMEOUT_MS) { giveUp(attempt) }

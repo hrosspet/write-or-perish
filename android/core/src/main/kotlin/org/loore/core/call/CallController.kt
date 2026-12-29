@@ -119,6 +119,9 @@ class CallController(
      */
     private val networks: MutableSet<Net> = Collections.newSetFromMap(WeakHashMap())
     private var pressed: Pressed? = null
+
+    /** The same, until its conversation is over: somebody still waits for the server's answer. */
+    private var asking: Pressed? = null
     private var session: CallSession? = null
     private var sound: CallSound? = null
 
@@ -193,13 +196,10 @@ class CallController(
         this.microphone = microphone
         val network = makeNetwork().also { networks += it }
         val server = CallServer(network, time, secrets)
-        val starting = CallLater<Result<CallStart>>()
-        server.startCall(nodeId, START_MS) { start ->
-            starting.set(if (start != null) Result.success(start) else Result.failure(IllegalStateException("it did not start")))
-        }
-        // A server that takes longer has not started it. The recording has gone on from the press on.
-        time.after(START_MS.toDouble()) { starting.set(Result.failure(IllegalStateException("it did not start in time"))) }
-        pressed = Pressed(network, server, mixer, starting)
+        val asked = Pressed(network, server, mixer, CallLater())
+        pressed = asked
+        asking = asked
+        server.askToStart(nodeId, isWanted = { asking === asked }) { asked.starting.set(it) }
         node = nodeId
         now = now.copy(phase = LiveState.Phase.STARTING)
         return true
@@ -261,7 +261,7 @@ class CallController(
         session.leaks(now.place.kind == CallPlace.Kind.SPEAKER)
         val heard = early.toList()
         early.clear()
-        session.begin(heard)
+        session.begin(heard, isAnswered = pressed.starting.isKnown)
         sound?.onFrame = { session.frame(it) }
         sound?.onLost = { session.microphoneLost(now.held) }
         sound?.onBack = session::microphoneBack
@@ -299,6 +299,7 @@ class CallController(
 
     private fun over(outcome: CallOutcome) {
         session = null
+        asking = null
         wave = null
         val how = outcome.how
         val isAlone = how is CallOver.Recording && how.why != CallAlone.FINALIZE
@@ -365,6 +366,7 @@ class CallController(
 
     override fun reset() {
         pressed = null
+        asking = null
         val session = session
         this.session = null
         session?.leave()
@@ -429,6 +431,7 @@ class CallController(
     /** Signed out: nothing more can be sent for this account. */
     override fun signedOut() {
         pressed = null
+        asking = null
         val calls = (leaving.mapNotNull { it.session } + listOfNotNull(session)).distinct()
         session = null
         leaving.forEach { it.stopWaiting() }
@@ -562,9 +565,6 @@ class CallController(
 
         /** A headset went away from a device that can't be held to the ear. */
         const val ONLY_ALOUD_TEXT = "Your headphones are gone. Press Continue to go on aloud."
-
-        /** INTRODUCED HEURISTIC, the web's: a server that takes longer to answer the start has not started it. */
-        const val START_MS = 5000L
 
         private const val MOST_GIVEN_UP = 2
         private val MOST_EARLY = (CallMicrophone.LONGEST_KEPT_MS / CallVoice.FRAME_MS).toInt()

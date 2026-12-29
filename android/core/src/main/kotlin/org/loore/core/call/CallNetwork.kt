@@ -10,6 +10,15 @@ import org.loore.core.json.int
 import org.loore.core.json.obj
 import org.loore.core.json.string
 
+/** The conversation did not start. [status]: the server's answer, null when there was none. */
+class CallNotStarted(val status: Int?) : Exception("the conversation did not start") {
+    companion object {
+        /** The connection was too slow, or gone. */
+        fun isWithoutAnswer(start: Result<CallStart>): Boolean =
+            (start.exceptionOrNull() as? CallNotStarted)?.let { it.status == null } == true
+    }
+}
+
 /**
  * Why a request has no good answer: the server's status and words, or no
  * status when nothing came back.
@@ -210,8 +219,8 @@ class CallServer(
     private val time: CallTime,
     private val secrets: CallSecrets = CallSecrets(time),
 ) {
-    /** In the press on Record. Null: it did not start within [timeoutMs]; the recording is all there is. */
-    fun startCall(nodeId: Int?, timeoutMs: Long, done: (CallStart?) -> Unit) {
+    /** In the press on Record. */
+    private fun startCall(nodeId: Int?, timeoutMs: Long, done: (Result<CallStart>) -> Unit) {
         val have = secrets.good
         val body = buildJsonObject {
             if (nodeId != null) put("node_id", nodeId)
@@ -224,7 +233,39 @@ class CallServer(
         val epoch = secrets.epoch
         network.post(CallPath.START, body, timeoutMs) { answer ->
             val started = (answer as? CallAnswer.Ok)?.takeIf { epoch == secrets.epoch }?.let { CallStart.of(it.body) }
-            done(started?.copy(secret = started.secret?.let { secrets.keep(it, started.callId, epoch) } ?: have))
+            done(
+                if (started != null) {
+                    Result.success(started.copy(secret = started.secret?.let { secrets.keep(it, started.callId, epoch) } ?: have))
+                } else {
+                    Result.failure(CallNotStarted(if (answer is CallAnswer.Failed) answer.failure.status else ANSWERED))
+                },
+            )
+        }
+    }
+
+    /**
+     * The start of a conversation. What is said until its answer comes is kept ([CallSession]).
+     * A request that got no answer at all is made once more, while [isWanted]; any answer of
+     * the server ends the waiting.
+     */
+    fun askToStart(nodeId: Int?, isWanted: () -> Boolean, done: (Result<CallStart>) -> Unit) {
+        var isDone = false
+        fun answered(start: Result<CallStart>) {
+            if (isDone) return
+            isDone = true
+            done(start)
+        }
+        val late = time.after(CallRules.START_WITHIN_MS) { answered(Result.failure(CallNotStarted(null))) }
+        fun inTime(start: Result<CallStart>) {
+            late.cancel()
+            answered(start)
+        }
+        startCall(nodeId, CallRules.START_WITHIN_MS.toLong()) { first ->
+            if (!CallNotStarted.isWithoutAnswer(first)) return@startCall inTime(first)
+            time.after(CallRules.START_AGAIN_MS) {
+                if (isDone || !isWanted()) return@after inTime(first)
+                startCall(nodeId, CallRules.START_WITHIN_MS.toLong(), ::inTime)
+            }
         }
     }
 
@@ -325,6 +366,9 @@ class CallServer(
     fun followReply(replyId: Int, onEvent: (CallEvent) -> Unit) = CallReplyFollower(replyId, network, time, onEvent)
 
     private companion object {
+        /** An answer without a conversation is a refusal, too. */
+        const val ANSWERED = 200
+
         // INTRODUCED HEURISTIC (the web's): the waits between tries of a turn.
         // Without an answer at all it is tried until the call ends; a server that
         // answers with an error is asked this many times.

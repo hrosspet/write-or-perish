@@ -72,7 +72,7 @@ class CallConformanceTest {
             "words" -> CallEvent.Words(
                 json.int("segment") ?: -1, json.string("text") ?: "", json.bool("final") ?: false, json.bool("lost") ?: false,
             )
-            "offline" -> CallEvent.Offline
+            "offline" -> CallEvent.Offline(json.bool("starting") ?: false)
             "online" -> CallEvent.Online
             "microphone" -> CallEvent.Microphone(json.bool("ok") ?: false, json.string("blocked"))
             "mute" -> CallEvent.Mute
@@ -216,6 +216,8 @@ class CallConformanceTest {
     fun theRules() {
         val json = recorded("rules")
         nothingDiffers(compare(json.getValue("rules").jsonObject, constants(CallRules::class.java)))
+        assertEquals(json.string("silentReplyText"), CallRules.SILENT_REPLY_TEXT)
+        assertEquals(json.string("slowStartText"), CallRules.SLOW_START_TEXT)
         // The web's own tests of its rules, one call each.
         val calls = json.getValue("calls").jsonArray.map { it.jsonObject }
         assertTrue("${calls.size} calls", calls.size >= 100)

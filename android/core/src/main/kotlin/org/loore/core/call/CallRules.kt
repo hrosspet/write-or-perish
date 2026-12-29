@@ -6,6 +6,14 @@ package org.loore.core.call
  * (`CallConformanceTest`). Milliseconds, unless said otherwise.
  */
 object CallRules {
+    /**
+     * The start ([CallServer.askToStart]). INTRODUCED HEURISTICS, the web's: so long an answer
+     * to it is waited for, from the press on; and so long after a request that got no answer it
+     * is asked for once more. On a full connection a packet can take 3 s, and a request several.
+     */
+    const val START_WITHIN_MS = 20_000.0
+    const val START_AGAIN_MS = 1000.0
+
     // From the specification (docs/LIVE-CALL.md).
     const val PAUSE_MS = 600.0
     const val LONG_PAUSE_MS = 2500.0
@@ -74,6 +82,8 @@ object CallRules {
     const val SAID_BEFORE = 90
     const val SAID_AFTER = 60
 
+    /** When the start got no answer and the recording goes on alone. (Peter, 30 December 2026: word for word.) */
+    const val SLOW_START_TEXT = "The connection is slow. Loore answers after Stop."
     const val SILENT_REPLY_TEXT = "Loore's voice is missing for now. " +
         "You can read the answer here, and go on speaking."
 }
@@ -95,7 +105,12 @@ sealed interface CallEvent {
         CallEvent
 
     /** The transcription's connection. */
-    data object Offline : CallEvent
+
+    /**
+     * The connection of the transcription is gone. starting: the server has not answered the
+     * start yet; without it once it has.
+     */
+    data class Offline(val starting: Boolean = false) : CallEvent
     data object Online : CallEvent
 
     /** The microphone was lost / is back; blocked: what the person can do. */
@@ -172,6 +187,9 @@ enum class CallAlone(val raw: String) {
 
     /** The call did not start. */
     REFUSED("refused"),
+
+    /** The start got no answer. */
+    SLOW("slow"),
 
     /** The web's: nothing is heard in the background there. */
     HIDDEN("hidden");

@@ -33,6 +33,8 @@ class CallLater<T : Any>() {
     private var known: T? = null
     private val waiting = ArrayList<(T) -> Unit>()
 
+    val isKnown: Boolean get() = known != null
+
     fun set(value: T) {
         if (known != null) return
         known = value

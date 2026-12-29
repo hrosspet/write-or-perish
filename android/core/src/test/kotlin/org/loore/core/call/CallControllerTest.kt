@@ -546,13 +546,56 @@ class CallControllerTest {
     @Test
     fun aServerThatTakesTooLongHasNotStartedIt() {
         record()
-        time.pass(CallController.START_MS - 100.0)
+        time.pass(CallRules.START_WITHIN_MS - 100.0)
         assertTrue(outcomes.isEmpty())
+        assertEquals(LiveState.Phase.STARTING, live.phase)
         time.pass(200.0)
-        assertEquals(CallOver.Recording(CallAlone.REFUSED), outcomes.single().how)
+        assertEquals(CallOver.Recording(CallAlone.SLOW), outcomes.single().how)
         net.answer(CallPath.START, started)
         assertEquals(LiveState.Phase.OFF, live.phase)
         assertTrue(net.sockets.isEmpty())
+    }
+
+    /** No answer at all: asked for once more. */
+    @Test
+    fun aStartWithoutAnAnswerIsTriedOnceMore() {
+        record()
+        net.refuse(CallPath.START, null)
+        assertTrue(outcomes.isEmpty())
+        assertTrue(net.asked.isEmpty())
+        time.pass(CallRules.START_AGAIN_MS + 100)
+        net.answer(CallPath.START, started)
+        assertEquals(LiveState.Phase.LIVE, live.phase)
+        assertEquals(1, net.sockets.size)
+        call.reset()
+
+        record()
+        net.refuse(CallPath.START, null)
+        time.pass(CallRules.START_AGAIN_MS + 100)
+        net.refuse(CallPath.START, null)
+        assertEquals("the connection is not there", CallOver.Recording(CallAlone.SLOW), outcomes.single().how)
+        time.pass(60_000.0)
+        assertTrue("no third time", net.asked.isEmpty())
+    }
+
+    /** Every answer of the server ends the waiting at once. */
+    @Test
+    fun aServersErrorIsARefusal() {
+        record()
+        net.refuse(CallPath.START, 503)
+        assertEquals(CallOver.Recording(CallAlone.REFUSED), outcomes.single().how)
+        time.pass(5000.0)
+        assertTrue(net.asked.isEmpty())
+    }
+
+    /** It is over before the second try: nobody waits for that. */
+    @Test
+    fun noSecondTryForAConversationThatIsOver() {
+        record()
+        net.refuse(CallPath.START, null)
+        call.reset()
+        time.pass(5000.0)
+        assertTrue(net.asked.none { it.path == CallPath.START })
     }
 
     @Test

@@ -172,11 +172,23 @@ class CallSession(
     private val events = ArrayDeque<CallEvent>()
     private var isWorking = false
 
+    /** Whether the engine was told that there is no transcription (yet). */
+    private var isOffline = false
+
+    /** The server's answer to the start: whether there is a transcription to be opened. */
+    private val ready = CallLater<Boolean>()
+
     private val transcriber = CallTranscriber(
         time = time,
+        ready = ready,
         getSecret = ::secret,
         openSocket = { network.socket(it.url, it.value) },
-        dispatch = ::dispatch,
+        dispatch = { event ->
+            val wasOffline = isOffline
+            if (event is CallEvent.Offline) isOffline = true
+            if (event == CallEvent.Online) isOffline = false
+            if (event != CallEvent.Online || wasOffline) dispatch(event)
+        },
     )
     private val ticking = time.every(TICK_MS) { tick() }
 
@@ -189,7 +201,13 @@ class CallSession(
         show()
         starting.then { start ->
             callId = start.getOrNull()?.callId
-            if (callId == null) goOnAlone(CallAlone.REFUSED, atOnce = true)
+            if (callId == null) {
+                goOnAlone(if (CallNotStarted.isWithoutAnswer(start)) CallAlone.SLOW else CallAlone.REFUSED, atOnce = true)
+            } else if (isOffline && !isOver) {
+                // From now on it is a connection like any other that is not there.
+                dispatch(CallEvent.Offline())
+            }
+            ready.set(callId != null)
         }
     }
 
@@ -435,7 +453,12 @@ class CallSession(
      * What the microphone brought since the press on Record, before there was a recording
      * for the conversation to run along with.
      */
-    fun begin(early: List<CallHeard>) {
+    fun begin(early: List<CallHeard>, isAnswered: Boolean) {
+        // The server has not answered the start yet: what is said is kept until then.
+        if (!isAnswered && !isOver) {
+            isOffline = true
+            dispatch(CallEvent.Offline(starting = true))
+        }
         var last = early.firstOrNull()?.at ?: return
         // A voice may have begun a little before the first frame's time.
         engine.heard(since = last - GAP_MS)
