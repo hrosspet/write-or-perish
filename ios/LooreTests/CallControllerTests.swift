@@ -137,8 +137,6 @@ final class CallControllerTests: XCTestCase {
         let time: SimulatedTime
         var appCloses = false
         var isOnline = true
-        /// What is sent arrives, and the connection breaks before the answer.
-        var losesAnswers = false
         /// The server thinks about the start until this is called.
         var isSlow = false
         var goesOn: (() -> Void)?
@@ -172,7 +170,6 @@ final class CallControllerTests: XCTestCase {
             guard isOnline else { return done(.failure(CallFailure())) }
             if path == CallPath.start, let refusal { return done(.failure(refusal)) }
             arrived.append((path, body["text"]?.stringValue ?? ""))
-            if losesAnswers { return done(.failure(CallFailure())) }
             nodes += 2
             var answer: [String: JSONValue] = ["call_id": .string("call\(nodes)"), "entry_id": .from(nodes),
                                                "reply_id": .from(nodes + 1)]
@@ -313,28 +310,6 @@ final class CallControllerTests: XCTestCase {
     }
 
     // MARK: The recording goes on alone
-
-    /// The turn after Stop arrives, its answer doesn't: the recording is told that it was
-    /// sent. Not when Stop had no turn, because the conversation hadn't begun.
-    func testWhetherStopWasSentIsKnown() async throws {
-        try start(in: 3)
-        try hear(voice: true, 1500)
-        try hear(voice: false, 300)
-        networks.last!.losesAnswers = true
-        XCTAssertTrue(call.stop())
-        for _ in 0..<40 where overs.isEmpty { time.pass(500) }
-        XCTAssertEqual(overs.map(\.how), [.recording(.finalize)])
-        XCTAssertEqual(overs.last?.isStopSent, true)
-        XCTAssertGreaterThan(networks.last!.timesArrived("I called my sister"), 0)
-
-        isSlow = true
-        try press(in: 3)
-        try hear(voice: true, 1500)
-        XCTAssertTrue(call.stop())
-        for _ in 0..<40 where overs.count < 2 { time.pass(500) }
-        XCTAssertEqual(overs.last?.how, .recording(.finalize))
-        XCTAssertEqual(overs.last?.isStopSent, false)
-    }
 
     func testRefusedTheRecordingKeepsItsMicrophone() throws {
         try press()

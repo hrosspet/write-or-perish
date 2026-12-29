@@ -42,9 +42,9 @@ final class VoiceLiveTests: XCTestCase {
         func reset() { log.append("reset"); isOn = false }
 
         /// As `CallController.over`: muted and held are told before they are forgotten.
-        func over(_ how: CallPicture.Over, parentId: Int? = nil, node: Int? = nil, isStopSent: Bool = false) {
+        func over(_ how: CallPicture.Over, parentId: Int? = nil, node: Int? = nil) {
             isOn = false
-            onOver?(CallOutcome(how: how, parentId: parentId, node: node, isStopSent: isStopSent))
+            onOver?(CallOutcome(how: how, parentId: parentId, node: node))
             (isHeld, isMuted) = (false, false)
         }
     }
@@ -206,7 +206,7 @@ final class VoiceLiveTests: XCTestCase {
         try answered(101)
         await record()
         turn.stop()
-        live.over(.recording(.finalize), parentId: 60, isStopSent: true)
+        live.over(.recording(.finalize), parentId: 60)
         await wait("the reply") { backend.streams[101] != nil }
         XCTAssertEqual(notices.toasts, [], "nothing is missing")
         XCTAssertFalse(audio.events.contains("sound.error"))
@@ -214,16 +214,47 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(recorder.forgotten, ["sid-1"], "the piece doesn't wait on the phone any more")
     }
 
-    /// The same refusal without Stop's turn: another device ended the recording, and the
-    /// server doesn't have the piece.
-    func testAPieceRefusedWithoutStopIsMissing() async throws {
-        recorder.outcome = .init(produced: 2, stored: 1, failed: [1], fatalMessage: nil, isEnded: true)
-        await record()
-        turn.stop()
-        live.over(.recording(.finalize), parentId: 60)
-        await wait("said") { audio.events.contains("sound.error") }
-        XCTAssertEqual(recorder.forgotten, [], "the piece stays on the phone")
-        XCTAssertNil(backend.streams[101])
+    /// The same refusal, but something else ended the recording: another device finished it
+    /// (it has its text, and a reply), or nobody did. The server doesn't have the piece.
+    func testAPieceRefusedAfterAnotherEndIsMissing() async throws {
+        for left in [#""content":"What I said before.","llm_node_id":101,"user_node_id":100"#, #""content":"""#] {
+            try await setUp()
+            recorder.outcome = .init(produced: 2, stored: 1, failed: [1], fatalMessage: nil, isEnded: true)
+            backend.statuses = [try decode(StreamingSessionStatus.self, """
+                {"session_id":"sid-1","streaming_status":"completed","chunks":[],\(left)}
+                """)]
+            await record()
+            turn.stop()
+            live.over(.recording(.finalize), parentId: 60)
+            await wait("said") { audio.events.contains("sound.error") }
+            XCTAssertEqual(recorder.forgotten, [], "the piece stays on the phone")
+            XCTAssertNil(backend.streams[101])
+            XCTAssertEqual(finalized, [])
+        }
+    }
+
+    /// The recording has no row there any more. The server still knows where it went, or it
+    /// doesn't: then the phone says what it says after any recording that is gone.
+    func testARecordingThatIsGoneAfterStop() async throws {
+        let gone = ChunkUploader.sessionNotFoundMessage
+        for named in [true, false] {
+            try await setUp()
+            recorder.outcome = .init(produced: 2, stored: 1, failed: [], fatalMessage: gone)
+            backend.statusError = APIError.server(status: 404, body: ServerErrorBody(
+                extra: named ? ["llm_node_id": .number(101), "user_node_id": .number(100)] : [:]))
+            try answered(101)
+            await record()
+            turn.stop()
+            live.over(.recording(.finalize), parentId: 60)
+            if named {
+                await wait("the reply") { backend.streams[101] != nil }
+                XCTAssertEqual(notices.toasts, [])
+                XCTAssertEqual(recorder.forgotten, ["sid-1"])
+            } else {
+                await wait("said") { audio.events.contains("sound.error") }
+                XCTAssertNil(backend.streams[101])
+            }
+        }
     }
 
     func testAnEntryThatNobodyAnswers() async throws {

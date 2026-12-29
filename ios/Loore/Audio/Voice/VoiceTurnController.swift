@@ -792,8 +792,7 @@ final class VoiceTurnController {
         tickTask?.cancel()
     }
 
-    /// `isStopSent`: its live conversation was given Stop, and the answer didn't come here.
-    private func finalizeRecording(_ sid: String, isStopSent: Bool = false) {
+    private func finalizeRecording(_ sid: String) {
         let gen = generation
         // Its live conversation may have been given Stop, and the answer never have
         // come here: the server has ended the recording then, and its status names it.
@@ -805,15 +804,11 @@ final class VoiceTurnController {
             guard gen == self.generation else { return }
             self.audio.switchToPlayback()
             self.elapsed = self.recorder.elapsed
-            if isStopSent, outcome.isEnded || outcome.fatalMessage == ChunkUploader.sessionNotFoundMessage {
-                // Stop ended the recording on the server before its last piece came. The
-                // entry has all the words; only its sound ends before that piece. The
-                // status names the entry and the reply. The piece is forgotten then.
-                if !outcome.isEnded { self.recorder.forget(sessionId: sid) }
+            if ranAlong, outcome.isEnded || outcome.fatalMessage == ChunkUploader.sessionNotFoundMessage {
                 self.state = .transcribing
                 self.audio.refreshNowPlaying()
-                await self.waitForTranscript(sid, gen, ranAlong: true)
-                return
+                if await self.endedWithStop(sid, gen) { return }
+                guard gen == self.generation else { return }
             }
             if let fatal = outcome.fatalMessage {
                 // #388: see uploadFailedFatally.
@@ -891,7 +886,7 @@ final class VoiceTurnController {
             guard why != .finalize else {
                 // Also when nobody pressed Stop: three minutes without a word.
                 if state == .recording { beginStopping() }
-                finalizeRecording(sid, isStopSent: outcome.isStopSent)
+                finalizeRecording(sid)
                 return
             }
             secondsLive = recorder.elapsed
@@ -1013,6 +1008,38 @@ final class VoiceTurnController {
     /// (it deletes the draft at `all_complete`, C §10.3).
     /// - Parameter ranAlong: a live conversation ran along, and Stop may have been
     ///   answered in it: the ids of its entry and answer count without a transcript.
+    /// The server takes no more of a recording that ran along with a live conversation.
+    /// Whether Stop's turn ended it, whose answer never came here: the entry has all the
+    /// words then, only its sound ends before the last piece, and its reply is spoken as
+    /// usual. Such a recording has no text of its own and names the entry or the reply.
+    /// One that was ended in any other way lacks the piece: false.
+    private func endedWithStop(_ sid: String, _ gen: Int) async -> Bool {
+        let deadline = Date().addingTimeInterval(timings.statusGiveUp)
+        while Date() < deadline {
+            do {
+                let status = try await backend.sessionStatus(sessionId: sid)
+                guard gen == generation else { return true }
+                guard status.streamingStatus == .completed, status.llmNodeId != nil || status.userNodeId != nil,
+                      status.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                recorder.forget(sessionId: sid)
+                await transcriptReady(status, sid, gen, ranAlong: true)
+                return true
+            } catch let error as APIError where error.status == 404 {
+                guard gen == generation else { return true }
+                let saved = error.body?.extra
+                guard answeredLive(reply: saved?["llm_node_id"]?.intValue,
+                                   entry: saved?["user_node_id"]?.intValue) else { return false }
+                recorder.forget(sessionId: sid)
+                return true
+            } catch {
+                // Transient: ask again.
+            }
+            try? await Task.sleep(nanoseconds: UInt64(timings.statusPoll * 1_000_000_000))
+            guard gen == generation, !Task.isCancelled else { return true }
+        }
+        return false
+    }
+
     private func waitForTranscript(_ sid: String, _ gen: Int, ranAlong: Bool) async {
         let deadline = Date().addingTimeInterval(timings.statusGiveUp)
         var notFound = 0

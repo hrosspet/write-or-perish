@@ -11,6 +11,7 @@ final class FakeVoiceBackend: VoiceBackend {
         StreamingInitResponse(sessionId: "sid-1", draftId: 7, sseURL: nil))
     var finalizeError: Error?
     var statuses: [StreamingSessionStatus] = []
+    var statusError: Error?
     var llmStatuses: [Int: [LLMStatus]] = [:]
     var ttsTrigger: [Int: TTSTriggerOutcome] = [:]
     var ttsTriggerError: [Int: Error] = [:]
@@ -51,6 +52,7 @@ final class FakeVoiceBackend: VoiceBackend {
 
     func sessionStatus(sessionId: String) async throws -> StreamingSessionStatus {
         log.append("status")
+        if let statusError { throw statusError }
         return statuses.count > 1 ? statuses.removeFirst() : statuses[0]
     }
 
