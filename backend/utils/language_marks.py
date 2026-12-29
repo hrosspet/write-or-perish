@@ -393,6 +393,79 @@ def carried(raw, text):
     return new if visible(new) == text else text
 
 
+def replaced(raw, start, end, new):
+    """The stored text *raw* with *new* in place of what people see from
+    *start* to *end* (a model's edit of an artifact). Every mark outside
+    the change stays as it is written:
+
+    * a passage that is changed as a whole loses its marks;
+    * a change inside a passage stays inside it;
+    * a passage the change begins or ends in keeps its marks around the
+      rest of it, and *new* is outside.
+
+    What *new* repeats of the old text at its beginning and end is not
+    changed; a word is changed as a whole."""
+    before = visible(raw)
+    after = before[:start] + new + before[end:]
+    old = before[start:end]
+    if old == new:
+        return raw
+
+    def in_word(text, at):
+        return text[at - 1:at].isalnum() and text[at:at + 1].isalnum()
+
+    same = len(os.path.commonprefix([old, new]))
+    rest = (len(before) - end) + len(os.path.commonprefix(
+        [old[same:][::-1], new[same:][::-1]]))
+    start += same
+    while start and (in_word(before, start) or in_word(after, start)):
+        start -= 1
+    while rest and (in_word(before, len(before) - rest)
+                    or in_word(after, len(after) - rest)):
+        rest -= 1
+    end, new = len(before) - rest, after[start:len(after) - rest]
+
+    # [where it begins, where it ends] of each passage in what people see,
+    # and for each mark its passage.
+    passages, inside, of_mark, at = [], [], [], 0
+    parts = _parts(raw)
+    for written, code in parts:
+        if code is None:
+            at += len(written)
+        elif code:
+            inside.append(len(passages))
+            passages.append([at, at])
+            of_mark.append(inside[-1])
+        else:
+            passages[inside[-1]][1] = at
+            of_mark.append(inside.pop())
+
+    def gone(first, last):
+        if start <= first and last <= end:
+            return True
+        return (first < end and last > start and not any(map(
+            str.isalnum, before[first:min(last, start)]
+            + before[max(first, end):last])))
+
+    head, tail, at, of_mark = [], [], 0, iter(of_mark)
+    for written, code in parts:
+        if code is None:
+            head.append(written[:max(start - at, 0)])
+            tail.append(written[max(end - at, 0):])
+            at += len(written)
+            continue
+        first, last = passages[next(of_mark)]
+        if gone(first, last):
+            continue
+        if code:
+            ahead = first < start or first == start < end
+        else:
+            ahead = last < end or last == end == start
+        (head if ahead else tail).append(written)
+    out = "".join(head) + new + "".join(tail)
+    return out if visible(out) == after else after
+
+
 def edited(raw, text, base=None):
     """What is stored when a person saves *text* over the stored *raw*.
     *base*: the text their form was opened on. When that is the one with
@@ -555,7 +628,9 @@ def _without(value):
     if isinstance(value, str):
         return visible(written(value))
     if isinstance(value, dict):
-        return {key: _without(one) for key, one in value.items()}
+        # An edit's old_text is looked for, never stored: as_shown.
+        return {key: one if key == "old_text" and isinstance(one, str)
+                else _without(one) for key, one in value.items()}
     if isinstance(value, list):
         return [_without(one) for one in value]
     return value
@@ -574,6 +649,15 @@ def of_answer(response, keep=True):
             if isinstance(call, dict) and "input" in call else call
             for call in response["tool_calls"]]
     return out
+
+
+def as_shown(text, quoted):
+    """*quoted*, a passage a model copied from the stored form of *text*
+    (what people see), the way it stands in *text*: without its marks,
+    also without half a pair. A mark a person never closed is in *text*
+    itself."""
+    whole = visible(quoted)
+    return whole if whole in text else visible(written(quoted))
 
 
 # ── Through the steps of reading aloud ──────────────────────────────────

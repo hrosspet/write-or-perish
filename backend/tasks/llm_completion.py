@@ -2738,7 +2738,7 @@ def _resolve_artifact_write(inp, previous):
                       "updated_content with the full text to create it.")
     # Shared with the todo merge (utils/todo_merge_edits.py).
     return apply_text_edits(
-        previous.get_content() or "", edits,
+        previous.get_content() or "", edits, marked=True,
         not_found_hint=(", or send updated_content with the full new "
                         "text instead"))
 
