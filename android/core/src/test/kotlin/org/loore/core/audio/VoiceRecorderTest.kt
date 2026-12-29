@@ -1,8 +1,10 @@
 package org.loore.core.audio
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -255,6 +257,128 @@ class VoiceRecorderTest {
         val outcome = recorder.stop()
         assertEquals(listOf(0, 1, 2, 3), sent.map { it.first })
         assertEquals(4, outcome.totalForFinalize)
+    }
+
+    // Record again while the stopped recording's last piece is still being sent
+
+    /** Pieces sent per upload address; those of [slow] are answered with [answer], and only once it is there. */
+    private fun answerLate(uploader: ChunkUploader, slow: String, answer: CompletableDeferred<ChunkUploader.UploadAnswer>): Map<String, List<Pair<Int, Boolean>>> {
+        val pieces = mutableMapOf<String, MutableList<Pair<Int, Boolean>>>()
+        val answered = uploader.transport
+        uploader.transport = { r ->
+            val result = answered(r) // notes the piece in [sent]
+            pieces.getOrPut(r.url) { mutableListOf() } += sent.last()
+            if (r.url == slow) answer.await() else result
+        }
+        return pieces
+    }
+
+    private fun gone() = ChunkUploader.UploadAnswer(404, """{"error":"Session not found","code":"session_not_found"}""".toByteArray())
+
+    @Test
+    fun recordAgainWhileTheLastPieceIsStillSent() = test {
+        val (uploader, recorder) = setup()
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        val pieces = answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        assertFalse("the last piece has no answer yet", stopping.isCompleted)
+        assertFalse("the microphone is closed at Stop", sources.last().running)
+
+        recorder.start("new", "http://x/new", 0, 0.0)
+        sources.last().feed(1.2)
+        answer.complete(ChunkUploader.UploadAnswer(202, "{}".toByteArray()))
+        assertEquals("the old recording has its own answer", 1, stopping.await().stored)
+        assertTrue(recorder.isRecording)
+        assertEquals(1.2, recorder.elapsed, 0.1)
+        sources.last().feed(1.3) // what is said after the old piece's answer
+        assertEquals(2.5, recorder.elapsed, 0.1)
+        val outcome = recorder.stop()
+        assertEquals(3, outcome.stored)
+        assertEquals("all of the new recording, its start first", listOf(0 to true, 1 to false, 2 to false), pieces["http://x/new"])
+    }
+
+    @Test
+    fun theOldPiecesRefusalIsNotTheNewRecordings() = test {
+        val (uploader, recorder) = setup()
+        val fatal = mutableListOf<String>()
+        recorder.onFatal = { fatal += it }
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        // Record is pressed, and the server has not named the new recording yet.
+        answer.complete(gone())
+        val outcome = stopping.await()
+        assertTrue("Stop itself says so", outcome.fatalMessage != null)
+        assertEquals("nothing that runs now has failed", emptyList<String>(), fatal)
+    }
+
+    @Test
+    fun theOldPiecesRefusalAfterTheNewRecordingBegan() = test {
+        val (uploader, recorder) = setup()
+        val fatal = mutableListOf<String>()
+        recorder.onFatal = { fatal += it }
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        recorder.start("new", "http://x/new", 0, 0.0)
+        sources.last().feed(0.4)
+        answer.complete(gone())
+        stopping.await()
+        sources.last().feed(0.4)
+        assertEquals(1, recorder.stop().stored)
+        assertEquals(emptyList<String>(), fatal)
+    }
+
+    /** The recording is over, and its limit is still said (the controller only says it then). */
+    @Test
+    fun aLimitFoundAtStopIsSaid() = test {
+        val (uploader, recorder) = setup()
+        val limits = mutableListOf<String>()
+        recorder.onLimit = { limits += it }
+        val answer = CompletableDeferred<ChunkUploader.UploadAnswer>()
+        answerLate(uploader, "http://x/old", answer)
+        recorder.start("old", "http://x/old", 0, 0.0)
+        sources.last().feed(0.5)
+        val stopping = scope.async { recorder.stop() }
+        delay(30)
+        answer.complete(ChunkUploader.UploadAnswer(400, """{"code":"chunk_index_out_of_range"}""".toByteArray()))
+        assertEquals(1, stopping.await().beyond)
+        assertEquals(listOf(ChunkUploader.LONGEST_RECORDING_MESSAGE), limits)
+    }
+
+    /** A closed microphone can still report its end or a failure: the next recording goes on. */
+    @Test
+    fun theOldMicrophonesLastWordsAreNotTheNewRecordings() = test {
+        val (_, recorder) = setup()
+        val said = mutableListOf<String>()
+        recorder.onSourceFailed = { said += "failed" }
+        recorder.onSourceEnded = { said += "ended" }
+        recorder.start("old", "http://x/c", 0, 0.0)
+        val old = sources.last()
+        old.feed(0.5)
+        recorder.stop()
+        recorder.start("new", "http://x/c", 0, 0.0)
+        old.onFailure?.invoke("late")
+        old.onEnd?.invoke()
+        old.feed(1.0)
+        delay(30)
+        assertEquals(emptyList<String>(), said)
+        assertEquals("nothing of the old microphone", 0.0, recorder.elapsed, 0.01)
+        sources.last().feed(0.5)
+        assertEquals("it still records", 0.5, recorder.elapsed, 0.1)
+        recorder.stop()
+        sources.last().onFailure?.invoke("late")
+        delay(30)
+        assertEquals("nothing records any more", emptyList<String>(), said)
     }
 
     @Test
