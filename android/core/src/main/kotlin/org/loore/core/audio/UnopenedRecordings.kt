@@ -5,17 +5,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.loore.core.json.LooreJson
 import org.loore.core.json.int
+import org.loore.core.json.long
 import org.loore.core.json.string
 import org.loore.core.net.ApiError
 import org.loore.core.voice.VoiceBackend
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 
@@ -26,8 +32,11 @@ import kotlin.coroutines.CoroutineContext
  * sends the pieces, and it is offered as unfinished, like any recording that was left.
  *
  * Tried at once and a few times more, then at the app's next start and each time Voice
- * is opened ([sendAll]). The server's refusal ends it, as it would have ended the press on
- * Record. It belongs to the account that spoke: nothing of it is sent under another one.
+ * is opened ([sendAll]). A refusal ends only the tries of this round, because it may pass
+ * (a limit, a change that waits for approval): the words were said to be kept. They leave
+ * the phone when the server has them, when the person discards them, or with the person's
+ * own sign-out; until then the Voice screen shows them ([waiting]). They belong to the
+ * account that spoke: nothing of them is sent under another one.
  *
  * Main-thread confined, as the uploader.
  */
@@ -40,8 +49,31 @@ class UnopenedRecordings(
     private val notes: RecordingNotes = RecordingNotes { },
     private val segmentSeconds: Double = 15.0,
     private val storage: CoroutineContext = Dispatchers.IO,
+    private val now: () -> Instant = Instant::now,
 ) {
-    private class Recording(val account: Int?, val parentId: Int?, val aiUsage: String, val pieces: List<RecordedChunk>)
+    private class Recording(
+        val account: Int?, val parentId: Int?, val aiUsage: String, val saidAt: Instant, val pieces: List<RecordedChunk>,
+    )
+
+    /** One of them on the Voice screen. */
+    data class Waiting(
+        val name: String,
+        val saidAt: Instant,
+        val seconds: Double,
+        /** Why the server did not take it, in its words. Null: it could not be reached. */
+        val refusal: String? = null,
+    )
+
+    private val _waiting = MutableStateFlow<List<Waiting>>(emptyList())
+
+    /** Those of the account signed in that the last try did not bring to the server, the oldest first. */
+    val waiting: StateFlow<List<Waiting>> = _waiting.asStateFlow()
+
+    /** Those the full storage did not take: they are kept as long as the app runs. */
+    private val unwritten = mutableMapOf<String, Recording>()
+
+    /** Those whose refusal was said since the app's start. */
+    private val refusalsSaid = mutableSetOf<String>()
 
     /** Those that are tried now, by their folder's name. */
     private val trying = mutableMapOf<String, Job>()
@@ -49,13 +81,13 @@ class UnopenedRecordings(
     /** The app stays awake for it. */
     val isSaving: Boolean get() = trying.isNotEmpty()
 
-    /** Nothing is tried any more: sent, refused, or left for the next time. */
+    /** Nothing is tried any more: sent, or left for the next time. */
     var onIdle: () -> Unit = {}
 
     /** The server has it: the Voice screen can offer it. */
     var onOffered: () -> Unit = {}
 
-    /** The server refused it, in its words, and it is gone. */
+    /** The server refused it, in its words: said once, it stays on the phone. */
     var onRefused: (String) -> Unit = {}
 
     /** [sound] was heard for a recording under [parentId] that the server has not opened yet. */
@@ -64,12 +96,14 @@ class UnopenedRecordings(
         val name = UUID.randomUUID().toString()
         attempt(name) {
             withContext(storage) {
-                Recording(account, parentId, aiUsage, pieces(sound)).also {
-                    try {
-                        write(name, it)
-                    } catch (_: IOException) {
-                        notes.note("unopened recording: the storage is full, tried from memory")
-                    }
+                Recording(account, parentId, aiUsage, now(), pieces(sound))
+            }.also {
+                try {
+                    withContext(storage) { write(name, it) }
+                } catch (_: IOException) {
+                    notes.note("unopened recording: the storage is full, kept in memory")
+                    unwritten[name] = it
+                    folder(name).deleteRecursively()
                 }
             }
         }
@@ -78,6 +112,9 @@ class UnopenedRecordings(
     /** Whatever waits on this phone for the account signed in now. */
     fun sendAll() {
         val account = uploader.account ?: return
+        for ((name, recording) in unwritten.toMap()) {
+            if (name !in trying && recording.account == account) attempt(name) { recording }
+        }
         for (folder in folders()) {
             if (folder.name in trying) continue
             attempt(folder.name) {
@@ -89,16 +126,35 @@ class UnopenedRecordings(
         }
     }
 
+    /** The person discards one that waits. */
+    fun discard(name: String) {
+        val tried = trying[name]
+        tried?.cancel()
+        forget(name)
+        // One that was just being read.
+        if (tried != null) scope.launch {
+            tried.join()
+            forget(name)
+        }
+    }
+
     /** Whether this phone holds such sound of [owner] (of anybody when null). */
-    fun holds(owner: Int?): Boolean = folders().any { owner == null || accountOf(it) == owner }
+    fun holds(owner: Int?): Boolean =
+        folders().any { owner == null || accountOf(it) == owner } || unwritten.values.any { owner == null || it.account == owner }
 
     /** Signed out: what waits stays for its account. */
-    fun hold() = trying.values.toList().forEach { it.cancel() }
+    fun hold() {
+        trying.values.toList().forEach { it.cancel() }
+        _waiting.value = emptyList()
+    }
 
     /** The person signed out, or the account was deleted: its sound leaves the phone. */
     fun delete(owner: Int?) {
         val tried = trying.values.toList()
-        fun remove() = folders().forEach { if (owner == null || accountOf(it) == owner) it.deleteRecursively() }
+        fun remove() {
+            folders().forEach { if (owner == null || accountOf(it) == owner) it.deleteRecursively() }
+            unwritten.values.removeAll { owner == null || it.account == owner }
+        }
         hold()
         remove()
         // One that was just being written.
@@ -114,6 +170,7 @@ class UnopenedRecordings(
             for (wait in WAITS_SECONDS) {
                 delay((wait * 1000).toLong())
                 if (send(name, recording)) return@launch
+                waits(name, recording)
             }
             notes.note("unopened recording: the server can't be reached; it waits on the phone")
         }
@@ -124,7 +181,12 @@ class UnopenedRecordings(
         }
     }
 
-    /** False: the server could not be reached, or could not do it now. */
+    private fun waits(name: String, recording: Recording, refusal: String? = null) = _waiting.update { others ->
+        val one = Waiting(name, recording.saidAt, recording.pieces.sumOf { it.duration }, refusal)
+        (others.filter { it.name != name } + one).sortedBy { it.saidAt }
+    }
+
+    /** False: the server could not be reached, or could not do it now. True: it has it, or trying again at once won't help. */
     private suspend fun send(name: String, recording: Recording): Boolean {
         var answer = runCatching { backend.startSession(recording.parentId, recording.aiUsage) }
         if (recording.parentId != null && (answer.exceptionOrNull() as? ApiError)?.isNotFound == true) {
@@ -137,8 +199,9 @@ class UnopenedRecordings(
             if (!isRefusal(error)) return false
             val refusal = error as ApiError
             notes.note("unopened recording: refused (${refusal.status} ${refusal.code ?: ""})")
-            forget(name)
-            onRefused(refusal.userMessage(refusal.message ?: ""))
+            val words = refusal.userMessage(REFUSED_MESSAGE)
+            waits(name, recording, words)
+            if (refusalsSaid.add(name)) onRefused(words)
             return true
         }
         val sid = answer.getOrThrow().sessionId
@@ -175,8 +238,10 @@ class UnopenedRecordings(
     private fun about(folder: File) =
         runCatching { LooreJson.parseObject(File(folder, ABOUT).readText()) }.getOrNull()
 
+    private fun folder(name: String) = File(root, name)
+
     private fun write(name: String, recording: Recording) {
-        val folder = File(root, name)
+        val folder = folder(name)
         folder.mkdirs()
         for (piece in recording.pieces) File(folder, "${piece.index}$PIECE").writeBytes(piece.data)
         File(folder, ABOUT).writeText(
@@ -184,6 +249,7 @@ class UnopenedRecordings(
                 recording.account?.let { put("account", it) }
                 recording.parentId?.let { put("parentId", it) }
                 put("aiUsage", recording.aiUsage)
+                put("saidAt", recording.saidAt.toEpochMilli())
                 put("seconds", recording.pieces.joinToString(" ") { it.duration.toString() })
             }.toString(),
         )
@@ -196,20 +262,28 @@ class UnopenedRecordings(
             val file = File(folder, "$i$PIECE").takeIf { it.exists() } ?: return null
             RecordedChunk(i, file.readBytes(), duration)
         }
-        return Recording(about.int("account"), about.int("parentId"), about.string("aiUsage") ?: return null, pieces)
+        return Recording(
+            about.int("account"), about.int("parentId"), about.string("aiUsage") ?: return null,
+            Instant.ofEpochMilli(about.long("saidAt") ?: folder.lastModified()), pieces,
+        )
     }
 
     private fun forget(name: String) {
-        File(root, name).deleteRecursively()
+        folder(name).deleteRecursively()
+        unwritten.remove(name)
+        _waiting.update { waiting -> waiting.filter { it.name != name } }
     }
 
     companion object {
         /** INTRODUCED HEURISTIC, the iPhone's: the waits before each try; after them the app's next start or Voice. */
         val WAITS_SECONDS = listOf(0.0, 2.0, 6.0, 20.0, 60.0)
         const val TOO_MANY_RECORDINGS_CODE = "too_many_recordings"
+        const val WAITING_TITLE = "What you said is kept on this phone"
+        const val UNREACHED_MESSAGE = "It is sent when Loore can be reached."
+        const val REFUSED_MESSAGE = "Loore couldn't open a recording for it."
         private const val ABOUT = "recording.json"
 
-        /** Pressing Record again would not help either. Signed out (401) is none: it waits for its account. */
+        /** Trying again a moment later would not help. Signed out (401) is none: it waits for its account. */
         fun isRefusal(error: Throwable): Boolean {
             val status = (error as? ApiError)?.status ?: return false
             return when (status) {

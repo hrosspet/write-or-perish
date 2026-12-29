@@ -19,6 +19,8 @@ import org.loore.core.voice.StreamingInitResponse
 import org.loore.core.voice.VoiceBackend
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.coroutines.EmptyCoroutineContext
 
 /** Voice was left before the server had opened the recording: what was said is not lost. */
@@ -63,6 +65,7 @@ class UnopenedRecordingsTest {
     private var offered = 0
     private var idle = 0
     private val refused = ArrayList<String>()
+    private var clock = Instant.parse("2026-12-29T12:00:00Z")
 
     private val opens = Result.success(StreamingInitResponse("sid-9", 7, null))
     private val offline = Result.failure<StreamingInitResponse>(ApiError.Transport(ApiError.TransportKind.OFFLINE, "offline"))
@@ -79,7 +82,9 @@ class UnopenedRecordingsTest {
             ChunkUploader.UploadAnswer(202, "{}".toByteArray())
         }
         if (account != null) uploader.resumePending(account)
-        val unopened = UnopenedRecordings(root, uploader, this, server, { Encoder() }, segmentSeconds = 1.0, storage = EmptyCoroutineContext)
+        val unopened = UnopenedRecordings(
+            root, uploader, this, server, { Encoder() }, segmentSeconds = 1.0, storage = EmptyCoroutineContext, now = { clock },
+        )
         unopened.onOffered = { offered += 1 }
         unopened.onIdle = { idle += 1 }
         unopened.onRefused = { refused += it }
@@ -149,9 +154,9 @@ class UnopenedRecordingsTest {
         assertEquals(0, waiting)
     }
 
-    /** As the press on Record would have been refused: said in the server's words. */
+    /** The app said that the words are kept. A refusal may pass, so they stay, and are sent when it has. */
     @Test
-    fun aRefusalEndsIt() = runTest {
+    fun aRefusalKeepsTheWords() = runTest {
         for ((status, body) in listOf(
             402 to """{"error":"monthly_spend_limit_reached","message":"The limit."}""",
             403 to """{"error":"AI may not read this.","code":"ai_usage_none","scope":"thread"}""",
@@ -161,15 +166,108 @@ class UnopenedRecordingsTest {
             server.answers.clear()
             server.answers += answers(status, body)
             server.asked.clear()
+            sent.clear()
+            offered = 0
             val (_, unopened) = app()
             unopened.keep(sound(), 7, "chat")
             advanceUntilIdle()
-            assertEquals("$status", 1, server.asked.size)
-            assertEquals("$status", 0, waiting)
+            assertEquals("$status: not again and again", 1, server.asked.size)
+            assertEquals("$status: it stays on the phone", 1, waiting)
+            assertFalse(unopened.isSaving)
+            assertTrue(unopened.holds(5))
+            unopened.sendAll()
+            advanceUntilIdle()
+            assertEquals("$status: tried when Voice is opened", 2, server.asked.size)
+            assertEquals(1, waiting)
+
+            server.answers.clear()
+            server.answers += opens
+            val (_, after) = app()
+            after.sendAll()
+            advanceUntilIdle()
+            assertEquals("$status: and sent when the refusal has passed", 1, offered)
+            assertTrue(sent.size >= 4)
+            assertEquals(0, waiting)
         }
-        assertEquals(listOf("The limit.", "AI may not read this.", "A change waits.", "Too many recordings."), refused)
-        assertTrue(sent.isEmpty())
-        assertEquals(0, offered)
+        assertEquals("said once each", listOf("The limit.", "AI may not read this.", "A change waits.", "Too many recordings."), refused)
+    }
+
+    /** The Voice screen shows what waits, until the server has it or the person discards it. */
+    @Test
+    fun whatWaitsIsShown() = runTest {
+        server.answers += listOf(opens, offline)
+        val (_, unopened) = app()
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        assertTrue("nothing, when it is sent at once", unopened.waiting.value.isEmpty())
+
+        clock = Instant.parse("2026-12-29T20:00:00Z")
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        clock = Instant.parse("2026-12-29T21:00:00Z")
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        val both = unopened.waiting.value
+        assertEquals("the oldest first", listOf(20, 21), both.map { it.saidAt.atZone(ZoneOffset.UTC).hour })
+        assertTrue("$both", both.all { it.seconds in 3.5..4.5 && it.refusal == null })
+
+        val (_, after) = app()
+        assertTrue(after.waiting.value.isEmpty())
+        server.answers.clear()
+        server.answers += answers(402, """{"error":"monthly_spend_limit_reached","message":"The limit."}""")
+        after.sendAll()
+        advanceUntilIdle()
+        assertEquals("after a new start, too", both.map { it.copy(refusal = "The limit.") }, after.waiting.value)
+
+        after.discard(both[0].name)
+        assertEquals(1, waiting)
+        assertEquals(both[1].name, after.waiting.value.single().name)
+        after.sendAll()
+        after.discard(both[1].name)
+        server.answers.clear()
+        server.answers += opens
+        advanceUntilIdle()
+        assertEquals("also while it is tried", 0, waiting)
+        assertTrue(after.waiting.value.isEmpty())
+        assertEquals("only the first of the three", 1, offered)
+        assertFalse(after.holds(5))
+    }
+
+    /** A signed-out phone shows nothing of it, and the next account neither. */
+    @Test
+    fun whatWaitsIsShownToItsAccountOnly() = runTest {
+        server.answers += offline
+        val (uploader, unopened) = app()
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        assertEquals(1, unopened.waiting.value.size)
+        unopened.hold()
+        uploader.hold()
+        assertTrue(unopened.waiting.value.isEmpty())
+        uploader.resumePending(6)
+        unopened.sendAll()
+        advanceUntilIdle()
+        assertTrue(unopened.waiting.value.isEmpty())
+        assertEquals(1, waiting)
+    }
+
+    /** The phone's storage is full: the words are kept as long as the app runs. */
+    @Test
+    fun aFullStorage() = runTest {
+        root.writeText("no folder can be made here")
+        server.answers += offline
+        val (_, unopened) = app()
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        assertTrue(unopened.holds(5))
+        assertEquals(1, unopened.waiting.value.size)
+        server.answers.clear()
+        server.answers += opens
+        unopened.sendAll()
+        advanceUntilIdle()
+        assertEquals(1, offered)
+        assertTrue(unopened.waiting.value.isEmpty())
+        assertFalse(unopened.holds(5))
     }
 
     /** The entry it was said under is deleted meanwhile: it becomes a recording of its own. */

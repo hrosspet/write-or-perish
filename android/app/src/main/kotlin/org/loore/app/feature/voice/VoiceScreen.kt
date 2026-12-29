@@ -64,9 +64,11 @@ import org.loore.app.feature.listen.Glyphs
 import org.loore.app.feature.thread.ToolApprovalDialog
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.feature.ProposalParser
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.ToolCallMeta
+import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.ChapterTitle
 import org.loore.core.voice.InterruptedDraft
 import org.loore.core.voice.VoiceAIBlock
@@ -93,6 +95,8 @@ data class VoiceScreenState(
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
     val atEnd: Boolean = false,
+    /** What was said without a recording on the server and still waits on this phone. */
+    val waiting: List<UnopenedRecordings.Waiting> = emptyList(),
 )
 
 /** The screen while an account that speaks live records ([LiveRecording], which the app passes in). */
@@ -125,6 +129,7 @@ fun VoiceScreen(
     val player by model.player.state.collectAsState()
     val level by inputLevel.collectAsState()
     val approvals by model.approvals.model.state.collectAsState()
+    val waiting by model.waiting.collectAsState()
     val scope = rememberCoroutineScope()
 
     DisposableEffect(model) {
@@ -147,6 +152,7 @@ fun VoiceScreen(
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
+        waiting = waiting,
     )
     VoiceScreenContent(state, model, level, live, proposal)
 
@@ -215,6 +221,39 @@ private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreen
         phase == Phase.RECORDING -> RecordingPhase(state, model, level)
         phase == Phase.PROCESSING -> ProcessingPhase(model)
         else -> PlaybackPhase(state, model, proposal)
+    }
+    if (state.screen.ready && phase == Phase.READY) state.waiting.forEach { key(it.name) { WaitingRecording(it, model) } }
+}
+
+/** What was said before a recording was open and the server does not have yet ([UnopenedRecordings]); Record stays usable above it. */
+@Composable
+private fun WaitingRecording(waiting: UnopenedRecordings.Waiting, model: VoiceScreenModel) {
+    val c = Loore.colors
+    Column(
+        Modifier.padding(top = 40.dp).widthIn(max = 320.dp).testTag("voice.waiting"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            UnopenedRecordings.WAITING_TITLE,
+            style = LooreType.serif(16f, FontWeight.Light, italic = true),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            "${LooreDateFormat.dateTime(waiting.saidAt)} · ${AudioTimeFormat.clock(waiting.seconds)}",
+            style = LooreType.sans(13.6f, FontWeight.Light),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            waiting.refusal ?: UnopenedRecordings.UNREACHED_MESSAGE,
+            style = LooreType.sans(13.6f, FontWeight.Light),
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        RecoveryButton("Discard", accent = false, tag = "voice.waiting.discard") { model.discard(waiting) }
     }
 }
 

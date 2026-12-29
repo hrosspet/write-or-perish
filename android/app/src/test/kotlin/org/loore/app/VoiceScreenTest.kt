@@ -4,13 +4,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +39,7 @@ import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.QueueChapter
 import org.loore.core.audio.QueueEngine
 import org.loore.core.audio.RecordingLeft
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
@@ -51,6 +56,7 @@ import org.loore.core.net.SseMessage
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
 import org.loore.core.state.InMemoryPrefs
+import org.loore.core.text.LooreDateFormat
 import org.loore.core.voice.ApprovalAnnouncement
 import org.loore.core.voice.GleanStartResponse
 import org.loore.core.voice.InterruptedDraft
@@ -75,6 +81,7 @@ import org.loore.core.voice.VoiceScreenModel
 import org.loore.core.voice.VoiceSessionResponse
 import org.loore.core.voice.VoiceTurnController
 import org.loore.core.voice.VoiceTurnController.State
+import java.time.Instant
 
 /**
  * The Voice screen under Robolectric (no emulator, no audio, no network):
@@ -205,6 +212,10 @@ class VoiceScreenTest {
         }
         override fun forgetLocalChunks(sessionId: String) = Unit
         override suspend fun awaitAbandonedReleased() = Unit
+        override val waiting = MutableStateFlow(emptyList<UnopenedRecordings.Waiting>())
+        override fun discardWaiting(name: String) {
+            waiting.value = waiting.value.filter { it.name != name }
+        }
     }
 
     private val backend = Backend()
@@ -390,6 +401,29 @@ class VoiceScreenTest {
         compose.onNodeWithText("Continue recording").assertIsDisplayed()
         compose.onNodeWithText("Discard").assertIsDisplayed()
         compose.onNodeWithTag("voice.record").assertDoesNotExist()
+    }
+
+    /** What was said without a recording on the server is shown below Record until it is sent or discarded. */
+    @Test
+    fun theWordsThatWaitOnThisPhone() {
+        val at = Instant.parse("2026-12-29T22:41:00Z")
+        val host = Host()
+        host.waiting.value = listOf(
+            UnopenedRecordings.Waiting("one", at, 12.0),
+            UnopenedRecordings.Waiting("two", at, 75.0, refusal = "A change waits for your approval."),
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { VoiceScreen(model(host = host), MutableStateFlow(0f)) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("voice.record").assertIsDisplayed()
+        compose.onAllNodesWithText("What you said is kept on this phone").assertCountEquals(2)
+        compose.onNodeWithText("${LooreDateFormat.dateTime(at)} · 0:12").assertExists()
+        compose.onNodeWithText("It is sent when Loore can be reached.").assertExists()
+        compose.onNodeWithText("${LooreDateFormat.dateTime(at)} · 1:15").assertExists()
+        compose.onNodeWithText("A change waits for your approval.").assertExists()
+        compose.onAllNodesWithTag("voice.waiting.discard")[1].performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("voice.waiting").assertCountEquals(1)
+        compose.onNodeWithText("A change waits for your approval.").assertDoesNotExist()
     }
 
     @Test

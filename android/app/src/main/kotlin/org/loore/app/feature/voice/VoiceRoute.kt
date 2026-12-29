@@ -71,6 +71,10 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
 
             override fun forgetLocalChunks(sessionId: String) = container.uploads.uploader.forget(sessionId)
 
+            override val waiting get() = container.uploads.unopened.waiting
+
+            override fun discardWaiting(name: String) = container.uploads.unopened.discard(name)
+
             override suspend fun awaitAbandonedReleased() {
                 container.uploads.releasing?.join()
             }
