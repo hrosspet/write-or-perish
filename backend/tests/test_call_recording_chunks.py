@@ -83,14 +83,14 @@ def test_answered_sound_does_not_count_toward_its_length(  # noqa: F811
     begins it anew."""
     draft, _ = running
     monkeypatch.setattr(recording_limits, "MAX_RECORDED_SECONDS", 60)
-    for index in range(4):
+    for index in range(1, 5):
         assert _chunk(client, SESSION, index, FRAGMENT * 9).status_code == 202
     draft.created_at = datetime.utcnow() - timedelta(minutes=2)
     _db.session.commit()
-    refused = _chunk(client, SESSION, 4, FRAGMENT * 9)
+    refused = _chunk(client, SESSION, 5, FRAGMENT * 9)
     assert refused.get_json()["code"] == "chunk_index_out_of_range"
-    call_recording.let_go(draft, 4)
-    assert _chunk(client, SESSION, 4, FRAGMENT * 9).status_code == 202
+    call_recording.let_go(draft, 5)
+    assert _chunk(client, SESSION, 5, FRAGMENT * 9).status_code == 202
 
 
 def test_the_place_after_a_cut(client, running):  # noqa: F811
@@ -112,7 +112,7 @@ def test_a_chunk_after_the_answered_stop_is_no_recording(  # noqa: F811
     its way, and is told that it is there: no recording is left to offer,
     neither while the entry waits for its sound nor after."""
     draft, folder = running
-    assert _chunk(client, SESSION, 0, FRAGMENT * 9).status_code == 202
+    assert _chunk(client, SESSION, 1, FRAGMENT * 9).status_code == 202
     call_recording.close(draft, reply_id=None, warning="No reply was made.")
     _db.session.commit()
 
@@ -125,9 +125,9 @@ def test_a_chunk_after_the_answered_stop_is_no_recording(  # noqa: F811
         return client.post(
             f"/api/drafts/streaming/{SESSION}/audio-chunk", data=data,
             content_type="multipart/form-data")
-    assert late(1).status_code == 200
-    assert _rows() == [(0, "completed", None)]
-    call_recording.drop(Draft.query.one())
     assert late(2).status_code == 200
+    assert _rows() == [(1, "completed", None)]
+    call_recording.drop(Draft.query.one())
+    assert late(3).status_code == 200
     assert Draft.query.count() == 0 and _rows() == []
     assert not folder.exists()
