@@ -1598,6 +1598,9 @@ def _held_from_before(piece, draft):
     device's gets a place of its own (#769)."""
     row = _chunk_row(draft.session_id, piece.number)
     if (row is None or row.status == "failed"
+            # Answered in a live conversation before it arrived: nothing of
+            # it is there, and its stream's header may be needed (_store).
+            or row.error == call_recording.LET_GO
             or recording_pieces.digests_written_down(draft.session_id,
                                                      piece.number)):
         return None
