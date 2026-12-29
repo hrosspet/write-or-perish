@@ -447,7 +447,8 @@ def _index(script):
     return index
 
 
-def _by_words(text, script):
+def _points(text, script):
+    """({language: points}, {language: its frequent words}, words)."""
     index, common = _index(script), _COMMON[script]
     languages = _GROUPS[script]
     points = dict.fromkeys(languages, 0.0)
@@ -471,8 +472,13 @@ def _by_words(text, script):
         points["kk"] = 0.0
     if "tr" in points and _AZERBAIJANI.search(text):
         points["tr"] = 0.0
+    return points, frequent, words
+
+
+def _by_words(text, script):
+    points, frequent, words = _points(text, script)
     best, second, third = sorted(
-        languages, key=points.get, reverse=True)[:3]
+        points, key=points.get, reverse=True)[:3]
     if {best, second} == _ALIKE and points[best] > points[second]:
         second = third
     ahead = points[best] - points[second]
@@ -546,3 +552,174 @@ def language_of(text):
     else:
         language = {"hangul": "ko", "other": None}.get(script, script)
     return _NAMES[language] if language else None
+
+
+# ── Passages in another language ────────────────────────────────────────
+# A sentence read in another language's sounds can't be understood, so each
+# sentence and each quotation is looked at by itself. INTRODUCED HEURISTICS:
+# the rules of _from_around, for a sentence that doesn't show its language;
+# and how far ahead a language must be of a relative the text is in. A
+# sentence taken for the relative's is the most frequent error, and one read
+# as the relative's is still understood.
+AHEAD_OF_RELATIVE = 2.0
+_RELATIVES = tuple(map(frozenset, (
+    ("da", "nb", "sv"), ("id", "ms"), ("nl", "af"),
+    ("es", "pt", "gl", "ca", "it"), ("hr", "sl"),
+    ("ru", "uk", "bg", "mk", "sr"))))
+
+# What stands between two quotation marks, in one line. A mark that is none
+# (an apostrophe) only cuts a sentence: nothing wrong comes of it.
+_QUOTATION = re.compile(
+    "„([^„“”\"\n]+)[“”\"]|“([^“”\n]+)[”“]|«([^«»\n]+)»|»([^«»\n]+)«"
+    "|‹([^‹›\n]+)›|›([^‹›\n]+)‹|「([^「」\n]+)」|『([^『』\n]+)』"
+    "|\"([^\"\n]+)\"|[‚‘]((?:[^‚‘’\n]|(?<=\\w)’(?=\\w))+)[’‘]"
+    "|(?<!\\w)'(?=\\S)((?:[^'\n]|(?<=\\w)'(?=\\w))+)'(?!\\w)")
+# Stands for a quotation's words while the sentence around it is looked at.
+_QUOTED = "\ufffc"
+# The end of a sentence, or of what introduces a quotation.
+_SENTENCE_END = re.compile(
+    "[.!?…։۔।]+[^\\w\\s]*\\s+|:\\s+|[。！？｡]+[」』”’]*\\s*|\n")
+_LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+
+
+def _language(locale):
+    return (locale or "").split("-")[0]
+
+
+def _points_ahead(text, of, before):
+    """How many points *text* has more for the one language than for the
+    other; None when they share no word list."""
+    of, before = _language(of), _language(before)
+    for script, languages in _GROUPS.items():
+        if of in languages and before in languages:
+            points = _points(text, script)[0]
+            return points[of] - points[before]
+    return None
+
+
+def _clearly(text, around):
+    """The locale *text*, a passage of a text in *around*, clearly shows, or
+    None. One language is one locale: in a text in en-GB that one."""
+    found = language_of(text)
+    if found is None or around is None:
+        return found
+    if _language(found) == _language(around):
+        return around
+    if _language(around) == "ja" and _language(found) == "zh":
+        # A Japanese word can be written without kana.
+        return None
+    ahead = _points_ahead(text, found, around)
+    if ahead is not None and ahead < AHEAD_OF_RELATIVE and any(
+            {_language(found), _language(around)} <= some
+            for some in _RELATIVES):
+        return None
+    return found
+
+
+def _from_around(text, before, after, around):
+    """The locale of a sentence that shows none, in a text in *around*.
+    *before*, *after*: the locales of the others in its line, None for one
+    that shows none either. Another one than *around* only between two
+    sentences in it or in a line that is all in it, and only when nothing
+    speaks for *around*."""
+    before, after = (list(filter(None, some)) for some in (before, after))
+    if before and after and before[-1] == after[0]:
+        other = after[0]
+    elif len(before + after) > 1 and len(set(before + after)) == 1:
+        other = (before + after)[0]
+    else:
+        return around
+    leans = around and (_points_ahead(text, around, other) or 0) > 0
+    return around if leans else other
+
+
+def _sentences(line):
+    """(start, end) of each sentence of a line."""
+    start = 0
+    for match in _SENTENCE_END.finditer(line):
+        yield start, match.end()
+        start = match.end()
+    if start < len(line):
+        yield start, len(line)
+
+
+def _quotations(line):
+    """([(start, end) of the words of each quotation], *line* with a sign in
+    the place of every one of them)."""
+    found = [match.span(match.lastindex)
+             for match in _QUOTATION.finditer(line)]
+    without = list(line)
+    for start, end in found:
+        without[start:end] = _QUOTED * (end - start)
+    return found, "".join(without)
+
+
+def language_around_quotations(text):
+    """The locale of *text* apart from what it quotes; that of all of it
+    comes from ``language_of``."""
+    return language_of("\n".join(
+        _quotations(line)[1] for line in (text or "").split("\n")))
+
+
+def _of_line(line, around):
+    """([the locale of each sign of *line*], [the locales its sentences show
+    clearly]). A quotation is looked at apart from its sentence, first as a
+    whole, then as a line of its own."""
+    quotations, without = _quotations(line)
+    sentences = list(_sentences(without))
+    shown = [_clearly(without[start:end], around) for start, end in sentences]
+    out = []
+    for n, (start, end) in enumerate(sentences):
+        said = without[start:end]
+        # "You wrote:" is not in the language of what it introduces.
+        after = [] if said.rstrip().endswith(":") else shown[n + 1:]
+        out += [shown[n] or _from_around(said, shown[:n], after, around)
+                ] * (end - start)
+    for start, end in quotations:
+        inside = line[start:end]
+        whole = _clearly(_quotations(inside)[1], out[start])
+        out[start:end] = _of_line(inside, whole or out[start])[0]
+    return out, list(filter(None, shown))
+
+
+def passages(text, locale):
+    """[(piece, its locale)] of a text in *locale*; the pieces together are
+    the text. Another locale only where a sentence or a quotation clearly
+    shows it; one that doesn't has the language around it."""
+    lines = text.splitlines(keepends=True)
+    read = [_of_line(line, locale) for line in lines]
+    # The nearest language shown before each line, and after it.
+    before, after = [[]], [[]]
+    for _out, shown in read:
+        before.append(shown[-1:] or before[-1])
+    for _out, shown in reversed(read):
+        after.append(shown[:1] or after[-1])
+    after = after[-2::-1]
+    pieces = []
+    for n, line in enumerate(lines):
+        of_signs, shown = read[n]
+        if not shown:
+            around = _from_around(line, before[n], after[n], locale)
+            if around != locale:
+                of_signs = _of_line(line, around)[0]
+        start = 0
+        for end in range(1, len(line) + 1):
+            if end == len(line) or of_signs[end] != of_signs[start]:
+                pieces.append((line[start:end], of_signs[start]))
+                start = end
+    return joined(pieces)
+
+
+def joined(pieces):
+    """Neighbours in one language as one piece; signs without a word (a
+    closing quotation mark) belong to what stands before them."""
+    out = []
+    for piece, locale in pieces:
+        if out and (out[-1][1] == locale
+                    or not _LETTER_OR_DIGIT.search(piece)):
+            out[-1] = (out[-1][0] + piece, out[-1][1])
+        elif out and not _LETTER_OR_DIGIT.search(out[-1][0]):
+            out[-1] = (out[-1][0] + piece, locale)
+        else:
+            out.append((piece, locale))
+    return out

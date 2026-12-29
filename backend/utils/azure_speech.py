@@ -16,7 +16,8 @@ joins parts sees a difference between the engines. What is Azure's own:
   language on this server: of the part; when the part does not say it, of
   the whole reply; then of the parts before; then of what stands before
   the reply in its thread. Only when none of them says it does the voice
-  guess.
+  guess. A sentence or a quotation in another language than its part has
+  its own ``<lang>``, all in one request and one reading.
 - **One voice for all languages** (90 locales), so a reply never changes
   its voice. A setting can name another voice for a language; then the
   reply's language decides once, and a part keeps that voice as long as it
@@ -46,7 +47,8 @@ from backend.utils.speech_parts import (
     BUSY_WAITS, FLOOR_SECS, MAX_HOLE_SECS, MIN_FRACTION, PCM_BYTES_PER_SEC,
     QUIET_AFTER_SECS, QUIET_BEFORE_SECS, SAMPLE_RATE, Reading, SpeechGivenUp,
     Timeouts, _voiced_db, finish, plain_text)
-from backend.utils.text_language import language_of
+from backend.utils.text_language import (
+    joined, language_around_quotations, language_of, passages)
 
 logger = logging.getLogger(__name__)
 
@@ -180,29 +182,53 @@ def xml_text(text):
     return _NOT_IN_XML.sub("", text).translate(_ESCAPES)
 
 
-def ssml(text, voice, locale):
-    """(the request's body, the characters it is billed for). *locale* None:
-    the voice finds the language itself. Billed is all inside ``<voice>``,
-    its marks included, a Chinese character twice
-    (.../speech-service/text-to-speech, "Billable characters",
-    2026-12-16).
+def ssml(said, voice, locale):
+    """(the request's body, the characters it is billed for). *said*: the
+    text as [(piece, its locale)], *locale* the text's own; None: the voice
+    finds the language itself. Billed is all inside ``<voice>``, its marks
+    included, a Chinese character twice (.../speech-service/text-to-speech,
+    "Billable characters", 2026-12-16).
 
     The body's own language is the text's, and English when none was found:
     so the listening tests asked, also Seraphina, whose home is German. A
     voice of one language gets its own."""
-    inner = xml_text(text)
     if _multilingual(voice):
         whole = locale or "en-US"
-        if locale:
-            inner = f"<lang xml:lang='{locale}'>{inner}</lang>"
+        inner = "".join(
+            f"<lang xml:lang='{its}'>{xml_text(piece)}</lang>" if its
+            else xml_text(piece) for piece, its in said)
     else:
         whole = "-".join(voice.split("-")[:2])
+        inner = xml_text("".join(piece for piece, _its in said))
     body = ("<speak version='1.0' "
             "xmlns='http://www.w3.org/2001/10/synthesis' "
             "xmlns:mstts='https://www.w3.org/2001/mstts' "
             f"xml:lang='{whole}'><voice name='{voice}'>{inner}</voice>"
             "</speak>")
     return body, len(inner) + len(_CHINESE_CHARACTER.findall(inner))
+
+
+def in_languages(text, voice, locale):
+    """(the text's locale, [(piece, its locale)]) as *voice* reads *text*:
+    the pieces in another language than *locale* apart, and "Loore" written
+    for the language it stands in."""
+    said = [(text, locale)]
+    if _multilingual(voice):
+        found = passages(text, locale)
+        if locale is None:
+            # Two languages in equal parts show none: the one with more of
+            # the text. One alone leaves it to the voice, as without it.
+            letters = {}
+            for piece, its in found:
+                letters[its] = letters.get(its, 0) + len(piece)
+            letters.pop(None, None)
+            if len(letters) > 1:
+                locale = max(letters, key=letters.get)
+                found = passages(text, locale)
+        if locale is not None:
+            said = joined((piece, its if _says(voice, its) else locale)
+                          for piece, its in found)
+    return locale, [(say_name(piece, its), its) for piece, its in said]
 
 
 # ── How long a text takes ───────────────────────────────────────────────
@@ -270,6 +296,22 @@ def pieces(text, limit=None):
         out.append(text[:cut].strip())
         text = text[cut:].strip()
     return [piece for piece in out + [text] if piece]
+
+
+def requests_of(said):
+    """The [(piece, its locale)] of each request."""
+    text = "".join(piece for piece, _its in said)
+    until = 0
+    for one in pieces(text):
+        since = text.index(one, until)
+        until = since + len(one)
+        its_own, at = [], 0
+        for piece, its in said:
+            cut = piece[max(0, since - at):max(0, until - at)]
+            at += len(piece)
+            if cut:
+                its_own.append((cut, its))
+        yield joined(its_own)
 
 
 # ── Errors ──────────────────────────────────────────────────────────────
@@ -419,12 +461,15 @@ class Speaker:
 
     # ── language and voice ──────────────────────────────────────────────
     def choose(self, text):
-        """(locale or None, voice) for the part *text*."""
-        locale = language_of(text)
+        """(locale or None, voice) for the part *text*. What it quotes says
+        its language only when nothing else in the reply does."""
+        locale = language_around_quotations(text)
         if self._reply_voice is None or locale is None:
-            of_reply = (language_of(self.reply_text())
-                        if self.reply_text is not None else None)
-            locale = locale or of_reply or self._language
+            reply = self.reply_text() if self.reply_text is not None else ""
+            of_reply = (language_around_quotations(reply)
+                        or language_of(reply))
+            locale = (locale or of_reply or language_of(text)
+                      or self._language)
             if locale is None and self.earlier_texts is not None:
                 locale = next(filter(None, map(
                     language_of, self.earlier_texts())), None)
@@ -478,9 +523,10 @@ class Speaker:
 
     def _read(self, text, mark):
         locale, voice = self.choose(text)
-        readings = [self._speak_piece(piece, voice, locale, mark if n == 0
+        locale, said = in_languages(text, voice, locale)
+        readings = [self._speak_piece(one, voice, locale, mark if n == 0
                                       else None)
-                    for n, piece in enumerate(pieces(say_name(text, locale)))]
+                    for n, one in enumerate(requests_of(said))]
         first = readings[0]
         if len(readings) > 1:
             first.pcm = b"".join(r.pcm for r in readings)
@@ -488,11 +534,13 @@ class Speaker:
             first.total_s = sum(r.total_s for r in readings)
         return first
 
-    def _speak_piece(self, text, voice, locale, mark):
+    def _speak_piece(self, said, voice, locale, mark):
+        text = "".join(piece for piece, _its in said)
+        body, billed = ssml(said, voice, locale)
         attempt = waited = 0
         while True:
             try:
-                return self._attempt(text, voice, locale, mark)
+                return self._attempt(text, body, billed, voice, mark)
             except AzureError as e:
                 if e.busy and waited < len(BUSY_WAITS):
                     self._wait(BUSY_WAITS[waited])
@@ -521,8 +569,7 @@ class Speaker:
         if self.stop is not None and self.stop():
             raise SpeechGivenUp()
 
-    def _attempt(self, text, voice, locale, mark):
-        body, billed = ssml(text, voice, locale)
+    def _attempt(self, text, body, billed, voice, mark):
         reading = AzureReading(chars=billed, voice=voice)
         accepted = False
         try:
