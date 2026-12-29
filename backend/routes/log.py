@@ -8,6 +8,7 @@ from backend.utils.privacy import PrivacyLevel
 from backend.utils.timefmt import iso_utc
 from backend.utils.cohort import by_loore_fields
 from backend.utils.encryption import prefetch_deks
+from backend.utils.interrupted import said_only
 from backend.utils.thread_tree import (
     thread_root_of, subtree_walk, alive_child_counts,
 )
@@ -433,7 +434,8 @@ def get_log():
                 if thread_root_id in thread_rows else None
             ),
             "can_rename": thread_root_id in own_root_ids,
-            "preview": make_preview(display_node.get_content()),
+            "preview": make_preview(said_only(
+                display_node, display_node.get_content(), current_user.id)),
             "node_type": display_node.node_type,
             "child_count": child_counts.get(display_node.id, 0),
             "created_at": iso_utc(display_node.created_at),

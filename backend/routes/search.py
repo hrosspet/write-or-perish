@@ -16,6 +16,7 @@ from backend.extensions import db
 from backend.utils.encryption import (
     DEK_PREFETCH_CONCURRENCY, key_service_unavailable, prefetch_deks,
 )
+from backend.utils.interrupted import said_only
 from backend.utils.timefmt import iso_utc
 
 search_bp = Blueprint("search_bp", __name__)
@@ -539,7 +540,8 @@ def search():
             content = node.get_content()
             results.append({
                 "id": node.id,
-                "preview": _preview(content),
+                "preview": _preview(
+                    said_only(node, content, current_user.id)),
                 "snippet": None,
                 "node_type": node.node_type,
                 "created_at": iso_utc(node.created_at),
@@ -590,7 +592,7 @@ def _archive_keyword_search(query, q, page, per_page, cursor_key, started):
     for node, content in scan.found:
         results.append({
             "id": node.id,
-            "preview": _preview(content),
+            "preview": _preview(said_only(node, content, current_user.id)),
             "snippet": _snippet(content, q),
             "node_type": node.node_type,
             "created_at": iso_utc(node.created_at),
@@ -755,7 +757,7 @@ def semantic_search():
         content = node.get_content() or ""
         results.append({
             "id": node.id,
-            "preview": _preview(content),
+            "preview": _preview(said_only(node, content, current_user.id)),
             "snippet": None,
             "node_type": node.node_type,
             "created_at": iso_utc(node.created_at),

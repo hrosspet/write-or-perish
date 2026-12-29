@@ -32,9 +32,7 @@ import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryProm
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 import RecordingNotice from '../components/RecordingNotice';
-import { isExplained, keepPress } from '../call/press';
-import loadCallPage from '../call/page';
-import '../call/startACall.css';
+import CallScreen from '../call/CallScreen';
 import { errandOffer } from '../utils/errands';
 import { whenShown } from '../utils/whenOpened';
 
@@ -530,7 +528,7 @@ function VoiceSession({
   }, [location, navigate]);
 
   const {
-    interruptedDraft, checked: recoveryChecked, problem: recoveryProblem,
+    interruptedDraft, checked: recoveryChecked, checkInterrupted, problem: recoveryProblem,
     handleDiscard, leaveThere, clearInterrupted, setAtStart,
   } = recovery;
   const finishRefusal = useFinishRefusal(blocked ? interruptedDraft : null, parentId);
@@ -542,11 +540,6 @@ function VoiceSession({
   const lastLlmNodeIdRef = useRef(null);
 
   const { user, setUser, markHasOwnEntries } = useUser();
-  // The call's page is a file of its own: here before "Start a call" is pressed.
-  const offersCall = !!user?.live_call;
-  useEffect(() => {
-    if (offersCall) loadCallPage().catch(() => {});
-  }, [offersCall]);
   const selectedModel = user?.preferred_model || null;
   // First letters (#849): the first reflection's limit, asked when the
   // screen opens on a thread and again after each reply (useFirstReflectionLimit).
@@ -630,7 +623,7 @@ function VoiceSession({
   const {
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
-    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId,
+    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId, liveCall,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -684,6 +677,17 @@ function VoiceSession({
     // The server refused a recording: a change waits here (one this page
     // had not seen, e.g. made on another device).
     onApprovalPending: () => refreshApprovals(threadTip(), { open: true }),
+    // Every recording is a live conversation (LIVE_CALL_V1,
+    // docs/LIVE-CALL.md). Stop's answer comes as after any recording.
+    live: !!user?.live_call,
+    craftMode: !!user?.craft_mode,
+    onLiveNode: (nodeId) => { lastLlmNodeIdRef.current = nodeId; },
+    onLiveOver: ({ node }) => {
+      if (!node) return;
+      setReflectionKey(node);
+      setGleanAnchor(node);
+    },
+    onInterruptedLeft: checkInterrupted,
   });
 
   setThreadParentIdRef.current = setThreadParentId;
@@ -945,22 +949,6 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
-  // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
-  // one. This press starts it, once a call has been explained.
-  const callButton = offersCall ? (
-    <button
-      type="button"
-      className="start-a-call"
-      disabled={!canRecord}
-      onClick={() => {
-        const tip = threadTip();
-        if (isExplained()) keepPress();
-        navigate(tip ? `/call?node=${tip}` : '/call');
-      }}
-    >
-      Start a call
-    </button>
-  ) : null;
   const startRecording = () => {
     // Block before any recording starts — a long recording stopped
     // only at the end would be lost work (issue #85).
@@ -1082,6 +1070,21 @@ function VoiceSession({
     if (gleanAsks) question = GLEAN_QUESTION;
     else if (fromOwnHome?.question && !lastLlmNodeIdRef.current) question = fromOwnHome.question;
     else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
+    if (phase === 'recording' && user?.live_call) {
+      return (
+        <CallScreen
+          live={liveCall}
+          question={question}
+          time={formatDuration(streaming.duration || 0)}
+          isStopping={isStopping}
+          isPaused={streaming.isPaused}
+          onStop={handleStop}
+          onResume={handleResumeRecording}
+        >
+          {textModeButton}
+        </CallScreen>
+      );
+    }
     return (
       <div style={containerStyle}>
         {textModeButton}
@@ -1215,8 +1218,6 @@ function VoiceSession({
         {phase === 'ready' && waitingLine}
 
         {phase === 'ready' && gleanButton}
-
-        {phase === 'ready' && callButton}
 
         {phase === 'recording' && (
           streaming.isPaused && !isStopping ? (

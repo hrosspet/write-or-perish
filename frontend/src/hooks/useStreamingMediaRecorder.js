@@ -33,6 +33,9 @@ const STOP_EVENT_WAIT_MS = 1000;
 // failure counts as refused (iOS keeps the request open while the page is
 // hidden): the recording is held paused, and that is told.
 const REPLACE_WAIT_MS = 5000;
+// INTRODUCED HEURISTIC: a recorder that is stopped gives its last sound within
+// some milliseconds. One that says nothing is waited for no longer than this.
+const CUT_WITHIN_MS = 2000;
 
 /**
  * useStreamingMediaRecorder hook for recording audio with real-time chunk emission.
@@ -53,6 +56,10 @@ export function useStreamingMediaRecorder({
   // Callback when a failed recorder was replaced and speech was lost
   // meanwhile: (seconds) => void. The recording goes on.
   onGap = null,
+  // Callback when a failed recorder was replaced: (stream) => void, the
+  // microphone's new stream, for whoever listens to it as well (a live
+  // conversation, call/session.js).
+  onNewStream = null,
 } = {}) {
   const [status, setStatus] = useState('idle'); // 'idle' | 'recording' | 'paused' | 'recorded'
   const [mediaBlob, setMediaBlob] = useState(null); // Final combined blob
@@ -84,6 +91,11 @@ export function useStreamingMediaRecorder({
   const pendingResumeRef = useRef(false); // Resume requested while page hidden (lock screen)
   const onGapRef = useRef(onGap);
   onGapRef.current = onGap;
+  const onNewStreamRef = useRef(onNewStream);
+  onNewStreamRef.current = onNewStream;
+  const audioRef = useRef(true); // What is asked of the microphone (getUserMedia's `audio`)
+  const mutedRef = useRef(false); // The recording goes on in silence (setMuted)
+  const cuttingRef = useRef(null); // The cut under way (cutRecording)
   // The audio the running recorder handed over: when the last of it came
   // (its start before the first), its size, and the time it covers.
   const handedRef = useRef({ at: 0, bytes: 0, ms: 0 });
@@ -178,6 +190,8 @@ export function useStreamingMediaRecorder({
     userStopRef.current = false;
     durationOffsetMsRef.current = 0;
     pendingResumeRef.current = false;
+    mutedRef.current = false;
+    cuttingRef.current = null;
     setInterrupted(false);
     setMediaBlob(null);
     setMediaUrl('');
@@ -407,12 +421,16 @@ export function useStreamingMediaRecorder({
   // forceMimeFamily: 'audio/webm' or 'audio/mp4' — required for resume; the
   //   recorder must match the family chunk 0 was uploaded with, otherwise
   //   the server rejects subsequent chunks with mime_mismatch.
+  // audio: what is asked of the microphone, when more than sound (a live
+  //   conversation listens to the same stream; call/microphone.js).
   const startRecording = useCallback(async ({
     startingChunkIndex = 0,
     durationOffset = 0,
     forceMimeFamily = null,
+    audio = true,
   } = {}) => {
     resetRecording();
+    audioRef.current = audio;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       const err = new Error('MediaDevices API not supported');
@@ -518,7 +536,7 @@ export function useStreamingMediaRecorder({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio });
       if (unmountedRef.current) {
         // The screen was left while the browser asked for the microphone.
         stream.getTracks().forEach(track => track.stop());
@@ -630,7 +648,7 @@ export function useStreamingMediaRecorder({
   // microphone released, when *stillWanted* says no once it is granted.
   // Rejects when it is refused, everything left as it was.
   const recordOn = useCallback(async (rec, stillWanted) => {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioRef.current });
     if (unmountedRef.current || recorderRef.current !== rec || !stillWanted()) {
       stream.getTracks().forEach(t => t.stop());
       return false;
@@ -651,6 +669,7 @@ export function useStreamingMediaRecorder({
     if (oldStream) oldStream.getTracks().forEach(t => t.stop());
 
     streamRef.current = stream;
+    if (mutedRef.current) stream.getAudioTracks().forEach((t) => { t.enabled = false; });
     const mediaRecorder = new MediaRecorder(
       stream,
       mimeTypeRef.current ? { mimeType: mimeTypeRef.current } : undefined
@@ -725,6 +744,7 @@ export function useStreamingMediaRecorder({
     const timer = setTimeout(hold, REPLACE_WAIT_MS);
     try {
       const goesOn = await recordOn(mediaRecorder, () => replacingRef.current === replacing);
+      if (goesOn && onNewStreamRef.current) onNewStreamRef.current(streamRef.current);
       if (goesOn && lost >= TELL_LOST_FROM_MS && onGapRef.current) {
         onGapRef.current(Math.round(lost / 1000));
       }
@@ -805,7 +825,8 @@ export function useStreamingMediaRecorder({
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [resumeRecording]);
 
-  const stopRecording = useCallback(() => {
+  const stopRecording = useCallback(async () => {
+    if (cuttingRef.current) await cuttingRef.current;
     const state = recorderRef.current?.state;
     if (recorderRef.current && (state === 'recording' || state === 'paused')) {
       // If paused, accumulate final pause duration before stopping
@@ -847,6 +868,78 @@ export function useStreamingMediaRecorder({
     return Promise.resolve();
   }, [finish]);
 
+  // What a live conversation needs of the recording that runs along with it
+  // (useStreamingTranscription, `along`).
+  const getStream = useCallback(() => streamRef.current, []);
+  // The microphone was lost: ask for one again and go on in the same session.
+  // Rejects when there is none; the recording then stays as it was.
+  const reacquire = useCallback(async () => {
+    if (cuttingRef.current) await cuttingRef.current;
+    replacementsRef.current = 0;
+    if (!await recordOn(recorderRef.current, () => true)) {
+      throw new Error('The recording is over');
+    }
+  }, [recordOn]);
+  // What was recorded so far goes out as a chunk, and the recorder is started
+  // again: the next chunk is a stream of its own (as after a resume, #124), so
+  // that it can be read without the chunks before it. (A piece that a running
+  // recorder gives out begins in the middle of a WebM cluster, and without its
+  // beginning everything up to the next cluster is lost, up to 15 s.) Resolves
+  // to the number of the chunk that comes next.
+  const cutRecording = useCallback(() => {
+    if (cuttingRef.current) return cuttingRef.current;
+    const old = recorderRef.current;
+    const stream = streamRef.current;
+    if (!old || old.state !== 'recording' || !stream) {
+      return Promise.resolve(chunkIndexRef.current);
+    }
+    let fresh;
+    try {
+      fresh = new MediaRecorder(stream, { mimeType: mimeTypeRef.current });
+      wireRecorder(fresh, stream);
+      // Both hear the same for a moment: nothing falls between them.
+      fresh.start(chunkIntervalMs);
+    } catch (e) {
+      // Not cut: a word twice is better than a word lost.
+      console.warn('[StreamingRecorder] The recorder could not be started again', e);
+      return Promise.resolve(chunkIndexRef.current);
+    }
+    const cutting = new Promise((resolve) => {
+      let timer = null;
+      const goOn = () => {
+        clearTimeout(timer);
+        if (cuttingRef.current === cutting) cuttingRef.current = null;
+        if (recorderRef.current === old) {
+          recorderRef.current = fresh;
+          // A failure of the one that is gone is none of this one's.
+          failedRef.current = null;
+          if (trackCleanupRef.current) trackCleanupRef.current();
+          trackCleanupRef.current = null;
+          watchTrack(fresh, stream);
+          // The microphone went away in that moment.
+          if (fresh.state === 'inactive') fresh.onstop();
+        } else {
+          // Reset or asked for again meanwhile: this one is nobody's.
+          try { fresh.stop(); } catch (e) { /* already over */ }
+        }
+        resolve(chunkIndexRef.current);
+      };
+      // Its last sound comes before this (ondataavailable).
+      old.onstop = goOn;
+      timer = setTimeout(goOn, CUT_WITHIN_MS);
+    });
+    cuttingRef.current = cutting;
+    try { old.stop(); } catch (e) { old.onstop(); }
+    return cutting;
+  }, [chunkIntervalMs, wireRecorder, watchTrack]);
+  // The recording goes on, in silence.
+  const setMuted = useCallback((on) => {
+    mutedRef.current = on;
+    if (streamRef.current) {
+      streamRef.current.getAudioTracks().forEach((t) => { t.enabled = !on; });
+    }
+  }, []);
+
   // Get the total chunk count including any offset from resumed sessions
   const getTotalChunks = useCallback(() => {
     return chunkIndexRef.current;
@@ -873,6 +966,10 @@ export function useStreamingMediaRecorder({
     resetRecording,
     getTotalChunks,
     getPartialBlob,
+    getStream,
+    cutRecording,
+    setMuted,
+    reacquire,
     chunkIntervalMs,
   };
 }

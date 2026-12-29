@@ -6,7 +6,6 @@ import fs from 'fs';
 import path from 'path';
 
 const LATER = [
-  'pages/CallPage.js', 'call/engine.js', 'call/call.css',
   'pages/CirclesPage.js', 'pages/SharedWithYouPage.js', 'components/CircleAudiencePicker.js',
   'pages/IntroductionsPage.js', 'pages/IntroductionLetterPage.js', 'utils/introductions.js',
   'components/introductions/introductions.css', 'components/intentions/YourIntentions.js',

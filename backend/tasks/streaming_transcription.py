@@ -40,6 +40,7 @@ from backend.utils.audio_processing import (
 from backend.utils import (
     draft_forms, recording_finish, recording_limits, recording_pieces,
 )
+from backend.utils.call_recording import LET_GO
 from backend.utils.audio_storage import (
     claim_and_queue_chunks, move_session_audio_to_node, storage_path,
 )
@@ -156,6 +157,10 @@ VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED = (
 VOICE_REPLY_SKIPPED_NO_WORDS = (
     "Loore didn't hear any words in this recording. It's saved with its "
     "audio, without a reply."
+)
+# No chunk of the recording reached the server: there is no entry.
+VOICE_REPLY_SKIPPED_NO_SOUND = (
+    "Loore received no sound, so there was nothing to save."
 )
 # The same when a change the AI proposed in the thread waits for the
 # user's approval (Peter, 2026-11-12): streaming init refuses such a
@@ -1805,6 +1810,15 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
     db.session.commit()
     # Read now: the draft may be discarded while the chunks transcribe.
     recording_started = draft.created_at
+    # It ran along with a live conversation, and its entry is in the thread
+    # already: the turn stays there.
+    live = (_live_entry(session_id, user_id)
+            if user_id and label == 'Voice' else None)
+    if (live is None and user_id and label == 'Voice'
+            and _stop_was_answered(draft)):
+        return {'session_id': session_id, 'status': 'answered'}
+    if live is not None and live[1] is not None:
+        parent_id = live[1].parent_id
 
     # #187: pre-warm the Anthropic prompt cache while the trailing
     # chunks transcribe. Fresh Voice threads only (for an ongoing
@@ -1957,10 +1971,11 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
 
     # The recording is closed, by this run (_close_recording): its
     # chunks stay as they are now.
-    # Get final chunk status
-    chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(
-        NodeTranscriptChunk.chunk_index
-    ).all()
+    # Get final chunk status (without those of a live conversation, which
+    # were answered there).
+    chunks = [c for c in NodeTranscriptChunk.query.filter_by(
+        session_id=session_id).order_by(NodeTranscriptChunk.chunk_index)
+        if c.error != LET_GO]
 
     done_at = [c.completed_at for c in chunks if c.completed_at]
     if done_at:
@@ -2037,6 +2052,11 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
         final_content = "*Note: No words were transcribed*"
     for note in (untranscribed_note, missing_note):
         final_content = recording_limits.with_note(final_content, note)
+    # Loore said during the call that it prepares a change at Stop.
+    promised = live is not None and _is_change_promised(live[0], parent_id)
+    if live is not None:
+        # As it is now: what was said last may have become an entry since.
+        live = _live_entry(session_id, user_id) or live
     # From here to the commit that ends the recording the draft's row is
     # locked, so no other run and no form makes an entry of it too.
     draft = recording_pieces.locked_draft(draft_id)
@@ -2053,13 +2073,26 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
     # nothing) to the model.
     no_text = (user_id and model and label == 'Voice'
                and not full_transcript.strip())
+    if no_text and live is not None:
+        if live[1] is not None:
+            # Its entry has words already, written down live: they are
+            # answered, with a note of what could not be.
+            full_transcript = (final_content if failed_chunks
+                               or untranscribed or missing_note else "")
+            no_text, should_chain = False, True
+            untranscribed_note = failed_note = missing_note = None
+        elif promised and chunks:
+            # Answered all the same: the promise is kept.
+            full_transcript = final_content
+            no_text, should_chain = False, True
+            untranscribed_note = failed_note = missing_note = None
 
     if no_text and not chunks:
         # No audio was stored at all (started, then stopped at once):
         # nothing to keep, no entry, no reply. The draft goes with its
         # warning (SSE deletes the row) and its empty folder.
         draft.streaming_status = 'completed'
-        draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_WORDS
+        draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_SOUND
         db.session.commit()
         shutil.rmtree(
             storage_path(pathlib.Path(os.environ.get(
@@ -2104,6 +2137,7 @@ def _finalize_run(task, session_id, total_chunks, label, user_id, parent_id,
                 timing=timing,
                 client=client,
                 entry=entry,
+                promised=promised,
             )
         except Exception as e:
             logger.error(
@@ -2249,6 +2283,67 @@ def _queue_lost_again(session_id, wait):
     db.session.commit()
 
 
+def _live_entry(session_id, user_id):
+    """live_call_turns.entry_of_recording: (call, entry or None) when the
+    recording ran along with a live conversation, else None. Never in the
+    way of a recording."""
+    from backend.utils.live_call_turns import entry_of_recording
+    try:
+        return entry_of_recording(session_id, user_id)
+    except Exception:  # noqa: BLE001 - then it is an entry of its own
+        db.session.rollback()
+        logger.exception("Session %s: its live entry was not found",
+                         session_id)
+        return None
+
+
+def _is_change_promised(call, parent_id):
+    """live_call_turns.promised_change, never in the way of a recording."""
+    from backend.utils.live_call_turns import promised_change
+    try:
+        return promised_change(call, parent_id)
+    except Exception:  # noqa: BLE001 - the thread says so too
+        db.session.rollback()
+        logger.exception("A promised change was not looked for")
+        return False
+
+
+def _stop_was_answered(draft):
+    """call_recording.end_with_stop, never in the way of a recording."""
+    from backend.utils.call_recording import end_with_stop
+    session_id = draft.session_id
+    try:
+        return end_with_stop(draft)
+    except Exception:  # noqa: BLE001 - then it is written down
+        db.session.rollback()
+        logger.exception("Session %s: the answer to its Stop was not found",
+                         session_id)
+        return False
+
+
+def _mark_of_live(session_id, user_id):
+    """Node.started_from of an entry made from the rest of a live
+    conversation: it was said in that one (utils/reflection_live)."""
+    from backend.utils.live_call import call_mark
+    live = _live_entry(session_id, user_id)
+    return call_mark(live[0]) if live is not None else None
+
+
+def _go_on_with_live_entry(session_id, transcript, user_id):
+    """live_call_turns.words_of_recording, never in the way of what was
+    recorded: a failure makes it an entry of its own."""
+    from backend.models import User
+    from backend.utils.live_call_turns import words_of_recording
+    try:
+        return words_of_recording(session_id, transcript,
+                                  db.session.get(User, user_id))
+    except Exception:  # noqa: BLE001 - see above
+        db.session.rollback()
+        logger.exception("Session %s: not joined with its live entry",
+                         session_id)
+        return None
+
+
 def _stamp_glean_entry(system_node, user_id, entry):
     """A fresh Voice thread started from the Glean card (#435)."""
     if entry is None:
@@ -2308,7 +2403,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
                                  user_id, parent_id, model, label,
                                  cache_split_offset=None, timing=None,
                                  client=None, prewarm_token=None,
-                                 entry=None, skip_message=None):
+                                 entry=None, skip_message=None,
+                                 promised=False):
     """
     Create nodes and kick off LLM + TTS generation server-side.
 
@@ -2355,10 +2451,28 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
         # recording is saved on its own, like a refused one.
         refused = skip_message
 
-    ai_usage = _voice_entry_ai_usage(
-        draft, Node.query.get(parent_id) if parent_id else None,
-        User.query.get(user_id))
-    if parent_id:
+    # What was left of a live conversation goes on with the entry it was
+    # said in.
+    live_entry = _go_on_with_live_entry(session_id, transcript, user_id)
+    if live_entry is not None and live_entry[1] is not None:
+        # Nothing was said that Loore has not answered: that answer.
+        move_session_audio_to_node(draft, live_entry[0], logger, root=(
+            pathlib.Path(os.environ.get(
+                "AUDIO_STORAGE_PATH", "data/audio")).resolve()))
+        live_entry[0].streaming_transcription = True
+        draft.llm_node_id = live_entry[1]
+        draft.streaming_status = 'completed'
+        db.session.commit()
+        return
+
+    ai_usage = (
+        live_entry[0].ai_usage or "none" if live_entry is not None
+        else _voice_entry_ai_usage(
+            draft, Node.query.get(parent_id) if parent_id else None,
+            User.query.get(user_id)))
+    if live_entry is not None:
+        user_parent_id = live_entry[0].parent_id
+    elif parent_id:
         user_parent_id = parent_id
     elif refused is not None:
         # No reply will come, so no Voice prompt either: an entry of its own.
@@ -2385,31 +2499,37 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
 
     # User node with transcript
     from backend.utils.tokens import approximate_token_count
-    user_node = Node(
-        user_id=user_id,
-        human_owner_id=user_id,
-        parent_id=user_parent_id,
-        node_type="user",
-        privacy_level="private",
-        ai_usage=ai_usage,
-        token_count=approximate_token_count(transcript),
-    )
-    user_node.set_content(transcript)
-    # #187: stamp the voice node at recording START (constant for the
-    # whole recording) so the message time-prefix is byte-identical
-    # between the finalize pre-warm and the generation.
-    if draft.created_at:
-        user_node.created_at = draft.created_at
-    db.session.add(user_node)
-    db.session.flush()
+    if live_entry is not None:
+        user_node = live_entry[0]
+    else:
+        user_node = Node(
+            user_id=user_id,
+            human_owner_id=user_id,
+            parent_id=user_parent_id,
+            node_type="user",
+            privacy_level="private",
+            ai_usage=ai_usage,
+            started_from=_mark_of_live(session_id, user_id),
+            token_count=approximate_token_count(transcript),
+        )
+        user_node.set_content(transcript)
+        # #187: stamp the voice node at recording START (constant for the
+        # whole recording) so the message time-prefix is byte-identical
+        # between the finalize pre-warm and the generation.
+        if draft.created_at:
+            user_node.created_at = draft.created_at
+        db.session.add(user_node)
+        db.session.flush()
 
     # Per-node cap: split very long transcripts into a serial chain.
     # Audio and transcript-chunk rows stay on this head node; the LLM
     # reply chains after the tip so its context walk sees the full
     # transcript above it.
-    from backend.utils.node_split import split_node_into_chain
+    from backend.utils.node_split import split_chain_tip, split_node_into_chain
     _split_parts = split_node_into_chain(user_node)
-    tip_node = _split_parts[-1] if _split_parts else user_node
+    tip_node = (_split_parts[-1] if _split_parts
+                else split_chain_tip(user_node) if live_entry is not None
+                else user_node)
 
     def move_audio():
         # Move streaming audio and transcript-chunk rows to the user node.
@@ -2536,6 +2656,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             source_mode='voice',
             cache_split_offset=cache_split_offset,
             prewarm_token=prewarm_token,
+            **({"promised": True} if promised else {}),
         ).apply_async(),
         record_task_id=False)
 

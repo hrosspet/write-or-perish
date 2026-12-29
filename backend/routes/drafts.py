@@ -10,6 +10,7 @@ from backend.utils.privacy import (
     can_user_edit_node, validate_ai_usage, validate_privacy_level,
 )
 from backend.utils.proposals import PROPOSAL_TOOLS
+from backend.utils import call_recording
 import io
 import uuid
 import pathlib
@@ -709,6 +710,11 @@ def get_interrupted_drafts():
 
         recorded_seconds, chunk_count = recorded(draft.session_id)
         if chunk_count == 0:
+            continue
+        # All of it was said in a live conversation and is answered there
+        # (utils/call_recording): nothing was interrupted.
+        if not call_recording.holds_sound(draft):
+            call_recording.forget_if_old(draft)
             continue
 
         stored_count = NodeTranscriptChunk.query.filter_by(
@@ -1474,6 +1480,7 @@ class _Piece(NamedTuple):
     mime: str
     device_key: str     # None from a client older than #388
     recorded_by_me: bool    # the app names this account as the recorder
+    store_only: bool        # a live conversation writes the words down
     file: object
 
     @property
@@ -1524,6 +1531,7 @@ def _read_piece(session_id):
         device_key=request_device_key(),
         recorded_by_me=(request.form.get("recorded_by")
                         == str(current_user.id)),
+        store_only=request.form.get("store_only") == "1",
         file=upload), None
 
 
@@ -1616,6 +1624,10 @@ def _recording_of(piece):
     for one the server knows nothing about: the app keeps the audio."""
     draft = _own_session(piece.session_id)
     memory = recording_pieces.memory_of(current_user.id, piece.session_id)
+    if recording_pieces.answered_live(memory):
+        # What it holds is in the thread, and answered there.
+        return None, None, _piece_answer(piece, piece.session_id,
+                                         "received", 200)
     if draft is None and memory is None:
         # An app that says who recorded it gets a place for the audio, also
         # when the server has forgotten the recording. Not another
@@ -1879,6 +1891,12 @@ def _store(piece, draft_id, stored_in, staged, header):
         db.session.rollback()
         return None
     chunk_dir = _session_dir(current_user.id, stored_in)
+    row = _chunk_row(stored_in, piece.number)
+    # A chunk that arrives after a live conversation has let go of it
+    # (utils/call_recording): only its stream's header is still needed.
+    is_answered = row is not None and row.error == call_recording.LET_GO
+    if is_answered:
+        _discard_staged([staged.pop()])
     # The recording's bytes, counted again under the lock with the chunks
     # moved into place since the check before encrypting.
     too_large = _staged_size_error(staged, chunk_dir, piece.number)
@@ -1891,7 +1909,6 @@ def _store(piece, draft_id, stored_in, staged, header):
     if recording_pieces.highest_number(stored_in) is None:
         # The recording's first audio says what format it is in.
         draft.streaming_mime_type = piece.mime
-    row = _chunk_row(stored_in, piece.number)
     if row is None:
         # Chunks are stored on disk first; transcription is batched every
         # 20 chunks (20 × 15s = 5min) for better Whisper quality.
@@ -1900,7 +1917,7 @@ def _store(piece, draft_id, stored_in, staged, header):
             node_id=None,  # No node yet - this is draft-based
             chunk_index=piece.number, status="stored")
         db.session.add(row)
-    else:
+    elif not is_answered:
         # A chunk whose text could not be made (why_no_place).
         row.status = "stored"
         row.error = None
@@ -1925,6 +1942,8 @@ def _store(piece, draft_id, stored_in, staged, header):
     # In place before the commit, so no row is there without its file.
     _move_staged(staged)
     db.session.commit()
+    if is_answered:
+        return _piece_answer(piece, stored_in, "completed", 200)
     return _stored_answer(piece, draft_id, stored_in)
 
 
@@ -1940,7 +1959,7 @@ def _stored_answer(piece, draft_id, stored_in):
     memory = recording_pieces.memory_of(current_user.id, stored_in)
     enough = 1 if recording_pieces.text_is_awaited(memory) else BATCH_CHUNKS
     more = {}
-    if draft is None or len(stored_chunks) < enough:
+    if draft is None or piece.store_only or len(stored_chunks) < enough:
         pass
     elif kept_from_ai(draft, stored_chunks):
         # Not for AI now, or the recording waits for the person.
@@ -1995,6 +2014,11 @@ def upload_streaming_chunk(session_id):
       gets a place; without it, or for another account's, 404
       ``session_unknown`` and the app keeps the audio. 404
       ``session_discarded``: the person discarded it on this device.
+    - store_only: optional, "1" while a live conversation goes on
+      (utils/call_recording): its words are written down live, so the
+      chunk is kept and nothing is transcribed. Whatever is still stored
+      is transcribed with the first chunk sent without it, or by the
+      finalize.
 
     Limits on one recording (utils/recording_limits; a recording of four
     hours reaches MAX_RECORDED_SECONDS, and the apps then stop and finalize
@@ -2200,8 +2224,14 @@ def _finalize_after_the_end(session_id, draft, device_key):
     any more, or was stopped already; None while it is. *draft*: the
     recording's, or None when it is gone."""
     memory = recording_pieces.memory_of(current_user.id, session_id)
-    if draft is None and (memory is None or device_key is None):
+    answered = recording_pieces.answered_live(memory)
+    if draft is None and (memory is None or device_key is None or answered):
         return jsonify({"error": "Streaming session not found"}), 404
+    if answered:
+        # By the Stop of the live conversation it ran along with, whose
+        # answer never came to this page: the status brings it.
+        return jsonify({
+            "error": "Streaming session is not in recording state"}), 400
     how = memory.ended_how if draft is None else None
     if draft is None:
         # Of a discarded one: the device it was discarded on, no writer.
@@ -2348,7 +2378,11 @@ def get_streaming_status(session_id):
     """
     draft = _own_session(session_id)
     if not draft:
-        return jsonify({"error": "Streaming session not found"}), 404
+        # The stream that told a page of its reply removes the row, also
+        # when the page was offline and never heard it.
+        return jsonify({"error": "Streaming session not found",
+                        **call_recording.saved_as(session_id,
+                                                  current_user.id)}), 404
 
     # Get all chunks
     chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(
@@ -2413,6 +2447,9 @@ def get_streaming_status(session_id):
     # a skipped reply as "no server-side chain" and saves the entry again.
     if draft.streaming_warning:
         status_data["warning"] = draft.streaming_warning
+        entry_id = call_recording.refused_entry(draft)
+        if entry_id:
+            status_data["user_node_id"] = entry_id
         # A reply skipped for a refusal (#648, #651): Voice says it.
         from backend.utils.voice_refusals import skipped_reply_code
         code = skipped_reply_code(draft.streaming_warning)

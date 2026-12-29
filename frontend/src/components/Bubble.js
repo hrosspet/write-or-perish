@@ -3,6 +3,7 @@ import { FaChevronDown, FaChevronUp } from 'react-icons/fa';
 import NodeFooter from './NodeFooter';
 import { ONLY_YOU_SEE_REPLY } from "../utils/sharedThread";
 import MarkdownBody from './MarkdownBody';
+import InterruptedAnswer, { saidOnly } from './InterruptedAnswer';
 import BubbleKebabMenu from './BubbleKebabMenu';
 import { gleanPromptTag, gleanSourcesOf } from '../utils/gleanSources';
 import { useUser } from '../contexts/UserContext';
@@ -124,7 +125,11 @@ const Bubble = ({
   // gleaning's picks above a "Glean again" are all markers, #435).
   // So is the heading over an errand's offer (A.240); its sentence stays.
   // The heading over what came back loses its marks.
-  const plain = stripQuoteMarkers(node.content || node.preview || "");
+  // Of an answer the person spoke over, the card shows what was said; opened,
+  // the rest too. (A server's preview is only what was said already.)
+  const interrupted = node.content ? node.interrupted : null;
+  const plain = stripQuoteMarkers(
+    (interrupted && saidOnly(interrupted)) || node.content || node.preview || "");
   const text = node.llm_model ? plain.replace(/^### (Errand\s+|(?=What came back\n))/m, "") : plain;
 
   // Extract title (first line, "# " stripped) and body (rest)
@@ -143,6 +148,7 @@ const Bubble = ({
   // actually hides something: title past 120 chars, body past 250 chars,
   // or body with >2 newline-separated lines (which would be line-clamped).
   const canExpand = !isPlaceholder && !!node.content && (
+    !!interrupted ||
     title.length > 120 ||
     body.length > 250 ||
     body.split('\n').length > 2
@@ -246,7 +252,12 @@ const Bubble = ({
           lineHeight: 1.7,
           marginBottom: "0.6rem",
         }}>
-          <MarkdownBody>{stripQuoteMarkers(node.content)}</MarkdownBody>
+          {interrupted ? (
+            <InterruptedAnswer
+              parts={interrupted}
+              render={(part) => <MarkdownBody>{stripQuoteMarkers(part)}</MarkdownBody>}
+            />
+          ) : <MarkdownBody>{stripQuoteMarkers(node.content)}</MarkdownBody>}
         </div>
       ) : (
         <>

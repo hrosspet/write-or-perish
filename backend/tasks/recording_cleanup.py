@@ -1,7 +1,9 @@
 """Daily clean-up of recordings: those that never received audio
 (utils/recording_limits.remove_empty_recordings), what is remembered of
-the ones that ended long ago (utils/recording_pieces.forget_ended), and
-half-finished uploads (utils/recording_files.remove_half_finished)."""
+the ones that ended long ago (utils/recording_pieces.forget_ended),
+half-finished uploads (utils/recording_files.remove_half_finished), and
+those that ran along with a live conversation and were left behind after it
+(utils/call_recording.look_after_left_behind)."""
 from celery.utils.log import get_task_logger
 
 from backend.celery_app import celery, flask_app
@@ -31,5 +33,10 @@ def remove_abandoned_empty_recordings():
         if uploads.files or uploads.failed:
             logger.info("Cleared up %d half-finished uploads (%d failed)",
                         uploads.files, uploads.failed)
+        from backend.utils.call_recording import look_after_left_behind
+        left = look_after_left_behind()
+        if left:
+            logger.info("%d recordings of live conversations were left "
+                        "behind", left)
         return {"removed": removed, "forgotten": forgotten,
-                "uploads": uploads.files}
+                "uploads": uploads.files, "left_behind": left}

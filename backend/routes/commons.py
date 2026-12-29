@@ -21,6 +21,7 @@ from backend.models import Node, User
 from backend.extensions import db
 from backend.utils.encryption import key_service_unavailable
 from backend.utils.error_privacy import describe_exception
+from backend.utils.interrupted import interrupted_fields
 from backend.utils.privacy import PrivacyLevel
 from backend.utils.public_threads import (
     card_entries, public_children_filter, public_prompt_roots, public_root_of,
@@ -186,6 +187,8 @@ def _serialize_public_subtree(node, budget):
         "node_type": node.node_type,
         "llm_model": node.llm_model,
         "content": node.get_content(),
+        # An answer somebody spoke over: what was said, and the rest.
+        **interrupted_fields(node),
         "created_at": iso_utc(node.created_at),
         "children": children,
     }

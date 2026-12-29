@@ -385,6 +385,7 @@ from backend.tasks import chat_imports  # noqa: F401
 from backend.tasks import intentions  # noqa: F401
 from backend.tasks import user_purge  # noqa: F401
 from backend.tasks import recording_cleanup  # noqa: F401
+from backend.tasks import call_recording  # noqa: F401
 from backend.tasks import prefill_bundles  # noqa: F401
 from backend.tasks import unclaimed_accounts  # noqa: F401
 from backend.tasks import anthropic_batch_deletion  # noqa: F401

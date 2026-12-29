@@ -44,6 +44,7 @@ from backend.routes.commons import (
     public_root_order,
 )
 from backend.utils import public_cache
+from backend.utils.interrupted import for_a_reader, interrupted_of, said_only
 from backend.utils.public_threads import (
     card_entries, public_prompt_roots, public_root_of, thread_top_filter,
 )
@@ -163,6 +164,24 @@ def _display_author(item):
     return f"@{name}" if name else "anonymous"
 
 
+def _unsaid(parts, render):
+    """What Loore did not say of an answer that somebody spoke over
+    (utils/interrupted), under what it said. "" for any other entry."""
+    if not parts:
+        return ""
+    line = escape(parts["line"])
+    return (f'<section class="ssr-unsaid" aria-label="{line.rstrip(":")}">'
+            f'<p>{line}</p>{render(parts["rest"])}</section>')
+
+
+def _piece(node):
+    """(text, parts) of a piece's own entry: all of it, or of an answer
+    that somebody spoke over what was said, with *parts* (interrupted_of;
+    else None)."""
+    content = node.get_content() or ""
+    return said_only(node, content), interrupted_of(node, content=content)
+
+
 def _render_reply(item, budget, piece_author):
     """A reply and its replies, while the page's RenderBudget has room
     for their text; the rest of the thread is left to the app. A reply
@@ -175,8 +194,15 @@ def _render_reply(item, budget, piece_author):
     author = escape(_display_author(item))
     when = item.get("created_at") or ""
     date = when[:10]
-    body = render_markdown(content, budget, node_id=item.get("id"),
-                           guest_reply=item.get("username") != piece_author)
+
+    def render(text):
+        return render_markdown(
+            text, budget, node_id=item.get("id"),
+            guest_reply=item.get("username") != piece_author)
+    parts = item.get("interrupted")
+    body = (render(parts["said"]) + _unsaid(parts, render) if parts
+            else render(content))
+
     children = "".join(_render_reply(c, budget, piece_author)
                        for c in item.get("children", []))
     if children:
@@ -188,7 +214,7 @@ def _render_reply(item, budget, piece_author):
 
 def _article_document(root, author_user):
     """(html_body, meta) for a public root node and its public thread."""
-    content = root.get_content() or ""
+    content, interrupted = _piece(root)
     title, body_md = split_title(content)
     thread = _serialize_public_subtree(root, [MAX_THREAD_NODES])
     replies = thread.get("children", []) if thread else []
@@ -203,6 +229,8 @@ def _article_document(root, author_user):
 
     budget = RenderBudget()
     budget.take(body_md)
+    if interrupted:
+        budget.take(interrupted["rest"])
     parts = ["<article>"]
     parts.append(f"<h1>{escape(title)}</h1>")
     parts.append(
@@ -212,6 +240,8 @@ def _article_document(root, author_user):
             escape(iso_utc(published) or ""),
             escape((iso_utc(published) or "")[:10])))
     parts.append(render_markdown(body_md, budget, node_id=root.id))
+    parts.append(_unsaid(interrupted, lambda text: render_markdown(
+        text, budget, node_id=root.id)))
     if replies:
         parts.append('<section aria-label="Replies"><h2>Replies</h2>')
         parts.extend(_render_reply(r, budget, username) for r in replies)
@@ -372,10 +402,15 @@ def _render_author_feed(username):
         # A public prompt root's entry is its card's (utils/public_threads).
         card = cards.get(root.id)
         shown = card or root
-        content = shown.get_content() or ""
+        content, interrupted = _piece(shown)
         title, body_md = split_title(content)
-        if not budget.take(body_md):
+        if not budget.take(body_md + (
+                interrupted["rest"] if interrupted else "")):
             break
+
+        def render(text, node_id=shown.id):
+            return render_markdown(text, budget, node_id=node_id)
+        html = render(body_md) + _unsaid(interrupted, render)
         link = (f"{origin}/@{username}/"
                 f"{prompt_roots.link_slug(root.id, root.public_slug)}")
         changed = max(n.updated_at or n.created_at for n in (root, shown))
@@ -389,7 +424,7 @@ def _render_author_feed(username):
             f"<id>{xml_escape(link)}</id>"
             f"<published>{xml_escape(iso_utc(_published_at(root)) or '')}</published>"
             f"<updated>{xml_escape(iso_utc(changed) or '')}</updated>"
-            f'<content type="html">{xml_escape(render_markdown(body_md, budget, node_id=shown.id))}</content>'
+            f'<content type="html">{xml_escape(html)}</content>'
             "</entry>")
     feed = (
         '<?xml version="1.0" encoding="utf-8"?>'
@@ -438,7 +473,7 @@ def _render_article_card(username, slug):
     if moved:
         return _canonical_redirect(f"/@{user.username}/{slug}/og.png")
     from backend.utils.og_image import render_article_card
-    title, _body = split_title(node.get_content() or "")
+    title, _body = split_title(_piece(node)[0])
     png = render_article_card(title, username, _published_at(node))
     return Response(png, mimetype="image/png")
 
@@ -526,7 +561,7 @@ def _render_article_md(username, slug):
         return Response("Not found", status=404, mimetype="text/plain")
     if moved:
         return _canonical_redirect(f"/@{user.username}/{slug}.md")
-    content = (node.get_content() or "").strip()
+    content = for_a_reader(node, node.get_content() or "").strip()
     footer = (f"\n\n---\n\nPublished by @{username} on Loore: "
               f"{base_url()}/@{username}/{slug}\n")
     return Response(content + footer,
@@ -573,7 +608,7 @@ def _render_profile(username, page):
         # A public prompt root's card shows its owner's first public
         # entry under it, not the prompt (utils/public_threads).
         card = cards.get(root.id)
-        content = (card or root).get_content() or ""
+        content = _piece(card or root)[0]
         title, body_md = split_title(content)
         preview = plain_excerpt(body_md or content, limit=300)
         when = iso_utc(_published_at(root)) or ""

@@ -602,3 +602,43 @@ class TestTranscriptionStream:
         d = _make_session(alice, key=KEY_B, status="completed")
         events = _events(self._stream(client, d, key))
         assert [e for e, _ in events][-1] == "all_complete"
+
+    @pytest.mark.parametrize("waits", [True, False])
+    def test_the_row_of_a_live_conversation_waits_for_its_sound(
+            self, app, monkeypatch, waits):
+        # Stop was answered in the thread (utils/call_recording.close): the
+        # row and its sound go when the entry has a recording of its own.
+        from backend.utils import call_recording
+        monkeypatch.setattr(call_recording, "waits_for_sound",
+                            lambda draft: waits)
+        client, alice = _setup(app)
+        d = _make_session(alice, key=KEY_B, status="completed")
+        d.streaming_warning = "x"
+        _db.session.commit()
+        kept = d.id
+        assert _events(self._stream(client, d, KEY_B))[-1][0] == \
+            "all_complete"
+        _db.session.expire_all()
+        assert (_db.session.get(Draft, kept) is not None) is waits
+
+    def test_the_link_may_go_between_two_looks(self, app, monkeypatch):
+        from backend.utils import call_recording, live_call
+        monkeypatch.setattr(call_recording, "waits_for_sound", lambda _: True)
+        monkeypatch.setattr(live_call, "linked_entry", lambda *_: None)
+        _, alice = _setup(app)
+        d = _make_session(alice, key=KEY_B, status="completed")
+        d.streaming_warning = "x"
+        assert call_recording.refused_entry(d) is None
+
+    def test_a_page_that_was_offline_finds_its_reply(self, app, monkeypatch):
+        from backend.utils import call_recording
+        client, _ = _setup(app)
+        url = "/api/drafts/streaming/gone/status"
+        answer = client.get(url)
+        assert answer.status_code == 404
+        assert answer.get_json() == {"error": "Streaming session not found"}
+        monkeypatch.setattr(call_recording, "saved_as", lambda *a: {
+            "user_node_id": 11, "llm_node_id": 12})
+        answer = client.get(url)
+        assert answer.status_code == 404
+        assert answer.get_json()["llm_node_id"] == 12

@@ -21,6 +21,7 @@ const canGoOnHere = ({ live_elsewhere: elsewhere, streaming_mime_type: format })
  * @returns {Object}
  *   - interruptedDraft: the one on offer, or null
  *   - checked: whether the server has answered
+ *   - checkInterrupted(): look them up again now
  *   - problem: a sentence that says why a Discard did not work, or null
  *   - handleDiscard(): discard it, then offer the next one
  *   - leaveThere(): offer the next one, and leave this one where it is
@@ -100,6 +101,7 @@ export function useInterruptedRecovery() {
   return {
     interruptedDraft,
     checked,
+    checkInterrupted: check,
     problem,
     handleDiscard,
     leaveThere,

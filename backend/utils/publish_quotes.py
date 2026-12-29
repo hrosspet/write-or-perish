@@ -39,6 +39,7 @@ from flask import jsonify
 
 from backend.extensions import db
 from backend.models import Node
+from backend.utils.interrupted import said_only
 from backend.utils.quotes import (
     DEFAULT_MAX_DEPTH, find_quote_ids, written_by,
 )
@@ -126,7 +127,8 @@ def quotes_not_public_response(nodes, user_id, shared=False):
     from backend.utils.slugs import permalink_for
     quoted = []
     for node in nodes:
-        text = " ".join((node.get_content() or "").split())
+        text = " ".join(said_only(
+            node, node.get_content() or "", user_id).split())
         if len(text) > QUOTED_PREVIEW_CHARS:
             text = text[:QUOTED_PREVIEW_CHARS].rstrip() + "…"
         quoted.append({"id": node.id, "can_open": True, "preview": text,

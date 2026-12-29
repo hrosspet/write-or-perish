@@ -1,12 +1,13 @@
 import api from '../api';
 import {
-  endCallNow, followReply, freshSecret, sendTurn, startCall, stopReply, uploadRecording,
+  SECRET_KEPT_MS, discardRecording, endCall, endCallNow, followReply, freshSecret, letGo, sendTurn,
+  startCall, stopReply, uploadRecording,
 } from './server';
 import {
   RETRY_MS, createRecordings, sendRecording, transcribeRecording,
 } from './recordings';
 
-jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn() } }));
+jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn(), delete: jest.fn() } }));
 
 const refusal = (status, data = {}) => Object.assign(new Error('no'), { response: { status, data } });
 const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
@@ -19,13 +20,77 @@ beforeEach(() => {
 });
 afterEach(() => { jest.useRealTimers(); });
 
-test('a call starts in a thread or without one; a secret comes on its own', async () => {
-  api.post.mockResolvedValue({ data: { value: 's' } });
-  await startCall(5);
+test('a call starts in a thread or without one, and takes the last secret while it is good', async () => {
+  api.post.mockResolvedValue({ data: { call_id: 'a', transcription: { value: 's' } } });
+  expect((await startCall(5)).transcription).toMatchObject({ value: 's' });
   expect(api.post).toHaveBeenLastCalledWith('/call/start', { node_id: 5 });
+  api.post.mockResolvedValue({ data: { call_id: 'b', transcription: null } });
+  const again = await startCall(null);
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true, secret_of: 'a' });
+  expect(again).toMatchObject({ call_id: 'b', transcription: { value: 's' } });
+  // A connection can't be opened with an old one, and a fresh one replaces it.
+  jest.advanceTimersByTime(SECRET_KEPT_MS);
   await startCall(null);
   expect(api.post).toHaveBeenLastCalledWith('/call/start', {});
-  expect(await freshSecret('c')).toEqual({ value: 's' });
+  api.post.mockResolvedValue({ data: { value: 'new' } });
+  expect(await freshSecret('b')).toMatchObject({ value: 'new', since: Date.now() });
+  api.post.mockResolvedValue({ data: { call_id: 'c', transcription: null } });
+  expect((await startCall(null)).transcription.value).toBe('new');
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true, secret_of: 'b' });
+});
+
+test('a secret that comes for somebody who has signed out meanwhile is not the next account\'s', async () => {
+  // The press of one account; its answer is still on the way when another
+  // tab signs out and in again.
+  let answer;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const theirs = startCall(null);
+  jest.advanceTimersByTime(SECRET_KEPT_MS); // nothing of another test is kept
+  answer({ data: { call_id: 'theirs', transcription: { value: 'their secret' } } });
+  await theirs;
+  // The server is told whose it is, and gives this account its own.
+  api.post.mockResolvedValueOnce({ data: { call_id: 'mine', transcription: { value: 'my secret' } } });
+  expect((await startCall(null)).transcription.value).toBe('my secret');
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { have_secret: true, secret_of: 'theirs' });
+  // A late one doesn't take the place of the one the server was told of.
+  let late;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+  const mine = startCall(null);
+  api.post.mockResolvedValueOnce({ data: { value: 'their secret' } });
+  await freshSecret('theirs');
+  late({ data: { call_id: 'mine again', transcription: null } });
+  expect((await mine).transcription.value).toBe('my secret');
+});
+
+test('the running recording lets go of what was answered; that may fail', async () => {
+  api.post.mockRejectedValueOnce(new Error('Network Error'));
+  const done = letGo({
+    callId: 'c', session: 'rec', before: 3, entryId: 11, parentId: 12,
+  });
+  await flush();
+  await pass(1000);
+  await done;
+  expect(api.post.mock.calls).toEqual(Array(2).fill(['/call/recording', {
+    call_id: 'c', session: 'rec', before: 3, entry_id: 11, parent_id: 12,
+  }]));
+  api.post.mockRejectedValue(refusal(404));
+  expect(await letGo({ callId: 'c' })).toBe(null);
+});
+
+test('the end tells whether the recording has the last words; without a call it is thrown away', async () => {
+  api.post.mockResolvedValue({ data: { entry_id: null, recording: true } });
+  expect(await endCall({ callId: 'c', key: 'e', text: 'And', session: 'rec' }))
+    .toEqual({ entry_id: null, recording: true });
+  expect(api.post.mock.calls[0][1]).toEqual({
+    call_id: 'c', key: 'e', text: 'And', session: 'rec',
+  });
+  await endCall({ callId: 'c', key: 'e', text: null, unheard: true, session: 'rec' });
+  expect(api.post.mock.calls[1][1]).toEqual({
+    call_id: 'c', key: 'e', unheard: true, session: 'rec',
+  });
+  api.delete.mockResolvedValue({});
+  await discardRecording('rec');
+  expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/rec/discard');
 });
 
 describe('a turn', () => {
@@ -33,7 +98,7 @@ describe('a turn', () => {
 
   test('is sent so that it outlives the page', async () => {
     api.post.mockResolvedValue({ data: { entry_id: 11, reply_id: 12 } });
-    expect(await sendTurn(turn)).toEqual({ entryId: 11, replyId: 12 });
+    expect(await sendTurn(turn)).toEqual({ entryId: 11, replyId: 12, then: null });
     expect(api.post.mock.calls[0]).toEqual(['/call/turn', turn, expect.objectContaining({
       adapter: 'fetch', fetchOptions: { keepalive: true },
     })]);
@@ -48,7 +113,7 @@ describe('a turn', () => {
     await flush();
     await pass(400);
     await pass(1000);
-    expect(await answer).toEqual({ entryId: 11, replyId: 12 });
+    expect(await answer).toEqual({ entryId: 11, replyId: 12, then: null });
     expect(onTrouble).toHaveBeenCalledTimes(2);
     expect(new Set(api.post.mock.calls.map(([, body]) => body.key))).toEqual(new Set(['k1']));
   });
@@ -74,10 +139,11 @@ describe('a turn', () => {
     }));
     expect(await sendTurn(turn)).toEqual({
       refused: true, entryId: 11, message: 'Your entry is saved.', ends: true,
+      code: 'subscription_required',
     });
     api.post.mockRejectedValue(refusal(429, { error: 'Too many replies now.', entry_id: 11 }));
     expect(await sendTurn(turn)).toEqual({
-      refused: true, entryId: 11, message: 'Too many replies now.', ends: false,
+      refused: true, entryId: 11, message: 'Too many replies now.', ends: false, code: null,
     });
     expect(api.post).toHaveBeenCalledTimes(2);
   });
@@ -92,16 +158,10 @@ describe('a turn', () => {
   });
 });
 
-test('after the call no later turn brings the words: a failing server is asked on', async () => {
-  api.post.mockRejectedValue(refusal(502));
-  let answer = null;
-  sendTurn({ key: 'k1', text: 'Hello' }, { isLast: () => true }).then((a) => { answer = a; });
-  await flush();
-  for (let i = 0; i < 6; i += 1) await pass(8000);
-  expect(answer).toBe(null);
-  api.post.mockResolvedValue({ data: { entry_id: 11, reply_id: 12 } });
-  await pass(8000);
-  expect(answer).toEqual({ entryId: 11, replyId: 12 });
+test('what follows the last live answer comes with it', async () => {
+  api.post.mockResolvedValue({ data: { entry_id: 11, reply_id: 12, then: 'record' } });
+  expect(await sendTurn({ key: 'k1', text: 'Hello' }))
+    .toEqual({ entryId: 11, replyId: 12, then: 'record' });
 });
 
 test('an entry the browser would not send with a closing page is sent as usual', async () => {
@@ -117,6 +177,9 @@ test('a stop that did not arrive is sent once more', async () => {
   await pass(1000);
   expect(api.post).toHaveBeenCalledTimes(2);
   expect(api.post.mock.calls[1].slice(0, 2)).toEqual(['/call/stop', { reply_id: 12, heard: 40 }]);
+  // Stopped by something else than the person's voice.
+  stopReply(12, 40, true);
+  expect(api.post.mock.calls[2][1]).toEqual({ reply_id: 12, heard: 40, ended: true });
 });
 
 test('the page closes: the words go with a beacon, or a request that outlives it', async () => {
@@ -249,7 +312,9 @@ describe('recordings', () => {
   test('the words from a recording: waited for, with the reply unless the call is over', async () => {
     api.post.mockResolvedValueOnce({ data: { entry_id: 11, reply_id: null, code: 'still_transcribing' } })
       .mockResolvedValue({ data: { entry_id: 11, reply_id: 12, text: 'Hello' } });
-    expect(await transcribeRecording(kept)).toEqual({ replyId: 12, text: 'Hello', error: null });
+    expect(await transcribeRecording(kept)).toEqual({
+      replyId: 12, text: 'Hello', error: null, then: null,
+    });
     expect(api.post).toHaveBeenCalledTimes(2);
     await transcribeRecording(kept, { wantsReply: () => false });
     expect(api.post.mock.calls[2][1].get('reply')).toBe('0');

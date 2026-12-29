@@ -1105,6 +1105,7 @@ call; switch the realtime model or voice instead.
 | `LIVE_CALL_FOR_ALL` | `false` | Everyone, while `LIVE_CALL_V1` is on |
 | `LIVE_CALL_EFFORT` | `low` | The effort of a call's replies, for models that take one. Set but empty: the model's usual effort (about 1 s slower to the first word) |
 | `LIVE_CALL_TRANSCRIBE_MODEL` | `gpt-live-transcribe` | Needs a row in `AUDIO_PRICING` (`backend/config.py`) |
+| `FIRST_REFLECTION_LIVE_MINUTES` | `20` | Minutes of live conversation in the first reflection before the free period starts, altogether. Then Record records without live |
 
 The web app and both Celery workers read them: restart all three after a
 change.

@@ -22,8 +22,8 @@ export const UNANSWERED = 2;
 export const OPEN_TIMEOUT_MS = 10000;
 // A session ends after 60 minutes: a new one is opened before, in silence.
 export const RENEW_AFTER_MS = 50 * 60 * 1000;
-// A secret opens connections for five minutes. The server gives eight in an
-// hour, so one is used again: until it is this old, or this many
+// A secret opens connections for five minutes. The server gives only so many
+// in an hour, so one is used again: until it is this old, or this many
 // connections with it did not open.
 export const SECRET_LASTS_MS = 4 * 60 * 1000;
 export const SECRET_TRIES = 3;
@@ -33,13 +33,13 @@ export const RETRY_MS = [0, 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000];
 const GOOD_AFTER_MS = 30 * 1000;
 
 /**
- *   getSecret()                 resolves to {value, url}
- *   secret                      the one that came with the start
+ *   getSecret()                 resolves to {value, url, since}: since when
+ *                               it is known, when that was not now
  *   onWords({segment, text, final, lost})  lost: the service gave up on it
  *   onOffline(), onOnline()
  */
 export function createTranscriber({
-  getSecret, secret = null, onWords, onOffline, onOnline,
+  getSecret, onWords, onOffline, onOnline,
   clock = () => Date.now(), Socket = window.WebSocket,
 }) {
   let socket = null; // the one in use
@@ -49,7 +49,7 @@ export function createTranscriber({
   let failures = 0;
   let timer = null;
   let closed = false;
-  let kept = secret ? { ...secret, since: clock(), failed: 0 } : null;
+  let kept = null;
 
   let current = 1;
   let segments = []; // those without their final words, in order
@@ -209,7 +209,7 @@ export function createTranscriber({
     try {
       if (!kept || kept.failed >= SECRET_TRIES || now() - kept.since > SECRET_LASTS_MS) {
         const since = now();
-        kept = { ...await getSecret(), since, failed: 0 };
+        kept = { since, ...await getSecret(), failed: 0 };
       }
       if (attempt.cancelled || closed) return;
       const key = kept;

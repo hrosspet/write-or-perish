@@ -919,6 +919,8 @@ class TestVoiceFinalizeNothingTranscribed:
         self._finalize(st, user, "sess-none-at-all", chunks=0)
 
         assert Node.query.count() == 0
+        draft = Draft.query.filter_by(session_id="sess-none-at-all").one()
+        assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_SOUND
         st._fake_llm.generate_llm_response.si.assert_not_called()
         assert NodeTranscriptChunk.query.count() == 0
 

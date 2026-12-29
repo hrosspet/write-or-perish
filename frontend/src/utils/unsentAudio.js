@@ -85,7 +85,7 @@ const keyOf = (sessionId, chunkIndex) => `${sessionId}/${chunkIndex}`;
  * then lives only as long as the page.
  */
 export async function keepChunk({
-  userId, sessionId, chunkIndex, blob, sha256 = null, deviceKey,
+  userId, sessionId, chunkIndex, blob, sha256 = null, deviceKey, storeOnly = false,
 }) {
   try {
     // Bytes, not the Blob: Safari loses stored Blobs.
@@ -94,6 +94,7 @@ export async function keepChunk({
     await transact('readwrite', (chunks, audio) => {
       chunks.put({
         key, userId, sessionId, chunkIndex, sha256, deviceKey, mimeType: blob.type || 'audio/webm', at: Date.now(),
+        ...(storeOnly ? { storeOnly } : {}),
       });
       audio.put({ key, bytes });
     });

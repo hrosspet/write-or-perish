@@ -40,7 +40,9 @@ export async function digestOf(blob) {
 
 const pathOf = (sessionId) => `/drafts/streaming/${sessionId}/audio-chunk`;
 
-function formOf({ number, blob, sha256, userId, deviceKey }) {
+function formOf({
+  number, blob, sha256, userId, deviceKey, storeOnly,
+}) {
   // The type may carry codec parameters (';codecs=opus'); the file's ending
   // says the family.
   const type = blob.type || 'audio/webm';
@@ -52,6 +54,8 @@ function formOf({ number, blob, sha256, userId, deviceKey }) {
   form.append('device_key', deviceKey);
   form.append('recorded_by', String(userId));
   if (sha256) form.append('sha256', sha256);
+  // A live conversation has the words of it (docs/LIVE-CALL.md).
+  if (storeOnly) form.append('store_only', '1');
   return form;
 }
 
@@ -93,7 +97,8 @@ function refusalOf(err) {
 }
 
 /**
- * Send one piece: { sessionId, number, blob, sha256, userId, deviceKey }.
+ * Send one piece: { sessionId, number, blob, sha256, userId, deviceKey,
+ * storeOnly }.
  * Resolves with { result, … }. HELD also says whether it `isNew` there, the
  * recording that holds it (`sessionId`, which may be another one), what
  * became of the one it was sent to (`recording`: 'open', 'full',

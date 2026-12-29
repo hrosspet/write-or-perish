@@ -53,7 +53,7 @@ from backend.utils.live_call_reply import (
     CALL_MODE, CallReply, CallStopped, call_effort, call_tools,
 )
 from backend.utils.live_call_text import (
-    SILENCE_LINE, with_heard_line, without_marker,
+    PROMISED_LINE, SILENCE_LINE, with_heard_line, without_marker,
 )
 from backend.utils.llm_stream import ReplyStream
 from backend.utils import voice_timing
@@ -4888,7 +4888,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
 @celery.task(base=LLMCompletionTask, bind=True)
 def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id: str, user_id: int,
                           source_mode: str = None, cache_split_offset: int = None, ca_live: bool = False,
-                          prewarm_token: str = None, call: dict = None):
+                          prewarm_token: str = None, call: dict = None,
+                          promised: bool = False):
     """
     Asynchronously generate an LLM response and update a placeholder node.
 
@@ -4905,9 +4906,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             (#187). The turn's first model call waits until that warm
             has finished (prompt_cache.wait_for_prewarm). None = no wait.
         call: a turn of a live call (docs/LIVE-CALL.md, with source_mode
-            'voice'): ``{"started": iso, "silent": bool}``. The reply gets
+            'voice'): ``{"started": iso, "silent": bool}``, and "then" with
+            the last answer before a limit. The reply gets
             a call's settings and can be stopped or removed at any moment
             (utils/live_call_reply).
+        promised: the usual reply after Stop, when Loore said during the
+            live conversation that it would prepare a change then
+            (live_call_text.PROMISED_LINE).
     """
     logger.info(f"Starting LLM completion task for parent {parent_node_id}, updating node {llm_node_id}, model={model_id}")
 
@@ -5801,6 +5806,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
             toolless_session = (not is_agentic and not thread_only
                                 and chain_has_toolless_prompt(node_chain))
+            if call_reply is not None:
+                call_reply.tools = is_agentic
             # A first reflection before the free period starts, invited or
             # not: the reply's output ceiling (the model's room to think
             # plus the visible reply) and its visible length, ended at a
@@ -6717,8 +6724,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         role = "assistant"
                         # A reply a live call broke off: where the person
                         # began to speak (never stored in the text). Only
-                        # in their own replies: what they heard in a call
-                        # is nobody else's, also when the thread is.
+                        # in their own replies: "they" in the line is the
+                        # person whom the model answers. (People who read a
+                        # public answer see the place, with the name:
+                        # utils/interrupted.)
                         if node_is_users(node, user_id):
                             node_content = with_heard_line(
                                 node_content, node.heard_chars)
@@ -7156,6 +7165,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         licence.note_nodes(year_note.node_ids,
                                            what="entry in the year")
                         notes.append(year_note.text)
+                if promised and is_agentic and not in_others_thread:
+                    notes.append(PROMISED_LINE)
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:
@@ -7163,8 +7174,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # (#849): how many of the person's turns are left, and
                     # on the last one, to close it. In the turn's notes,
                     # after every cached part of the prompt.
-                    limit_note = _first_reflection_note(
+                    # A live conversation is one turn, however many answers
+                    # it has: only the last one is told so.
+                    from backend.utils.reflection_live import note_for
+                    limit_note = (_first_reflection_note(
                         llm_node.human_owner_id or user_id, parent_node_id)
+                        if call_reply is None else note_for(call_reply.then))
                     if limit_note:
                         notes.append(limit_note)
 

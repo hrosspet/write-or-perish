@@ -25,6 +25,7 @@ from backend.models import (
 )
 from backend.utils import (
     live_call, live_call_reply, live_call_stream, tts_stream)
+from backend.utils.interrupted import interrupted_of
 from backend.utils.live_call_reply import CallStopped
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, SILENCE_LINE, call_note)
@@ -106,8 +107,9 @@ def _nothing_left(app, reply_id):  # noqa: F811
     assert _files(app) == []
 
 
-def _stop(reply_id, user, heard=0):
-    return lambda _listener: live_call.stop_reply(reply_id, user.id, heard)
+def _stop(reply_id, user, heard=0, **more):
+    return lambda _listener: live_call.stop_reply(
+        reply_id, user.id, heard, **more)
 
 
 def _texts(sent):
@@ -340,8 +342,9 @@ class TestWhatTheModelReads:
                              if "the week was heavy" in m[0]))
         assert sent[0] == sent[1]
         before, after = sent[0].split(f"\n{HEARD_LINE}\n")
-        assert before.endswith("I hear that the week was heavy for you.")
-        assert after.startswith("You wrote on Monday")
+        # Between two words, in the middle of a sentence.
+        assert before.endswith("I hear that the week was heavy for you. You")
+        assert after.startswith("wrote on Monday")
         # Only what the model is sent has it.
         assert _fresh(reply.id).get_content() == LONG
 
@@ -400,7 +403,8 @@ class TestStop:
         alice, entry, reply = _turn()
         _Provider.reset([([
             "I hear you. The week ", "was heavy.",
-            _stop(reply.id, alice, heard=11), " Never", " reached."],
+            _stop(reply.id, alice, heard=11, ended=True),
+            " Never", " reached."],
             _resp("never"))])
         result = _run(entry, reply, alice)
         assert result["reason"] == "stopped"
@@ -409,6 +413,10 @@ class TestStop:
         assert node.llm_task_status == "completed"
         assert node.heard_chars == 11
         assert node.streaming_content is None
+        # The task, ending, left the mark that it was Stop.
+        assert interrupted_of(node, alice.id) == {
+            "said": "I hear you.", "rest": "The week was heavy.",
+            "line": "Loore was stopped here. It didn't say the rest:"}
         # No half of a sound: it can be read aloud as any other later.
         assert node.tts_task_status is None and node.audio_tts_url is None
         assert TTSChunk.query.count() == 0 and _files(call) == []
@@ -600,7 +608,7 @@ class TestLookingSomethingUp:
         _db.session.commit()
         words, _ = _next_turn(alice, _fresh(last.id), "And another thing.")
         words_id, last_id, at = words.id, last.id, words.updated_at
-        tip = live_call.stop_reply(reply.id, alice.id, 5)
+        tip = live_call.stop_reply(reply.id, alice.id, 4)
         assert Node.query.filter(
             Node.id.in_([reply.id, last_id]),
             Node.llm_task_status == "processing").count() == 0
@@ -609,7 +617,7 @@ class TestLookingSomethingUp:
         assert _fresh(words_id).updated_at == at
         if steps == 2:
             assert _fresh(reply.id).continuation_node_id is None
-            assert _fresh(reply.id).heard_chars == 5
+            assert _fresh(reply.id).heard_chars == 4
         # The task that answers those words may have read this row: it is
         # marked, and goes with the daily clean-up, not under that task.
         assert _fresh(last_id).deleted_at is not None
@@ -649,7 +657,8 @@ class TestLookingSomethingUp:
         _Provider.reset([(["Yes."], _resp("Yes."))])
         _run(second, llm, alice, started=entry.created_at)
         read = json.dumps(_Provider.sent[-1]["messages"])
-        assert "Let me look." in read and "pending" not in read
+        assert json.dumps(f"Let\n{HEARD_LINE}\nme look.")[1:-1] in read
+        assert "pending" not in read
 
     def test_nothing_of_it_was_ever_written(self, call):
         alice, entry, reply = _turn()
@@ -731,6 +740,97 @@ class TestListening:
         assert live_call.outcome_of(reply.id, alice.id) == "listening"
         assert _fresh(entry.id).get_content() == "what's on my reading list?"
         assert len(_costs()) == 1
+
+    def test_until_they_press_stop(self, call):
+        from backend.utils.live_call_stream import ReplyView
+        alice, entry, reply = _turn()
+        text = "[silent until stop] I will just listen."
+        _Provider.reset([([text[:9], text[9:]], _resp(text))])
+        assert _run(entry, reply, alice)["reason"] == "until_stop"
+        _nothing_left(call, reply.id)
+        assert _FakeAudio.spoken == []
+        assert ReplyView(reply.id, alice.id).look() == [
+            ("listening", {"until_stop": True}, None)]
+
+    def test_a_promised_change(self, call):
+        """The mark is neither heard nor kept; the page is told of it."""
+        from backend.utils.live_call_stream import ReplyView
+        alice, entry, reply = _turn()
+        said = "I'll prepare that for you when you press Stop."
+        _Provider.reset([(["[at ", "stop] ", said],
+                          _resp("[at stop] " + said))])
+        _run(entry, reply, alice)
+        assert _fresh(reply.id).get_content() == said
+        assert [t for t, _ in _FakeAudio.spoken] == [said]
+        events = {name: data for name, data, _ in ReplyView(
+            reply.id, alice.id).look()}
+        assert events["text"] == {"text": said, "at_stop": True}
+        assert events["done"]["at_stop"] is True
+        # The reply to Stop is asked for it, also when nothing new was said.
+        from backend.utils.live_call_text import PROMISED_LINE
+        change = Node(user_id=reply.user_id, human_owner_id=alice.id,
+                      parent_id=reply.id, node_type="llm",
+                      llm_model="gpt-5", llm_task_status="pending",
+                      privacy_level="private", ai_usage="chat")
+        change.set_content(PENDING)
+        _db.session.add(change)
+        _db.session.commit()
+        _Provider.reset([(["Here it is."], _resp("Here it is."))])
+        _llm_task_mod.generate_llm_response(
+            _FakeSelf(), reply.id, change.id, "gpt-5", alice.id,
+            source_mode="voice", promised=True)
+        assert PROMISED_LINE in json.dumps(
+            _Provider.sent[-1]["messages"], ensure_ascii=False)
+        assert _Provider.sent[-1]["messages"][-1]["role"] == "user"
+
+    def test_the_first_reflection_has_no_tools_live_either(
+            self, call, monkeypatch):
+        """Neither the answers nor the one to Stop: nothing is looked up,
+        and nothing is promised, even when the model writes the mark."""
+        from backend.models import UserPrompt
+        from backend.utils import free_period
+        from backend.utils.live_call_stream import ReplyView
+        from backend.utils.live_call_text import PROMISED_LINE
+        monkeypatch.setattr(
+            free_period, "reflection_caps", lambda *a: types.SimpleNamespace(
+                output=4321, reply=2000))
+        alice, entry, reply = _turn()
+        root = _db.session.get(Node, entry.parent_id)
+        for row in (root, UserPrompt.query.get(
+                root.get_artifact("prompt").id)):
+            row.prompt_key = "cohort_first_reflection"
+        _db.session.commit()
+        said = "That sounds like a full week."
+        _Provider.reset([(["[at stop] ", said], _resp("[at stop] " + said))])
+        _run(entry, reply, alice)
+        sent = _Provider.sent[-1]
+        text = json.dumps(sent["messages"], ensure_ascii=False)
+        assert not sent.get("tools")
+        assert "[Mode: Live conversation." in text
+        for gone in ("look things up", "[at stop]", "prepare"):
+            assert gone not in text, gone
+        assert _fresh(reply.id).get_content() == said
+        assert not live_call.is_promised(reply.id)
+        assert not any("at_stop" in data for _, data, _ in ReplyView(
+            reply.id, alice.id).look())
+
+        # Stop: today's reply in that thread, whatever the page asked for.
+        final = Node(user_id=reply.user_id, human_owner_id=alice.id,
+                     parent_id=reply.id, node_type="llm", llm_model="gpt-5",
+                     llm_task_status="pending", privacy_level="private",
+                     ai_usage="chat")
+        final.set_content(PENDING)
+        _db.session.add(final)
+        _db.session.commit()
+        _Provider.reset([(["Rest well."], _resp("Rest well."))])
+        _llm_task_mod.generate_llm_response(
+            _FakeSelf(), reply.id, final.id, "gpt-5", alice.id,
+            source_mode="voice", promised=True)
+        sent = _Provider.sent[-1]
+        text = json.dumps(sent["messages"], ensure_ascii=False)
+        assert not sent.get("tools") and PROMISED_LINE not in text
+        assert _llm_task_mod.TOOLLESS_MODE_NOTES["voice"] in text
+        assert sent["max_tokens"] == 4321
 
     def test_an_answer_without_a_word_is_one_too(self, call):
         alice, entry, reply = _turn()

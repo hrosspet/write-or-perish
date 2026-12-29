@@ -1,10 +1,11 @@
-// The microphone of a live call: asks for it, and hands over its sound in
-// frames of 20 ms (24 kHz, 16 bit, mono), made by public/call-microphone.js.
+// The microphone of a live call, which is the running recording's: hands over
+// its sound in frames of 20 ms (24 kHz, 16 bit, mono), made by
+// public/call-microphone.js.
 
 // Without the echo cancellation Loore would hear itself from the
 // loudspeaker; noise suppression and gain control bring a quiet voice up
 // and a fan down before the voice detector sees them.
-const SOUND = {
+export const SOUND = {
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
@@ -17,14 +18,10 @@ export function microphoneProblem(name) {
   return error;
 }
 
-// Rejects with an error whose name says why, as getUserMedia's do
-// (NotAllowedError, NotFoundError, NotReadableError, ...).
-export async function askForMicrophone() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    throw microphoneProblem('NotSupportedError');
-  }
-  return navigator.mediaDevices.getUserMedia({ audio: SOUND });
-}
+// Whether this browser can hold a live conversation at all.
+export const canListen = () => !!(window.AudioContext || window.webkitAudioContext)
+  && typeof window.AudioWorkletNode === 'function' && typeof window.WebSocket === 'function'
+  && typeof window.EventSource === 'function';
 
 // The browser, or the person, does not let this page use the microphone.
 export const isBlocked = (error) => ['NotAllowedError', 'PermissionDeniedError', 'SecurityError']
@@ -52,7 +49,7 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 // Why there is no microphone, and what to do. *then*: how it goes on.
-export function microphoneText(error, then = 'start the call again') {
+export function microphoneText(error, then = 'press Record again') {
   const name = error && error.name;
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
     return `No microphone was found. Connect one, then ${then}.`;
@@ -81,7 +78,7 @@ export function microphoneText(error, then = 'start the call again') {
  *   onLost(reason)       the device is gone ('ended': another is needed) or
  *                        another app has it ('muted')
  *   onBack()             it is back after 'muted'
- * Resolves to {mute(on), close()}.
+ * Resolves to {close()}: nothing is listened to any more; the stream goes on.
  */
 export async function listenTo(context, stream, { onFrame, onLost, onBack }) {
   if (!context.audioWorklet) throw microphoneProblem('NotSupportedError');
@@ -105,7 +102,6 @@ export async function listenTo(context, stream, { onFrame, onLost, onBack }) {
     track.addEventListener('unmute', back);
   }
   return {
-    mute(on) { if (track) track.enabled = !on; },
     close() {
       if (track) {
         track.removeEventListener('ended', lost);
@@ -117,7 +113,6 @@ export async function listenTo(context, stream, { onFrame, onLost, onBack }) {
         source.disconnect();
         node.disconnect();
       } catch (e) { /* already apart */ }
-      stream.getTracks().forEach((t) => t.stop());
     },
   };
 }

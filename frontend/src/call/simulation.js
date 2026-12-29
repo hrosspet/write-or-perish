@@ -2,12 +2,13 @@
 /* eslint-disable no-await-in-loop */
 // A whole call without a browser: the page's side as it is (session, engine,
 // transcriber, recordings, server.js) against a simulated person, microphone,
-// OpenAI, Loore server and loudspeaker, with everything that can break.
+// recording that runs along, OpenAI, Loore server and loudspeaker, with
+// everything that can break.
 // Every spoken word carries its number in its sound, so that each can be
 // looked for in the thread afterwards. Used by simulation.test.js, which
 // replaces the modules around it.
 import api from '../api';
-import { askForMicrophone, listenTo } from './microphone';
+import { listenTo } from './microphone';
 import { createPlayer } from './player';
 import { uploadRecording } from './server';
 import { createSession } from './session';
@@ -19,6 +20,7 @@ const WORD_FRAMES = 22;
 const WORD_MS = WORD_FRAMES * FRAME_MS;
 const HEARD_FRAMES = 12; // of a word; with fewer it is not understood
 const MARK = 32001; // the next sample is a word's number
+const CHUNK_MS = 15000; // of the running recording
 
 // Always the same numbers for the same seed.
 function randomFrom(seed) {
@@ -61,12 +63,19 @@ export const USUAL = {
   // them, and the next ones after Loore has answered.
   conversation: false,
   openaiFails: true, // connections close, or fall silent
-  networkFails: true, // Loore's server is gone, hangs or answers 502
+  // Loore's server is gone, hangs, answers 502, or does what it is asked and
+  // its answer is lost.
+  networkFails: true,
   mutes: true,
-  end: 'end', // or 'leave': another page of Loore opens
+  end: 'stop', // or 'leave': the page closes
   endAfter: null, // ms after the last word; null: at some moment
   listening: 0.15, // the share of the turns that Loore answers with silence
+  untilStop: 0.1, // of these: that it was asked to only listen
   failed: 0.08, // and with an error
+  // A conversation that goes on for so many ms, with much interrupting; then
+  // the live time is used up ("then", as before the start of a free period).
+  lively: null,
+  again: 8, // turns that may go on with the last answer (AGAIN_AFTER)
   lateFinal: 0.05, // and of the segments whose words take seconds
 };
 
@@ -198,16 +207,30 @@ export async function simulateCall(seed, options = {}) {
   const server = {
     mode: 'up', newest: 100, entries: new Map(), answers: new Map(), replies: new Map(),
     requests: [], // [when, url]
+    // The recording that runs along: its chunks, the entry it belongs to.
+    recording: {
+      status: 'recording', chunks: new Map(), gone: 0, link: null, parent: 5,
+    },
+    final: null, // the key of the turn that Stop sent
+    then: null, // the entry the live time ended with, and what came after
+    again: 0,
+    lastTurnAt: 0,
   };
   const respond = (value, ms) => new Promise((resolve, reject) => {
-    later(ms, () => (value instanceof Error ? reject(value) : resolve({ data: value })));
+    later(ms, () => {
+      if (value instanceof Error) reject(value);
+      else if (server.mode === 'deaf') reject(new Error('Network Error'));
+      else resolve({ data: value });
+    });
   });
   const httpError = (status, data = {}) => Object.assign(
     new Error(`HTTP ${status}`), { response: { status, data } });
   const newNode = () => { server.newest += 1; return server.newest; };
 
   const newReply = (entryId) => {
-    const reply = { id: newNode(), entryId, events: [], sources: new Set(), stopped: false };
+    const reply = {
+      id: newNode(), entryId, events: [], sources: new Set(), stopped: false, done: false,
+    };
     server.replies.set(reply.id, reply);
     const say = (type, data) => {
       if (reply.stopped) return;
@@ -217,7 +240,7 @@ export async function simulateCall(seed, options = {}) {
     const kind = random();
     let at = between(900, 2200);
     if (kind < o.listening) {
-      later(at, () => say('listening', {}));
+      later(at, () => say('listening', chance(o.untilStop) ? { until_stop: true } : {}));
     } else if (kind < o.listening + o.failed) {
       later(at, () => say('failed', { error: 'Loore failed here.' }));
     } else {
@@ -231,29 +254,98 @@ export async function simulateCall(seed, options = {}) {
           index, url: `/m/${reply.id}/${index}`, seconds: 2, text: part,
         }));
       });
-      later(at + between(20, 300), () => say('done', { text, speech: true }));
+      later(at + between(20, 300), () => {
+        reply.done = !reply.stopped;
+        say('done', { text, speech: true });
+      });
     }
     return reply.id;
   };
   const stopReply = (id) => { if (server.replies.has(id)) server.replies.get(id).stopped = true; };
 
+  const replaceReply = (id) => {
+    server.replies.forEach((reply) => { if (reply.entryId === id) stopReply(reply.id); });
+  };
+
+  // What the recording holds, joined with the entry it belongs to
+  // (live_call_turns.words_of_recording).
+  const finalize = () => {
+    const { recording } = server;
+    if (recording.status !== 'recording') return;
+    recording.status = 'completed';
+    server.final = 'the recording';
+    // The word of each frame, in order.
+    const frames = [...recording.chunks].sort(([a], [b]) => a - b).flatMap(([, all]) => all);
+    const heard = [...new Set(frames)]
+      .filter((id) => frames.filter((other) => other === id).length >= HEARD_FRAMES);
+    const entry = server.entries.get(recording.link);
+    note('FINALIZED', { link: recording.link, parent: recording.parent, heard });
+    const write = (words, parent) => {
+      if (words.length) {
+        server.entries.set(newNode(), { text: words.map(nameOf).join(' '), parent });
+      }
+    };
+    if (!entry) {
+      write(heard, recording.parent);
+      return;
+    }
+    const known = numbersIn(entry.text);
+    const answer = [...server.replies.values()]
+      .find((reply) => reply.entryId === recording.link && !reply.stopped);
+    if (answer && answer.done) {
+      write(heard.filter((id) => !known.includes(id)), answer.id);
+      return;
+    }
+    replaceReply(recording.link);
+    const stays = known.filter((id) => !heard.includes(id));
+    entry.text = [...stays, ...heard].map(nameOf).join(' ');
+    entry.waits = false;
+  };
+
   const takeTurn = (body) => {
-    let id = body.replaces;
+    const id0 = body.replaces ?? (server.answers.get(body.after) || {}).entry_id;
+    let id = id0;
     if (id) {
-      server.replies.forEach((reply) => { if (reply.entryId === id) stopReply(reply.id); });
+      replaceReply(id);
       server.entries.get(id).text = body.text;
     } else {
       id = newNode();
       server.entries.set(id, { text: body.text, parent: body.parent_id });
     }
     if (body.recording) server.entries.get(id).waits = true;
+    if (body.session && server.recording.status === 'recording') {
+      server.recording.link = id;
+      if (body.final) server.recording.status = 'completed';
+    }
+    if (body.final) server.final = body.key;
+    server.lastTurnAt = Date.now();
+    if (server.then) server.again += 1;
     const answer = { entry_id: id, reply_id: body.recording ? null : newReply(id) };
+    if (o.lively && !body.final && Date.now() - beganAt > o.lively) {
+      answer.then = 'record';
+      server.then = server.then || id;
+    }
     note('TURN', { ...answer, text: body.text, recording: body.recording, silent: body.silent });
     return answer;
   };
   const takeEnd = (body) => {
     let id = null;
-    if (body.text || body.recording) {
+    const { recording } = server;
+    const isUnheard = !!body.unheard || !server.entries.size;
+    const isUnsent = !!(body.text || body.recording);
+    const isThere = recording.status === 'recording';
+    if (isThere && isUnheard && !isUnsent) {
+      if (body.parent_id) recording.parent = body.parent_id;
+      note('END', { left: true });
+      return { entry_id: null, recording: true };
+    }
+    if (isThere && !isUnsent) recording.status = recording.link ? 'completed' : 'dropped';
+    if (isThere && isUnsent && recording.chunks.size) {
+      if (body.parent_id) recording.parent = body.parent_id;
+      note('END', { left: true, text: body.text });
+      return { entry_id: null, recording: true };
+    }
+    if (isUnsent) {
       const [newestId, newest] = [...server.entries].pop() || [];
       if (newest && newest.text === body.text && newest.parent === body.parent_id) {
         id = newestId;
@@ -264,6 +356,7 @@ export async function simulateCall(seed, options = {}) {
         });
       }
     }
+    if (isThere && isUnsent) recording.link = id;
     note('END', { id, text: body.text, recording: body.recording, parent: body.parent_id });
     return { entry_id: id };
   };
@@ -282,9 +375,24 @@ export async function simulateCall(seed, options = {}) {
     if (url === '/call/secret') return respond({ value: 's', url: 'wss://x', expires_at: 0 }, ms);
     if (server.answers.has(body.key)) return respond(server.answers.get(body.key), ms);
     let answer = {};
-    if (url === '/call/turn') {
+    if (url === '/call/recording') {
+      const { recording } = server;
+      if (recording.status !== 'recording') return respond(httpError(404), ms);
+      recording.gone = Math.max(recording.gone, body.before);
+      recording.chunks.forEach((_, index) => {
+        if (index < body.before) recording.chunks.delete(index);
+      });
+      recording.parent = body.parent_id;
+      if (recording.link === body.entry_id) recording.link = null;
+      note('LETS GO', { before: body.before, entry: body.entry_id });
+    } else if (url === '/call/turn') {
       if (!body.text && !body.recording) {
         return respond(httpError(400, { error: 'There are no words.', code: 'empty' }), ms);
+      }
+      if (server.final) return respond(httpError(404, { code: 'call_over' }), ms);
+      if (server.then && !body.final && server.again >= o.again) {
+        note('LIVE OVER');
+        return respond(httpError(409, { code: 'live_over' }), ms);
       }
       answer = takeTurn(body);
     } else if (url === '/call/stop') {
@@ -313,7 +421,11 @@ export async function simulateCall(seed, options = {}) {
       if (entry.waits) {
         Object.assign(entry, { text: [...stays, answer.text].join(' '), waits: false });
       }
-      if (reply) answer.reply_id = newReply(entryId);
+      if (reply) {
+        const started = [...server.replies.values()]
+          .find((one) => one.entryId === entryId && !one.stopped);
+        answer.reply_id = started?.id ?? (server.final ? null : newReply(entryId));
+      }
       note('TRANSCRIBED', answer);
     }
     return (await respond(answer, transcribe ? between(1000, 3000) : 300)).data;
@@ -407,25 +519,50 @@ export async function simulateCall(seed, options = {}) {
     close() { sound = null; },
   }));
 
-  // ── The microphone ─────────────────────────────────────────────────────
+  // ── The microphone, and the recording that runs along ──────────────────
+  // Its chunks go out as useStreamingTranscription sends them: five tries,
+  // and those that failed again when the network is back.
   let microphone = null;
-  let streams = 0; // not let go
-  const openStream = () => {
-    let open = true;
-    streams += 1;
-    const stop = () => { if (open) { open = false; streams -= 1; } };
-    return { getTracks: () => [{ stop }], stop };
+  const tape = {
+    on: true, muted: false, frames: [], next: 0, since: 0, uploads: [], failed: [],
+  };
+  const upload = async (index, frames) => {
+    for (const pause of [2000, 4000, 8000, 16000, 0]) {
+      if (server.mode === 'up' || server.mode === 'deaf') {
+        await new Promise((resolve) => { later(between(100, 500), resolve); });
+        const { recording } = server;
+        if (recording.status === 'recording' && index >= recording.gone) {
+          recording.chunks.set(index, frames);
+        }
+        if (server.mode === 'up') return;
+      } else await new Promise((resolve) => { later(200, resolve); });
+      if (pause) await new Promise((resolve) => { later(pause, resolve); });
+    }
+    tape.failed.push([index, frames]);
+  };
+  const cutTape = () => {
+    if (tape.since) {
+      tape.uploads.push(upload(tape.next, tape.frames));
+      tape.next += 1;
+    }
+    Object.assign(tape, { frames: [], since: 0 });
+  };
+  const retryFailed = () => {
+    tape.failed.splice(0).forEach(([index, frames]) => tape.uploads.push(upload(index, frames)));
+  };
+  const recorder = {
+    session: () => 'rec',
+    stream: () => ({}),
+    next: async () => { cutTape(); return tape.next; },
+    mute: (on) => { tape.muted = on; },
+    again: async () => ({}),
+    stop: async () => { if (tape.on) { tape.on = false; cutTape(); } },
+    saved: async () => { cutTape(); await Promise.all(tape.uploads); },
   };
   listenTo.mockImplementation(async (context, stream, told) => {
-    microphone = {
-      onFrame: told.onFrame,
-      muted: false,
-      mute(on) { this.muted = on; },
-      close: stream.stop,
-    };
+    microphone = { onFrame: told.onFrame, open: true, close() { this.open = false; } };
     return microphone;
   });
-  askForMicrophone.mockImplementation(async () => openStream());
 
   // ── What the person says, and what breaks ──────────────────────────────
   let nextId = 1;
@@ -464,7 +601,7 @@ export async function simulateCall(seed, options = {}) {
 
   const plan = []; // [when, what]
   let endAt;
-  if (o.conversation) {
+  if (o.conversation || o.lively) {
     sayExchange(800);
     endAt = Infinity;
   } else {
@@ -500,15 +637,25 @@ export async function simulateCall(seed, options = {}) {
   const serverIs = (how) => {
     note('SERVER', how);
     server.mode = how;
-    if (how === 'up') return;
+    if (how === 'up') { retryFailed(); return; }
     server.replies.forEach((reply) => reply.sources.forEach((source) => { source.readyState = 2; }));
   };
   if (o.openaiFails && chance(0.6)) breaks(['close', 'silent'], openaiIs);
-  if (o.networkFails && chance(0.5)) breaks(['gone', 'hang', '502'], serverIs);
+  if (o.networkFails && chance(0.5)) breaks(['gone', 'hang', '502', 'deaf'], serverIs);
 
-  // ── The call ───────────────────────────────────────────────────────────
+  // ── The call, and the page around it (useVoiceSession) ─────────────────
   const over = [];
   let state = null;
+  let isAlone = false; // the recording goes on without the call
+  // The usual Stop of a recording.
+  const stopRecording = async () => {
+    isAlone = false;
+    note('FINALIZES');
+    await recorder.stop();
+    await Promise.all(tape.uploads);
+    server.requests.push([Date.now(), 'finalize']);
+    if (server.mode === 'up' || server.mode === 'deaf') finalize();
+  };
   Object.defineProperty(window, 'crypto', {
     value: { getRandomValues: (array) => array.fill(7) }, configurable: true,
   });
@@ -517,22 +664,30 @@ export async function simulateCall(seed, options = {}) {
       state: 'running', addEventListener() {}, removeEventListener() {},
       resume: () => Promise.resolve(), close: () => Promise.resolve(),
     },
-    stream: openStream(),
+    recorder,
     nodeId: 5,
-    started: { call_id: 'c', parent_id: 5, transcription: { value: 's', url: 'wss://x' } },
+    starting: Promise.resolve({
+      call_id: 'c', parent_id: 5, transcription: { value: 's', url: 'wss://x' },
+    }),
     onView(view) {
       const next = `${view.state}${view.note ? ` (${view.note.slice(0, 30)})` : ''}`;
       if (next !== state) note('state', next);
       state = next;
     },
-    onOver(how) { over.push(how); note('OVER', how); },
+    onOver(how) {
+      over.push(how);
+      note('OVER', how);
+      if (how.reason !== 'recording') tape.on = false;
+      else if (how.why === 'finalize') stopRecording();
+      else isAlone = true;
+    },
   });
   const player = createPlayer.mock.results[createPlayer.mock.results.length - 1].value;
   await session.open();
   await settled();
 
   let muted = false;
-  if (o.mutes && !o.conversation && chance(0.3)) {
+  if (o.mutes && !o.conversation && !o.lively && chance(0.3)) {
     const at = between(0, endAt);
     plan.push([at, () => { muted = true; note('MUTES'); session.mute(true); }]);
     plan.push([at + between(500, 5000), () => {
@@ -543,8 +698,11 @@ export async function simulateCall(seed, options = {}) {
   const endCall = () => {
     ended = true;
     note('ENDS', o.end);
-    if (o.end === 'end') session.end();
-    else session.leave();
+    if (o.end === 'leave') {
+      session.leave();
+      Object.assign(tape, { on: false, frames: [] });
+    } else if (isAlone) stopRecording();
+    else session.stop();
   };
 
   // The next exchange, when Loore has answered (or nothing comes).
@@ -559,10 +717,29 @@ export async function simulateCall(seed, options = {}) {
     else endAt = t;
   };
 
+  // They fall into Loore's words most of the time, soon after it began, and
+  // else answer quickly.
+  let next = null;
+  let interrupted = 0;
+  const goOnLively = (t) => {
+    if (isAlone || over.length) { endAt = t; return; }
+    const { until } = exchanges[exchanges.length - 1];
+    if (t < until) return;
+    const answered = begins.filter(([when]) => when - beganAt > until).pop();
+    if (next === null && answered) next = chance(0.7) ? t + between(200, 2000) : Infinity;
+    const isSilent = Date.now() - Math.max(voiceEndedAt, beganAt + until) > 1000;
+    if (next !== null ? t >= next || (next === Infinity && isSilent) : t > until + 12000) {
+      if (next !== null && !isSilent) interrupted += 1;
+      next = null;
+      sayExchange(t + 20);
+    }
+  };
+
   for (let t = 0; t < endAt + 9000; t += FRAME_MS) {
     const now = t;
     plan.filter(([when]) => when > now - FRAME_MS && when <= now).forEach(([, what]) => what());
-    if (o.conversation && !ended) goOn(t);
+    if (o.lively && !ended) goOnLively(t);
+    else if (o.conversation && !ended) goOn(t);
     if (!ended && t >= endAt) endCall();
     const word = spoken.find((w) => now >= w.from && now < w.from + WORD_MS);
     const samples = new Int16Array(FRAME);
@@ -576,12 +753,18 @@ export async function simulateCall(seed, options = {}) {
     }
     jest.advanceTimersByTime(FRAME_MS);
     player.step();
-    if (streams) microphone.onFrame(microphone.muted ? new Int16Array(FRAME) : samples);
+    const heard = tape.muted ? new Int16Array(FRAME) : samples;
+    if (tape.on) {
+      if (word && !tape.muted) tape.frames.push(word.id);
+      tape.since += FRAME_MS;
+      if (tape.since >= CHUNK_MS) cutTape();
+      if (microphone.open) microphone.onFrame(heard);
+    }
     await settled();
   }
 
   // Everything works again, and time passes.
-  const streamsLeft = streams;
+  const isStillOn = tape.on || microphone.open;
   const requestsDuring = server.requests.length;
   openaiIs('up');
   serverIs('up');
@@ -589,6 +772,9 @@ export async function simulateCall(seed, options = {}) {
   const socketsLeft = openai.sockets.size;
   const requestsThen = server.requests.length;
   for (let i = 0; i < 60; i += 1) { jest.advanceTimersByTime(5000); await settled(); }
+  // What the page could not finish it offers when it is opened again.
+  const isLeft = server.recording.status === 'recording' && server.recording.chunks.size > 0;
+  if (isLeft) finalize();
 
   // ── What must be true ──────────────────────────────────────────────────
   const problems = [];
@@ -599,18 +785,23 @@ export async function simulateCall(seed, options = {}) {
   }));
   spoken.forEach((word) => {
     const at = places.get(word.id) || [];
-    if (word.frames >= WORD_FRAMES && !at.length) problems.push(`LOST ${word.id}`);
+    // A page that closes loses what the recorder had not sent yet, as ever.
+    const mayBeLost = o.end === 'leave' && word.from > endAt - CHUNK_MS - WORD_MS;
+    if (word.frames >= WORD_FRAMES && !at.length && !mayBeLost) problems.push(`LOST ${word.id}`);
     if (at.length > 1) problems.push(`DOUBLED ${word.id} in ${at}`);
   });
   const order = entries.flatMap(({ text }) => numbersIn(text));
   if (order.some((n, i) => i && n < order[i - 1])) problems.push(`ORDER ${order}`);
-  if (streamsLeft) problems.push('MICROPHONE ON');
+  if (isStillOn) problems.push('MICROPHONE ON');
   if (socketsLeft) problems.push('SOCKET OPEN');
   if (server.requests.length !== requestsThen) problems.push('REQUESTS GO ON');
-  if (requestsDuring > 40 + 12 * exchanges.length) problems.push(`REQUESTS ${requestsDuring}`);
-  const last = over[over.length - 1];
-  if (!last || last.trying) problems.push('NOT OVER');
-  else if (last.unsaved !== null) problems.push(`UNSAVED ${last.unsaved}`);
+  if (requestsDuring > 45 + 14 * exchanges.length) problems.push(`REQUESTS ${requestsDuring}`);
+  if (over.length !== (o.end === 'leave' && !isAlone ? 0 : 1)) problems.push(`OVER ${over.length}`);
+  // One answer to an entry; and only the last entry may be without one.
+  const standing = [...server.replies.values()].filter((reply) => !reply.stopped);
+  const twice = standing.filter((reply, i) => (
+    standing.findIndex((other) => other.entryId === reply.entryId) !== i));
+  if (twice.length) problems.push(`TWO REPLIES ${twice.map((reply) => reply.entryId)}`);
 
   // ── How well it went ───────────────────────────────────────────────────
   const talked = spoken.filter((word) => word.frames).length * (WORD_MS + 40) / 1000;
@@ -618,7 +809,7 @@ export async function simulateCall(seed, options = {}) {
     .map(([when]) => when - beganAt);
   const measures = {
     talked, sent: openai.seconds, turns: exchanges.length, waits: [], dropped: 0, brokenIn: 0,
-    sentences: 0, pieces: 0, misheard: 0, words: spoken.length,
+    sentences: 0, pieces: 0, misheard: 0, words: spoken.length, interrupted,
   };
   exchanges.forEach(({ from, until }, i) => {
     const next = i + 1 < exchanges.length ? exchanges[i + 1].from : Infinity;
@@ -642,5 +833,10 @@ export async function simulateCall(seed, options = {}) {
   }
   jest.clearAllTimers();
   jest.useRealTimers();
-  return { problems, log, entries, measures };
+  return {
+    problems, log, entries, measures, over,
+    answers: server.replies.size,
+    again: server.again,
+    afterLimit: server.then ? server.lastTurnAt - beganAt - o.lively : 0,
+  };
 }

@@ -1007,7 +1007,8 @@ def _thread_rows(root_ids):
     return db.session.query(
         Node.id, Node.parent_id, Node.node_type, Node.user_id,
         Node.human_owner_id, Node.origin, Node.created_at,
-        Node.llm_task_status).filter(Node.id.in_(ids)).all()
+        Node.llm_task_status, Node.deleted_at, Node.started_from).filter(
+        Node.id.in_(ids)).all()
 
 
 def _rows_of(user, refl):
@@ -1076,6 +1077,21 @@ def _turns(writes):
     once (at its first part)."""
     by_id = {w.id: w for w in writes}
     return [w for w in writes if not _is_part(w, by_id)]
+
+
+def _unit(turn):
+    """What a turn is counted as: itself, or the live conversation it was
+    said in (utils/reflection_live): from Record to Stop is one turn."""
+    from backend.utils.live_call import ENTRY_MARK
+    mark = turn.started_from or ""
+    return mark if mark.startswith(ENTRY_MARK) else turn.id
+
+
+def _count(turns, said):
+    """How many of the person's *turns* count: all of them when the first
+    message itself asked the question (*said*), else those after the first
+    one, which answers "are you ready?"."""
+    return len({_unit(turn) for turn in (turns if said else turns[1:])})
 
 
 def _chain_head(row, by_id):
@@ -1153,6 +1169,9 @@ def reflection_usage(user, refl=None, rows=None, exclude_id=None,
         head = by_id.get(before_id)
         if head is not None:
             head = _chain_head(head, by_id)
+            # An entry of a live conversation: the turn began with it.
+            head = min((r for r in rows if _unit(r) == _unit(head)),
+                       key=lambda r: r.id)
             before_id = head.id
             until = _turn_began(head, by_id)
         rows = [r for r in rows if r.id < before_id]
@@ -1160,8 +1179,7 @@ def reflection_usage(user, refl=None, rows=None, exclude_id=None,
     replies = [r for r in rows if r.node_type == "llm"
                and r.human_owner_id == user.id and r.id != exclude_id]
     turns = _turns(writes)
-    counted = len(turns) if _opening_said_question(refl, rows) \
-        else max(0, len(turns) - 1)
+    counted = _count(turns, _opening_said_question(refl, rows))
     audio = recorded_seconds(user, since, until=until,
                              pending=before_id is None)
     write_ids = {w.id for w in writes}
@@ -1187,7 +1205,7 @@ def turns_on_record(user, root_id, record):
          and r.llm_task_status == "completed"), key=lambda r: r.id)
     said = bool(openings and getattr(
         record, "reflection_question_node_id", None) == openings[0].id)
-    return len(turns) if said else max(0, len(turns) - 1)
+    return _count(turns, said)
 
 
 def note_limit_reached(user, refl, usage):
@@ -1206,11 +1224,17 @@ def failed_replies(rows, user, reply_id=None):
     were cancelled after their call was billed (deleted ones included,
     *reply_id* left out): a conversation cost row of the reply
     ("node:<id>") with a cost. A failure that cost nothing (an outage, a
-    refusal for an account reason, a 429) is not counted. One query, only
-    when a reply failed."""
+    refusal for an account reason, a 429) is not counted, nor is a reply of
+    a live conversation that was taken back because the person went on
+    (those have a bound of their own, utils/reflection_live). One query,
+    only when a reply failed."""
+    from backend.utils.live_call import ENTRY_MARK
+    live = {r.id for r in rows if (r.started_from or "").startswith(
+        ENTRY_MARK)}
     failed = [r.id for r in rows if r.node_type == "llm"
               and r.human_owner_id == user.id and r.id != reply_id
-              and r.llm_task_status in _FAILED]
+              and r.llm_task_status in _FAILED
+              and not (r.deleted_at is not None and r.parent_id in live)]
     if not failed:
         return 0
     from backend.models import APICostLog
@@ -1287,6 +1311,10 @@ def reply_allowed(user, parent_id, reply_id=None):
     if parent is None or split_chain_tip(parent).id != parent_id:
         return False
     if live_reply_under(parent_id):
+        return False
+    from backend.utils import reflection_live
+    if not reflection_live.answer_allowed(user, refl, rows, parent_id,
+                                          reply_id):
         return False
     before = reflection_usage(user, refl, rows=rows, exclude_id=reply_id,
                               before_id=parent_id)
@@ -1746,6 +1774,12 @@ def _classify(user, method, path, req):
     def verdict(ok, kind="open"):
         return (kind if ok else "closed"), None
 
+    if path.startswith("/api/call/"):
+        from backend.utils import reflection_live
+        is_form = req.mimetype == "multipart/form-data"
+        return reflection_live.classify(
+            user, refl, method, path, {} if is_form else _body(req),
+            req.form if is_form else {}, inside)
     m = _NODE_CALL.match(path)
     if m:
         what, node_id = m.group(2), m.group(1)
@@ -1782,8 +1816,14 @@ def _classify(user, method, path, req):
             # under the session's parent).
             named = body.get("parent_id")
             if (body.get("label") or "").lower() == "voice":
-                return verdict(named not in (None, "")
-                               and _same_id(named, session_parent))
+                # A recording that ran along with a live conversation goes
+                # on under its last answer, which the session's row may not
+                # name yet (utils/call_recording).
+                from backend.utils.live_call import linked_entry
+                return verdict(named not in (None, "") and (
+                    _same_id(named, session_parent)
+                    or inside(named)
+                    and linked_entry(m.group(1), user.id) is not None))
             return verdict(named in (None, "")
                            or _same_id(named, session_parent))
         if action == "save-as-node":
@@ -1872,6 +1912,11 @@ def refuse_before_start(user, req):
     if kind == "open":
         return None
     refl = first_reflection(user) if kind != "closed" else None
+    if kind.startswith("call_"):
+        from backend.utils import reflection_live
+        return reflection_live.refuse(
+            user, refl, kind, node_id, _body(req) if kind == "call_write"
+            else {}, transcribe=req.args.get("transcribe") == "1")
     if kind in ("write", "init"):
         allowed = write_allowed(user, refl)
         if not allowed or refl.wrote:

@@ -925,6 +925,9 @@ class Config:
         os.environ.get("FIRST_REFLECTION_TURNS") or "5")
     FIRST_REFLECTION_AUDIO_MINUTES = int(
         os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
+    # Live conversation before the start, in all (utils/reflection_live).
+    FIRST_REFLECTION_LIVE_MINUTES = int(
+        os.environ.get("FIRST_REFLECTION_LIVE_MINUTES") or "20")
     # People without a letter (Peter, 2026-12-11: "The same rule for
     # everyone"; 2026-12-14: no card before the free period; backend/utils/
     # free_period.py D8, signup_reflection.py). With COHORT_V1 on and the

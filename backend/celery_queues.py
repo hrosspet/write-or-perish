@@ -141,6 +141,8 @@ TASK_QUEUES = {
     "backend.tasks.embeddings.sweep_embeddings": _B,
     "backend.tasks.node_cleanup.cleanup_deleted_nodes": _B,
     "backend.tasks.recording_cleanup.remove_abandoned_empty_recordings": _B,
+    # A live conversation's recording, minutes after Stop (nobody waits).
+    "backend.tasks.call_recording.keep_call_recording": _B,
     "backend.tasks.user_purge.cancel_batches_read_before": _B,
     "backend.tasks.user_purge.process_user_data_purges": _B,
     "backend.tasks.user_purge.run_user_data_purge": _B,

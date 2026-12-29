@@ -84,6 +84,8 @@ DISCARDED = "discarded"    # the person discarded it
 DELETED = "deleted"        # its draft was deleted (sent as typed text, or
 #                            discarded in the form: not told apart)
 EMPTY = "empty"            # it never got audio and was cleaned up
+ANSWERED = "answered_live"  # its words are in the thread of a live
+#                             conversation (utils/call_recording.LET_GO)
 FORGOTTEN = "forgotten"    # not remembered (any more)
 
 # Why a piece has no place in the recording it was sent for
@@ -371,8 +373,10 @@ def why_no_place(draft, memory, piece):
     if row is not None:
         # One whose text could not be made is taken again when it is sent
         # again, and makes a second try. Never other audio in its place.
+        # One that was answered live before it arrived has its place too.
         there = digests_written_down(draft.session_id, number)
-        if row.status != "failed" or there - {piece.digest}:
+        if (row.status != "failed" and row.error != ANSWERED
+                or there - {piece.digest}):
             return TAKEN
     if (draft.streaming_mime_type
             and piece.mime != draft.streaming_mime_type
@@ -828,6 +832,12 @@ def moved_because(user_id, session_id, stored_in):
 
 
 # ── The end of a recording ──────────────────────────────────────────────
+
+def answered_live(memory):
+    """Whether the recording that *memory* is about ended with the answer to
+    a live conversation's Stop: what it holds is in the thread."""
+    return memory is not None and memory.ended_how == ANSWERED
+
 
 def say_how_it_ended(draft, how, device_key=None):
     """Write down how *draft* ends, before it is deleted (the settings are

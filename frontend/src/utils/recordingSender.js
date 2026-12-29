@@ -93,7 +93,7 @@ function release(sessionId, pageGoes) {
 export function createSender({ sessionId, userId, onUnsent, onRecording, onMessage }) {
   if (isRecordedHere(sessionId)) throw Object.assign(new Error(STILL_SENT), { fatal: true });
   const path = `/drafts/streaming/${sessionId}`;
-  const queue = [];           // { blob, digest, number, kept } not confirmed yet
+  const queue = [];           // { blob, digest, number, kept, storeOnly } not confirmed yet
   const others = new Set();   // recordings of their own that got pieces of this one
   const told = new Set();     // sentences
   let next = null;            // the next piece's number; none before begin()
@@ -102,7 +102,10 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
   let state = 'open';
   let kept = true;            // this browser keeps the pieces
   let unusable = false;       // the server can't use this and what follows
-  let ending = null;          // { finalize, done }: what follows the last piece
+  // What follows the last piece: { finalize, isAnswered }, or { settled }, or
+  // the recording is offered; and `done`.
+  let ending = null;
+  const waiting = [];         // for everything to be there (sent)
   let over = false;
 
   let working = false;
@@ -170,13 +173,14 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     next += 1;
     piece.kept = piece.digest.then((sha256) => keepChunk({
       userId, sessionId, chunkIndex: piece.number, blob: piece.blob, sha256,
-      deviceKey: RECORDING_DEVICE_KEY,
+      deviceKey: RECORDING_DEVICE_KEY, storeOnly: piece.storeOnly,
     }));
     piece.kept.then((there) => { kept = kept && there; });
     const { hidden } = document;
     if (hidden) {
       sendPieceByBeacon({
         sessionId, number: piece.number, blob: piece.blob, userId, deviceKey: RECORDING_DEVICE_KEY,
+        storeOnly: piece.storeOnly,
       });
     }
   };
@@ -188,7 +192,7 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     if (trouble?.reason === SIGNED_OUT && !(await alive())) return false;
     const answer = await sendPiece({
       sessionId, number: piece.number, blob: piece.blob, sha256: await piece.digest,
-      userId, deviceKey: RECORDING_DEVICE_KEY,
+      userId, deviceKey: RECORDING_DEVICE_KEY, storeOnly: piece.storeOnly,
     });
     if (answer.result !== HELD) await piece.kept;   // what is said names where it is
     if (over) return true;
@@ -226,6 +230,7 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     window.removeEventListener('pagehide', pageGoes);
     show();
     letGo();
+    waiting.splice(0).forEach((done) => done());
     ending?.done?.(outcome);
   };
 
@@ -247,12 +252,18 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
         } else if (!status || status === 401 || status === 408 || status === 429 || status >= 500) {
           trouble = { reason: status === 401 ? SIGNED_OUT : NO_ANSWER, message: null };
           return false;
+        } else if (await ending.isAnswered?.(status)) {
+          // A live conversation has its answer: nothing is left to finalize.
+        } else if (over) {
+          return true;
         } else {
           console.error('[RecordingSender] The finalize was refused:', data || err);
           hear('ended', 'What you said is kept on Loore: open Voice to continue or discard it.');
           others.add(sessionId);
         }
       }
+    } else if (ending.settled) {
+      // The server knows how it ended.
     } else if (state === 'unusable' && end === 0) {
       // Nothing of it is there.
       await api.delete(`${path}/discard`).catch(() => {});
@@ -281,6 +292,7 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
       }
     } finally {
       working = false;
+      if (queue.length === 0) waiting.splice(0).forEach((done) => done());
       if (!over) show();
     }
   };
@@ -327,9 +339,10 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
       queue.forEach(number);
       work();
     },
-    /** A piece from the recorder. */
-    add(blob) {
-      const piece = { blob, digest: digestOf(blob) };
+    /** A piece from the recorder. *storeOnly*: a live conversation has its
+     * words, so it is not turned into text. */
+    add(blob, { storeOnly = false } = {}) {
+      const piece = { blob, digest: digestOf(blob), storeOnly };
       if (next !== null) number(piece);
       if (unusable) return;   // kept here only
       if (queue.length === 0) movedAt = Date.now();
@@ -346,11 +359,12 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
     /** Stop was pressed and the recorder has handed over its last piece:
      * finalize with *payload* once everything is there, also what an earlier
      * page left. Resolves when that is done, or when there is nothing to
-     * finalize any more. */
-    finish(payload) {
+     * finalize any more. *isAnswered(status)*: asked when the finalize is
+     * refused, whether a live conversation has ended the recording. */
+    finish(payload, { isAnswered } = {}) {
       return new Promise((done) => {
         if (over) { done(); return; }
-        ending = { finalize: payload, done };
+        ending = { finalize: payload, isAnswered, done };
         if (!shown) movedAt = Date.now();
         failures = 0;
         work();
@@ -362,6 +376,23 @@ export function createSender({ sessionId, userId, onUnsent, onRecording, onMessa
       if (ending || over) return;
       ending = {};
       tryAt = Date.now() + LAST_PIECE_MS;
+    },
+    /** Resolves when all it has got so far is there, or nothing more is sent. */
+    sent() {
+      return new Promise((done) => {
+        if (over || queue.length === 0) done();
+        else waiting.push(done);
+      });
+    },
+    /** A live conversation has ended the recording, and has told the server:
+     * what is left is sent, and nothing is finalized or offered from here.
+     * Resolves when that is done. */
+    settle() {
+      return new Promise((done) => {
+        if (over) { done(); return; }
+        ending = { settled: true, done };
+        work();
+      });
     },
     /** Nothing of it is wanted. */
     drop,

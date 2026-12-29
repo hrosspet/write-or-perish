@@ -76,10 +76,8 @@ import { AudioProvider } from "./contexts/AudioContext";
 import { useSessionUpdates } from "./hooks/useSessionUpdates";
 import { useBothProvidersQuestion } from "./hooks/useBothProvidersQuestion";
 import whenOpened from "./utils/whenOpened";
-import loadCallPage from "./call/page";
 
 // Fetched when they are opened: pages of features that have a switch.
-const CallPage = whenOpened(loadCallPage);
 const RequestsPage = whenOpened(() => import("./pages/RequestsPage"));
 const RequestPage = whenOpened(() => import("./pages/RequestPage"));
 const TryCopyPage = whenOpened(() => import("./pages/TryCopyPage"));
@@ -139,6 +137,12 @@ function NodeRoute() {
 // dropped there (#704).
 function WaitingScreen() {
   return <Navigate to="/beta-thank-you" replace />;
+}
+
+// /call, or /call?node=<id>: the live call is on the Voice page.
+function CallAddress() {
+  const node = Number(new URLSearchParams(useLocation().search).get('node'));
+  return <Navigate to={node ? `/voice?parent=${node}` : '/voice'} replace />;
 }
 
 // Legacy /dashboard/<username> links (old public dashboard, now deleted)
@@ -566,8 +570,8 @@ function App() {
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />
           {/* Workflow routes */}
           <Route path="/voice" element={<ProtectedRoute><VoicePage /></ProtectedRoute>} />
-          {/* A live voice call (LIVE_CALL_V1); without it, the Voice page. */}
-          <Route path="/call" element={<ProtectedRoute><CallPage /></ProtectedRoute>} />
+          {/* The live call once had a page of its own (LIVE_CALL_V1). */}
+          <Route path="/call" element={<CallAddress />} />
           <Route path="/textmode" element={<ProtectedRoute><WritePage /></ProtectedRoute>} />
           {/* Profile and Todo */}
           <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />

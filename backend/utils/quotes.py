@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Callable, Tuple, List, Dict, Optional, Set
 from celery.utils.log import get_task_logger
 
+from backend.utils.interrupted import interrupted_fields, written_out
 from backend.utils.timefmt import iso_utc, local_stamp
 
 logger = get_task_logger(__name__)
@@ -522,6 +523,9 @@ def get_quote_data(node_ids: List[int], user_id: int,
             result[node_id] = {
                 "id": node.id,
                 "content": node.get_content(),
+                # An answer the person spoke over, for people to read. A
+                # model gets the text as it is.
+                **({} if for_model else interrupted_fields(node, user_id)),
                 "username": node.user.username if node.user else "Unknown",
                 "user_id": node.user_id,
                 "created_at": iso_utc(node.created_at),
@@ -552,8 +556,12 @@ def resolve_quotes(
     inside=None,
     corpus: bool = False,
     keep_ext=None,
+    for_reader=False,
 ) -> Tuple[str, List[int]]:
     """
+    *for_reader*: the text is for a person (their own download): an
+    answer they spoke over says so (utils/interrupted.written_out).
+
     Replace {quote:ID} placeholders with quoted node content, recursively.
 
     *keep_ext* (reference_markers_kept): for each quoted node, whether
@@ -655,6 +663,8 @@ def resolve_quotes(
 
         resolved_ids.append(node_id)
         node_content = data["content"] or ""
+        if for_reader and data.get("interrupted"):
+            node_content = written_out(data["interrupted"])
         username = data["username"]
 
         # The quoted text's own quotes: under the test of the text it
@@ -682,6 +692,7 @@ def resolve_quotes(
                 inside=inside,
                 corpus=corpus,
                 keep_ext=keep_ext,
+                for_reader=for_reader,
             )
             resolved_ids.extend(nested_ids)
         if inner_only is not None:
