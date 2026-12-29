@@ -21,6 +21,9 @@ interface CallSound {
     /** It is gone now: for a call that is on only after the microphone was opened. */
     val isLost: Boolean
 
+    /** It is gone, and no other app has it: it is being opened anew, and [onGaveUp] follows when that doesn't help. */
+    val isTriedAgain: Boolean get() = false
+
     /** It brings nothing, whatever was tried, and has stopped: the ordinary microphone has to take over. */
     var onGaveUp: (() -> Unit)?
         get() = null
@@ -76,6 +79,7 @@ class PhoneCallSound(
     override var onLost: (() -> Unit)? = null
     override var onBack: (() -> Unit)? = null
     override var onGaveUp: (() -> Unit)? = null
+    override val isTriedAgain: Boolean get() = isLost && !isHeld && !isSilenced
     override var hasWorked = false
         private set
 
@@ -157,7 +161,8 @@ class PhoneCallSound(
         if (number != generation || isStopped || isHeld || on == isSilenced) return
         note("call: ${if (on) "another app has the microphone" else "the microphone is back"}")
         isSilenced = on
-        if (on) lost()
+        // Also when it was gone before: now another app has it.
+        if (on && isLost) onLost?.invoke() else if (on) lost()
     }
 
     private fun broke(why: String, number: Int) {

@@ -123,6 +123,7 @@ class CallBesideThePhoneTest {
         override fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit) {
             time.after(if (path == CallPath.START) startTakes else 100.0) {
                 if (!isOnline) return@after done(CallAnswer.Failed(CallFailure(null)))
+                if (refuses) return@after done(CallAnswer.Failed(CallFailure(403)))
                 arrived += path to body.string("text").orEmpty()
                 nodes += 2
                 val answer = when (path) {
@@ -170,6 +171,10 @@ class CallBesideThePhoneTest {
     }
 
     private var isSentAll = false
+    private val taken = ArrayList<Boolean>()
+
+    /** The server refuses the conversation. */
+    private var refuses = false
     private val outcomes = ArrayList<CallOutcome>()
     private var along = CallControllerTest.Along()
     private val ordinary = CallControllerTest.Microphone()
@@ -178,6 +183,7 @@ class CallBesideThePhoneTest {
     ).apply {
         onOver = { outcomes += it }
         onFinished = { isSentAll = true }
+        onTaken = { taken += it }
     }
     private val live get() = call.state.value
 
@@ -397,6 +403,38 @@ class CallBesideThePhoneTest {
         assertEquals(CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
     }
 
+    /**
+     * The transcription falls silent while it catches up: the second sentence's sound begins
+     * with the first once more, and only that comes. The turn says that words are missing.
+     */
+    @Test
+    fun aTranscriptionThatFallsSilentWhileItCatchesUp() {
+        var now = 10_000.0
+        val turns = ArrayList<CallTurn>()
+        val engine = CallEngine(clock = { now })
+        fun tell(event: CallEvent) {
+            turns += engine.handle(event).filterIsInstance<CallCommand.Turn>().map { it.turn }
+        }
+        fun wait(ms: Int) = repeat(ms / 100) {
+            now += 100
+            tell(CallEvent.Tick())
+        }
+        engine.heard(since = now - 500)
+        repeat(2) {
+            tell(CallEvent.Sound())
+            wait(1500)
+            tell(CallEvent.Silence())
+            wait(700)
+            engine.notSentYet()
+        }
+        assertTrue(turns.isEmpty())
+        tell(CallEvent.Words(1, "I called my sister.", final = true))
+        tell(CallEvent.Words(2, "I called my sister."))
+        wait(4000)
+        assertEquals(listOf(1, 2), turns.first().segments)
+        assertTrue(turns.first().missing)
+    }
+
     /** Stop meanwhile: the microphone goes off at once, and what was said gets its answer. */
     @Test
     fun stopBeforeTheRecordingIsOpen() {
@@ -430,6 +468,28 @@ class CallBesideThePhoneTest {
         assertFalse("Stop is the recording's", call.stop())
         call.reset()
         assertEquals("stopped", ordinary.state)
+    }
+
+    /** There is no conversation, and its sound is dead: nobody is told that another app has the microphone. */
+    @Test
+    fun aRefusedStartAndADeadMicrophone() {
+        val engines = ArrayList<PhoneCallSoundTest.Engine>().also { engines = it }
+        refuses = true
+        record(node = 7)
+        time.pass(3000.0)
+        assertEquals(CallOver.Recording(CallAlone.REFUSED), outcomes.single().how)
+        assertTrue("it is opened anew", engines.size > 1)
+        assertTrue("$taken", taken.isEmpty())
+        time.pass(4000.0)
+        assertEquals("on", ordinary.state)
+        assertTrue("$taken", taken.isEmpty())
+        call.reset()
+
+        // Another app that has it is said, also when it was gone before.
+        record(node = 7)
+        time.pass(3000.0)
+        engines.last().silenced!!(true)
+        assertEquals(listOf(true), taken)
     }
 
     // While it starts

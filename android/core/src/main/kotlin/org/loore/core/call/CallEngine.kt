@@ -1181,7 +1181,12 @@ class CallEngine(
     /** That sound goes out only when all is gone through: until then no words are late. */
     fun notSentYet() {
         now = clock()
-        for (s in loose) if (!s.final && s.committedAt != null) s.committedAt = now
+        for (s in loose) {
+            if (s.final || s.committedAt == null) continue
+            s.committedAt = now
+            // As after a break: the transcription may fall silent in the middle of them.
+            s.resent = true
+        }
     }
 
     /** What happened; answers what has to be done. */

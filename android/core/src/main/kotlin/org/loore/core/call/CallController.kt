@@ -299,7 +299,8 @@ class CallController(
             heldTooLong?.cancel()
             sound?.let {
                 it.onFrame = null
-                it.onLost = { onTaken?.invoke(true) }
+                // Not while it is only opened anew: the ordinary microphone takes over then.
+                it.onLost = { if (!it.isTriedAgain) onTaken?.invoke(true) }
                 it.onBack = { if (now.held == null) onTaken?.invoke(false) }
             }
             now = now.copy(phase = LiveState.Phase.OFF, picture = null)
@@ -310,7 +311,7 @@ class CallController(
         // Three minutes in a phone call are three minutes in which nobody spoke.
         val isQuiet = wasHeldTooLong && how is CallOver.Ended && how.reason == CallEndReason.STOPPED
         onOver?.invoke(if (isQuiet) outcome.copy(how = CallOver.Ended(CallEndReason.QUIET)) else outcome)
-        if (isAlone && sound?.isLost == true) onTaken?.invoke(true)
+        if (isAlone && sound?.isLost == true && sound?.isTriedAgain == false) onTaken?.invoke(true)
         look()
     }
 
