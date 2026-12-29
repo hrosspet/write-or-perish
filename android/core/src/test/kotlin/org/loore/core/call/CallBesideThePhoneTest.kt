@@ -328,7 +328,7 @@ class CallBesideThePhoneTest {
         assertTrue("the microphone stays off", phone.sound.isMuted)
         assertNull(phone.sound.onFrame)
         networks[0].news!!(CallStreamNews.Event("done", """{"text":"You could tell her on Sunday.","speech":true}"""))
-        looreIsHeard(1500.0)
+        looreIsHeard(2000.0) // the answer is as long
         time.pass(5000.0)
         assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
         assertFalse(phone.isOpen)
