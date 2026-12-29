@@ -716,18 +716,27 @@ final class CallControllerTests: XCTestCase {
                       "the pause was long enough already: Loore answers")
     }
 
-    /// Words from before the recording was open that never got a transcription: Stop
-    /// notices that they are missing, and the recording answers.
-    func testWordsFromBeforeTheOpeningAreMissedAtStop() throws {
-        let microphone = try XCTUnwrap(call.press(nodeId: nil))
-        networks[0].sentences = []
-        try hear(voice: true, 2500)
-        along = Along("recording", microphone)
-        call.open(along: along, nodeId: nil, entry: nil)
-        try hear(voice: false, 100)
-        XCTAssertTrue(call.stop())
-        time.pass(5000)
-        XCTAssertEqual(overs.map(\.how), [.recording(.finalize)])
+    /// Something said before the recording was open got no words: Stop notices it as it
+    /// does later, and the recording answers instead of the words that came after it.
+    func testWordsFromBeforeTheOpeningAreMissedAtStop() {
+        var now = 10_000.0
+        let engine = CallEngine(clock: { now })
+        engine.heard(since: now - 4000)
+        _ = engine.handle(.sound(since: 3500, sure: true))
+        _ = engine.handle(.silence(since: 1000))
+        now += 300
+        _ = engine.handle(.words(segment: 1, text: "", final: true))
+        now += 5000
+        _ = engine.handle(.sound(since: 0, sure: true))
+        now += 1000
+        _ = engine.handle(.stop)
+        now += 300
+        var how: [CallPlainReason] = []
+        for command in engine.handle(.words(segment: 2, text: "And my brother?", final: true)) {
+            if case .over(.recording(let why, _)) = command { how.append(why) }
+            if case .turn = command { XCTFail("what was said first would be lost") }
+        }
+        XCTAssertEqual(how, [.finalize])
     }
 
     /// It never opens it: the microphone goes off, and nothing of it is kept for the next.
