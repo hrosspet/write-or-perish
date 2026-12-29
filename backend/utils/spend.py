@@ -63,16 +63,25 @@ def _anthropic_filter(config):
                APICostLog.model_id.like("claude%"))
 
 
+# The companies that only make speech, by how their models' ids begin:
+# Azure (A.238).
+_SPEECH_IDS = {"azure": "azure-%"}
+
+
 def get_month_spend_microdollars(config, provider=None, now=None):
     """Month-to-date spend in microdollars, optionally filtered by provider
-    ("anthropic" / "openai")."""
+    ("anthropic" / "openai" / "azure")."""
     q = db.session.query(
         func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
     ).filter(APICostLog.created_at >= month_start(now))
     if provider == "anthropic":
         q = q.filter(_anthropic_filter(config))
     elif provider == "openai":
-        q = q.filter(~_anthropic_filter(config))
+        q = q.filter(~_anthropic_filter(config),
+                     *(~APICostLog.model_id.like(ids)
+                       for ids in _SPEECH_IDS.values()))
+    elif provider in _SPEECH_IDS:
+        q = q.filter(APICostLog.model_id.like(_SPEECH_IDS[provider]))
     return int(q.scalar() or 0)
 
 

@@ -362,10 +362,16 @@ class SpeechRates(namedtuple("SpeechRates", "gen_chars_per_sec "
 # the edge check's transcription (utils/realtime_speech.EdgeCheck). Not
 # yet calibrated on staging wall times as the 7.0 s was. The short
 # chunk's lead gets the same 1 s for the check (2.5 s on the Speech API).
+# "azure" (A.238), INTRODUCED HEURISTIC from readings of 190 to 903
+# characters on 2026-12-14 and one of 194 by each of 117 voices on
+# 2026-12-29: the first sound after 0.2 to 1.8 s; all in all about 100
+# characters a second, the default voice 112; 0.044 to 0.078 s of audio
+# per character. It keeps the Speech API's 106.
 SPEECH_RATES = {
     "speech": SpeechRates(TTS_GEN_CHARS_PER_SEC, TTS_AUDIO_SECS_PER_CHAR,
                           TTS_CHUNK_OVERHEAD_SECS, 2.5),
     "realtime": SpeechRates(108.0, 0.068, 9.0, 3.5),
+    "azure": SpeechRates(106.0, 0.066, TTS_CHUNK_OVERHEAD_SECS, 2.5),
 }
 
 
