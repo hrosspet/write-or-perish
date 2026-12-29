@@ -310,6 +310,23 @@ test('without the words Stop is the recording\'s: first the answered part is let
   expect(sendTurn).toHaveBeenCalledTimes(1);
 });
 
+test('its own recording is still on the way when Stop is the recording\'s: it is let go of all the same', async () => {
+  sendRecording.mockReturnValue(new Promise(() => {}));
+  await answered();
+  expect(letGo).not.toHaveBeenCalled();
+  transcription.onOffline();
+  await frames(loud, 1000);
+  session.stop();
+  jest.advanceTimersByTime(2100);
+  await flush();
+  // Else the words of the answered entry would be in the next one too.
+  expect(letGo).toHaveBeenCalledTimes(1);
+  expect(letGo).toHaveBeenCalledWith(expect.objectContaining({ entryId: 11, parentId: 12 }));
+  expect(over).toEqual([{
+    reason: 'recording', why: 'finalize', parentId: 12, node: 12,
+  }]);
+});
+
 test('the call does not start: the recording goes on alone, and nothing is asked again', async () => {
   session.leave();
   over = [];

@@ -254,12 +254,23 @@ export function createSession({
   // own recording is saved, the running one holds nothing of it any more.
   // At an end with nothing unanswered the server drops all of it (/end).
   let nothingLeft = false;
+  let held = null; // the newest answered part that it still has
   const passed = ({ entryId, parentId, clean }) => {
     const cut = clean ? recorder.next() : sinceTurn;
-    lettingGo = Promise.all([cut, saved[entryId], lettingGo]).then(([before, isSaved]) => (
-      isSaved && !nothingLeft ? letGo({
-        callId, session: recording, before, entryId, parentId,
-      }) : null));
+    let asking = null;
+    const part = {
+      letGo: () => {
+        asking = asking || cut.then((before) => letGo({
+          callId, session: recording, before, entryId, parentId,
+        })).finally(() => { asking = null; });
+        return asking;
+      },
+    };
+    held = part;
+    lettingGo = Promise.all([saved[entryId], lettingGo]).then(async ([isSaved]) => {
+      if (!isSaved || nothingLeft) return;
+      if (await part.letGo() && held === part) held = null;
+    });
   };
 
   const onReply = ({ at_stop: atStop, until_stop: untilStop, ...event }) => {
@@ -484,9 +495,14 @@ export function createSession({
     const { node } = engine.view();
     close();
     if (how.reason === 'leave') return;
-    // Its Stop finds only what was not answered.
+    // The recording finds only what was not answered. The own recording of the
+    // last answered entry may still be on its way (it is sent on): its words
+    // are in the thread, and would be there twice. Not from a page that is
+    // hidden: it may never send it.
+    const isAlone = how.reason === 'recording' && how.why !== 'hidden';
+    const last = held && isAlone ? held.letGo() : lettingGo;
     if (how.why === 'finalize') {
-      await within(Promise.all([stopped, lettingGo]), LET_GO_WITHIN_MS);
+      await within(Promise.all([stopped, last]), LET_GO_WITHIN_MS);
     }
     onOver({ ...how, node });
   }

@@ -86,7 +86,7 @@ When the page is hidden and the microphone stops (a locked iPhone), live gives w
 `backend/utils/call_recording.py`, `frontend/src/hooks/useStreamingTranscription.js` (its `along`).
 
 - While live goes on, the recording's chunks (every 15 s) carry `store_only=1`: they are kept and not transcribed a second time.
-- When an entry is answered and its own recording has arrived, `POST /recording` lets go of what the running recording holds of it: the sound is deleted, the chunk rows stay as numbers.
+- When an entry is answered and its own recording has arrived, `POST /recording` lets go of what the running recording holds of it: the sound is deleted, the chunk rows stay as numbers. When the recording takes over while the entry's own one is still on its way, it is let go of at once: its words are in the thread, and its sound is still being sent.
 - **A cut starts the recorder again.** To let go of the answered part, the running recording is cut at that place. A piece that a running MediaRecorder gives out begins in the middle of a WebM cluster and can't be read on its own up to the next cluster, which was up to 15 s of lost words in the first walk. So a second recorder starts on the same stream, then the first one stops; the new one brings its own stream header, which the server knows (#124). In Chrome a cut takes about 1 ms, and four cuts in the middle of a sentence lost no word. Where a second recorder can't start, there is no cut, and more is kept than needed. The phone apps need the same: every piece after a cut must be readable by itself.
 - When the page closes or crashes, at most the last 15 s are missing, as with any recording. What was answered is in the thread; what was not is offered as the unfinished recording when the page opens again ("Continue recording", "Discard"). `POST /end` names the recording, so a page that closes in order offers it at once, a killed one after the usual 45 s without a sign of life.
 - After Stop's answer the recording is kept until the entry has its own sound: the page sends that; if it is gone, `keep_call_recording` takes the running recording's after 5 minutes.
@@ -170,7 +170,7 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 ## How it is tested
 
 - `engine.test.js` and the conformance files (`frontend/src/call/conformance/`): the rules, for the phone apps too. `RECORD_CALL=1` writes them again.
-- `simulation.js` runs whole calls with invented speech, lost connections, slow servers and Stop at any moment, and checks that every word is in the thread once and answered once. Of the seeds tried on 29 December 2026: 0 of 200 wrong, 1 of 250, and with the page left in the middle 2 of 200 (a last word missing, or something there twice, when several things break at the same moment).
+- `simulation.js` runs whole calls with invented speech, lost connections, slow servers and Stop at any moment, and checks that every word is in the thread once and answered once. Of 230 new calls on 29 December 2026 one was wrong (a last word missing: a mute and two broken connections within one second; its recording has it), and of 200 calls with the page left in the middle 2.
 - Walked through in Chrome with a fake microphone and mocked providers. Not tried: Safari, a real iPhone (lock, Bluetooth), real people. The wording of the "just listen" note has not been tried with a model yet.
 
 ## Not in the first version
