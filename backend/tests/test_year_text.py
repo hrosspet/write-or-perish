@@ -182,20 +182,20 @@ def test_the_same_words_in_another_entry_do_not_hold_a_piece(marks, change):
     or it is gone, and they stand in another one too. The rest of the
     sentence was told from the first."""
     cold = "The hall was cold again."
-    then = {1: entry(1, SAID[1]), 2: entry(2, f"{cold} We gave the key back."),
+    then = {1: entry(1, SAID[1]), 2: entry(2, f"{cold} We gave the flat up."),
             3: entry(3, f"I read it once more. {cold}")}
     draft = yt.draft_from(yt.read_text(
-        "## A\n\nYou call your sister. {1} When the key was given back you "
+        "## A\n\nYou call your sister. {1} When the flat was given up you "
         f"wrote [[2|The hall was cold again]]. {marks}"), then)
-    assert "key" in yt.draft_for_reader(yt.only_from(draft, then), then)
+    assert "flat" in yt.draft_for_reader(yt.only_from(draft, then), then)
     now = {n: e for n, e in then.items() if n != 2}
     if change == "edited":
         now[2] = entry(2, "Nothing much today.")
     left = yt.only_from(draft, now)
-    assert "key" not in yt.draft_for_reader(left, now)
-    assert "key" not in str(yt.to_store(left["sections"], now))
+    assert "flat" not in yt.draft_for_reader(left, now)
+    assert "flat" not in str(yt.to_store(left["sections"], now))
     # Edited around the quoted words: they stand, and so does the piece.
-    now[2] = entry(2, f"Late today. {cold} We gave the key back.")
+    now[2] = entry(2, f"Late today. {cold} We gave the flat up.")
     left = yt.only_from(draft, now)
     assert "[[2|The hall was cold again]]" in yt.draft_for_reader(left, now)
 
