@@ -6,6 +6,7 @@
 // microphone is the recording's, and whatever happens to the call, the
 // recording has what was said since the last answer.
 
+import isIOS from '../utils/isIOS';
 import { createEngine } from './engine';
 import {
   isBlocked, listenTo, microphoneText, whenAllowed,
@@ -81,6 +82,10 @@ export function createSession({
   const wave = createWave();
   const recordings = createRecordings();
   const detector = createVoiceDetector();
+  // A browser can't say where its sound comes out. On an iPhone or iPad it is
+  // most likely the loudspeaker, which leaks from the first sentence on; with a
+  // headset that is soon forgotten. On a computer nothing came back.
+  detector.leaks(isIOS);
   const gate = createGate();
   const meter = createLevelMeter();
   const toneOf = createToneMeter();
@@ -317,7 +322,7 @@ export function createSession({
       case 'recording': keepRecording(command); break;
       case 'passed': passed(command); break;
       case 'lessSensitive': detector.lessSensitive(); break;
-      case 'asSensitive': detector.asSensitive(); break;
+      // asSensitive: the detector forgets the leak by itself.
       case 'finish': finish(command); break;
       case 'over': handOver(command); break;
       default:
