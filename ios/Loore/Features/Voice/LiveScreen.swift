@@ -237,6 +237,9 @@ private struct LiveButtons: View {
     let state: LiveState
     let elapsed: Double
     @State private var saidAloud: LiveState?
+    /// Stop stands where Record was: the second tap of a double tap on Record is no
+    /// Stop, as on the web. INTRODUCED HEURISTIC: 0.4 s.
+    @State private var isFresh = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -267,6 +270,10 @@ private struct LiveButtons: View {
             // Three stand side by side at every text size.
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
+        .task {
+            try? await Task.sleep(for: .milliseconds(400))
+            isFresh = false
+        }
         .onChange(of: state, initial: true) { _, state in
             guard state.isSaidAloud, state != saidAloud else { return }
             saidAloud = state
@@ -285,7 +292,7 @@ private struct LiveButtons: View {
             .accessibilityLabel(call.isHeld ? "Continue" : "Resume recording")
             .accessibilityIdentifier("voice.resume")
         } else {
-            VoiceRoundButton(dimmed: voice.isStopping ? 0.5 : 1, action: { if !voice.isStopping { voice.stop() } }) {
+            VoiceRoundButton(dimmed: voice.isStopping ? 0.5 : 1, action: { if !voice.isStopping, !isFresh { voice.stop() } }) {
                 if voice.isStopping {
                     ProgressView().tint(LooreColor.accent)
                 } else {
