@@ -31,6 +31,16 @@ final class CallSimulationTests: XCTestCase {
             .joined(separator: "\n"))
     }
 
+    /// The recording has everything when the server starts no conversation.
+    func testStartsThatAreRefused() {
+        var options = CallSimulation.Options()
+        options.startFails = true
+        for seed in 1...5 {
+            let result = CallSimulation(seed: seed, options: options).run()
+            XCTAssertEqual(result.problems, [], "seed \(seed): \(result.problems)")
+        }
+    }
+
     func testAWholeConversation() {
         var options = CallSimulation.Options()
         options.conversation = true

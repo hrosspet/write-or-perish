@@ -24,7 +24,8 @@ final class CallAudioSessionTests: XCTestCase {
         XCTAssertEqual(session.category, .playAndRecord)
         XCTAssertEqual(session.mode, .voiceChat, "the call keeps its session")
 
-        controller.deactivateCall()
+        controller.callToPlayback()
+        XCTAssertEqual(session.category, .playback, "for Loore's answer")
         try controller.activateForRecording()
         XCTAssertEqual(session.category, .playAndRecord)
         XCTAssertEqual(session.mode, .default)
@@ -40,7 +41,7 @@ final class CallAudioSessionTests: XCTestCase {
         try controller.activateForCall()
         XCTAssertTrue(session.prefersNoInterruptionsFromSystemAlerts)
         NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: session)
-        controller.deactivateCall()
+        controller.callToPlayback()
         XCTAssertFalse(session.prefersNoInterruptionsFromSystemAlerts)
         XCTAssertNil(session.preferredInput)
     }
@@ -256,15 +257,13 @@ final class CallLanguageTests: XCTestCase {
 /// The rest of the app beside a call.
 @MainActor
 final class CallBesideTheAppTests: XCTestCase {
-    /// The web's `CallPage`: a link to a call, on an account without live calls.
-    func testALinkToACallOpensVoiceWhereCallsAreOff() {
-        XCTAssertEqual(RouteDestination.shown(.call(nodeId: 7), liveCall: false),
-                       .voice(parentId: 7, resumeLLMId: nil, glean: false))
-        XCTAssertEqual(RouteDestination.shown(.call(nodeId: 7), liveCall: true), .call(nodeId: 7))
-        XCTAssertEqual(RouteDestination.shown(.log, liveCall: false), .log)
+    /// The web's old address of a call.
+    func testALinkToACallOpensVoice() {
+        XCTAssertEqual(AppRoute.parse("/call?node=7", environment: .production), .voice(parentId: 7, resumeLLMId: nil))
+        XCTAssertEqual(AppRoute.parse("/call", environment: .production), .voice(parentId: nil, resumeLLMId: nil))
     }
 
-    /// An entry whose sound has loaded meanwhile does not begin in the call.
+    /// An entry whose sound has loaded meanwhile does not begin in a live conversation.
     func testNothingBeginsToPlayDuringACall() {
         let player = ChunkQueuePlayer()
         var isInCall = true

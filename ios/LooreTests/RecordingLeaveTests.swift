@@ -297,6 +297,142 @@ final class RecordingLeaveTests: XCTestCase {
     }
 }
 
+/// The recording that a live conversation runs along with (docs/LIVE-CALL.md): cut
+/// where an answered part ends, only stored while it is live, and whole whatever
+/// happens to the conversation.
+@MainActor
+final class RecordingAlongTests: XCTestCase {
+    private var root: URL!
+    private var uploader: ChunkUploader!
+    private let gate = Gate()
+    private var stored: [StoredChunk] = []
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("along-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        uploader = makeUploader(root: root, gate: gate) { [unowned self] in self.stored.append($0) }
+    }
+
+    override func tearDown() async throws {
+        gate.open = true
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func wait(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() && Date() < deadline { try? await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting: \(what)")
+    }
+
+    private func recorder() -> VoiceRecorder {
+        VoiceRecorder(uploader: uploader, debugFile: nil,
+                      recordingLog: RecordingLog(directory: root.appendingPathComponent("logs")))
+    }
+
+    private func start(_ recorder: VoiceRecorder, _ session: String) throws -> CallAlong {
+        try recorder.startAlong(sessionId: session, uploadURL: URL(string: "http://test/\(session)/audio-chunk")!,
+                                source: AudioFileSource(url: toneFile(in: root, seconds: 20)))
+        return try XCTUnwrap(recorder.along)
+    }
+
+    private func known<Value>(_ later: CallLater<Value>) async -> Value? {
+        var value: Value?
+        later.then { value = $0 }
+        await wait("an answer") { value != nil }
+        return value
+    }
+
+    private func isOnlyStored(_ chunk: StoredChunk) -> Bool {
+        chunk.body.range(of: Data("name=\"store_only\"\r\n\r\n1".utf8)) != nil
+    }
+
+    private func isQueued(_ session: String) -> Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("uploads/\(session)").path)
+    }
+
+    /// The file in an upload's multipart body.
+    private func sound(_ chunk: StoredChunk) throws -> Data {
+        let head = try XCTUnwrap(chunk.body.range(of: Data("Content-Type: audio/mp4\r\n\r\n".utf8)))
+        let end = try XCTUnwrap(chunk.body.range(of: Data("\r\n--".utf8), options: [], in: head.upperBound..<chunk.body.endIndex))
+        return chunk.body.subdata(in: head.upperBound..<end.lowerBound)
+    }
+
+    func testWhatIsAnsweredIsCutOffAndTheRestIsReadableWithoutIt() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        XCTAssertTrue(recorder.ranAlong)
+        await wait("1.2 s") { recorder.elapsed >= 1.2 }
+        let cut = await known(along.next())
+        XCTAssertEqual(cut, 1, "the second chunk begins here")
+        await wait("2.4 s") { recorder.elapsed >= 2.4 }
+        let isSaved = await known(along.saved())
+        XCTAssertEqual(isSaved, true)
+        XCTAssertEqual(stored.map(\.index), [0, 1])
+        XCTAssertTrue(stored.allSatisfy(isOnlyStored), "no transcription is paid for while it is live")
+
+        // The conversation breaks: from here on it is a recording as any other.
+        recorder.goOn()
+        await wait("3.4 s") { recorder.elapsed >= 3.4 }
+        let outcome = await recorder.stop()
+        XCTAssertEqual(stored.map(\.index), [0, 1, 2])
+        XCTAssertFalse(isOnlyStored(stored[2]))
+        XCTAssertEqual(outcome.totalForFinalize, 3)
+        XCTAssertFalse(recorder.ranAlong)
+
+        // The server keeps the header of chunk 0 when it lets go of its sound.
+        let first = try sound(stored[0])
+        let moof = try XCTUnwrap(first.range(of: Data("moof".utf8))).lowerBound - 4
+        let file = root.appendingPathComponent("rest.mp4")
+        try (first.prefix(upTo: moof) + sound(stored[1]) + sound(stored[2])).write(to: file)
+        let rest = try AVAudioFile(forReading: file)
+        XCTAssertEqual(Double(rest.length) / rest.processingFormat.sampleRate, 2.2, accuracy: 0.5)
+    }
+
+    func testMutedNothingIsRecorded() async throws {
+        let recorder = recorder()
+        _ = try start(recorder, "s1")
+        await wait("0.5 s") { recorder.elapsed >= 0.5 }
+        recorder.mute(true)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let before = recorder.elapsed
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(recorder.elapsed, before, accuracy: 0.05)
+        recorder.mute(false)
+        await wait("it goes on") { recorder.elapsed >= before + 0.3 }
+        recorder.cancel()
+    }
+
+    /// Stop is answered in the conversation: nothing is finalized, but the server gets
+    /// all of it, also when the network is slow and the next recording is on already.
+    func testStopIsAnsweredInTheConversation() async throws {
+        gate.open = false
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        await wait("1 s") { recorder.elapsed >= 1 }
+        let isEnded = await known(along.stop())
+        XCTAssertEqual(isEnded, true)
+        XCTAssertTrue(recorder.isStoppedAlong)
+        recorder.over()
+        XCTAssertFalse(recorder.isRecording)
+
+        let next = try start(recorder, "s2")
+        await wait("0.5 s") { recorder.elapsed >= 0.5 }
+        XCTAssertTrue(isQueued("s1"), "on the phone until the server has it")
+        // The old conversation asks nothing of the new recording.
+        let old = await known(along.next())
+        XCTAssertEqual(old, 0)
+        let isSaved = await known(along.saved())
+        XCTAssertEqual(isSaved, false)
+        let cut = await known(next.next())
+        XCTAssertEqual(cut, 1, "its first cut")
+
+        gate.open = true
+        await wait("sent") { !isQueued("s1") }
+        XCTAssertEqual(stored.filter { $0.session == "s1" }.map(\.index), [0])
+        recorder.cancel()
+    }
+}
+
 /// `DictationController.leave()`: the writing form went away for good. The
 /// real controller and recorder, a tone file as the microphone, a stubbed
 /// server and a test upload queue.

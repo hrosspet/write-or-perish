@@ -155,6 +155,16 @@ final class FakeVoiceBackend: VoiceBackend {
 }
 
 @MainActor
+final class FakeAlong: CallAlong {
+    let sessionId: String
+    init(sessionId: String) { self.sessionId = sessionId }
+    func next() -> CallLater<Int> { CallLater(0) }
+    func stop() -> CallLater<Bool> { CallLater(true) }
+    func saved() -> CallLater<Bool> { CallLater(true) }
+    func discard() {}
+}
+
+@MainActor
 final class FakeRecorder: VoiceRecording {
     var elapsed: Double = 0
     var onSourceEnded: (() -> Void)?
@@ -190,6 +200,28 @@ final class FakeRecorder: VoiceRecording {
         calls.append("release from \(firstChunkIndex)")
         holding = false
     }
+    // Along with a live conversation (`VoiceLiveTests`).
+    private(set) var along: CallAlong?
+    var ranAlong: Bool { along != nil }
+    var isStoppedAlong = false
+    var onDiscard: ((String) -> Void)?
+    func startAlong(sessionId: String, uploadURL: URL, source: PCMSource) throws {
+        calls.append("start \(sessionId) along")
+        if let startError { throw startError }
+        elapsed = 3
+        running = sessionId
+        along = FakeAlong(sessionId: sessionId)
+    }
+    func goOn() { calls.append("goOn"); isStoppedAlong = false }
+    func over() {
+        calls.append("over")
+        running = nil
+        along = nil
+        isStoppedAlong = false
+    }
+    func mute(_ on: Bool) { calls.append("mute \(on)") }
+    func flush() { calls.append("flush") }
+
     var resumeError: Error?
     func pause() { calls.append("pause") }
     func resume() throws {

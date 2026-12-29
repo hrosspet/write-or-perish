@@ -4,10 +4,10 @@ import XCTest
 @testable import Loore
 #endif
 
-/// The call beside the rest of the phone: a call that is still ending when the next
-/// one begins, places for the sound, a long phone call, leaving, signing out. The
-/// session, the rules and the transcription are the app's; the phone and the network
-/// are pretended, and time passes when the test says so.
+/// The live conversation beside the rest of the phone: Stop, a recording that goes on
+/// alone, places for the sound, a long phone call, leaving, signing out. The session,
+/// the rules and the transcription are the app's; the phone, the recording and the
+/// network are pretended, and time passes when the test says so.
 @MainActor
 final class CallControllerTests: XCTestCase {
     private final class Audio: CallAudio {
@@ -17,13 +17,13 @@ final class CallControllerTests: XCTestCase {
         var applied: [CallPlace] = []
         var timesAgain = 0
         var isTaken = false // by another app
-        func askForMicrophone() async -> Bool { true }
+        var timesToPlayback = 0
         func activateForCall() throws {}
         func reactivateForCall(on place: CallPlace) throws {
             timesAgain += 1
             if isTaken { throw CallFailure() }
         }
-        func deactivateCall() {}
+        func callToPlayback() { timesToPlayback += 1 }
         func apply(_ place: CallPlace) { applied.append(place); self.place = place }
         func currentCallPlace() -> CallPlace { place }
         func callPlaces() -> [CallPlace] { places }
@@ -33,13 +33,32 @@ final class CallControllerTests: XCTestCase {
         var onFrame: (([Int16]) -> Void)?
         var onLost: (() -> Void)?
         var onBack: (() -> Void)?
+        let outlet = CallOutlet()
         var isOn = false
+        var isBroken = false
         var isLost: Bool { !isOn }
-        func start(_ mixer: CallMixer) throws { isOn = true }
+        func start(_ mixer: CallMixer) throws {
+            if isBroken { throw CallFailure() }
+            isOn = true
+        }
         func mute(_ on: Bool) {}
         func hold() { isOn = false; onLost?() }
         func goOn() throws { isOn = true; onBack?() }
         func stop(_ then: @escaping @MainActor () -> Void) { isOn = false; then() }
+        func stopNow() {}
+    }
+
+    /// The usual recording, which has the same microphone.
+    private final class Along: CallAlong {
+        let sessionId: String
+        let microphone: PCMSource
+        var cuts = 0
+        var isStopped = false
+        init(_ sessionId: String, _ microphone: PCMSource) { (self.sessionId, self.microphone) = (sessionId, microphone) }
+        func next() -> CallLater<Int> { cuts += 1; return CallLater(cuts) }
+        func stop() -> CallLater<Bool> { isStopped = true; microphone.stop(); return CallLater(true) }
+        func saved() -> CallLater<Bool> { CallLater(true) }
+        func discard() {}
     }
 
     /// A microphone that brings nothing, until the test says otherwise.
@@ -118,35 +137,46 @@ final class CallControllerTests: XCTestCase {
         let time: SimulatedTime
         var appCloses = false
         var isOnline = true
-        /// The server thinks about the start of the call until this is resumed.
+        /// The server thinks about the start until this is called.
         var isSlow = false
-        var goesOn: CheckedContinuation<Void, Never>?
+        var goesOn: (() -> Void)?
+        /// How it refuses the start.
+        var refusal: CallFailure?
+        /// Of the transcription: each server answer brings a new one.
+        var secret = "secret"
+        var opened: [String] = [] // with which
         var sentences = ["I called my sister this morning."]
         var items = 0
         var sent = 0 // frames of sound
         var nodes = 10
         /// What reached the server: path and words.
         var arrived: [(path: String, text: String)] = []
+        var starts: [[String: JSONValue]] = []
         /// Loore's answer is on its way in this stream.
         var news: (@MainActor (CallStreamNews) -> Void)?
 
         init(_ time: SimulatedTime) { self.time = time }
 
-        func ask(_ path: String, _ body: [String: JSONValue]) async -> CallAnswer {
-            nodes += 100
-            if isSlow { await withCheckedContinuation { goesOn = $0 } }
-            return .success(["call_id": .string("call\(nodes)"),
-                             "transcription": .object(["value": "secret", "url": "wss://example.invalid"])])
-        }
-
         func post(_ path: String, _ body: [String: JSONValue], timeout: TimeInterval,
                   _ done: @escaping @MainActor (CallAnswer) -> Void) {
-            time.after(100) { [self] in
-                guard isOnline else { return done(.failure(CallFailure())) }
-                arrived.append((path, body["text"]?.stringValue ?? ""))
-                nodes += 2
-                done(.success(["entry_id": .from(nodes), "reply_id": .from(nodes + 1), "value": "secret", "url": "wss://example.invalid"]))
+            if path == CallPath.start {
+                starts.append(body)
+                if isSlow { return goesOn = { [self] in answer(path, body, done) } }
             }
+            time.after(100) { [self] in answer(path, body, done) }
+        }
+
+        private func answer(_ path: String, _ body: [String: JSONValue], _ done: (CallAnswer) -> Void) {
+            guard isOnline else { return done(.failure(CallFailure())) }
+            if path == CallPath.start, let refusal { return done(.failure(refusal)) }
+            arrived.append((path, body["text"]?.stringValue ?? ""))
+            nodes += 2
+            var answer: [String: JSONValue] = ["call_id": .string("call\(nodes)"), "entry_id": .from(nodes),
+                                               "reply_id": .from(nodes + 1)]
+            if body["have_secret"] == nil {
+                answer["transcription"] = .object(["value": .string(secret), "url": "wss://example.invalid"])
+            }
+            done(.success(answer))
         }
 
         func postLast(_ path: String, _ body: [String: JSONValue]) {
@@ -165,6 +195,7 @@ final class CallControllerTests: XCTestCase {
         var isFirstWordKnown = false
         weak var socket: Socket?
         func socket(url: String, secret: String) -> CallSocket {
+            opened.append(secret)
             let socket = Socket(self)
             self.socket = socket
             return socket
@@ -180,11 +211,15 @@ final class CallControllerTests: XCTestCase {
     private var networks: [Network] = []
     private var isSlow = false
     private var engines: [Engine]? // with these the call has the phone's own sound
+    private var isBroken = false // the call's sound can't start
+    private var along: Along!
+    private var overs: [CallOutcome] = []
     private lazy var call = CallController(
         audio: audio, api: { makeStubbedClient() }, debugFolder: nil, time: time,
-        makeNetwork: { [unowned self] _ in 
+        makeNetwork: { [unowned self] _ in
             networks.append(Network(time))
             networks.last!.isSlow = isSlow
+            networks.last!.secret = "secret \(networks.count)"
             return networks.last!
         },
         makeSound: { [unowned self] _ in
@@ -196,6 +231,7 @@ final class CallControllerTests: XCTestCase {
                 })
             }
             sounds.append(Sound())
+            sounds.last!.isBroken = isBroken
             return sounds.last!
         })
 
@@ -205,13 +241,22 @@ final class CallControllerTests: XCTestCase {
     private let onSpeaker = AudioRoute(inputs: [.init(type: .builtInMic, name: "iPhone Microphone", uid: "mic")],
                                        outputs: [.init(type: .builtInSpeaker, name: "Speaker", uid: "Speaker")])
 
-    /// The page opens and its button is pressed.
-    private func startCall(in node: Int? = nil) async throws {
-        call.appeared(nodeId: node)
-        call.start()
-        for _ in 0..<500 where call.phase == .starting { await Task.yield() }
-        XCTAssertEqual(call.phase, .live)
+    override func setUp() async throws {
+        call.isOffered = { true }
+        call.onOver = { [unowned self] in overs.append($0) }
+    }
+
+    /// Record is pressed, and the recording has its session.
+    private func press(in node: Int? = nil) throws {
+        along = Along("recording\(networks.count)", try XCTUnwrap(call.press(nodeId: node)))
+        call.open(along: along, nodeId: node, entry: nil)
+        XCTAssertEqual(call.phase, .starting)
+    }
+
+    private func start(in node: Int? = nil) throws {
+        try press(in: node)
         time.pass(500)
+        XCTAssertEqual(call.phase, .live)
     }
 
     /// A made-up voice, or a quiet room, 20 ms at a time.
@@ -240,68 +285,162 @@ final class CallControllerTests: XCTestCase {
         time.pass(500)
     }
 
-    // MARK: The end of a call, and the next one
+    // MARK: Stop
 
-    /// Its last words were not saved when the page was left. When they are, the next
-    /// call is already on, and hears nothing of it.
-    func testWhatAnOldCallStillSaysDoesNotTouchTheNextOne() async throws {
-        try await startCall()
-        let first = networks[0]
-        first.isOnline = false
-        try hear(voice: true, 1500)
-        try hear(voice: false, 1500)
-        call.end()
-        time.pass(6000)
-        XCTAssertEqual(call.phase, .over)
-        XCTAssertEqual(call.over?.trying, true)
-        XCTAssertTrue(call.needsItsScreen, "no other page takes the unsaved words away")
-        call.closed()
-
-        try await startCall(in: 7)
-        first.isOnline = true
-        time.pass(30_000)
-        XCTAssertEqual(first.timesArrived("I called my sister"), 1, "the words are saved, once")
-        XCTAssertEqual(call.phase, .live)
-        XCTAssertEqual(call.nodeId, 7)
-        XCTAssertTrue(sounds[1].isOn)
-        XCTAssertNil(call.over)
-    }
-
-    /// The page goes while the connection is gone: what was said last is tried on.
-    func testLeavingWithoutAConnectionLosesNothing() async throws {
-        try await startCall()
-        networks[0].isOnline = false
-        try hear(voice: true, 1500)
-        call.closed()
-        XCTAssertEqual(call.phase, .before)
+    func testStopIsAnsweredAsAfterARecording() async throws {
+        try start(in: 7)
+        var nodes: [Int] = []
+        call.onNode = { nodes.append($0) }
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertEqual(nodes.count, 1, "the thread's newest node")
+        networks[0].sentences = ["And my brother?"]
+        try hear(voice: true, 1000)
+        XCTAssertTrue(call.stop())
+        XCTAssertTrue(along.isStopped, "nothing more is recorded")
         XCTAssertFalse(sounds[0].isOn, "the microphone is off at once")
-        time.pass(4000)
-        networks[0].isOnline = true
-        time.pass(60_000)
-        XCTAssertEqual(networks[0].timesArrived("I called my sister"), 1)
+        XCTAssertEqual(audio.timesToPlayback, 1)
+        time.pass(2000)
+        XCTAssertEqual(networks[0].timesArrived("And my brother?"), 1)
+        XCTAssertEqual(overs.count, 1)
+        guard case .answered(let replyId, let entryId)? = overs.first?.how else { return XCTFail("\(overs)") }
+        XCTAssertNotNil(replyId)
+        XCTAssertNotNil(entryId)
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(call.stop(), "there is nothing to stop any more")
     }
 
-    /// Then iOS closes the app: they go out in the seconds it gives.
-    func testTheAppClosesWhileACallThatWasLeftIsStillEnding() async throws {
-        try await startCall()
-        networks[0].isOnline = false
+    // MARK: The recording goes on alone
+
+    func testRefusedTheRecordingKeepsItsMicrophone() throws {
+        try press()
+        networks[0].refusal = CallFailure(status: 503, body: ["code": "live_call_off"])
+        time.pass(500)
+        XCTAssertEqual(overs.map(\.how), [.recording(.refused)])
+        XCTAssertFalse(call.isOn)
+        XCTAssertEqual(call.alone, .refused)
+        XCTAssertTrue(call.hasSound)
+        XCTAssertTrue(sounds[0].isOn)
+
+        // From now on a microphone that stops is said as in any recording.
+        var hasFailed = false
+        call.onMicrophoneFailed = { hasFailed = true }
+        sounds[0].onLost?()
+        XCTAssertTrue(hasFailed)
+
+        // A phone call: the recording holds the microphone and takes it again.
+        hasFailed = false
+        along.microphone.pause()
+        XCTAssertFalse(sounds[0].isOn)
+        XCTAssertFalse(hasFailed, "it knows")
+        try along.microphone.resume()
+        XCTAssertTrue(sounds[0].isOn)
+        XCTAssertEqual(audio.timesAgain, 1)
+
+        along.microphone.stop()
+        XCTAssertFalse(call.hasSound)
+        XCTAssertEqual(audio.timesToPlayback, 1)
+    }
+
+    /// The server says nothing for five seconds: the recording has gone on.
+    func testAServerThatDoesNotAnswerIsNotWaitedFor() throws {
+        isSlow = true
+        try press()
+        time.pass(4900)
+        XCTAssertEqual(call.phase, .starting)
+        time.pass(200)
+        XCTAssertEqual(overs.map(\.how), [.recording(.refused)])
+        networks[0].goesOn?()
+        time.pass(1000)
+        XCTAssertFalse(call.isOn, "too late")
+    }
+
+    func testWithoutItsSoundThereIsOnlyTheRecording() throws {
+        isBroken = true
+        XCTAssertNil(call.press(nodeId: nil), "the recording takes the microphone itself")
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(call.hasSound)
+        XCTAssertEqual(networks.count, 0, "nothing is asked of the server")
+        isBroken = false
+        try start()
+    }
+
+    func testNotOfferedNothingBegins() {
+        call.isOffered = { false }
+        XCTAssertNil(call.press(nodeId: 7))
+        XCTAssertEqual(sounds.count + networks.count, 0)
+        XCTAssertNil(call.alone)
+    }
+
+    // MARK: Leaving, and the next one
+
+    func testLeavingSendsWhatWasSaid() throws {
+        try start()
         try hear(voice: true, 1500)
-        call.closed()
-        time.pass(4000)
-        networks[0].isOnline = true
+        networks[0].socket?.understand("Sunday")
+        call.reset()
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(sounds[0].isOn, "the microphone is off at once")
+        XCTAssertEqual(networks[0].timesArrived(to: CallPath.end), 1)
+        XCTAssertEqual(overs, [], "the screen that is gone is told nothing")
+
+        // The next one hears nothing of it.
+        try start(in: 7)
+        time.pass(30_000)
+        XCTAssertEqual(call.phase, .live)
+        XCTAssertNil(call.picture?.words)
+        XCTAssertTrue(sounds[1].isOn)
+        XCTAssertEqual(overs, [])
+    }
+
+    func testTheAppCloses() throws {
+        try start()
+        try hear(voice: true, 1500)
         NotificationCenter.default.post(name: UIApplication.willTerminateNotification, object: nil)
         XCTAssertTrue(networks[0].appCloses)
-        XCTAssertEqual(networks[0].timesArrived("I called my sister"), 1)
+        XCTAssertEqual(networks[0].timesArrived(to: CallPath.end), 1)
     }
 
-    func testAfterSigningOutNothingOfTheCallStays() async throws {
-        try await startCall()
+    func testAfterSigningOutNothingOfItStays() async throws {
+        try start()
         try await sayASentenceAndLetLooreSpeak()
         XCTAssertNotNil(call.picture)
         call.signedOut()
         XCTAssertNil(call.picture)
-        XCTAssertNil(call.nodeId)
+        XCTAssertFalse(call.isOn)
         XCTAssertFalse(sounds[0].isOn)
+        let before = networks[0].arrived.count
+        time.pass(30_000)
+        XCTAssertEqual(networks[0].arrived.count, before, "nothing is sent for this account any more")
+    }
+
+    /// The key to the transcription is used again by the next recording, but only by
+    /// the same sign-in's.
+    func testTheSecretIsKeptForTheNextRecording() throws {
+        try start()
+        XCTAssertEqual(networks[0].opened, ["secret 1"])
+        call.reset()
+        try start()
+        XCTAssertEqual(networks[1].starts.first?["have_secret"], true)
+        XCTAssertEqual(networks[1].opened, ["secret 1"])
+        call.reset()
+        call.signedOut()
+        try start()
+        XCTAssertNil(networks[2].starts.first?["have_secret"])
+        XCTAssertEqual(networks[2].opened, ["secret 3"])
+    }
+
+    /// Somebody signs out while the answer that brings the secret is still on its way.
+    func testASecretThatComesAfterTheSignOutIsNotTheNextAccounts() throws {
+        isSlow = true
+        try press()
+        call.signedOut()
+        networks[0].goesOn?()
+        time.pass(1000)
+        isSlow = false
+        try start()
+        XCTAssertNil(networks[1].starts.first?["have_secret"])
+        XCTAssertEqual(networks[1].opened, ["secret 2"])
+        XCTAssertEqual(networks[0].opened, [])
     }
 
     // MARK: Where the sound goes
@@ -310,7 +449,7 @@ final class CallControllerTests: XCTestCase {
     func testTheLoudspeakerCanBeChosenWithAHeadsetOn() async throws {
         audio.place = headset
         audio.places = [headset, .phone, .speaker]
-        try await startCall()
+        try start()
         XCTAssertEqual(call.place, headset)
 
         call.choose(.speaker)
@@ -332,7 +471,7 @@ final class CallControllerTests: XCTestCase {
 
     /// A Bluetooth loudspeaker played music when the call began on the phone's own.
     func testACallThatBeginsOnTheLoudspeakerStaysThere() async throws {
-        try await startCall()
+        try start()
         let music = AudioRoute(inputs: [], outputs: [.init(type: .bluetoothA2DP, name: "Kitchen", uid: "BB-tacl")])
         call.routeChanged(.categoryChange, from: music, to: onSpeaker)
         XCTAssertEqual(audio.applied, [])
@@ -342,7 +481,7 @@ final class CallControllerTests: XCTestCase {
     func testAHeadsetThatGoesAwayHandsOverToTheEar() async throws {
         audio.place = headset
         audio.places = [headset, .phone, .speaker]
-        try await startCall()
+        try start()
         audio.place = .speaker
         audio.places = [.phone, .speaker]
         call.routeChanged(.oldDeviceUnavailable, from: onHeadset, to: onSpeaker)
@@ -352,35 +491,42 @@ final class CallControllerTests: XCTestCase {
 
     // MARK: A phone call in the middle
 
-    /// The person talks on the phone for an hour, and the app is awake.
-    func testACallThatWaitsForThreeMinutesEndsAlsoWhenLooreWasSpeaking() async throws {
-        try await startCall()
+    /// The person talks on the phone for an hour, and the app is awake: the recording
+    /// is all there is then, and waits as after any phone call.
+    func testAfterThreeMinutesOnThePhoneTheRecordingIsAlone() async throws {
+        try start()
         try await sayASentenceAndLetLooreSpeak()
+        var wasHeld = false
+        call.onOver = { [unowned self] in overs.append($0); wasHeld = call.isHeld }
         call.interruptionBegan()
         time.pass(170_000)
         XCTAssertTrue(call.isHeld)
         time.pass(15_000)
-        XCTAssertEqual(call.phase, .over)
-        XCTAssertEqual(call.over?.reason, .quiet)
+        XCTAssertEqual(overs.map(\.how), [.recording(.hidden)])
+        XCTAssertNotNil(overs.first?.parentId, "under Loore's last answer")
+        XCTAssertTrue(wasHeld, "the recording is paused")
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(call.isHeld)
         XCTAssertFalse(call.goOn())
+        XCTAssertFalse(sounds[0].isOn)
+        try along.microphone.resume()
+        XCTAssertTrue(sounds[0].isOn, "Resume, as after any phone call")
     }
 
     /// iOS has put the app to sleep meanwhile: no timer came.
-    func testAfterAnHourTheMicrophoneDoesNotGoOnAgain() async throws {
-        try await startCall()
+    func testAfterAnHourTheMicrophoneDoesNotGoOnByItself() async throws {
+        try start()
         try await sayASentenceAndLetLooreSpeak()
         call.interruptionBegan()
         time.sleep(3_600_000)
         call.appBecameActive()
         XCTAssertFalse(sounds[0].isOn)
         XCTAssertEqual(audio.timesAgain, 0)
-        time.pass(5000)
-        XCTAssertEqual(call.phase, .over)
-        XCTAssertEqual(call.over?.reason, .quiet)
+        XCTAssertEqual(overs.map(\.how), [.recording(.hidden)])
     }
 
     func testAShortPhoneCallAndItGoesOn() async throws {
-        try await startCall()
+        try start()
         try await sayASentenceAndLetLooreSpeak()
         call.interruptionBegan()
         time.pass(100_000)
@@ -396,7 +542,7 @@ final class CallControllerTests: XCTestCase {
 
     /// iOS says that the phone call is over a moment before it gives the sound to anybody.
     func testTheSoundIsFreeAndNotGivenYet() async throws {
-        try await startCall()
+        try start()
         call.interruptionBegan()
         audio.isTaken = true
         call.interruptionEnded(shouldResume: true)
@@ -424,7 +570,7 @@ final class CallControllerTests: XCTestCase {
 
     /// The other app keeps it: some seconds, then only "Continue" and the way back into the app.
     func testTheSoundIsNotGivenForLong() async throws {
-        try await startCall()
+        try start()
         call.interruptionBegan()
         audio.isTaken = true
         call.interruptionEnded(shouldResume: true)
@@ -434,11 +580,11 @@ final class CallControllerTests: XCTestCase {
         audio.isTaken = false
         XCTAssertTrue(call.goOn())
 
-        // The call is left while it tries.
+        // The screen is left while it tries.
         call.interruptionBegan()
         audio.isTaken = true
         call.interruptionEnded(shouldResume: true)
-        call.closed()
+        call.reset()
         let tries = audio.timesAgain
         audio.isTaken = false
         time.pass(20_000)
@@ -450,7 +596,7 @@ final class CallControllerTests: XCTestCase {
 
     func testTheMicrophoneBringsNothingAndTheServerIsQuick() async throws {
         engines = []
-        try await startCall()
+        try start()
         time.pass(2500)
         XCTAssertEqual(call.picture?.state, .noMicrophone)
     }
@@ -459,13 +605,10 @@ final class CallControllerTests: XCTestCase {
     func testTheMicrophoneBringsNothingAndTheServerIsSlow() async throws {
         engines = []
         isSlow = true
-        call.appeared(nodeId: nil)
-        call.start()
-        for _ in 0..<500 where networks.last?.goesOn == nil { await Task.yield() }
+        try press()
         time.pass(3000)
         XCTAssertEqual(call.phase, .starting)
-        try XCTUnwrap(networks.last?.goesOn).resume()
-        for _ in 0..<500 where call.phase == .starting { await Task.yield() }
+        try XCTUnwrap(networks.last?.goesOn)()
         XCTAssertEqual(call.phase, .live)
         XCTAssertEqual(call.picture?.state, .noMicrophone)
         XCTAssertNil(call.picture?.blocked, "nothing to continue: no other app has said that it has the sound")
@@ -489,9 +632,11 @@ final class CallControllerTests: XCTestCase {
         let network = Network(time)
         let player = Player()
         let session = CallSession(
-            time: time, network: network, queue: CallRecordingQueue(network: network, time: time), player: player,
-            timing: CallTiming(time: time) { _, _ in },
-            started: CallStart(callId: "c", secret: CallSecret(value: "s", url: "wss://example.invalid")),
+            time: time, server: CallServer(network: network, time: time),
+            queue: CallRecordingQueue(network: network, time: time), player: player,
+            timing: CallTiming(time: time) { _, _ in }, along: Along("recording", CallMicrophone(
+                outlet: CallOutlet(), hold: {}, goOn: {}, end: {})),
+            starting: CallLater(CallStart(callId: "c", secret: CallSecret(value: "s", url: "wss://example.invalid"))),
             onView: { _ in }, onOver: { _ in })
         func hear(_ ms: Double, _ size: (Double) -> Double) {
             let count = Int(ms / CallVoice.frameMs)

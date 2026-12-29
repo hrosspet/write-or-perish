@@ -188,16 +188,21 @@ final class AudioSessionController {
     /// session stays active, for the reply, or for the sentence that says why there is
     /// none (on a locked phone it could not be activated again).
     func callToPlayback() {
+        takeBackCallSettings()
+        // Not after iOS has started its sound services anew: nothing is active then.
         guard mode == .call else { return }
-        try? session.overrideOutputAudioPort(.none)
         mode = .recording
         switchToPlaybackAfterRecording()
     }
 
-    private func closeCallSession() {
+    private func takeBackCallSettings() {
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         try? session.setPreferredInput(nil)
         try? session.overrideOutputAudioPort(.none)
+    }
+
+    private func closeCallSession() {
+        takeBackCallSettings()
         recordingLog.end("call ended")
         do {
             try session.setActive(false, options: .notifyOthersOnDeactivation)
