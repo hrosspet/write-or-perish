@@ -8,9 +8,12 @@ This time you do not see the entries themselves. The year is long and was read i
 
 "together": pairs of entries that say something side by side that neither says alone, and that the person did not put side by side themselves. Look above all at notes from different parts and different topics. At most {max_together}. None is a good answer.
 
+"people": people and things that stand in the notes under more than one name or spelling, and those who can be taken for one another. "name": what the person calls them most. "also": the other names and spellings. "who": who they are, in a few words, as far as the notes say it. "entries": the numbers of the notes it comes from. At most {max_people}. Only when you are sure; none is a good answer.
+
 Answer with one JSON object and nothing else, the most important first:
 {
  "topics": [{"name": "the shed", "entries": [3, 17, 140]}],
  "wishes": [{"wish": 3, "with": [90, 120]}],
- "together": [[17, 90]]
+ "together": [[17, 90]],
+ "people": [{"name": "Anna", "also": ["Hanna", "my neighbour"], "who": "the neighbour with the ladder", "entries": [3, 90]}]
 }

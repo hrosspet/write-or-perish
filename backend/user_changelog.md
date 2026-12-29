@@ -36,11 +36,11 @@ Authoring rules:
 <!-- needs: year 2026 -->
 ## Your look back on 2026
 
-Loore went through what you wrote and said in 2026 and shows you, in your own words, what you wanted, what came of it, and what kept coming back.
+Loore read what you wrote and said in 2026 and wrote a text about your year: its main topics from beginning to end, with your own words in it.
 
 [Look back on 2026](/year/2026)
 
-No other user can read it. You can correct every passage or take it out, and you'll find it again under Artifacts.
+No other user can read it. You can correct every section or take it out, and you'll find it again under Artifacts.
 
 <!-- id: beta-opens -->
 ## 2026-12-22 — Loore enters its Beta

@@ -1,8 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import YearPage, { dayOf } from './YearPage';
-import YearPicture, { linesOf } from '../components/YearPicture';
+import YearPage, { around, dayOf, momentOf } from './YearPage';
 import api from '../api';
 import { ThemeProvider } from '../contexts/ThemeContext';
 
@@ -11,15 +10,15 @@ jest.mock('../api', () => ({
   default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
 }));
 
-const WISH = { node_id: 3, words: 'Somebody else has a key.', date: '2026-01-03' };
-const DAY = { node_id: 90, words: 'It was already running.', date: '2026-10-10' };
-const passage = (over) => ({
-  id: 'w1', part: 'wanted', lead: WISH, shown: [], name: null, said: 'No later entry mentions it.',
-  became: 'open', own: null, out: false, whole: true, ...over,
+const DAY = { node_id: 90, words: 'It was already running.' };
+const section = (over) => ({
+  id: 's2', kind: 'topic', heading: 'The café', own: null, out: false, whole: true,
+  paragraphs: [[['Six people came in June.'], ['You were late: ', DAY, ', and wrote no more.']], [['It runs without you now.']]],
+  ...over,
 });
-const FIND = passage({ id: 'n1', part: 'unnoticed', shown: [DAY], said: 'On 10 October it ran.', became: null });
+const OPENING = section({ id: 's1', kind: 'opening', heading: null, paragraphs: [[['A café took up your free time.']]] });
 const review = (over) => ({
-  id: 7, made_at: '2027-01-02T09:20:00Z', model: 'Claude Opus 5.5', latest: true, session: null, passages: [passage(), FIND],
+  id: 7, made_at: '2027-01-02T09:20:00Z', model: 'Claude Opus 5.5', latest: true, session: null, sections: [OPENING, section()],
   question: 'What shall it be?', something_gone: false, left_out: false, in_part: false, ...over,
 });
 const page = (over) => ({
@@ -81,17 +80,73 @@ test('with AI usage None nothing is offered', async () => {
   expect(screen.queryByRole('button', { name: /Look back/ })).toBeNull();
 });
 
-test('every quote has its day and leads to its entry', async () => {
+const notThere = "That's not how it was";
+
+test('it is one text, with the person\'s own words in quotation marks', async () => {
   await open(page({ review: review() }));
-  expect(screen.getByRole('link', { name: '10 October' })).toHaveAttribute('href', '/node/90');
-  expect(screen.getAllByRole('link', { name: '3 January' })).toHaveLength(2);
-  expect(screen.getByText('It was already running.')).toBeInTheDocument();
-  expect(screen.getByText('Still open')).toBeInTheDocument();
+  const text = document.querySelector('.year-text');
+  expect([...text.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+    'A café took up your free time.',
+    'Six people came in June. You were late: “It was already running.”, and wrote no more.',
+    'It runs without you now.',
+  ]);
+  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('The café');
+  expect(screen.getAllByText(notThere)).toHaveLength(2);
+});
+
+test('a quote opens its entry below it, and closes it', async () => {
+  await open(page({ review: review() }));
+  const quote = screen.getByRole('button', { name: DAY.words });
+  expect(quote).toHaveAttribute('href', '/node/90');
+  api.get.mockResolvedValue({ data: { node_id: 90, at: '2026-10-10T21:35', text: 'Late today.\nIt was  already\nrunning. (Good.)' } });
+  await act(async () => { fireEvent.click(quote); });
+  expect(api.get).toHaveBeenLastCalledWith('/year/reviews/7/entries/90');
+  expect(quote).toHaveAttribute('aria-expanded', 'true');
+  const box = document.getElementById(quote.getAttribute('aria-controls'));
+  expect(box).toHaveTextContent('Saturday, 10 October 2026, 21:35');
+  expect(box).toHaveTextContent('Late today. It was already running. (Good.)');
+  expect(box.querySelector('mark').textContent).toBe('It was  already\nrunning.');
+  // After the quotation mark and its comma, before the rest of the sentence.
+  expect(box.previousSibling.textContent).toBe(',');
+  expect(box.nextSibling.textContent).toBe(' and wrote no more.');
+  expect(screen.getByText('Open the entry')).toHaveAttribute('href', '/node/90');
+  fireEvent.click(screen.getByText('Close'));
+  expect(quote).toHaveAttribute('aria-expanded', 'false');
+  expect(quote).toHaveFocus();
+});
+
+test('of a long entry what stands around the quote is shown first', async () => {
+  await open(page({ review: review() }));
+  const before = 'Rain. '.repeat(400); const after = ' The tram was late.'.repeat(300);
+  api.get.mockResolvedValue({ data: { node_id: 90, at: '2026-10-10T21:35', text: `${before}${DAY.words}${after}` } });
+  const quote = screen.getByRole('button', { name: DAY.words });
+  await act(async () => { fireEvent.click(quote); });
+  const text = document.querySelector('.year-entry-text');
+  expect(text.textContent).toMatch(/^… Rain\. .*Rain\. It was already running\. The tram .* …$/);
+  expect(text.textContent.length).toBeLessThan(900);
+  fireEvent.click(screen.getByText('Show the whole entry'));
+  expect(text.textContent).toBe(before + DAY.words + after);
+  expect(screen.queryByText('Show the whole entry')).toBeNull();
+});
+
+test('an entry that is closed by then is not shown, and it is said', async () => {
+  await open(page({ review: review() }));
+  api.get.mockRejectedValue({ response: { status: 404, data: { error: 'This entry is no longer there.' } } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: DAY.words })); });
+  expect(screen.getByRole('alert')).toHaveTextContent('This entry is no longer there.');
+});
+
+test('where something is gone a mark stands, and the page says why', async () => {
+  await open(page({ review: review({
+    something_gone: true, sections: [section({ whole: false, paragraphs: [[['Six people came in June.'], null]] })],
+  }) }));
+  expect(document.querySelector('.year-text p')).toHaveTextContent('Six people came in June. […]');
+  expect(screen.getByRole('note')).toHaveTextContent(/deleted, changed or set to AI usage None/);
 });
 
 test('a finished look back opens at once, and its end says what was read and by which model', async () => {
   await open(page({ review: review(), files_left_out: 40 }));
-  expect(screen.getByText('What you wanted')).toBeInTheDocument();
+  expect(screen.getByText('The café')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Look back on 2026' })).toBeNull();
   const end = screen.getByText(/Claude Opus 5.5 wrote this on/);
   expect(end).toHaveTextContent(/your imported posts, notes and documents among it/);
@@ -123,46 +178,27 @@ test('an older version offers nothing', async () => {
   expect(screen.queryByText('Look back again')).toBeNull();
 });
 
-test('a part with nothing in it is not there', async () => {
-  await open(page({ review: review({ passages: [passage()] }) }));
-  expect(screen.queryByText('What you may not have noticed')).toBeNull();
-  expect(screen.queryByText('What kept coming back')).toBeNull();
-});
-
-test('says that something is gone, and why', async () => {
-  await open(page({
-    review: review({ something_gone: true, passages: [passage({ said: null, became: null, whole: false })] }),
-  }));
-  expect(screen.getByText(/deleted, changed or set to AI usage None/)).toBeInTheDocument();
-});
-
-test('a wish that stands alone can be corrected and taken out too', async () => {
-  await open(page({ review: review({ passages: [passage({ said: null, became: null })] }) }));
-  fireEvent.click(screen.getByText("That's not how it was"));
-  expect(screen.getByText('Take this out')).toBeEnabled();
-});
-
-test('what is being written stays under its passage when a new version arrives', async () => {
+test('what is being written stays under its section when a new version arrives', async () => {
   jest.useFakeTimers();
   try {
-    const other = passage({ lead: { ...WISH, words: 'I call my mother on Sundays.' } });
-    await open(page({ run: { state: 'running', step: 'checking' }, review: review({ passages: [passage()] }) }));
-    fireEvent.click(screen.getByText("That's not how it was"));
+    const other = section({ heading: 'Your mother' });
+    await open(page({ run: { state: 'running', step: 'checking' }, review: review({ sections: [section()] }) }));
+    fireEvent.click(screen.getByText(notThere));
     fireEvent.change(screen.getByLabelText('How was it?'), { target: { value: 'I have it since May.' } });
-    // The next version: its w1 is about something else.
-    const newest = review({ id: 8, passages: [other, passage({ id: 'w2' })] });
+    // The next version: its s2 is about something else.
+    const newest = review({ id: 8, sections: [other, section({ id: 's3' })] });
     api.get.mockResolvedValue({ data: page({ review: newest }) });
     await act(async () => { jest.advanceTimersByTime(4100); });
     expect(screen.getByLabelText('How was it?')).toHaveValue('I have it since May.');
-    expect(screen.getByText(WISH.words)).toBeInTheDocument();
-    expect(screen.queryByText('I call my mother on Sundays.')).toBeNull();
+    expect(screen.getByText('The café')).toBeInTheDocument();
+    expect(screen.queryByText('Your mother')).toBeNull();
     expect(screen.getByText(/A new version of your year is there/)).toBeInTheDocument();
     // Saved where it was written; then the new version is shown.
-    api.put.mockResolvedValue({ data: { review: review({ latest: false, passages: [passage({ own: 'I have it since May.' })] }) } });
-    api.get.mockResolvedValue({ data: page({ review: { ...newest, passages: [other, passage({ id: 'w2', own: 'I have it since May.' })] } }) });
+    api.put.mockResolvedValue({ data: { review: review({ latest: false, sections: [section({ own: 'I have it since May.' })] }) } });
+    api.get.mockResolvedValue({ data: page({ review: { ...newest, sections: [other, section({ id: 's3', own: 'I have it since May.' })] } }) });
     await act(async () => { fireEvent.click(screen.getByText('Save')); });
-    expect(api.put).toHaveBeenCalledWith('/year/reviews/7/passages/w1', { own: 'I have it since May.' });
-    expect(screen.getByText('I call my mother on Sundays.')).toBeInTheDocument();
+    expect(api.put).toHaveBeenCalledWith('/year/reviews/7/sections/s2', { own: 'I have it since May.' });
+    expect(screen.getByText('Your mother')).toBeInTheDocument();
     expect(screen.getByText('I have it since May.')).toBeInTheDocument();
     expect(screen.queryByText(/This is an earlier version/)).toBeNull();
   } finally {
@@ -199,29 +235,31 @@ test('the message of a failed making goes when it is closed', async () => {
 });
 
 test('the person writes how it was, and their words stand there', async () => {
-  await open(page({ review: review({ passages: [FIND] }) }));
-  fireEvent.click(screen.getByText("That's not how it was"));
+  await open(page({ review: review({ sections: [section()] }) }));
+  fireEvent.click(screen.getByText(notThere));
   expect(screen.getByText('Save')).toBeDisabled();
   fireEvent.change(screen.getByLabelText('How was it?'), { target: { value: 'Wenzel opened.' } });
-  api.put.mockResolvedValue({ data: { review: review({ passages: [{ ...FIND, own: 'Wenzel opened.' }] }) } });
+  api.put.mockResolvedValue({ data: { review: review({ sections: [section({ own: 'Wenzel opened.' })] }) } });
   await act(async () => { fireEvent.click(screen.getByText('Save')); });
-  expect(api.put).toHaveBeenCalledWith('/year/reviews/7/passages/n1', { own: 'Wenzel opened.' });
+  expect(api.put).toHaveBeenCalledWith('/year/reviews/7/sections/s2', { own: 'Wenzel opened.' });
   expect(screen.getByText('Wenzel opened.')).toBeInTheDocument();
-  expect(screen.queryByText('On 10 October it ran.')).toBeNull();
+  expect(screen.getByText('The café')).toBeInTheDocument();
+  expect(screen.queryByText('It runs without you now.')).toBeNull();
   expect(screen.getByText("Show Loore's words again")).toBeInTheDocument();
 });
 
-test('a passage is taken out and can be put back', async () => {
-  await open(page({ review: review({ passages: [FIND] }) }));
-  fireEvent.click(screen.getByText("That's not how it was"));
-  api.put.mockResolvedValue({ data: { review: review({ passages: [{ ...FIND, out: true }] }) } });
+test('a section is taken out and can be put back', async () => {
+  await open(page({ review: review({ sections: [section()] }) }));
+  fireEvent.click(screen.getByText(notThere));
+  api.put.mockResolvedValue({ data: { review: review({ sections: [OUT] }) } });
   await act(async () => { fireEvent.click(screen.getByText('Take this out')); });
-  expect(api.put).toHaveBeenCalledWith('/year/reviews/7/passages/n1', { out: true });
-  expect(screen.queryByText('It was already running.')).toBeNull();
-  api.put.mockResolvedValue({ data: { review: review({ passages: [FIND] }) } });
+  expect(api.put).toHaveBeenCalledWith('/year/reviews/7/sections/s2', { out: true });
+  expect(screen.queryByText('It runs without you now.')).toBeNull();
+  expect(screen.getByRole('listitem')).toHaveTextContent('The café Put it back');
+  api.put.mockResolvedValue({ data: { review: review({ sections: [section()] }) } });
   await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
-  expect(api.put).toHaveBeenLastCalledWith('/year/reviews/7/passages/n1', { out: false });
-  expect(screen.getByText('It was already running.')).toBeInTheDocument();
+  expect(api.put).toHaveBeenLastCalledWith('/year/reviews/7/sections/s2', { out: false });
+  expect(screen.getByText('It runs without you now.')).toBeInTheDocument();
 });
 
 /** An answer that comes when the test says so. */
@@ -231,12 +269,12 @@ function later() {
   return wait;
 }
 
-const OUT = { ...FIND, out: true };
+const OUT = section({ out: true });
 test.each([
-  ['Put it back', page({ review: review({ passages: [OUT] }) }), 'put',
-    { review: review({ passages: [FIND] }) }],
-  ["Show Loore's words again", page({ review: review({ passages: [{ ...FIND, own: 'Wenzel opened.' }] }) }), 'put',
-    { review: review({ passages: [FIND] }) }],
+  ['Put it back', page({ review: review({ sections: [OUT] }) }), 'put',
+    { review: review({ sections: [section()] }) }],
+  ["Show Loore's words again", page({ review: review({ sections: [section({ own: 'Wenzel opened.' })] }) }), 'put',
+    { review: review({ sections: [section()] }) }],
   ['Look back on 2026', page(), 'post', page({ run: { state: 'waiting', step: null } })],
   ['Answer in text', page({ review: review() }), 'post', { open: { text: '/node/12' } }],
 ])('%s: a second press waits for the first one\'s answer', async (name, data, verb, answer) => {
@@ -254,7 +292,7 @@ test.each([
 });
 
 test('when no answer comes it is said, and the button can be pressed again', async () => {
-  await open(page({ review: review({ passages: [OUT] }) }));
+  await open(page({ review: review({ sections: [OUT] }) }));
   api.put.mockRejectedValueOnce(new Error('timeout'));
   await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
   expect(screen.getByRole('alert')).toHaveTextContent('Loore did not answer. Try again in a moment.');
@@ -262,19 +300,19 @@ test('when no answer comes it is said, and the button can be pressed again', asy
   api.put.mockRejectedValueOnce({ response: { status: 503, data: { error: 'Your year is busy.' } } });
   await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
   expect(screen.getByRole('alert')).toHaveTextContent('Your year is busy.');
-  api.put.mockResolvedValueOnce({ data: { review: review({ passages: [FIND] }) } });
+  api.put.mockResolvedValueOnce({ data: { review: review({ sections: [section()] }) } });
   await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(screen.getByText('It was already running.')).toBeInTheDocument();
+  expect(screen.getByText('It runs without you now.')).toBeInTheDocument();
 });
 
 // Each answer knows only of its own change; the page's own load of both.
 test.each([['first', 0, 1], ['second', 1, 0]])(
-  'two passages put back at once are both back when the %s answer comes first', async (_name, a, b) => {
-    const wish = passage({ out: true });
-    await open(page({ review: review({ passages: [wish, OUT] }) }));
+  'two sections put back at once are both back when the %s answer comes first', async (_name, a, b) => {
+    const out = { ...OPENING, out: true };
+    await open(page({ review: review({ sections: [out, OUT] }) }));
     const puts = [later(), later()];
-    const answers = [review({ passages: [passage(), OUT] }), review({ passages: [wish, FIND] })];
+    const answers = [review({ sections: [OPENING, OUT] }), review({ sections: [out, section()] })];
     api.put.mockReturnValueOnce(puts[0].promise).mockReturnValueOnce(puts[1].promise);
     const [one, two] = screen.getAllByText('Put it back');
     await act(async () => { one.click(); two.click(); });
@@ -282,16 +320,16 @@ test.each([['first', 0, 1], ['second', 1, 0]])(
     api.get.mockReturnValue(load.promise);
     await act(async () => { puts[a].resolve({ data: { review: answers[a] } }); });
     await act(async () => { puts[b].resolve({ data: { review: answers[b] } }); });
-    await act(async () => { load.resolve({ data: page({ review: review({ passages: [passage(), FIND] }) }) }); });
+    await act(async () => { load.resolve({ data: page({ review: review() }) }); });
     expect(api.get).toHaveBeenLastCalledWith('/year/2026', { params: { version: 7 } });
     expect(screen.queryByText('Put it back')).toBeNull();
-    expect(screen.getByText('On 10 October it ran.')).toBeInTheDocument();
+    expect(screen.getByText('It runs without you now.')).toBeInTheDocument();
   });
 
 test.each(['Put it back', 'Look back again'])(
   '%s: another version opened before the answer comes is the one on the screen', async (name) => {
     const versions = [{ id: 7, made_at: '2026-12-29T09:20:00Z' }, { id: 1, made_at: '2026-12-28T09:20:00Z' }];
-    await open(page({ added: 12, review: review({ passages: [OUT] }), versions }));
+    await open(page({ added: 12, review: review({ sections: [OUT] }), versions }));
     const [press, load] = [later(), later()];
     api.put.mockReturnValue(press.promise);
     api.post.mockReturnValue(press.promise);
@@ -337,7 +375,7 @@ test('an earlier version is only read', async () => {
   }), '/year/2026?version=7');
   expect(api.get).toHaveBeenCalledWith('/year/2026', { params: { version: '7' } });
   expect(screen.getByText('Open the newest one')).toBeInTheDocument();
-  expect(screen.queryByText("That's not how it was")).toBeNull();
+  expect(screen.queryByText(notThere)).toBeNull();
   expect(screen.queryByText('What shall it be?')).toBeNull();
 });
 
@@ -347,6 +385,14 @@ test('the answer opens the session', async () => {
   await act(async () => { fireEvent.click(screen.getByText('Answer in text')); });
   expect(api.post).toHaveBeenCalledWith('/year/reviews/7/session', { mode: 'text' });
   expect(screen.getByTestId('where')).toHaveTextContent('/node/12');
+});
+
+test('somebody who asked for no questions gets none, and can still go on', async () => {
+  await open(page({ review: review({ question: null }) }));
+  expect(screen.queryByText('What shall it be?')).toBeNull();
+  expect(screen.getByText(/You can talk with Loore about what you want in 2027/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Begin in text' })).toBeInTheDocument();
+  expect(screen.queryByText('Answer in text')).toBeNull();
 });
 
 test('a run that stopped says why; the page is read again when it comes to the front', async () => {
@@ -363,34 +409,18 @@ test('switched off, the page goes Home', async () => {
   expect(screen.getByText('elsewhere')).toBeInTheDocument();
 });
 
-test('a sentence is set in lines that fit', () => {
-  const measure = (s) => s.length;
-  expect(linesOf('one two three four', 9, measure)).toEqual(['one two', 'three', 'four']);
-  expect(linesOf('one\ntwo', 9, measure)).toEqual(['one', 'two']);
+test('what is shown of a long entry begins and ends at whole words', () => {
+  const text = 'wood '.repeat(1000);
+  const [first, last] = around(text, 2500, 2505);
+  expect(first % 5).toBe(0);
+  expect(last % 5).toBe(4);
+  expect([first, last]).toEqual([2100, 2909]);
+  expect(around(text, 0, 5)).toEqual([0, 409]);
+  expect(around(text, 4990, 4999)).toEqual([4590, 5000]);
+  expect(around('short', 0, 5)).toEqual([0, 5]);
+});
+
+test('days and moments as they are shown', () => {
   expect(dayOf('2026-10-10')).toBe('10 October');
-});
-
-test('a sentence without spaces is set in lines too', () => {
-  const measure = (s) => Array.from(s).length;
-  const words = '今年は毎週日曜日に母に電話して、庭の仕事も手伝いたいと思っている。';
-  const lines = linesOf(words, 9, measure);
-  expect(lines.join('')).toBe(words);
-  expect(Math.max(...lines.map(measure))).toBeLessThanOrEqual(9);
-  expect(lines.some((line) => /^[、。]/.test(line))).toBe(false);
-  expect(linesOf('2026年 is 今年', 6, measure)).toEqual(['2026年', 'is 今年']);
-  expect(linesOf('a veryverylong word', 6, measure)).toEqual(['a', 'veryverylong', 'word']);
-  expect(linesOf('a veryverylong word', 6, measure, true)).toEqual(['a very', 'verylo', 'ng', 'word']);
-});
-
-test('a sentence is chosen, changed, and another one chosen', () => {
-  render(<ThemeProvider><YearPicture year={2026} sentences={['It was already running.', 'Two of us.']} /></ThemeProvider>);
-  expect(screen.queryByText('Save the picture')).toBeNull();
-  fireEvent.click(screen.getByText('It was already running.'));
-  expect(screen.getByLabelText('Your sentence')).toHaveValue('It was already running.');
-  expect(screen.getByRole('img')).toHaveAccessibleName('Picture: It was already running. 2026');
-  fireEvent.change(screen.getByLabelText('Your sentence'), { target: { value: ' ' } });
-  expect(screen.getByText('Save the picture')).toBeDisabled();
-  fireEvent.click(screen.getByText('Choose another sentence'));
-  expect(screen.getByText('Two of us.')).toBeInTheDocument();
-  expect(api.post).not.toHaveBeenCalled();
+  expect(momentOf('2026-03-01T08:05')).toBe('Sunday, 1 March 2026, 08:05');
 });

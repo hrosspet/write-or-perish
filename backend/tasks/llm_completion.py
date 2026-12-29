@@ -6415,7 +6415,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # what the session is for. With the turn's notes, made
                     # at every turn, so a quote is gone from here as soon
                     # as its entry is. The licence hears of the entries it
-                    # quotes and of the year itself (with the person's
+                    # was written from and of the year itself (with the person's
                     # corrections and the question) before the key is
                     # chosen below.
                     from backend.utils.year_page import session_note

@@ -31,9 +31,11 @@ def turn(app, keys, monkeypatch):  # noqa: F811
     _db.session.flush()
     row = YearReview(user_id=alice.id, year=2026, state="done",
                      session_node_id=system.id)
-    yp._store(row, {"passages": [{
-        "id": "w1", "part": "wanted", "said": "SAID", "became": "open",
-        "lead": {"node": entry.id, "words": WORDS}, "shown": []}],
+    yp._store(row, {"sections": [{
+        "id": "s1", "kind": "topic", "heading": "The café",
+        "paragraphs": [[{"text": ["SAID ", {"node": entry.id,
+                                            "words": WORDS}],
+                         "rests_on": {str(entry.id): ""}}]]}],
         "question": {"text": "ASKED", "rests_on": [entry.id],
                      "read": {str(entry.id): fingerprint(WORDS)}}})
     _db.session.add(row)
@@ -58,7 +60,7 @@ def test_a_turn_with_a_chat_entry_goes_out_on_the_chat_key(turn):
 
 def test_the_entries_alone_are_enough_for_the_chat_key(turn):
     """The two reports are separate: with a row (wrongly) at train, the
-    quoted entry still decides."""
+    entry the text was written from still decides."""
     run, entry, row = turn
     entry.ai_usage, row.ai_usage = "chat", "train"
     _db.session.commit()

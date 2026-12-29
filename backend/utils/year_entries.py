@@ -12,7 +12,8 @@ start with, deleted entries, tweets a pre-fill brought in after the person
 said no to them, texts Loore drafted for sharing (the public
 node of a share), imported files of which many carry the same day
 (``_export_days``), and inside an entry the text it quotes: lines beginning with
-">" and the {quote:..} / {quote_ext:..} markers.
+">", the {quote:..} / {quote_ext:..} markers, and quotes an export of Loore
+wrote out in full.
 
 ``readable`` is the one rendering of an entry's text here. The model reads
 it, and a quote counts only when it stands in it (``locate``), so nobody
@@ -60,6 +61,15 @@ QUOTED = "[quoted]"
 _MARKERS = re.compile(
     r"\{(?:quote|quote_ext):\d+\}|\{(?:user_[a-z_]+|ca_tweets|news_items)"
     r"(?:\?[^}]*)?\}")
+
+# The first and the last line of a quote or a saved reference that is written
+# out, in an export and as a model reads it (utils/quotes). Others can stand
+# inside it.
+_BEGINS = re.compile(r"\s*(?:--- (?:Quoted from|Saved reference)\b.*---"
+                     r"|<quoted_(?:node|reference)\b[^>]*>)\s*")
+_ENDS = re.compile(r"\s*(?:--- End (?:quote|reference) ---"
+                   r"|</quoted_(?:node|reference)>)\s*")
+_SEE = re.compile(r"\[See node #\d+[^\]]*\]")
 
 
 def zone_of(user):
@@ -206,13 +216,18 @@ def span(user, year):
 
 def readable(content):
     """*content* with everything the entry quotes replaced by [quoted]."""
-    out = []
+    out, depth = [], 0
     for line in (content or "").splitlines():
-        if line.lstrip().startswith(">"):
+        inside = depth
+        if _BEGINS.fullmatch(line):
+            inside = depth = depth + 1
+        elif depth and _ENDS.fullmatch(line):
+            depth -= 1
+        if inside or line.lstrip().startswith(">"):
             if not out or out[-1] != QUOTED:
                 out.append(QUOTED)
             continue
-        out.append(_MARKERS.sub(QUOTED, line))
+        out.append(_SEE.sub(QUOTED, _MARKERS.sub(QUOTED, line)))
     return "\n".join(out).strip()
 
 
@@ -283,12 +298,24 @@ class Entry:
     whole: str = field(default=None, repr=False)
     # Of a long year: only the sentences around what this pattern finds.
     around: object = field(default=None, repr=False)
+    # False: whoever read it found words in it that are not the person's
+    # (text they pasted in, somebody else in the recording). Nothing in it
+    # is quoted.
+    own: bool = True
 
     def render(self):
         w = self.when
         text = excerpt(self.text, self.around) if self.around else self.text
-        return (f"[{self.number}] {w:%A} {w.day} {w:%B %Y, %H:%M}\n"
-                f"{text}")
+        return (f"[{self.number}] {w:%A} {w.day} {w:%B %Y, %H:%M}"
+                + ("" if self.own else " (" + NOT_OWN + ")") + f"\n{text}")
+
+    def quote(self, words):
+        """*words* in the entry's own characters, or None when they don't
+        stand in it word for word or nothing in it may be quoted."""
+        return locate(words, self.text) if self.own else None
+
+
+NOT_OWN = "holds words that are not the person's: quote nothing from it"
 
 
 SENTENCE = re.compile(r"[^.!?\n]*(?:[.!?]+|\n+|$)\s*")
@@ -404,23 +431,37 @@ def render_entries(entries):
     return "\n\n".join(e.render() for e in entries)
 
 
-def period_text(user, year):
-    """"the year 2026", or the dates the readable entries run from and
-    to."""
+def reach(user, year):
+    """The local times of the first and the last readable entry, or
+    None."""
     first, last = own_entries(user, year).with_entities(
         func.min(Node.created_at), func.max(Node.created_at)).one()
-    if first is None:
-        return f"the year {year}"
     zone = zone_of(user)
-    first, last = local(first, zone), local(last, zone)
-    if first.month < YEAR_FIRST_ENTRY_BEFORE_MONTH:
+    return None if first is None else (local(first, zone), local(last, zone))
+
+
+def period_text(user, year):
+    """The dates the readable entries run from and to."""
+    ends = reach(user, year)
+    if ends is None:
         return f"the year {year}"
-    return (f"{first.day} {first:%B} to {last.day} {last:%B %Y}")
+    first, last = ends
+    return f"{first.day} {first:%B} to {last.day} {last:%B %Y}"
+
+
+def clock_text(user):
+    """What a request says about the entries' dates when the person's time
+    zone is not known (no browser has told it, which is stored as UTC)."""
+    if (getattr(user, "timezone", None) or "UTC") != "UTC":
+        return ""
+    return (" Their time zone is not known and the times are in UTC, so an "
+            "entry can carry the day before or after its own. Never name a "
+            "day: write \"in the middle of March\", not \"on 14 March\".")
 
 
 __all__ = [
-    "Entry", "as_they_are_now", "bounds", "collect", "current_year",
-    "files_left_out", "fingerprint", "local", "locate", "may_be_read",
-    "own_entries", "period_text", "readable",
+    "Entry", "as_they_are_now", "bounds", "clock_text", "collect",
+    "current_year", "files_left_out", "fingerprint", "local", "locate",
+    "may_be_read", "own_entries", "period_text", "reach", "readable",
     "render_entries", "span", "zone_of",
 ]

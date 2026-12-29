@@ -107,10 +107,10 @@ def _run(row):
             return "batched"
         entries, left_out = long.entries, work["left_out"]
     before = yp.latest_done(user_id, year)
-    earlier = yp.content_of(before)["passages"] if before else []
+    earlier = yp.content_of(before)["sections"] if before else []
     data = ym.write_year(
         making, entries, left_out, earlier=earlier,
-        whole_now=lambda passages: yp.whole_now(making.user(), passages),
+        whole_now=lambda sections: yp.whole_now(making.user(), sections),
         choose=long and long.choose)
     data["unread"] = bool(long and long.unread())
     may_go_on()

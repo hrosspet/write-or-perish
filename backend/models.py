@@ -2158,8 +2158,8 @@ class UserArtifact(db.Model):
 
 class YearReview(db.Model):
     """One making of a person's year (YEAR_V1, A.232; utils/year_page.py,
-    docs/YOUR-YEAR.md): what they wanted, what happened that they may not
-    have noticed and what kept coming back, each with their own sentences.
+    docs/YOUR-YEAR.md): one text about its main topics, with their own
+    sentences in it.
 
     Append-only like UserArtifact's versions: making the year again adds a
     row, the newest row in state "done" is the one shown, and the person's
@@ -2167,10 +2167,11 @@ class YearReview(db.Model):
     node) are written into a finished row.
 
     Not an artifact: an artifact's text is read as it is stored, and here
-    a quote has to be gone as soon as its entry is deleted, changed or set
-    to None. ``content`` holds the entries' ids beside the words, and
-    utils/year_page.shown() checks each against its entry at every
-    display. Encrypted at rest; private always."""
+    what was written from an entry has to be gone as soon as the entry is
+    deleted, changed or set to None. ``content`` holds the entries' ids
+    beside every piece of the text (utils/year_text), and
+    utils/year_page.shown() looks at each entry at every display.
+    Encrypted at rest; private always."""
     __tablename__ = "year_review"
 
     # "batched": a part of a long year is with the provider as a batch, and
@@ -2197,9 +2198,9 @@ class YearReview(db.Model):
     model_id = db.Column(db.String(64), nullable=True)
     # JSON (utils/year_page), encrypted. NULL until the run is done.
     content = db.Column(db.Text, nullable=True)
-    # The ids of the entries ``content`` quotes or rests on (a JSON list,
-    # ids only): the daily cleanup finds by them, without opening any
-    # year, the ones that quote an entry whose text is gone.
+    # The ids of the entries ``content`` was written from (a JSON list, ids
+    # only): the daily cleanup finds by them, without opening any year, the
+    # ones that tell of an entry whose text is gone.
     quoted_nodes = db.Column(db.Text, nullable=True)
     # The ids of all entries of the year that could be read when this was
     # made (a JSON list, ids only): what is not among them is new

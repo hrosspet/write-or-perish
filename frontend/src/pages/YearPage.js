@@ -1,28 +1,21 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import api from '../api';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
-import YearPicture from '../components/YearPicture';
 import { formatDateTime } from '../utils/date';
 import '../year.css';
 
 /**
- * Your year (YEAR_V1, A.232; docs/YOUR-YEAR.md): Loore looks back at a
- * year with the person, in their own words. What stands here is what the
- * server says may be shown at this moment: it looks at every quoted entry
- * again at each request, so the page asks again when it comes back to the
- * front. The page starts nothing by itself; a finished look back may be
+ * Your year (YEAR_V1, A.232; docs/YOUR-YEAR.md): one text about the
+ * person's year, with their own words in it. What stands here is what the
+ * server says may be shown at this moment: it looks at every entry the text
+ * was written from again at each request, so the page asks again when it
+ * comes back to the front. The page starts nothing by itself; a finished look back may be
  * there already, because Loore made it in advance.
  */
 const POLL_MS = 4000;
 // While a part of a long year is with the provider as a batch, for hours.
 const BATCH_POLL_MS = 60000;
-const BECAME = {
-  happened: 'It happened',
-  changed: 'It became something else',
-  let_go: 'You let it go',
-  open: 'Still open',
-};
 const STEPS = [
   ['reading', 'Reading what you wrote'],
   ['writing', 'Writing'],
@@ -39,6 +32,16 @@ function errorText(err) {
   if (!err || !err.response) return 'Loore did not answer. Try again in a moment.';
   const data = err.response.data;
   return (data && (data.message || data.error)) || 'That did not work. Try again.';
+}
+
+/** "Saturday, 10 October 2026, 21:35" for the server's local time
+ * "2026-10-10T21:35". */
+export function momentOf(iso) {
+  const [day, time] = iso.split('T');
+  const [y, m, d] = day.split('-').map(Number);
+  return `${new Date(y, m - 1, d).toLocaleDateString('en-GB', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  })}, ${time}`;
 }
 
 /** A press and its answer: until the answer is there a second press does
@@ -65,26 +68,124 @@ function usePress() {
   return { busy, problem, press };
 }
 
-const Day = ({ quote }) => (
-  <Link className="year-when" to={`/node/${quote.node_id}`} title="Open the entry">
-    <time dateTime={quote.date}>{dayOf(quote.date)}</time>
-  </Link>
-);
+// Of a long entry this many characters are shown on each side of the quote.
+const AROUND = 400;
 
-const Row = ({ left, children }) => (
-  <div className="year-row"><div>{left}</div><div>{children}</div></div>
-);
+/** Where what is shown of *text* begins and ends: whole words around the
+ * quoted ones (*from*, *to*), or all of it when little would be missing. */
+export function around(text, from, to) {
+  if (text.length <= to - from + 3 * AROUND) return [0, text.length];
+  const first = from > AROUND ? text.slice(0, from - AROUND).search(/\S*$/) : 0;
+  const rest = text.slice(to + AROUND).search(/\s/);
+  return [first, rest < 0 ? text.length : to + AROUND + rest];
+}
 
-const Quote = ({ quote, wish = false }) => (
-  <Row left={<Day quote={quote} />}>
-    <p className={`year-words${wish ? ' year-words-wish' : ''}`}>{quote.words}</p>
-  </Row>
-);
+/** The entry a quote comes from, asked for when it is opened, and shown
+ * below the quote: when, and what stands around the quoted words, which are
+ * set off; all of it on request. *id* names it for the quote it belongs
+ * to. */
+function Entry({ id, reviewId, quote, onClose }) {
+  const [entry, setEntry] = useState(null);
+  const [problem, setProblem] = useState('');
+  const [whole, setWhole] = useState(false);
+  const text = useRef(null);
+  const mark = useRef(null);
+  useEffect(() => {
+    let current = true;
+    api.get(`/year/reviews/${reviewId}/entries/${quote.node_id}`)
+      .then((res) => { if (current) setEntry(res.data); })
+      .catch((err) => { if (current) setProblem(errorText(err)); });
+    return () => { current = false; };
+  }, [reviewId, quote.node_id]);
+  // The whole of a long entry scrolls in its box, to the quoted words.
+  useEffect(() => {
+    if (entry && mark.current) {
+      text.current.scrollTop = mark.current.offsetTop - text.current.offsetTop - 60;
+    }
+  }, [entry, whole]);
+  // The words come with every run of white space as one space.
+  const found = entry && new RegExp(quote.words.split(' ').map(
+    (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')).exec(entry.text);
+  const [from, to] = found ? [found.index, found.index + found[0].length] : [0, 0];
+  const [first, last] = entry ? (whole ? [0, entry.text.length] : around(entry.text, from, to)) : [];
+  return (
+    <span className="year-entry" id={id}>
+      <span className="year-entry-head">
+        <span>{entry ? momentOf(entry.at) : ''}</span>
+        <span>
+          <Link to={`/node/${quote.node_id}`}>Open the entry</Link>
+          <button type="button" className="year-link" onClick={onClose}>Close</button>
+        </span>
+      </span>
+      {problem && <span role="alert">{problem}</span>}
+      {!entry && !problem && <span role="status">Loading the entry…</span>}
+      {entry && (
+        <span className="year-entry-text" ref={text}>
+          {first > 0 && '… '}
+          {entry.text.slice(first, from)}
+          {found && <mark ref={mark}>{found[0]}</mark>}
+          {entry.text.slice(to, last)}
+          {last < entry.text.length && ' …'}
+        </span>
+      )}
+      {entry && last - first < entry.text.length && (
+        <button type="button" className="year-link" onClick={() => setWhole(true)}>Show the whole entry</button>
+      )}
+    </span>
+  );
+}
+
+/** The person's own words inside a sentence. A press opens their entry below
+ * them, after *close*: the quotation mark and what punctuation follows. */
+function Quote({ quote, close, reviewId }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const link = useRef(null);
+  const press = (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;   // a new tab, as any link
+    e.preventDefault();
+    setOpen(!open);
+  };
+  return (
+    <>
+      “<a href={`/node/${quote.node_id}`} className="year-own-words" role="button" ref={link}
+          aria-expanded={open} aria-controls={open ? id : undefined} onClick={press}
+          onKeyDown={(e) => { if (e.key === ' ') press(e); }}>{quote.words}</a>”{close}
+      {open && (
+        <Entry id={id} reviewId={reviewId} quote={quote}
+               onClose={() => { setOpen(false); link.current.focus({ preventScroll: true }); }} />
+      )}
+    </>
+  );
+}
+
+const GONE = 'What stood here is gone, because an entry it was written from was deleted, changed or set to AI usage None.';
+
+/** One paragraph: its pieces, each a list of text and quotes, or null where
+ * something is gone. */
+function Paragraph({ pieces, reviewId }) {
+  const parts = pieces.flatMap((piece, i) => [
+    ...(i ? [' '] : []), ...(piece || [null])]);
+  return (
+    <p>
+      {parts.map((part, i) => {
+        const key = `${i}`;
+        if (part === null) return <span key={key} className="year-gone" title={GONE}>[…]</span>;
+        const before = parts[i - 1];
+        const cut = before && before.words && typeof part === 'string' ? /^[.,:;!?)]*/.exec(part)[0].length : 0;
+        if (typeof part === 'string') return <React.Fragment key={key}>{part.slice(cut)}</React.Fragment>;
+        const next = parts[i + 1];
+        const close = typeof next === 'string' ? /^[.,:;!?)]*/.exec(next)[0] : '';
+        return <Quote key={key} quote={part} close={close} reviewId={reviewId} />;
+      })}
+    </p>
+  );
+}
 
 /** "That's not how it was": the person writes how it was, or takes the
- * passage out. While a field is open the page keeps the version it stands
+ * section out. While a field is open the page keeps the version it stands
  * in (*edit.onWriting*), so what they write stays under what it is about. */
-function Answer({ passage, edit }) {
+function Answer({ section, edit }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const { busy, problem, press } = usePress();
@@ -98,7 +199,7 @@ function Answer({ passage, edit }) {
   }, [open, onWriting]);
 
   const change = (body) => press(async () => {
-    await edit.onChange(passage.id, body);
+    await edit.onChange(section.id, body);
     setOpen(false);
   });
   const save = () => change({ own: text });
@@ -108,10 +209,10 @@ function Answer({ passage, edit }) {
   if (!open) {
     return (
       <div className="year-answer">
-        <button type="button" className="year-link" onClick={() => { setText(passage.own || ''); setOpen(true); }}>
-          {passage.own ? 'Change what you wrote' : "That's not how it was"}
+        <button type="button" className="year-link" onClick={() => { setText(section.own || ''); setOpen(true); }}>
+          {section.own ? 'Change what you wrote' : "That's not how it was"}
         </button>
-        {passage.own && passage.whole && (
+        {section.own && section.paragraphs.length > 0 && (
           <button type="button" className="year-link" disabled={busy} onClick={() => change({ own: '' })}>
             Show Loore's words again
           </button>
@@ -120,11 +221,11 @@ function Answer({ passage, edit }) {
       </div>
     );
   }
-  const id = `year-own-${passage.id}`;
+  const id = `year-own-${section.id}`;
   return (
     <div className="year-correct">
       <label htmlFor={id}>How was it?</label>
-      <textarea id={id} ref={field} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} />
+      <textarea id={id} ref={field} value={text} maxLength={5000} onChange={(e) => setText(e.target.value)} />
       <div className="year-buttons">
         <button type="button" className="year-button" disabled={busy || !text.trim()} onClick={save}>Save</button>
         <button type="button" className="year-button year-button-quiet" disabled={busy} onClick={() => change({ out: true })}>
@@ -142,65 +243,22 @@ function Answer({ passage, edit }) {
   );
 }
 
-/** What was said about it: the person's version in place of Loore's. */
-function Said({ passage }) {
-  if (passage.own) {
-    return (
-      <Row left={<span className="year-when">In your words</span>}>
-        <p className="year-said year-own">{passage.own}</p>
-      </Row>
-    );
-  }
-  if (!passage.said) return null;
-  const became = BECAME[passage.became];
+function Section({ section, reviewId, edit }) {
   return (
-    <Row left={became && <span className="year-when year-became">{became}</span>}>
-      <p className="year-said">{passage.said}</p>
-    </Row>
+    <section>
+      {section.heading && <h2>{section.heading}</h2>}
+      {section.own ? (
+        <>
+          <p className="year-small">In your words</p>
+          <p className="year-own">{section.own}</p>
+        </>
+      ) : section.paragraphs.map((pieces, i) => (
+        <Paragraph key={`${i}`} pieces={pieces} reviewId={reviewId} />
+      ))}
+      {edit && <Answer section={section} edit={edit} />}
+    </section>
   );
 }
-
-function Passage({ passage, edit }) {
-  const answer = edit && (passage.said || passage.own || passage.lead)
-    ? <Answer passage={passage} edit={edit} /> : null;
-  if (passage.part === 'unnoticed') {
-    return (
-      <article className="year-passage">
-        {passage.lead && passage.shown[0] && (
-          <div className="year-pair">
-            {[passage.lead, passage.shown[0]].map((q) => (
-              <div className="year-side" key={q.node_id}>
-                <Day quote={q} />
-                <p className="year-words">{q.words}</p>
-              </div>
-            ))}
-          </div>
-        )}
-        {passage.own && <span className="year-when">In your words</span>}
-        <p className="year-said year-own">{passage.own || passage.said}</p>
-        {answer}
-      </article>
-    );
-  }
-  return (
-    <article className="year-passage">
-      {passage.lead && <Quote quote={passage.lead} wish />}
-      {passage.part === 'returning' && passage.name && (
-        <Row><p className="year-words year-words-wish">{passage.name}</p></Row>
-      )}
-      {passage.part === 'wanted' && <Said passage={passage} />}
-      {passage.shown.map((q) => <Quote key={`${q.node_id} ${q.words}`} quote={q} />)}
-      {passage.part === 'returning' && <Said passage={passage} />}
-      {answer && <Row>{answer}</Row>}
-    </article>
-  );
-}
-
-const PARTS = [
-  ['wanted', 'What you wanted'],
-  ['unnoticed', 'What you may not have noticed'],
-  ['returning', 'What kept coming back'],
-];
 
 function Running({ run, long }) {
   const at = STEPS.findIndex(([key]) => key === run.step);
@@ -232,7 +290,7 @@ const filesLeftOut = ({ files_left_out: files }) => (files
 function Start({ page, onStart, busy }) {
   if (page.kind === 'nothing') {
     return (
-      <p className="year-lead">
+      <p>
         There is not enough of your writing from {page.year} here to look back
         on. {filesLeftOut(page)} Once there is more, this page can do it.
       </p>
@@ -240,7 +298,7 @@ function Start({ page, onStart, busy }) {
   }
   if (page.ai_off) {
     return (
-      <p className="year-lead">
+      <p>
         AI usage is set to None for your account, so no model reads your entries, and Loore does
         not look back. You can change it in <Link to="/account">Account</Link>.
       </p>
@@ -249,25 +307,25 @@ function Start({ page, onStart, busy }) {
   return (
     <>
       {page.kind === 'part' && page.since && (
-        <p className="year-lead">
+        <p>
           Your writing here begins on {dayOf(page.since)}, so this is not a look back on a whole
           year, only on the time since then.
         </p>
       )}
-      <p className="year-lead">
+      <p>
         Loore reads what you wrote and said in {page.year}, your imported posts, notes and
-        documents among it, and shows you in your own words what you wanted, what came of it and
-        what kept coming back. It does not read entries whose AI usage is None, or what others
-        wrote. {filesLeftOut(page)}
+        documents among it, and writes a text about your year: its main topics from beginning to
+        end, with your own words in it. It does not read entries whose AI usage is None, or what
+        others wrote. {filesLeftOut(page)}
       </p>
-      <p className="year-lead year-small">
+      <p className="year-small">
         {page.model
           ? `${page.model}, the model ${page.model_chosen ? 'you chose' : 'Loore answers you with'}, does it.`
           : 'The model Loore answers you with does it.'}{' '}
         {page.long
           ? 'This is a long year. It is read in several parts, so it takes longer, up to half an hour, and counts more toward your usage than a short one.'
           : 'It takes a few minutes and counts toward your usage.'}{' '}
-        What it writes is private, and you can correct it or take it out.
+        What it writes is private, and you can correct each section or take it out.
       </p>
       <div className="year-start">
         <button type="button" className="year-button" disabled={busy} onClick={onStart}>
@@ -278,7 +336,9 @@ function Start({ page, onStart, busy }) {
   );
 }
 
-function Question({ review, canVoice, aiOff }) {
+/** The question the text ends with, and the session that goes on from it.
+ * Somebody who asked Loore not to end with questions has none. */
+function Question({ review, year, canVoice, aiOff }) {
   const navigate = useNavigate();
   const { busy, problem, press } = usePress();
   const goOn = !!review.session;
@@ -290,53 +350,35 @@ function Question({ review, canVoice, aiOff }) {
 
   return (
     <section className="year-question">
-      <h2>{review.question}</h2>
+      {review.question && <p className="year-asked">{review.question}</p>}
       {aiOff ? (
-        <p>AI usage is set to None for your account, so Loore can't answer in a session.</p>
+        <p className="year-small">AI usage is set to None for your account, so Loore can't answer in a session.</p>
       ) : (
         <>
-          <p className="year-lead">
+          <p className="year-small">
             {goOn ? (
               <>You have begun a session about this. What you save from it is in your{' '}
                 <Link to="/artifacts/intentions">Intentions</Link>.</>
             ) : (
-              'Your answer opens a session. If you like, Loore saves what you want into your Intentions, in your words.'
+              <>{review.question ? 'Your answer opens a session.' : `You can talk with Loore about what you want in ${year + 1}.`}{' '}
+                If you like, Loore saves what you want into your Intentions, in your words.</>
             )}
           </p>
           <div className="year-buttons">
             {canVoice && (
               <button type="button" className="year-button" disabled={busy} onClick={() => open('voice')}>
-                {goOn ? 'Go on by voice' : 'Answer by voice'}
+                {goOn ? 'Go on by voice' : `${review.question ? 'Answer' : 'Begin'} by voice`}
               </button>
             )}
             <button type="button" className={`year-button${canVoice ? ' year-button-quiet' : ''}`}
                     disabled={busy} onClick={() => open('text')}>
-              {goOn ? 'Go on in text' : 'Answer in text'}
+              {goOn ? 'Go on in text' : `${review.question ? 'Answer' : 'Begin'} in text`}
             </button>
           </div>
         </>
       )}
       {problem && <p role="alert">{problem}</p>}
     </section>
-  );
-}
-
-function OneSentence({ review, year }) {
-  const [open, setOpen] = useState(false);
-  const sentences = [...new Set(review.passages.filter((p) => !p.out).flatMap(
-    (p) => [p.lead, ...p.shown].filter(Boolean).map((q) => q.words)))];
-  if (!open) {
-    return (
-      <button type="button" className="year-link" onClick={() => setOpen(true)}>
-        Make a picture of one sentence
-      </button>
-    );
-  }
-  return (
-    <>
-      <h2>One sentence</h2>
-      <YearPicture year={year} sentences={sentences} />
-    </>
   );
 }
 
@@ -352,7 +394,9 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
         {review.in_advance && ' It was made in advance and counts toward your usage.'}
       </p>
       <p className="year-small">
-        Each quote is looked up in its entry whenever you open this page. No other user can read it.
+        No other user can read it. Whenever you open this page, Loore looks at the entries it was
+        written from again: what it wrote from one that you deleted, changed or closed to AI is no
+        longer shown.
       </p>
       {review.in_part && (
         <p className="year-small">
@@ -412,14 +456,15 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
   );
 }
 
-/** A passage the person took out, and the way back. */
-function TakenOut({ passage, onChange }) {
+/** A section the person took out, and the way back. */
+function TakenOut({ section, onChange }) {
   const { busy, problem, press } = usePress();
+  const name = section.heading || (section.kind === 'opening' ? 'The opening' : 'A section whose entries are gone');
   return (
     <li>
-      {passage.name || (passage.lead && passage.lead.words) || passage.own || 'A passage whose entry is gone'}{' '}
+      {name}{' '}
       <button type="button" className="year-link" disabled={busy}
-              onClick={() => press(() => onChange(passage.id, { out: false }))}>
+              onClick={() => press(() => onChange(section.id, { out: false }))}>
         Put it back
       </button>
       {problem && <p role="alert">{problem}</p>}
@@ -429,37 +474,32 @@ function TakenOut({ passage, onChange }) {
 
 function Review({ page, review, edit }) {
   const change = review.latest ? edit : null;
-  const stays = review.passages.filter((p) => !p.out);
-  const out = review.passages.filter((p) => p.out);
+  const stays = review.sections.filter((s) => !s.out);
+  const out = review.sections.filter((s) => s.out);
   return (
     <>
       {!review.latest && (
-        <p className="year-lead" role="note">
+        <p className="year-small" role="note">
           This is an earlier version, of {formatDateTime(review.made_at)}.{' '}
           <Link to={`/year/${page.year}`}>Open the newest one</Link>
         </p>
       )}
       {review.something_gone && (
-        <p className="year-lead" role="note">
-          Something that stood here is gone, because an entry it quoted was deleted, changed or
-          set to AI usage None.
+        <p className="year-small" role="note">
+          Something that stood here is gone, because an entry it was written from was deleted,
+          changed or set to AI usage None. […] stands in its place.
         </p>
       )}
-      {PARTS.map(([key, title]) => {
-        const passages = stays.filter((p) => p.part === key);
-        if (!passages.length) return null;
-        return (
-          <section className="year-part" key={key}>
-            <h2>{title}</h2>
-            {passages.map((p) => <Passage key={`${review.id} ${p.id}`} passage={p} edit={change} />)}
-          </section>
-        );
-      })}
+      <article className="year-text">
+        {stays.map((s) => (
+          <Section key={`${review.id} ${s.id}`} section={s} reviewId={review.id} edit={change} />
+        ))}
+      </article>
       {out.length > 0 && change && (
-        <details className="year-foot">
+        <details>
           <summary>What you took out</summary>
           <ul className="year-outs">
-            {out.map((p) => <TakenOut key={`${review.id} ${p.id}`} passage={p} onChange={change.onChange} />)}
+            {out.map((s) => <TakenOut key={`${review.id} ${s.id}`} section={s} onChange={change.onChange} />)}
           </ul>
         </details>
       )}
@@ -575,7 +615,7 @@ export default function YearPage() {
     const mine = ++count.begun;
     let res;
     try {
-      res = await api.put(`/year/reviews/${from}/passages/${id}`, body);
+      res = await api.put(`/year/reviews/${from}/sections/${id}`, body);
     } finally {
       count.over += 1;
     }
@@ -614,9 +654,8 @@ export default function YearPage() {
           {review && (
             <>
               <Review page={page} review={review} edit={{ onChange, onWriting, newer }} />
-              {review.latest && <Question review={review} canVoice={page.can_voice} aiOff={page.ai_off} />}
-              {review.latest && review.passages.length > 0 && (
-                <section className="year-after"><OneSentence review={review} year={page.year} /></section>
+              {review.latest && (
+                <Question review={review} year={page.year} canVoice={page.can_voice} aiOff={page.ai_off} />
               )}
               <Foot page={page} review={review} onStart={onStart} onDelete={onDelete}
                     busy={busy} running={running} />

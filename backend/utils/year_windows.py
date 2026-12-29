@@ -48,6 +48,7 @@ from backend.extensions import db
 from backend.models import APICostLog, User, YearBatchJob, YearReview
 from backend.utils import year_entries as ye
 from backend.utils import year_making as ym
+from backend.utils import year_text as yt
 from backend.utils.llm_batch import (
     BATCH_JOB_MAX_AGE, batch_check_and_collect, batch_submit)
 
@@ -68,6 +69,13 @@ MAX_TOPICS, MAX_NOTES = 10, 60
 MAX_TOLD = 40
 # What the joining request may name.
 JOIN_TOPICS, JOIN_ENTRIES, JOIN_WISHES, JOIN_PAIRS = 8, 25, 12, 8
+# The notes on who people and what things are that the writer gets beside
+# those of the main topics.
+MAX_WHO = 40
+# Of those of the first quarter the later windows get this many.
+TOLD_WHO = 20
+# People with more than one name in the notes, whom the joining request lists.
+JOIN_PEOPLE = 30
 # Of a named entry with more tokens than this the writer gets the sentences
 # around those that were named.
 LONG_ENTRY = 1_500
@@ -78,7 +86,8 @@ MISSING = 4
 # What a failed run read stays for the next one this long.
 KEEP_WORK = timedelta(days=3)
 
-KINDS = {"who": "who or what it is", "wish": "a wish",
+KINDS = {"who": "who or what it is",
+         "before": "how it stood before", "wish": "a wish",
          "came_of": "what came of a wish", "changed": "something changed",
          "aside": "said in passing", "happened": "happened"}
 
@@ -214,7 +223,7 @@ class LongYear:
                 "year_window", part=i + 1, parts=self.parts,
                 earlier=_told(self.found()) if i >= self.first else "",
                 max_topics=MAX_TOPICS, max_notes=MAX_NOTES),
-            self.making.period()), {str(e.number): _mark(e) for e in part}
+            self.making.reader()), {str(e.number): _mark(e) for e in part}
 
     def read(self):
         """Read what is not read yet. False when a batch is out: the run
@@ -249,7 +258,7 @@ class LongYear:
             return messages
         with self.making.app.app_context():
             try:
-                return self.making.ask(build, is_notes, once=True) or {}, \
+                return self.making.ask(build, notes_in, once=True) or {}, \
                     carried
             except ym.YearFailed as e:
                 if e.code not in ("declined", "no_answer"):
@@ -343,13 +352,18 @@ class LongYear:
         """The notes as far as they hold at this moment: {"topics":
         [{"part", "name", "about", "notes"}], "wishes": {number of an
         entry: {"entry", "words", "about"}}, "entries": {number: entry}}.
-        A note is {"numbers", "kind", "text", "quotes", "of", "when"}."""
+        A note is {"numbers", "kind", "text", "quotes", "of", "when"}.
+        An entry whose window found words in it that are not the person's
+        is there with ``own`` False: no quote of it counts."""
         answers = sorted((int(i), a) for i, a in list(
             self.work["answers"].items()) if a)
         now = {e.number: e for e in self.making.now(
             [self.by_number[n] for n in sorted(_named(answers))
              if n in self.by_number])
             if self.work["read"].get(str(e.number)) == _mark(e)}
+        for n in self.not_own():
+            if n in now:
+                now[n] = replace(now[n], own=False)
         out = {"topics": [], "wishes": {}, "entries": now}
         for i, answer in answers:
             room = MAX_NOTES
@@ -375,6 +389,12 @@ class LongYear:
                     note["of"] = None
         return out
 
+    def not_own(self):
+        """The numbers of the entries in which a window found words that
+        are not the person's."""
+        return {n for a in list(self.work["answers"].values()) if a
+                for n in yt.known_numbers(a.get("not_own"), self.by_number)}
+
     def _joined(self):
         """(found, the joining request's answer about it)."""
         found = {}
@@ -382,25 +402,27 @@ class LongYear:
         def messages():
             found.clear()
             found.update(self.found())
+            if not found["topics"]:
+                return None
             return one_block(ym.prompt_text(
                 "year_join", parts=self.parts, noted=_noted(found["topics"]),
                 max_topics=JOIN_TOPICS, max_entries=JOIN_ENTRIES,
-                max_wishes=JOIN_WISHES, max_together=JOIN_PAIRS),
-                self.making.period()) if found["topics"] else None
-        answer = self.making.ask(messages, lambda a: isinstance(
-            a.get("topics"), list), once=True)
+                max_wishes=JOIN_WISHES, max_together=JOIN_PAIRS,
+                max_people=JOIN_PEOPLE), self.making.reader())
+        answer = self.making.ask(messages, notes_in, once=True)
         return found, answer or {}
 
     def choose(self):
-        """(the entries the writer reads, notes), where notes(sent) is what
-        it is told beside the entries *sent* of a request."""
+        """(the entries the writer reads, notes), where notes(sent) gives
+        what it is told beside the entries *sent* of a request, and
+        {number: entry} of those the notes were made from."""
         found, joined = self._joined()
         known = {n for t in found["topics"] for note in t["notes"]
                  for n in note["numbers"]}
 
         def numbers(value, limit):
             return list(dict.fromkeys(
-                ym.known_numbers(value, known)))[:limit]
+                yt.known_numbers(value, known)))[:limit]
         topics = [(_line(raw.get("name"), 80),
                    numbers(raw.get("entries"), JOIN_ENTRIES))
                   for raw in _dicts(joined.get("topics"))[:JOIN_TOPICS]]
@@ -408,9 +430,11 @@ class LongYear:
             numbers([raw.get("wish")], 1)
             + numbers(raw.get("with"), JOIN_ENTRIES)))
             for raw in _dicts(joined.get("wishes"))[:JOIN_WISHES]]
-        pairs = [numbers(pair, 2) for pair in ym.as_list(
+        pairs = [numbers(pair, 2) for pair in yt.as_list(
             joined.get("together"))[:JOIN_PAIRS]]
-        words = _words(found)
+        people = [p for raw in _dicts(joined.get("people"))[:JOIN_PEOPLE]
+                  if (p := _person(raw, known))]
+        words, not_own = _words(found), self.not_own()
         chosen, room = {}, ym.DIRECT_TOKENS
 
         def take(entries, limit):
@@ -418,7 +442,8 @@ class LongYear:
             for e in entries:
                 size = self.making.size(e)
                 if e.number not in chosen and size <= min(room, limit):
-                    chosen[e.number] = e
+                    chosen[e.number] = replace(
+                        e, own=e.number not in not_own)
                     room -= size
                     limit -= size
 
@@ -441,9 +466,8 @@ class LongYear:
         take(named([ym.evenly(sorted(known))]), room)
 
         def notes(sent):
-            there = {e.number for e in sent}
             return _for_the_writer(self.found(), topics, wishes + pairs,
-                                   there)
+                                   {e.number for e in sent}, people)
         return [chosen[n] for n in sorted(chosen)], notes
 
     def _cut(self, entry, words):
@@ -455,20 +479,22 @@ class LongYear:
             for w in words)))
 
 
-def one_block(text, period):
-    """A request no other one begins with: the reader's prompt and one
+def one_block(text, reader):
+    """A request no other one begins with: the *reader*'s prompt and one
     text. One block, because a batch request at Anthropic carries only the
     first (llm_batch._convert_messages_for_anthropic)."""
     return [
-        {"role": "system", "content": [{"type": "text", "text":
-         ym.prompt_text("year_reader", period=period).strip()}]},
+        {"role": "system", "content": [{"type": "text", "text": reader}]},
         {"role": "user", "content": [
             {"type": "text", "text": text.strip()}]}]
 
 
-def is_notes(answer):
-    """Whether *answer* is one to prompts/year_window.txt."""
-    return isinstance(answer.get("topics"), list)
+def notes_in(content):
+    """The answer to prompts/year_window.txt, or year_join.txt, in a
+    reply, or None."""
+    answer = ym.json_in(content)
+    return answer if answer and isinstance(answer.get("topics"), list) \
+        else None
 
 
 def _mark(entry):
@@ -477,7 +503,7 @@ def _mark(entry):
 
 
 def _dicts(value):
-    return [v for v in ym.as_list(value) if isinstance(v, dict)]
+    return [v for v in yt.as_list(value) if isinstance(v, dict)]
 
 
 def _line(value, limit):
@@ -503,19 +529,35 @@ def _named(value):
 def _note(raw, now):
     """A model's note as ``found`` gives it, or None when it is empty, or
     names no entry or one that is not there as it was read."""
-    numbers = ym.known_numbers(raw.get("entries"), now)
+    numbers = yt.known_numbers(raw.get("entries"), now)
     text = _line(raw.get("note"), 600)
     if not text or not numbers or len(numbers) != len(
-            ym.as_list(raw.get("entries"))):
+            yt.as_list(raw.get("entries"))):
         return None
     quotes = [q for r in _dicts(raw.get("quotes"))
-              if (q := ym.quote_of(r, now))]
+              if (q := yt.quote_of(r, now))]
     kind = raw.get("kind") if raw.get("kind") in KINDS else "happened"
-    of = ym.known_numbers([raw.get("of")], now)
+    of = yt.known_numbers([raw.get("of")], now)
     return {"numbers": sorted(set(numbers)), "text": text, "quotes": quotes,
             "kind": "happened" if kind == "wish" and not quotes else kind,
             "of": of[0] if of and kind == "came_of" else None,
             "when": now[min(numbers)].when}
+
+
+def _person(raw, known):
+    """Somebody with more than one name, or whom one can take for somebody
+    else, as the joining request wrote them down: {"text", "numbers"}, or
+    None when it does not say from which notes."""
+    numbers = yt.known_numbers(raw.get("entries"), known)
+    name = _line(raw.get("name"), 60)
+    also = [a for v in yt.as_list(raw.get("also")) if (a := _line(v, 60))]
+    who = _line(raw.get("who"), 200)
+    if not name or not (also or who) or not numbers or len(numbers) != len(
+            yt.as_list(raw.get("entries"))):
+        return None
+    return {"numbers": set(numbers), "text": name + (
+        f" (also {', '.join(also[:10])})" if also else "")
+        + (f": {who}" if who else "")}
 
 
 def _first_sentence(words):
@@ -542,6 +584,11 @@ def _told(found):
     out = ["\nThe topics of the first part of the year so far:\n"
            + "\n".join(f"- {name}" + (f" ({about})" if about else "")
                        for name, about in topics.items())]
+    who = [n["text"] for t in found["topics"] for n in t["notes"]
+           if n["kind"] == "who"][:TOLD_WHO]
+    if who:
+        out.append("Who and what stands in it. Use the same names:\n"
+                   + "\n".join(f"- {text}" for text in who))
     wishes = sorted(found["wishes"].items())
     if len(wishes) > MAX_TOLD:
         first = MAX_TOLD // SHARES
@@ -582,30 +629,46 @@ WRITER_NOTES = (
     "where a part of an entry was left out; it is never part of a quote."
     "\n\n"
     "All entries of the year were read before, and notes were taken. These "
-    "are the notes on its main topics, with the numbers of their entries. "
-    "Quote only from entries you see.\n\n")
+    "are the notes on its main topics, with the numbers of their entries. A "
+    "sentence may be written from a note, and then names the entries of the "
+    "note. Quote only from entries you see.\n\n")
 
 
-def _for_the_writer(found, topics, together, there):
-    """The notes of the main *topics*, those of a topic in the order of
-    time, and the entries that were found to belong *together*. A sentence
-    of the person's only from an entry the request carries (*there*)."""
-    notes = [n for t in found["topics"] for n in t["notes"]]
-    out = []
+def _for_the_writer(found, topics, together, there, people=()):
+    """(what the writer is told, {number: entry} of the notes in it): the
+    notes of the main *topics*, those of a topic in the order of time; who
+    people are; *people* with more than one name; and the entries that were
+    found to belong *together*. A sentence of the person's only from an
+    entry the request carries (*there*)."""
+    notes = sorted((n for t in found["topics"] for n in t["notes"]),
+                   key=lambda n: n["when"])
+    out, told = [], []
+
+    def block(title, some):
+        if some:
+            told.extend(some)
+            out.append(title + "\n" + "\n".join(_as_line(
+                n, [q["words"] for q in n["quotes"] if q["number"] in there])
+                for n in some))
     for name, numbers in topics:
-        lines = [_as_line(n, [q["words"] for q in n["quotes"]
-                              if q["number"] in there])
-                 for n in sorted(notes, key=lambda n: n["when"])
-                 if set(n["numbers"]) & set(numbers)]
-        if lines:
-            out.append(name + "\n" + "\n".join(lines))
+        block(name, [n for n in notes if set(n["numbers"]) & set(numbers)])
+    block("Who else and what else is in the entries:",
+          [n for n in notes if n["kind"] == "who"
+           and not any(n is t for t in told)][:MAX_WHO])
+    names = [p["text"] for p in people
+             if p["numbers"] <= set(found["entries"])]
+    if names:
+        out.append("The names in the notes:\n"
+                   + "\n".join(f"- {name}" for name in names))
     lines = [", ".join(f"[{n}]" for n in some if n in there)
              for some in together if len(there & set(some)) > 1]
     if lines:
         out.append("Entries that belong together, each line a wish and what "
                    "bears on it, or two that say something side by side. "
                    "See for yourself whether it is so:\n" + "\n".join(lines))
-    return WRITER_NOTES + "".join(part + "\n\n" for part in out)
+    return WRITER_NOTES + "".join(part + "\n\n" for part in out), {
+        number: found["entries"][number]
+        for n in told for number in n["numbers"]}
 
 
 # ── The batches (made in advance) ───────────────────────────────────────
@@ -689,10 +752,10 @@ def _read_items(job, results, answers):
                 request_type=ym.REQUEST_TYPE, request_ref=item["cost_ref"],
                 **llm_cost_log_fields(item["model_id"], result,
                                       batch=True)))
-        answer = ym.json_in(result.get("content")) if result else None
+        answer = notes_in(result.get("content")) if result else None
         if item["custom_id"] in blocked or (result and is_refused(result)):
             item["outcome"], answers[window] = "declined", None
-        elif answer is not None and is_notes(answer):
+        elif answer is not None:
             item["outcome"], answers[window] = "read", answer
         else:
             item["outcome"] = "failed"

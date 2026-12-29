@@ -60,7 +60,8 @@ def year_of(user, tokens):
     return count
 
 
-ENTRY = re.compile(r"^\[(\d+)\] \w+ \d+ \w+ \d{4}, \d\d:\d\d\n", re.M)
+ENTRY = re.compile(r"^\[(\d+)\] \w+ \d+ \w+ \d{4}, \d\d:\d\d(?: \(.+\))?\n",
+                   re.M)
 
 
 def entries_in(text):
@@ -84,6 +85,7 @@ class Reader:
     def __init__(self, monkeypatch, fails=()):
         self.windows, self.told, self.joins = [], [], []
         self.writers, self.texts, self.options = [], [], []
+        self.checked = []
         # {number of the window: what it does instead of answering}
         self.fails = dict(fails)
         self.live = []
@@ -107,12 +109,11 @@ class Reader:
             return self.window(int(part[1]) - 1, text)
         if "This time you do not see the entries" in text:
             return self.join(text)
-        if 'PART 1, "wanted"' in text:
+        if 'Then write "Your 2026"' in text:
             return self.write(text)
-        ids = re.findall(r"^\[?([wnrq]\d)", text, re.M)
-        return {"unnoticed": [], "texts": [
-            {"id": i, "said": "It has its second door since November."}
-            for i in ids or ["w1"]]}
+        self.checked.append(text)
+        return {"pieces": dict.fromkeys(
+            re.findall(r"^\((\d+)\) ", text, re.M), "ok"), "join": []}
 
     def window(self, i, text):
         fail = self.fails.pop(i, None)
@@ -153,11 +154,11 @@ class Reader:
         def where(words):
             return next((n for n, t in there.items() if words in t), None)
         wish, door = where(WISH), where(DOOR)
-        return {"wanted": [{
-            "wish": q(wish or 1, WISH), "became": "happened" if door
-            else "open", "said": "It has its second door since November.",
-            "shown_by": [q(door, DOOR)] if door else []}],
-            "unnoticed": [], "returning": None, "question": None}
+        said = [f"{before}: [[{n}|{words}]] {{{n}}}" for before, n, words in (
+            ("You wanted a door", wish, WISH), ("Later", door, DOOR)) if n]
+        return "## The greenhouse\n\n" + (
+            " ".join(said) or f"It rained. {{{min(there)}}}"
+        ) + "\n\nQuestion: none"
 
 
 def result(answer, **more):
@@ -249,10 +250,9 @@ def on_the_button(user):
 
 
 def is_whole(user):
-    page = yp.shown(user, row_of(user))
-    [wish] = page["passages"]
-    return (wish["lead"]["words"], [s["words"] for s in wish["shown"]]) == (
-        WISH, [DOOR])
+    [section] = yp.shown(user, row_of(user))["sections"]
+    return yp.plain_text(section).startswith(
+        f"You wanted a door: \u201c{WISH}\u201d Later: \u201c{DOOR}\u201d")
 
 
 # ── Sizes ───────────────────────────────────────────────────────────────
@@ -275,6 +275,8 @@ def check_windows(reader, count, parts):
     # later, and the sentence in passing; and it is one request's size.
     [writer] = reader.writers
     assert all(s in writer for s in (WISH, DOOR, ASIDE, "Note on"))
+    # The second reader has the notes too.
+    assert "Note on" in reader.checked[0]
     assert len(entries_in(writer)) < count
 
 
@@ -740,8 +742,8 @@ def test_the_command_tells_sizes_and_both_costs(
     assert 1_500_000 < one["tokens"] < 1_610_000
     # By hand: 16 windows and 16 answers, the joining request, the writer
     # and the second reader.
-    assert one["button"] / 1e6 == pytest.approx(9.1, abs=0.1)
-    assert one["ahead"] / 1e6 == pytest.approx(5.1, abs=0.1)
+    assert one["button"] / 1e6 == pytest.approx(9.4, abs=0.1)
+    assert one["ahead"] / 1e6 == pytest.approx(5.3, abs=0.1)
     Node.query.update({"created_at": Node.created_at})
     lately = Node.query.order_by(Node.id.desc()).first()
     lately.created_at = datetime.utcnow()
@@ -768,3 +770,101 @@ def test_a_note_holds_only_with_entries_and_words_that_are_there(app):
         assert yw._note({**one, **bad}, now) is None
     assert yw._named([{"topics": [{"notes": [{"entries": ["12", 7, None],
                                               "of": 3}]}]}]) == {3, 7, 12}
+
+
+def test_the_writer_may_write_from_a_note():
+    """Also about an entry that is not in its request; and it is told who
+    people are."""
+    from backend.tests.test_your_year import _entry
+    from backend.utils import year_text as yt
+    entries = {n: _entry(n, f"Entry {n}. The hall is cold.")
+               for n in range(1, 6)}
+
+    def noted(kind, number, *more):
+        return {"kind": kind, "numbers": [number, *more], "of": None,
+                "text": f"Note on {number}.", "when": entries[number].when,
+                "quotes": [{"number": number, "words": "The hall is cold."}]}
+    found = {"entries": entries, "topics": [{"notes": [
+        noted("happened", 1, 2), noted("happened", 3)]}, {"notes": [
+            noted("who", 4), noted("who", 1)]}]}
+    text, known = yw._for_the_writer(found, [("the hall", [1])], [[1, 5]],
+                                     {1})
+    assert sorted(known) == [1, 2, 4]
+    hall, who = text.split("Who else and what else is in the entries:")
+    assert "[1, 2] 1 January (happened): Note on 1." in hall
+    assert "Note on 4." in who and "Note on 1." not in who
+    # A sentence of theirs only from an entry the request carries.
+    assert hall.count('"The hall is cold."') == 2 and "cold" not in who
+    piece = yt.looked_up({"parts": ["Two saw it."], "numbers": [2]}, known)
+    assert piece["faults"] == []
+    assert yt.looked_up({**piece, "numbers": [3]}, known)["faults"]
+
+
+def test_words_that_are_not_the_persons_are_told_and_never_quoted(
+        app, ready, year, monkeypatch):  # noqa: F811
+    """A window names the entries that hold somebody else's words: the
+    writer is told of them, and code refuses every quote from one."""
+    reader, _provider = year
+    year_of(ready, 150_000)
+    seen = []
+    window = reader.window
+
+    def with_foreign(i, text):
+        answer = window(i, text)
+        seen.extend(n for n, t in entries_in(text).items() if DOOR in t)
+        return {**answer, "not_own": [str(n) for n in seen] + [99999]}
+    monkeypatch.setattr(reader, "window", with_foreign)
+    assert on_the_button(ready) == "done"
+    [door] = seen
+    [writer] = reader.writers
+    # Told as a fact, without the sentence, in the notes.
+    assert f"Note on {door}." in writer
+    assert f"Note on {door}. \"" not in writer
+    assert re.search(rf"^\[{door}\] .* \(holds words that are not the "
+                     r"person's: quote nothing from it\)$", writer, re.M)
+    # The played writer quoted it all the same.
+    [checked] = reader.checked
+    assert "stand in an entry that holds other people's words too" in checked
+    [section] = yp.shown(ready, row_of(ready))["sections"]
+    text = yp.plain_text(section)
+    assert WISH in text and DOOR not in text
+
+
+def test_the_parts_know_each_others_names(
+        app, ready, year, monkeypatch):  # noqa: F811
+    """The later windows hear who was named before them, and the writer who
+    has more than one name, as long as the notes behind it hold."""
+    reader, _provider = year
+    year_of(ready, 150_000)
+    window, join, windows, first = reader.window, reader.join, [], []
+
+    def with_who(i, text):
+        answer = window(i, text)
+        windows.append(text)
+        number = min(entries_in(text))
+        first.append(number)
+        answer["topics"][0]["notes"].append(
+            {**note("who", number, None), "note": f"Marit {i} is a friend."})
+        return answer
+
+    def with_people(text):
+        return {**join(text), "people": [
+            {"name": "Marit", "also": ["Maret", "Merit"], "who": "a friend",
+             "entries": first[:2]},
+            {"name": "Tom", "also": ["Thom"], "entries": [first[0], 99999]},
+            {"name": "Eva", "also": ["Ewa"], "entries": []},
+            {"name": "Quentin", "entries": first[:1]}, "x", None]}
+    monkeypatch.setattr(reader, "window", with_who)
+    monkeypatch.setattr(reader, "join", with_people)
+    assert on_the_button(ready) == "done"
+    assert "Marit 0 is a friend." not in windows[0]
+    assert "- Marit 0 is a friend." in windows[1]
+    [writer] = reader.writers
+    assert ("The names in the notes:\n- Marit (also Maret, Merit): a friend"
+            "\n\n") in writer
+    assert not re.search("Thom|Ewa|Quentin", writer)
+    # One of its entries is gone: so is the name.
+    found = {"entries": {}, "topics": []}
+    told, _known = yw._for_the_writer(found, [], [], set(), [
+        {"numbers": {1}, "text": "Marit"}])
+    assert "Marit" not in told

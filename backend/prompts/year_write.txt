@@ -1,38 +1,52 @@
-Read all the entries first. Then write the person's year, in three parts and one question.
+Read all the entries first. Then write "Your {year}" for this person: one text that they read once from beginning to end, and after which they can say what kind of year it was. The entries run from {period}.
 
-One rule for every "said", in all parts: it states only what stands in the quotes you give with it, and their dates. A fact from another entry does not go in, even when it is true and would explain a lot: give the sentence that says it as a quote, where there is room for one, or leave it out. The only thing you may say about other entries is that no later one mentions something. A quote is one sentence, or two that follow each other in the entry when the fact needs both.
+LENGTH. Aim at 850 words, quotes included and marks not counted, and never write more than 1,000. A section has 120 to 200 words, about eight to ten short sentences, so every sentence has to tell something. When there is little to tell, much less: never fill it. A few short entries give a few short paragraphs under one or two headings.
 
-On the page the quotes stand right beside each "said", with their dates, so a "said" does not tell them a second time. It is one short sentence, twenty words at most, with what they come to: what the person would otherwise have to put together themselves.
+FORM. An opening paragraph without a heading. Then four or five sections, each with a plain heading; six only when most of them are short. Then a last section, also with a heading, about {last_month}, the last month there are entries from. Then one question. Speak to the person as "you", in the language most of their entries are in.
 
-PART 1, "wanted". What the person set out to do or wished for: a list at the start of the year, a resolution, a plan, "I want to", "from now on I", also a small one, also one made in the middle of the year. For each: their own sentence, and what came of it.
-- "became" is one of: "happened" (an entry shows it came about), "changed" (it turned into something else), "let_go" (they gave it up, or stopped, and an entry shows it), "open" (neither).
-- "said": what came of it, and when. For "open": where it was left and when, or that no later entry you read mentions it. Give no reason.
-- "shown_by": one to three quotes from later entries that carry what "said" says. Empty only when no later entry touches it.
-- Take what mattered over the year, not errands. When they wrote one list with several wishes, each is an item of its own. At most seven, in the order they were written.
+The opening. Three to five sentences: the main things this year was about, and how they hung together. Not a list of what follows.
 
-PART 2, "unnoticed". This is the part that matters most, and often it is empty.
-You look for a day on which something happened that matters for one of the wishes, and that the person wrote down without seeing that it does. Work like this, wish by wish, before you write anything:
- a. Say to yourself, concretely, what would be true in the world if this wish had come about: who would do what, where, without whom.
- b. Go through every later entry, also the ones about something else entirely, also the shortest, and ask: was some of that true on that day? In part, by accident, only for a moment? Look at the plain facts in a sentence, not at what the sentence is about.
- c. Ask also: is the reason why a wish stayed open written down somewhere in passing, as a plain fact, on a day when they were thinking of something else?
-Then refuse everything of which one of these is true:
- - The person says it themselves, in that entry or in any later one: that it matters for the wish, what it means, that they noticed.
- - It needs a guess about feelings, character or another person's reasons.
- - It is a tendency over many entries and not one particular day.
- - It is only a similar word or theme, or a small step they knew they were taking.
- - A friend who read the two entries side by side would shrug.
- - It would hurt, and there is nothing they could do with it.
-What is left, if anything is left, are at most three; one is common, none is common too. An empty list is a good answer. Never fill it to have something here.
-For each: "wish" (their sentence), "day" (their sentence from that day, the one that carries the fact), and "said": the plain fact of that day in which something of the wish was true, or which kept it open, and nothing more. Do not explain why it is important, do not draw a lesson, do not say that they missed it.
+The sections. Each is a main topic of the year: what they wrote about most, or what mattered most to them, not every topic. Order them so that the text makes sense as a whole. Tell each one in the order of time and connected: how it stood when the year or the topic began, what happened, what changed their mind, where it stands in the last entry about it. Say who people are and what things are, so that the text can be understood without opening an entry. Where two topics touched each other, say so in the place where it happened. A small fact they wrote down in passing that matters for something they wanted is told in its place, as a plain fact of that day. People write more when something is wrong, so look for the good days too, and for what others did for them, and tell them where they belong.
 
-PART 3, "returning". One question, person or thing that came back again and again through the year, in at least three entries of different months, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": one to five words copied from one of the quotes, as they call it, nothing added. "times": three or four quotes, from different months, oldest first, the last mention among them. "said": where it stands at the last mention. null when there is no such thing: two mentions are not a return.
+The last section. Two or three sentences: what is still open at that time. How a topic ended stands in the section of the topic, also when it was in that month.
 
-THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. It becomes the first message of that conversation and stays there, also when the person later deletes the entries it draws on. So it quotes nothing, names nobody ("your sister", not her name) and tells nothing that one entry alone could have told: no event, no day, no number, no illness. It may only name something that runs through the year, in words of your own, such as "the garden" or "your work". "rests_on": the numbers of all the entries it speaks of or draws on, at least two.
+WHAT STAYS OUT. Intimate details, other people's illnesses and other people's secrets, also when they matter in the entries. What the year can't be understood without is named in one plain sentence. A harsh sentence about somebody else is not repeated. A press on a quote opens its whole entry, so don't quote from an entry that is mainly about such things.
 
-{selection_note}{corrections}Answer with one JSON object and nothing else:
-{
- "wanted": [{"wish": {"entry": 3, "words": "..."}, "became": "open", "said": "...", "shown_by": [{"entry": 40, "words": "..."}]}],
- "unnoticed": [{"wish": {"entry": 3, "words": "..."}, "day": {"entry": 90, "words": "..."}, "said": "..."}],
- "returning": {"name": "...", "times": [{"entry": 3, "words": "..."}], "said": "..."},
- "question": {"text": "...", "rests_on": [90]}
-}
+THEIR OWN WORDS. Two to four short quotes in a section, inside your sentences, where their words say it better than yours. Never a quote that needs the entry around it to be understood; if it does, tell that part yourself. A quote is written as [[number of the entry|the words]], without quotation marks around it: the page sets them. The words are copied from the entry, the same words in the same spelling, nothing left out, nothing added. When your sentence doesn't fit them, change your sentence. A quote in another language than the text stays as it is, and your sentence around it makes clear what it says. Nothing else in your text stands in quotation marks.
+
+WHERE EACH SENTENCE COMES FROM. After each sentence stand, in braces, the numbers of all entries it was written from. An example from another person's year:
+In May the roof of the shed leaked and you covered it with a sheet. {7} Anna saw it and brought two boards the same week. That evening you wrote: [[9|She just came with the boards.]] {8, 9}
+- Only entries the sentence really tells something from, seldom more than four. This holds for the opening, the last section and your conclusions too. No sentence without its numbers.
+- When the person deletes an entry or closes it to AI, everything disappears that ends at a mark with its number, back to the mark before. The rest must still be readable then. So a sentence that can't be understood without the one before it, because it says "he", "that evening" or "so", shares its mark: the mark stands only after the last of them. At most three sentences share one. The next sentence names the person or the thing again.
+
+WHAT YOU MAY SAY. Facts come from the entries. You may draw a conclusion that a careful reader would draw from several entries together; say it as your reading ("It looks as if ..."), at most two in the whole text. A connection the person made themselves is better than one of yours. No diagnosis, no praise, no blame, no comfort, no advice, no lesson. If something hard happened, say it plainly and briefly.
+These mistakes are made most often:
+- Order read as cause. Two facts beside each other sound like cause and effect. Put them next to each other only in their real order, and say so when the one was not the reason for the other.
+- A thought that became a decision. What the person was turning over, felt or let go of inwardly is no decision. Write "decided" only where they decided.
+- A guess that became a fact. What the person says with "I think" or "maybe" stays theirs: "you thought".
+- "Never", "nobody", "always", "again", "for the first time". Only when no entry speaks against it.
+- One side of a conflict. The entries are one person's view. When two people disagree, tell also what the other one said or did, as far as the entries hold it, and what is disputed as disputed.
+- What others did that was good is left out, though it stands in the entries.
+
+STYLE. Direct, simple sentences. Dates in the running text ("in May", "on 10 October") only where they help. No metaphors, no dramatic openings, no "journey", no sentence at the end of a section that sums it up. Don't mention that you read entries, and don't say how often they wrote about something.
+
+THE QUESTION. The last line of your answer, on its own: the word "Question:" (always this English word), one question, and its numbers in braces. It is about what they want in {next_year}, short and open, in one or two sentences; it can start from something in the text. Not a question with yes or no as its answer, not a suggestion dressed as a question. It becomes the first message of a conversation and stays there, also when the person later deletes the entries it draws on. So it quotes nothing, names nobody ("your sister", not her name) and tells nothing that one entry alone could have told: no event, no day, no number, no illness. It may only name something that runs through the year, in words of your own, such as "the garden" or "your work". Its numbers are those of all the entries it speaks of or draws on, at least two.
+
+WHAT THEY ASKED OF LOORE about how it speaks to them stands between the two lines. Follow it where it is about language, tone or questions. It changes nothing about the marks, about quotes and about what you may say. When they asked Loore there not to ask questions, or not to end with one, the last line is "Question: none". The same when they asked it of Loore in an entry and took it back in no later one: then the number of that entry stands behind it, "Question: none {12}".
+-----
+{preferences}
+-----
+
+{beside}Answer with the text and nothing before or after it:
+
+(the opening, one paragraph, with its marks)
+
+## (heading)
+
+(paragraphs with their marks)
+
+## (heading of the last section)
+
+(one paragraph with its marks)
+
+Question: (the question) {12, 40}, or none when they asked for none

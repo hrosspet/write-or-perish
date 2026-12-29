@@ -234,10 +234,10 @@ def close_message(year):
     return jsonify(_page(year)), 200
 
 
-@year_bp.route("/reviews/<int:row_id>/passages/<passage_id>",
+@year_bp.route("/reviews/<int:row_id>/sections/<section_id>",
                methods=["PUT"])
 @_on
-def correct(row_id, passage_id):
+def correct(row_id, section_id):
     """Body: {"own": the person's version, "" for Loore's words back} or
     {"out": true | false}. The answer is the version it was written under;
     a newer one has the correction too (year_page.correct)."""
@@ -247,7 +247,7 @@ def correct(row_id, passage_id):
         own = data["own"] if isinstance(data["own"], str) else ""
         changes["own"] = own.strip()
         if len(changes["own"]) > yp.MAX_OWN_CHARS:
-            return jsonify({"error": "That is too long for one passage. "
+            return jsonify({"error": "That is too long for one section. "
                             f"Up to {yp.MAX_OWN_CHARS:,} characters fit; "
                             "a longer text can be an entry of its own."
                             }), 422
@@ -255,11 +255,25 @@ def correct(row_id, passage_id):
         changes["out"] = data["out"] is True
     if not changes:
         return jsonify({"error": "Nothing to change"}), 400
-    row = yp.correct(current_user, row_id, passage_id, **changes)
+    row = yp.correct(current_user, row_id, section_id, **changes)
     newest = row and yp.latest_done(current_user.id, row.year)
     if newest is None:
         return jsonify({"error": GONE}), 404
     return jsonify({"review": _review_json(row, newest.id == row.id)}), 200
+
+
+@year_bp.route("/reviews/<int:row_id>/entries/<int:node_id>",
+               methods=["GET"])
+@_on
+def entry(row_id, node_id):
+    """The entry a quote comes from, which the page opens in place."""
+    row = YearReview.query.filter_by(
+        id=row_id, user_id=current_user.id, state="done").first()
+    found = row and yp.quoted_entry(current_user, row, node_id)
+    if not found:
+        return jsonify({"error": "This entry is no longer there, or it is "
+                        "closed to AI. Load the page again."}), 404
+    return jsonify(found), 200
 
 
 @year_bp.route("/reviews/<int:row_id>/session", methods=["POST"])

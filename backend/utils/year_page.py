@@ -1,16 +1,18 @@
 """Your year as it is stored, shown and corrected (YEAR_V1, A.232;
-docs/YOUR-YEAR.md). The making is utils/year_making, what is read
-utils/year_entries.
+docs/YOUR-YEAR.md). The making is utils/year_making, the text and its
+pieces utils/year_text, what is read utils/year_entries.
 
 ``shown`` is the only way out of the stored text: for the page and for the
-session started from it alike. It looks at every quoted entry as it is at
-that moment, by the rule the making reads by (year_entries.may_be_read).
-An entry deleted, closed to AI (AI usage None), withheld, or in which the
-words no longer stand word for word takes its quote away and everything
-that was said about it; the page then says that a passage is gone, and
-why. The stored text is not changed by this: an entry opened to AI again
-brings its passage back. When a deleted entry's text is wiped for good,
-its quotes go from the stored text too (``forget_deleted``, every day).
+session started from it alike. It looks at every entry the text was
+written from as it is at that moment, by the rule the making reads by
+(year_entries.may_be_read). An entry deleted, closed to AI (AI usage None),
+withheld, or in which the quoted words no longer stand word for word takes
+every piece of the text away that was written from it, quoted or not (one
+that is not quoted also when it was edited at all); "[...]" stands in its
+place, and the page says why. The stored text is not changed by this: an
+entry opened to AI again brings its pieces back. When a deleted entry's
+text is wiped for good, they go from the stored text too
+(``forget_deleted``, every day).
 
 A year and its session are never above AI usage Chat, whatever the entries
 are set to: a year is made of all of them, so one that is not licensed for
@@ -29,6 +31,7 @@ from sqlalchemy.exc import OperationalError
 from backend.extensions import db
 from backend.models import Node, YearReview
 from backend.utils import year_entries as ye
+from backend.utils import year_text as yt
 from backend.utils.privacy import AIUsage
 
 logger = logging.getLogger(__name__)
@@ -41,8 +44,8 @@ RUNNING_FOR = timedelta(minutes=70)   # above Celery's hard time limit
 # A run still waiting after this long is given to the worker again: its
 # message may have gone with a worker that was killed.
 SENT_AGAIN_AFTER = timedelta(minutes=10)
-# The longest version of a passage the person may write.
-MAX_OWN_CHARS = 2_000
+# The longest version of a section the person may write.
+MAX_OWN_CHARS = 5_000
 # An older look back offers a new one from this many entries it has not
 # read on, or from this many tokens in two entries or more (as Loore counts
 # them): one late entry alone does not.
@@ -88,8 +91,8 @@ FAILURES = {
                 "Account.",
     "no_answer": "The model's answer could not be read. Nothing was saved. "
                  "Try again.",
-    "nothing_found": "Loore read your entries and found nothing it could "
-                     "show you in your own words.",
+    "nothing_found": "Loore read your entries and could not write a text "
+                     "about them that holds. Nothing was saved.",
     "too_little": "There is too little here to look back at.",
     "changed": "Your entries were deleted while Loore was reading, so it "
                "stopped. Nothing was saved.",
@@ -332,7 +335,7 @@ def _send_again(row_id):
 
 def content_of(row):
     data = json.loads(row.get_content() or "{}")
-    data.setdefault("passages", [])
+    data.setdefault("sections", [])
     return data
 
 
@@ -366,16 +369,16 @@ def _write(row_id, columns):
 
 
 def _rests_on(data):
-    """The ids of all entries a stored year quotes or rests on."""
-    ids = {q["node"] for p in data["passages"] for q in (
-        [p["lead"]] if p.get("lead") else []) + p["shown"]}
+    """The ids of all entries a stored year was written from."""
+    ids = {n for s in data["sections"] for n in yt.nodes_of(s)}
     return ids | set((data.get("question") or {}).get("rests_on") or [])
 
 
 # ── What may be shown now ───────────────────────────────────────────────
 
 class _Entries:
-    """The quoted entries as they are now, each decrypted once."""
+    """The entries a year was written from as they are now, each decrypted
+    once."""
 
     def __init__(self, user, node_ids):
         from backend.utils.encryption import decrypt_content, prefetch_deks
@@ -390,23 +393,30 @@ class _Entries:
         self.whole = {n: ye.fingerprint(t) for n, t in self.text.items()}
         self.when = {r.id: ye.local(r.created_at, zone) for r in rows}
 
-    def quote(self, q):
-        """The quote with its date, or None when its entry no longer
-        gives it."""
-        if q["node"] not in self.text:
+    def piece(self, stored):
+        """A stored piece of the text as the page gets it, ["...",
+        {"node_id", "words"}, ...], or None when an entry it was written
+        from is not there as it was: a quoted one still has to say the
+        words, another one must not have changed."""
+        if stored is None or not all(
+                int(n) in self.text and read in ("", self.whole[int(n)])
+                for n, read in stored["rests_on"].items()):
             return None
-        words = ye.locate(q["words"], self.text[q["node"]])
-        if words is None:
-            return None
-        return {"node_id": q["node"], "words": words,
-                "date": self.when[q["node"]].date().isoformat()}
+        out = []
+        for part in stored["text"]:
+            if isinstance(part, dict):
+                words = ye.locate(part["words"], self.text[part["node"]])
+                if words is None:
+                    return None
+                part = {"node_id": part["node"], "words": words}
+            out.append(part)
+        return out
 
     def question(self, stored):
         """The stored question while everything it rests on may be read
         and is unchanged; one that rests on nothing we can name is not
         shown."""
-        from backend.utils.year_making import question_holds
-        return stored["text"] if question_holds(stored, self.whole) \
+        return stored["text"] if yt.question_holds(stored, self.whole) \
             else None
 
 
@@ -414,29 +424,25 @@ def _entries_of(user, data):
     return _Entries(user, _rests_on(data))
 
 
-def _shown_passage(p, entries):
-    """(the passage as it may be shown, whether something of it is gone).
-    None in place of the passage when nothing of it is left."""
-    lead = entries.quote(p["lead"]) if p.get("lead") else None
-    shown = [entries.quote(q) for q in p["shown"]]
-    whole = (all(shown) and (lead is not None or not p.get("lead"))
-             and not p.get("forgotten"))
-    out = {"id": p["id"], "part": p["part"], "lead": lead,
-           "shown": shown if whole else [],
-           "name": p.get("name") if whole else None,
-           "said": p.get("said") if whole else None,
-           "became": p.get("became") if whole else None,
-           "own": (p.get("own") or {}).get("text"),
-           "out": bool(p.get("out")),
-           # False: a quote is gone, and with it what rested on it.
-           "whole": whole}
-    if whole:
-        return out, False
-    # The person's own words about it are theirs: they stay, without the
-    # quotes that are gone. So does a wish whose entry still says it.
-    if out["own"] or (p["part"] == "wanted" and lead is not None):
-        return out, True
-    return None, True
+def _shown_section(s, entries):
+    """A stored section as it may be shown. In "paragraphs" stands None
+    once wherever pieces are gone. Without a piece of it left it has no
+    heading either: that says what the pieces were about."""
+    paragraphs, whole = [], True
+    for paragraph in s["paragraphs"]:
+        now = [entries.piece(p) for p in paragraph]
+        whole = whole and None not in now
+        now = [p for i, p in enumerate(now)
+               if p is not None or not i or now[i - 1] is not None]
+        if any(now):
+            paragraphs.append(now)
+    return {"id": s["id"], "kind": s["kind"],
+            "heading": s["heading"] if paragraphs else None,
+            "paragraphs": paragraphs,
+            "own": (s.get("own") or {}).get("text"),
+            "out": bool(s.get("out")),
+            # False: something of it is gone.
+            "whole": whole}
 
 
 def general_question(year):
@@ -445,53 +451,79 @@ def general_question(year):
     return f"What do you want in {year + 1}?"
 
 
+def opening_without_question(year):
+    """Loore's first message in the session of somebody who asked it not
+    to end with questions."""
+    return (f"This is about what you want in {year + 1}. Begin wherever "
+            "you like.")
+
+
 def shown(user, row):
-    """The year as it may be shown now: {"passages", "question",
-    "something_gone", "left_out", "in_part", "unread"}. Passages taken out
-    are among them, marked ``out``."""
-    return _shown(user, row, content_of(row))
-
-
-def _shown(user, row, data):
+    """The year as it may be shown now: {"sections", "question" (None for
+    somebody who asked for none), "something_gone", "left_out", "in_part",
+    "unread"}. Sections taken out are among them, marked ``out``."""
+    data = content_of(row)
     entries = _entries_of(user, data)
-    passages, gone = [], False
-    for p in data["passages"]:
-        now, lost = _shown_passage(p, entries)
-        gone = gone or (lost and not p.get("out"))
-        if now is not None:
-            passages.append(now)
+    sections = [_shown_section(s, entries) for s in data["sections"]]
+    # The person's own words about it are theirs: they stay.
+    there = [s for s in sections if s["paragraphs"] or s["own"]]
     return {
-        "passages": passages,
-        "question": (entries.question(data.get("question"))
-                     or general_question(row.year)),
-        "something_gone": gone,
+        "sections": there,
+        "question": None if data.get("no_question") else (
+            entries.question(data.get("question"))
+            or general_question(row.year)),
+        "something_gone": any(not s["whole"] and not s["out"]
+                              and not s["own"] for s in sections),
         "left_out": bool(data.get("left_out")),
         "in_part": bool(data.get("in_part")),
         "unread": bool(data.get("unread")),
     }
 
 
-def whole_now(user, passages):
-    """A test for corrections_note: whether every quote of a stored
-    passage may be read. The entries are looked at when this is called;
-    the making calls it as it puts a request together."""
-    entries = _entries_of(user, {"passages": passages})
-    return lambda p: not _shown_passage(p, entries)[1]
+def whole_now(user, sections):
+    """A test for year_text.corrections_note: whether everything a stored
+    section was written from may be read. The entries are looked at when
+    this is called; the making calls it as it puts a request together."""
+    entries = _entries_of(user, {"sections": sections})
+
+    def is_whole(s):
+        now = _shown_section(s, entries)
+        return now["whole"] and bool(now["paragraphs"])
+    return is_whole
+
+
+def quoted_entry(user, row, node_id):
+    """The entry a quote of *row* comes from, as it is now, for the place
+    where the page opens it: {"node_id", "at": its local time, "text"}, or
+    None when it may not be shown there (any more)."""
+    if node_id not in set(json.loads(row.quoted_nodes or "[]")):
+        return None
+    entries = _Entries(user, {node_id})
+    return {"node_id": node_id, "text": entries.text[node_id],
+            "at": entries.when[node_id].strftime("%Y-%m-%dT%H:%M")
+            } if entries.text.get(node_id) else None
+
+
+def plain_text(section, dated=None):
+    """The paragraphs of a shown section as text: the quotes in quotation
+    marks, each with its day where *dated* ({node id: when}) is given."""
+    def part(p):
+        if isinstance(p, str):
+            return p
+        day = dated and dated[p["node_id"]]
+        return f"\u201c{p['words']}\u201d" + (
+            f" ({day.day} {day:%B})" if day else "")
+    return "\n\n".join(" ".join(
+        "[...]" if piece is None else "".join(map(part, piece))
+        for piece in paragraph) for paragraph in section["paragraphs"])
 
 
 # ── In the download of the person's data ────────────────────────────────
 
 EXPORT_INTRO = (
-    "Loore's look back at a year, as its page shows it now: sentences from "
-    "your own entries with their days, what Loore said about them, and where "
-    "you corrected it, your words instead.")
-# As YearPage.js says them.
-EXPORT_PARTS = (("wanted", "What you wanted"),
-                ("unnoticed", "What you may not have noticed"),
-                ("returning", "What kept coming back"))
-EXPORT_BECAME = {"happened": "It happened",
-                 "changed": "It became something else",
-                 "let_go": "You let it go", "open": "Still open"}
+    "Loore's look back at a year, as its page shows it now. What stands in "
+    "quotation marks is from your own entries; where you corrected a "
+    "section, your words stand in place of Loore's.")
 
 
 def iter_export_part(user):
@@ -517,47 +549,34 @@ def _export_version(user, row, is_newest):
               + f"\n**Written:** {made:%Y-%m-%d %H:%M:%S UTC}"]
     if page["something_gone"]:
         blocks.append("Something that stood here is gone, because an entry "
-                      "it quoted was deleted, changed or set to AI usage "
-                      "None.")
-    for part, title in EXPORT_PARTS:
-        passages = [p for p in page["passages"]
-                    if p["part"] == part and not p["out"]]
-        if passages:
-            blocks += [f"### {title}"] + [_export_passage(p)
-                                          for p in passages]
-    out = [p for p in page["passages"] if p["out"]]
+                      "it was written from was deleted, changed or set to "
+                      "AI usage None. \"[...]\" stands in its place.")
+    for s in page["sections"]:
+        if s["out"]:
+            continue
+        if s["heading"]:
+            blocks.append(f"### {s['heading']}")
+        blocks.append(f"In your words: {s['own']}" if s["own"]
+                      else plain_text(s))
+    out = [s for s in page["sections"] if s["out"]]
     if out:
         blocks.append("### What you took out")
         blocks.append("\n".join("- " + (
-            p["name"] or (p["lead"] or {}).get("words") or p["own"]
-            or "A passage whose entry is gone") for p in out))
-    if is_newest:
+            s["heading"] or (s["kind"] == "opening" and "The opening")
+            or "A section whose entries are gone") for s in out))
+    if is_newest and page["question"]:
         blocks.append(f"### The question\n\n{page['question']}")
     return "\n\n".join(blocks) + "\n\n---\n\n"
 
 
-def _export_passage(p):
-    lines = [f"**{p['name']}**"] if p["name"] else []
-    lines += [f"- {q['date']}: \"{q['words']}\"" for q in (
-        [p["lead"]] if p["lead"] else []) + p["shown"]]
-    if p["own"]:
-        lines.append(f"In your words: {p['own']}")
-    elif p["said"]:
-        became = EXPORT_BECAME.get(p["became"])
-        lines.append("Loore: " + (f"{became}. " if became else "")
-                     + p["said"])
-    return "\n".join(lines)
-
-
 # ── The person's corrections ────────────────────────────────────────────
 
-def correct(user, row_id, passage_id, own=..., out=...):
-    """Write the person's version of a passage (``own``: a text, or None
+def correct(user, row_id, section_id, own=..., out=...):
+    """Write the person's version of a section (``own``: a text, or None
     to have Loore's words back) or take it out / put it back (``out``).
     One written under a version while a newer one was being made is
     carried over into the newest too. Returns the row, or None when there
-    is no such passage of theirs. YearBusy: it was not saved."""
-    from backend.utils import year_making as ym
+    is no such section of theirs. YearBusy: it was not saved."""
     mine = YearReview.query.filter_by(
         id=row_id, user_id=user.id, state="done")
     user_id, at = user.id, datetime.utcnow().isoformat()
@@ -567,14 +586,14 @@ def correct(user, row_id, passage_id, own=..., out=...):
         if row is None:
             raise LookupError
         year, was, data = row.year, row.content, content_of(row)
-        p = next((p for p in data["passages"] if p["id"] == passage_id),
+        s = next((s for s in data["sections"] if s["id"] == section_id),
                  None)
-        if p is None:
+        if s is None:
             raise LookupError
         if own is not ...:
-            p["own"] = {"text": own, "at": at} if own else None
+            s["own"] = {"text": own, "at": at} if own else None
         if out is not ...:
-            p["out"] = at if out else None
+            s["out"] = at if out else None
         changes = [(row_id, was, _sealed(data))]
         newest = _as_stored(_newest_done(user_id, year))
         if newest is None:      # the year was deleted this moment
@@ -582,7 +601,7 @@ def correct(user, row_id, passage_id, own=..., out=...):
         newest_id = newest.id
         if newest_id != row_id:
             was, data = newest.content, content_of(newest)
-            data["passages"] = ym.carried_over(data["passages"], p)
+            data["sections"] = yt.carried_over(data["sections"], s)
             changes.append((newest_id, was, _sealed(data)))
 
         def write():
@@ -614,20 +633,19 @@ def finish(row_id, user, data, read_at, **columns):
     if row is None:
         raise ym.YearFailed("stopped")
     year = row.year
-    made = [p for p in data["passages"] if not (p.get("own") or p.get("out"))]
-    told = ym.corrected(data["passages"])
+    made = [s for s in data["sections"] if not yt.is_corrected(s)]
+    told = yt.corrected(data["sections"])
 
     def prepare():
         before = _as_stored(_newest_done(user_id, year))
         before_id, was, now = before and before.id, None, data
         if before is not None:
-            was, stored = before.content, content_of(before)["passages"]
+            was, stored = before.content, content_of(before)["sections"]
             # The writer was told to leave these alone, and the person took
             # their correction back meanwhile: they stay as they were.
-            back = [p for p in stored if not ym.corrected([p]) and any(
-                ym.same_passage(p, k) for k in told)]
-            now = {**data, "passages": ym.assemble(
-                [dict(p) for p in made + back], ym.corrected(stored))}
+            now = {**data, "sections": yt.assemble(
+                made, stored, lambda s: yt.is_corrected(s) or any(
+                    yt.is_same(s, k) for k in told))}
         now = _sealed(now)
 
         def write():
@@ -663,8 +681,8 @@ def _text_there(ids):
 
 
 def forget_deleted():
-    """Take the quotes of entries whose text is gone for good out of the
-    stored years, with what was said about them. Runs every day (tasks/
+    """Take what was written from entries whose text is gone for good out
+    of the stored years. Runs every day (tasks/
     node_cleanup) and finds its work in what is stored, so a day it failed
     is made up for on the next. Only a year that needs it is opened. Each
     has its own commit; one that fails is logged by its id and does not
@@ -684,7 +702,7 @@ def forget_deleted():
         except Exception as e:  # noqa: BLE001 - the next row, the next day
             db.session.rollback()
             failed += 1
-            logger.error("Year %s: quotes of deleted entries not taken "
+            logger.error("Year %s: what deleted entries told is not taken "
                          "out: %s", row_id, describe_exception(e))
     return changed, failed
 
@@ -700,20 +718,21 @@ def _forgetting(row_id):
 
 
 def _forgotten(data):
-    """*data* without the quotes of entries whose text is gone."""
-    there = _text_there(_rests_on(data))
+    """*data* without the pieces written from entries whose text is
+    gone."""
+    there = {str(n) for n in _text_there(_rests_on(data))}
     kept = []
-    for p in data["passages"]:
-        lead = p["lead"] if p.get("lead") \
-            and p["lead"]["node"] in there else None
-        if (lead or not p.get("lead")) and all(
-                q["node"] in there for q in p["shown"]):
-            kept.append(p)
-        elif p.get("own") or (p["part"] == "wanted" and lead):
-            kept.append({**p, "lead": lead, "shown": [], "said": None,
-                         "became": None, "name": None, "forgotten": True})
-    data["passages"] = kept
-    if not set((data.get("question") or {}).get("rests_on") or []) <= there:
+    for s in data["sections"]:
+        s["paragraphs"] = [some for paragraph in s["paragraphs"] if any(
+            some := [p if p and set(p["rests_on"]) <= there else None
+                     for p in paragraph])]
+        if s["paragraphs"]:
+            kept.append(s)
+        elif s.get("own"):
+            kept.append({**s, "heading": None})
+    data["sections"] = kept
+    if not {str(n) for n in (data.get("question") or {}).get(
+            "rests_on") or []} <= there:
         data["question"] = None
     return data
 
@@ -722,18 +741,12 @@ def _forgotten(data):
 
 SESSION_ENTRY = "year"
 
-_BECAME_TEXT = {"happened": "it happened", "changed": "it became something "
-                "else", "let_go": "they let it go", "open": "still open"}
-
-SESSION_NOTE = """[Your year: this session goes on from Loore's look back at {year}, which the person has just read on their page. It holds, as the page shows it now:
-{passages}
-Your first message here is the question that stood under it when this session began.
+SESSION_NOTE = """[Your year: this session goes on from Loore's look back at {year}, which the person has just read on their page. It stands between the two lines as the page shows it now. What is in quotation marks is from their own entries.
+-----
+{text}
+-----
+{first}
 {taken_out}What this session is for: the person finds out, in their own words, what they want in {next_year}. Listen to their answer first; ask one short question at a time, only while it helps them say it more plainly. Do not repeat the year to them, do not propose wishes of your own and do not improve theirs: a wish may stay small, practical or unfinished. When they have said what they want, read it back in their words, one line each, and ask whether you should put these into their Intentions. Only after they say yes, call update_artifact for "intentions": each one an entry of its own under "# Endorsed", named with the words they used, held since today, also when a wider intention it belongs to is there already. Only one that stands there in nearly the same words gets a dated note instead. Nothing that is there is removed or reworded. If they want none, that is a complete answer. What their AI preferences say about how you answer comes before all of this.]"""
-
-
-def _date_text(iso):
-    d = datetime.fromisoformat(iso)
-    return f"{d.day} {d:%B}"
 
 
 @dataclass
@@ -762,29 +775,29 @@ def session_note(user, root):
     row = latest_done(user.id, began.year)
     data = content_of(row)
     entries = _entries_of(user, data)
-    lines, taken_out, node_ids = [], False, set()
-    for stored in data["passages"]:
-        p, _lost = _shown_passage(stored, entries)
-        if p is None or (p["own"] and (
-                not p["whole"] or stored.get("forgotten"))):
+    blocks, taken_out, node_ids = [], False, set()
+    for stored in data["sections"]:
+        s = _shown_section(stored, entries)
+        taken_out = taken_out or s["out"]
+        if s["out"] or not s["paragraphs"] or (
+                s["own"] and not s["whole"]):
             continue
-        if p["out"]:
-            taken_out = True
-            continue
-        quotes = ([p["lead"]] if p["lead"] else []) + p["shown"]
-        node_ids |= {q["node_id"] for q in quotes}
-        said = (f"In the person's own words: {p['own']}" if p["own"]
-                else p["said"] or "")
-        became = _BECAME_TEXT.get(p["became"]) if not p["own"] else None
-        head = {"wanted": "They wanted", "unnoticed": "Side by side",
-                "returning": f"Kept coming back ({p['name']})"}[p["part"]]
-        lines.append(f"- {head}: " + " / ".join(
-            f"\"{q['words']}\" ({_date_text(q['date'])})" for q in quotes)
-            + "." + (f" {became[0].upper()}{became[1:]}." if became else "")
-            + (f" {said}" if said else ""))
+        # The turn's licence hears of every entry the text was written
+        # from, also of a section the person's words stand in place of.
+        node_ids |= {int(n) for n in yt.nodes_of(stored)
+                     if int(n) in entries.text}
+        if s["heading"]:
+            blocks.append(f"## {s['heading']}")
+        blocks.append(f"In the person's own words: {s['own']}" if s["own"]
+                      else plain_text(s, entries.when))
     values = {
         "year": row.year, "next_year": row.year + 1,
-        "passages": "\n".join(lines) or "- (nothing is left on it)",
+        "text": "\n\n".join(blocks) or "(Nothing is left of it.)",
+        "first": ("Your first message here only names the subject: they "
+                  "asked you not to end with questions."
+                  if data.get("no_question") else
+                  "Your first message here is the question that stood under "
+                  "it when this session began."),
         "taken_out": ("They took something out of it. Do not ask about "
                       "that.\n" if taken_out else "")}
     return SessionNote(text=SESSION_NOTE.format(**values),
@@ -818,7 +831,8 @@ def make_session(row, user, mode):
         return None
     prompt_text = prompt.get_content() or ""
     model_id = fr.reply_model(user)
-    text = shown(user, row)["question"]
+    text = shown(user, row)["question"] \
+        or opening_without_question(row.year)
     reply = Node(human_owner_id=user_id, node_type="llm", llm_model=model_id,
                  llm_task_status="completed", llm_task_progress=100,
                  privacy_level="private", ai_usage=AIUsage.CHAT.value,
