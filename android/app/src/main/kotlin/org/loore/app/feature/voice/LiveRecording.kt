@@ -132,8 +132,9 @@ fun LiveRecording(
             above = {
                 val said = live.picture.takeIf { live.isOn }
                 val showsEnd = !said?.words.isNullOrEmpty()
-                // Under the "Text Mode" button.
-                Box(Modifier.padding(top = if (isOnItsSide) 0.dp else 44.dp)) {
+                // Under the "Text Mode" button, which grows with the text.
+                val belowTextMode = (24 + 20 * LocalDensity.current.fontScale).dp
+                Box(Modifier.padding(top = if (isOnItsSide) 0.dp else belowTextMode)) {
                     WordsRoom(isOnItsSide, showsEnd, said?.loore) { Said(word, live, said, question, actions) }
                 }
             },
