@@ -419,7 +419,8 @@ def _kept(sections, keep):
 
 
 def _quoted(piece):
-    return {p["entry"] for p in piece["parts"] if isinstance(p, dict)}
+    """The number of the entry of each of its quotes, in their order."""
+    return [p["entry"] for p in piece["parts"] if isinstance(p, dict)]
 
 
 def only_from(draft, by_number):
@@ -428,11 +429,14 @@ def only_from(draft, by_number):
     longer stand in it: they are in no later request and are not stored,
     and neither is the heading above them, which can say the same. (An
     entry that is quoted may be edited around the quoted words, as on the
-    page.) What never stood there keeps its fault, for the second
-    reader."""
+    page. It is that entry the words have to stand in still: the same
+    words in another one do not hold the piece.) What never stood there
+    keeps its fault, for the second reader."""
     def still(piece):
         now = looked_up(piece, by_number)
         may_change = () if piece["faults"] else _quoted(piece)
+        if not piece["faults"] and _quoted(now) != may_change:
+            return None
         if not set(now["faults"]) <= set(piece["faults"]) or any(
                 n not in by_number or by_number[n].whole != whole
                 and n not in may_change

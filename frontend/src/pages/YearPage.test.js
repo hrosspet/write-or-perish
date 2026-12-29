@@ -118,9 +118,9 @@ test('a quote opens its entry below it, and closes it', async () => {
 test('an opened entry is asked for again with the page', async () => {
   await open(page({ review: review() }));
   const entry = (text) => ({ data: { node_id: 90, at: '2026-10-10T21:35', text } });
-  const answers = { page: { data: page({ review: review() }) }, entry: entry(`${DAY.words} Before.`) };
+  const answers = { page: () => page({ review: review() }), entry: entry(`${DAY.words} Before.`) };
   api.get.mockImplementation((url) => (url.includes('/entries/') ? (
-    answers.entry ? Promise.resolve(answers.entry) : Promise.reject(new Error('gone'))) : Promise.resolve(answers.page)));
+    answers.entry ? Promise.resolve(answers.entry) : Promise.reject(new Error('gone'))) : Promise.resolve({ data: answers.page() })));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: DAY.words })); });
   expect(document.querySelector('.year-entry')).toHaveTextContent('Before.');
   // Something was taken out of it in another tab.
@@ -132,9 +132,9 @@ test('an opened entry is asked for again with the page', async () => {
   await waitFor(() => expect(document.querySelector('.year-entry')).not.toHaveTextContent('After.'));
   expect(document.querySelector('.year-entry [role="alert"]')).toBeInTheDocument();
   // Another quote stands there now: it is not the opened one.
-  answers.page = { data: page({ review: review({ sections: [section({
+  answers.page = () => page({ review: review({ sections: [section({
     paragraphs: [[['Six people came in June.'], ['You were late: ', { node_id: 91, words: 'It rained all day.' }, '.']]],
-  })] }) }) };
+  })] }) });
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
   expect(document.querySelector('.year-entry')).toBeNull();
 });

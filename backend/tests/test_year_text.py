@@ -170,6 +170,46 @@ def test_a_deleted_entry_beside_a_number_that_never_was(marks):
     assert "warm" not in yt.draft_for_reader(yt.only_from(draft, now), now)
 
 
+def entry(number, text):
+    return ye.Entry(number=number, node_id=number * 10, text=text,
+                    whole=ye.fingerprint(text), when=datetime(2026, number, 2))
+
+
+@pytest.mark.parametrize("change", ["edited", "gone"])
+@pytest.mark.parametrize("marks", ["{2}", "{2, 3}"])
+def test_the_same_words_in_another_entry_do_not_hold_a_piece(marks, change):
+    """The quoted words were taken out of the entry they were quoted from,
+    or it is gone, and they stand in another one too. The rest of the
+    sentence was told from the first."""
+    cold = "The hall was cold again."
+    then = {1: entry(1, SAID[1]), 2: entry(2, f"{cold} We gave the key back."),
+            3: entry(3, f"I read it once more. {cold}")}
+    draft = yt.draft_from(yt.read_text(
+        "## A\n\nYou call your sister. {1} When the key was given back you "
+        f"wrote [[2|The hall was cold again]]. {marks}"), then)
+    assert "key" in yt.draft_for_reader(yt.only_from(draft, then), then)
+    now = {n: e for n, e in then.items() if n != 2}
+    if change == "edited":
+        now[2] = entry(2, "Nothing much today.")
+    left = yt.only_from(draft, now)
+    assert "key" not in yt.draft_for_reader(left, now)
+    assert "key" not in str(yt.to_store(left["sections"], now))
+    # Edited around the quoted words: they stand, and so does the piece.
+    now[2] = entry(2, f"Late today. {cold} We gave the key back.")
+    left = yt.only_from(draft, now)
+    assert "[[2|The hall was cold again]]" in yt.draft_for_reader(left, now)
+
+
+def test_two_quotes_that_changed_places_do_not_hold_a_piece():
+    a, b = "The hall was cold again.", "Nobody came to the hall."
+    draft = yt.draft_from(yt.read_text(
+        f"## A\n\nFirst [[2|{a}]] and then [[3|{b}]] {{2, 3}}"),
+        {2: entry(2, a), 3: entry(3, b)})
+    assert not draft["sections"][0]["paragraphs"][0][0]["faults"]
+    assert not yt.only_from(
+        draft, {2: entry(2, b), 3: entry(3, a)})["sections"]
+
+
 @pytest.mark.parametrize("line, question", [
     ("Question: none", {"text": None, "numbers": []}),
     ("Question: **None.**", {"text": None, "numbers": []}),
