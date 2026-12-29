@@ -5,6 +5,9 @@ import Foundation
 /// commands come out; nothing here knows a phone. `CallConformanceTests`
 /// replays what the web's engine did. After a change to engine.js, port it here.
 ///
+/// The usual recording runs along with every call. A call ends in one of three
+/// ways: with an answer to Stop, silently, or the recording goes on without it.
+///
 /// Words used here:
 /// - segment: a stretch of the person's sound between two pauses, numbered from 1
 /// - entry: what the person says until Loore's voice begins, one entry in the thread
@@ -120,6 +123,7 @@ final class CallEngine {
 
     private final class Reply {
         let key: String
+        let askedAt: Double
         var id: Int?
         var text = ""
         var parts: [Part?] = []
@@ -131,8 +135,13 @@ final class CallEngine {
         var error: String?
         var finishedAt: Double?
         var heard: Int?
+        var atStop = false // it says that it prepares a change at Stop
+        var then: CallThen? // live is over with it
 
-        init(key: String) { self.key = key }
+        init(key: String, askedAt: Double) {
+            self.key = key
+            self.askedAt = askedAt
+        }
 
         var partTexts: [String?] { parts.map { $0?.text } }
         var length: Int { (text as NSString).length }
@@ -148,8 +157,11 @@ final class CallEngine {
     private struct Ending {
         var reason: CallEndReason
         var message: String?
+        var code: String?
         var at: Double
-        var closing = false
+        var stop = false // all that was not answered yet gets the usual reply
+        var key: String? // of the turn that asked for it
+        var sentAt = 0.0
     }
 
     private let clock: () -> Double
@@ -188,6 +200,11 @@ final class CallEngine {
     private var reply: Reply?
     private var lastReply: Reply?
     private var turns = 0
+    private var passedAt: Double // the last answer was heard, or stopped
+    private var heldSince: Double // and was asked for: the running recording has all since
+
+    private var promised = false // Loore said it will prepare a change at Stop
+    private var plain: CallPlainReason? // why the recording is to go on alone
 
     private var note: String? // what went wrong with the last reply
     private var ending: Ending?
@@ -207,6 +224,8 @@ final class CallEngine {
         sureSince = now
         voiceEndedAt = now
         lastActivity = now
+        passedAt = now
+        heldSince = now
     }
 
     private func command(_ command: CallCommand) { out.append(command) }
@@ -407,10 +426,17 @@ final class CallEngine {
     }
 
     private func startNextEntry() {
+        guard let reply else { return }
         keepRecording()
-        parentId = reply?.id
+        // "Yes" over Loore's last words may still become the next entry's.
+        let clean = reply.finishedAt != nil && !voice && !loose.contains { !$0.final || $0.aside }
+        command(.passed(entryId: entry.id, parentId: reply.id, clean: clean))
+        promised = promised || reply.atStop
+        passedAt = now
+        heldSince = reply.askedAt
+        parentId = reply.id
         lastReply = reply
-        reply = nil
+        self.reply = nil
         isQuieter = false
         isHeld = false
         entry = Entry()
@@ -442,25 +468,25 @@ final class CallEngine {
         entry.owed = true
     }
 
-    /// Loore stops in the middle: the server hears what was heard of it.
-    private func cut(_ reply: Reply) {
+    /// Loore is silent in the middle; the server learns how far it was heard.
+    private func hush(ended: Bool = false) {
+        guard let reply else { return }
         let heard = heardNow(reply)
         command(.silence)
         if let id = reply.id {
             command(.unfollow(replyId: id))
-            command(.stop(replyId: id, heard: heard))
+            command(.stop(replyId: id, heard: heard, ended: ended))
         }
         reply.heard = heard
+        startNextEntry()
     }
 
     private func interrupt(_ segment: Segment) {
-        guard let reply else { return }
-        cut(reply)
         let agreed = loose.filter { s in
             guard s.aside, s.number < segment.number, let endedAt = s.endedAt else { return false }
             return segment.startedAt - endedAt < 2 * CallRules.answer
         }
-        startNextEntry()
+        hush()
         agreed.forEach(join)
         join(segment)
     }
@@ -545,7 +571,8 @@ final class CallEngine {
 
     // MARK: The turn
 
-    private func sendTurn(silent: Bool = false) {
+    private func sendTurn(silent: Bool = false, final: Bool = false) {
+        let earlier = entry.posting
         turns += 1
         let key = "\(keyPrefix)\(turns)"
         var numbers = entry.segments
@@ -569,58 +596,111 @@ final class CallEngine {
         entry.listening = false
         entry.silentSent = silent
         entry.posting = Posting(key: key, segments: numbers, words: entry.sentWords, missing: missing)
-        reply = Reply(key: key)
+        if final {
+            ending?.key = key
+            ending?.sentAt = now
+        } else {
+            reply = Reply(key: key, askedAt: now)
+        }
         note = nil
         command(.turn(CallTurn(key: key, text: text(of: numbers), parentId: parentId, replaces: entry.id,
-                               silent: silent, segments: numbers, missing: missing, pausedAt: quietSince)))
+                               silent: silent, segments: numbers, missing: missing, pausedAt: quietSince,
+                               final: final ? .init(promised: promised, after: earlier?.key) : nil)))
+    }
+
+    // MARK: The end
+
+    private func isWorth(_ text: String) -> Bool { CallWords.hasWords(text) && !CallWords.onlyHesitation(text) }
+
+    /// Also what was said last, when its words have not come in time.
+    private func isLost(_ s: Segment) -> Bool { isMissing(s) || (!s.final && isLongEnough(s)) }
+
+    private func joinLost() { loose.filter { isLost($0) && !$0.aside && !$0.echo }.forEach(join) }
+
+    /// There was a voice since the last answer, and no word of it came.
+    private var isUnwritten: Bool {
+        loose.filter { !$0.aside && !$0.echo && !$0.settled && $0.startedAt >= passedAt
+                       && !CallWords.hasWords($0.text) }
+            .reduce(0) { $0 + ($1.endedAt ?? now) - $1.startedAt } >= CallRules.unwritten
+    }
+
+    /// Something may have been said that only the recording has: that, or not one turn
+    /// was sent in all this time (a voice that hardly stands out from the room). It is
+    /// never deleted: the recording is used as any other is.
+    private var isUnheard: Bool { turns == 0 || isUnwritten }
+
+    private func isOver(_ how: CallPicture.Over) {
+        over = how
+        ending = nil
+        voice = false
     }
 
     private func finish() {
         guard let ending else { return }
-        // Also what was said last, when its words have not come in time.
-        func isLost(_ s: Segment) -> Bool { isMissing(s) || (!s.final && isLongEnough(s)) }
-        loose.filter { isLost($0) && !$0.aside && !$0.echo }.forEach(join)
-        // A turn is on its way: what was said since belongs under its entry, and
-        // waits for its answer. Not when the app closes: then nothing can be
-        // waited for, and one that is in trouble is taken for lost.
+        joinLost()
+        // The app closes while a turn is on its way: it arrives all the same, unless
+        // it is in trouble.
         let posting = entry.posting
-        let waitsFor = posting.flatMap { ending.closing && $0.trouble ? nil : $0 }
-        let has = Set(entry.saved + (waitsFor?.segments ?? []))
-        let numbers = entry.segments.filter { !has.contains($0) }
-        func worth(_ text: String) -> String? {
-            CallWords.hasWords(text) && !CallWords.onlyHesitation(text) ? text : nil
-        }
-        let missing = numbers.contains { segments[$0].map(isLost) ?? false }
-        // Its recording brings all the words of what was said until then.
-        var known = waitsFor?.words
-        if let waitsFor, waitsFor.missing {
-            let words = wordsBySegment(entry.segments)
-            known = SegmentWords()
-            waitsFor.segments.forEach { known?[$0] = words[$0] ?? "" }
-        }
+        let known = posting.flatMap { $0.trouble ? nil : $0 }
+        let has = Set(entry.saved + (known?.segments ?? []))
+        let text = unknownWords(known?.words ?? entry.savedWords)
         if entry.id != nil, posting == nil { keepRecording() }
         command(.finish(CallFinish(
-            reason: ending.reason, message: ending.message,
-            text: worth(unknownWords(known ?? entry.savedWords)),
-            parentId: entry.id ?? parentId, segments: numbers, missing: missing,
-            after: waitsFor?.key, unsaved: worth(unknownWords(entry.savedWords)))))
-        over = CallPicture.Over(reason: ending.reason, message: ending.message)
-        self.ending = nil
-        voice = false
+            reason: ending.reason, message: ending.message, code: ending.code,
+            text: isWorth(text) ? text : nil, parentId: entry.id ?? parentId,
+            missing: entry.segments.contains { !has.contains($0) && (segments[$0].map(isLost) ?? false) },
+            unheard: isUnheard)))
+        isOver(.finished(ending.reason, message: ending.message, code: ending.code))
     }
 
-    private func endCall(_ reason: CallEndReason, _ message: String? = nil) {
+    /// The recording that runs along goes on alone: it holds everything since the
+    /// last answer that was heard.
+    private func goOnRecording(_ why: CallPlainReason) {
+        if speaking != nil { hush(ended: true) } else if reply != nil { dropReply() }
+        command(.over(.recording(why: why, parentId: parentId)))
+        isOver(.recording(why))
+    }
+
+    private func endCall(_ reason: CallEndReason, message: String? = nil, code: String? = nil) {
         if over != nil || ending != nil { return }
-        if let reply = speaking {
-            cut(reply)
-            startNextEntry()
-        } else if let reply {
-            // Its reply is written all the same, and stands in the thread.
+        if speaking != nil {
+            hush(ended: true)
+        } else if let reply, reason == .leave {
+            // It is written all the same, and stands in the thread.
             command(.silence)
             if let id = reply.id { command(.unfollow(replyId: id)) }
+        } else if reply != nil {
+            dropReply()
         }
-        ending = Ending(reason: reason, message: message, at: now)
+        ending = Ending(reason: reason, message: message, code: code, at: now)
         stopVoice()
+    }
+
+    /// Stop: all that was not answered yet gets the usual reply, in one request.
+    /// Without the words, or where some may be missing, the recording does it, as it
+    /// always did. Only when all that was said is answered, there is nothing to do.
+    private func answerStop() {
+        joinLost()
+        let isOpen = entry.id != nil || entry.posting != nil
+        let isSaid = isWorth(text(of: entry.segments))
+        // The transcription never said what it was: a short "yes", or nothing. Also
+        // over Loore's voice, which Stop may just have ended.
+        let isUnknown = loose.contains { !$0.final && !$0.aside && !$0.echo && $0.startedAt >= heldSince }
+        if isUnknown || entry.segments.contains(where: { segments[$0].map(isLost) ?? false })
+            || entry.posting?.missing == true || (isOpen && !isSaid)
+            || isUnwritten || (turns == 0 && !isSaid) {
+            goOnRecording(.finalize)
+        } else if isSaid || promised {
+            sendTurn(final: true)
+        } else {
+            finish()
+        }
+    }
+
+    private func stopCall(_ reason: CallEndReason) {
+        if over != nil || ending != nil { return }
+        endCall(reason)
+        ending?.stop = true
     }
 
     private func stopVoice() {
@@ -741,16 +821,36 @@ final class CallEngine {
     private func settle() {
         if over != nil { return }
 
+        // The live time is used up with the answer that was just heard.
+        if ending == nil, reply == nil, let then = lastReply?.then {
+            lastReply?.then = nil
+            if then == .close { endCall(.close) } else { goOnRecording(.limit) }
+            if over != nil { return }
+        }
+
         if let open = segments[current], open.committedAt == nil {
             let quiet = quietFor >= CallRules.commit && (!voice || CallWords.hasWords(newWords(of: open)))
             if quiet || ending != nil { commitSegment(open) }
         }
 
+        if let ending, ending.key != nil {
+            if entry.posting?.trouble == true, now - ending.sentAt >= CallRules.stopTrouble {
+                goOnRecording(.finalize)
+            }
+            return
+        }
         if let ending {
             let waiting = loose.contains { s in
                 offlineSince == nil ? !s.final : isWaiting(s, patience: CallRules.ending)
-            } || entry.posting.map { !$0.trouble } ?? false
-            if !waiting || now - ending.at >= CallRules.ending { finish() }
+            } || (!ending.stop && entry.posting.map { !$0.trouble } ?? false)
+            if waiting, now - ending.at < CallRules.ending { return }
+            if ending.stop { answerStop() } else { finish() }
+            return
+        }
+
+        if let offlineSince, now - offlineSince >= CallRules.plainAfter { plain = plain ?? .lost }
+        if let plain, reply == nil, entry.posting.map(\.trouble) ?? true {
+            goOnRecording(plain)
             return
         }
 
@@ -809,7 +909,9 @@ final class CallEngine {
         if voice, offlineSince != nil { lastActivity = now }
         let busy = entry.posting.map { !$0.trouble } ?? (reply != nil)
         if !busy, now - lastActivity >= CallRules.nobodySpoke {
-            endCall(.quiet)
+            // What Loore promised is not lost with the silence, nor what it could not
+            // hear.
+            if promised || isUnheard { stopCall(.quiet) } else { endCall(.quiet) }
             settle()
         }
     }
@@ -924,12 +1026,20 @@ final class CallEngine {
             muted = false
             // The eight seconds of silence count from here.
             voiceEndedAt = now
-        case .answered(let key, let entryId, let replyId, let text):
+        case .answered(let key, let entryId, let replyId, let text, let then):
             guard entry.posting?.key == key else { return }
-            entrySaved(entryId, text)
+            if ending?.key == key {
+                if let entryId { entrySaved(entryId, nil) }
+                keepRecording()
+                command(.over(.answered(replyId: replyId, entryId: entryId)))
+                isOver(.answered(replyId: replyId, entryId: entryId))
+                return
+            }
+            if let entryId { entrySaved(entryId, text) } else { entry.posting = nil }
             if let reply, reply.key == key {
                 reply.id = replyId
-                if ending == nil, let replyId { command(.follow(replyId: replyId)) }
+                reply.then = then
+                if let replyId { command(.follow(replyId: replyId)) }
             } else if let replyId {
                 // Dropped while the turn was on its way.
                 command(.stop(replyId: replyId, heard: 0))
@@ -938,27 +1048,44 @@ final class CallEngine {
             if entry.posting?.key == key { entry.posting?.trouble = true }
         case .taken(let key):
             if entry.posting?.key == key { entry.posting?.trouble = false }
-        case .refused(let key, let message, let ends, let entryId):
+        case .refused(let key, let message, let code, let ends, let entryId):
             guard entry.posting?.key == key else { return }
             if let entryId { entrySaved(entryId, nil) } else { entry.posting = nil }
             if reply?.key == key { reply = nil }
-            if ends { endCall(.refused, message) } else { note = message }
-        case .text(let replyId, let text):
-            reply(replyId)?.text = text
+            if ending?.key == key {
+                if entryId == nil, !entry.segments.isEmpty { return goOnRecording(.finalize) }
+                keepRecording()
+                command(.over(.refused(message: message, code: code, entryId: entryId)))
+                isOver(.refused(message: message, code: code, entryId: entryId))
+            } else if !ends {
+                note = message
+            } else if entryId == nil {
+                // Nothing of it is saved but in the recording, and with that the
+                // usual Stop asks again.
+                goOnRecording(code == "live_over" ? .limit : .lost)
+            } else {
+                endCall(.refused, message: message, code: code)
+            }
+        case .text(let replyId, let text, let atStop):
+            guard let reply = reply(replyId) else { return }
+            reply.text = text
+            reply.atStop = reply.atStop || atStop
         case .part(let replyId, let index, let url, let seconds, let text):
             guard let reply = reply(replyId), index >= 0 else { return }
             while reply.parts.count <= index { reply.parts.append(nil) }
             guard reply.parts[index] == nil else { return }
             reply.parts[index] = Part(url: url, seconds: seconds, text: text)
             loadParts(reply)
-        case .listening(let replyId):
+        case .listening(let replyId, let untilStop):
             guard let reply = reply(replyId), !reply.begun else { return }
             command(.unfollow(replyId: replyId))
             self.reply = nil
             entry.unused += 1
             entry.listening = true
-        case .done(let replyId, let text, let speech):
+            if untilStop { goOnRecording(.untilStop) }
+        case .done(let replyId, let text, let speech, let atStop):
             guard let reply = reply(replyId) else { return }
+            reply.atStop = reply.atStop || atStop
             if let text, !text.isEmpty { reply.text = text }
             reply.done = true
             if !speech { reply.error = CallRules.silentReplyText }
@@ -983,33 +1110,52 @@ final class CallEngine {
             guard let reply = reply(replyId) else { return }
             reply.played = max(reply.played, index + 1)
             finishReply()
-        case .end(let reason, let message):
-            endCall(reason, message)
+        case .stop:
+            stopCall(.stopped)
+        case .plain(let why, let atOnce):
+            plain = why
+            if atOnce, ending == nil { goOnRecording(why) }
         case .leave:
+            // The request that answers Stop outlives the screen.
+            if ending?.key != nil {
+                isOver(.leave)
+                command(.over(.leave))
+                return
+            }
             endCall(.leave)
             ending?.reason = .leave
-            ending?.closing = true
             finish()
         case .tick(let quiet):
             dip = quiet
         }
     }
 
+    private func answeredLate(_ over: CallPicture.Over, _ entryId: Int?, _ replyId: Int?, _ text: String?) {
+        if case .recording = over {
+            // The recording goes on with its entry, so nobody hears it.
+            entry.posting = nil
+            if let replyId { command(.stop(replyId: replyId, heard: 0)) }
+        } else if let entryId {
+            // Its own recording can go, and the thread is known.
+            entrySaved(entryId, text)
+            reply?.id = replyId
+            keepRecording()
+        }
+    }
+
     func handle(_ event: CallEvent) -> [CallCommand] {
         out = []
         now = clock()
-        if over != nil {
-            // The last turn's answer, after the call: its recording can go, and
-            // the thread is known.
+        if let over {
+            // The answer to a turn that was on its way.
             switch event {
-            case .answered(let key, let entryId, let replyId, let text) where entry.posting?.key == key:
-                entrySaved(entryId, text)
-                reply?.id = replyId
-                keepRecording()
-            case .refused(let key, _, _, let entryId?) where entry.posting?.key == key:
-                entrySaved(entryId, nil)
-                reply?.id = nil
-                keepRecording()
+            case .answered(let key, let entryId, let replyId, let text, _) where entry.posting?.key == key:
+                answeredLate(over, entryId, replyId, text)
+            case .refused(let key, _, _, _, let entryId) where entry.posting?.key == key:
+                answeredLate(over, entryId, nil, nil)
+            case .trouble(let key) where entry.posting?.key == key,
+                 .taken(let key) where entry.posting?.key == key:
+                answeredLate(over, nil, nil, nil)
             default: break
             }
             return out
@@ -1063,11 +1209,5 @@ final class CallEngine {
         return CallPicture(state: state, muted: muted, blocked: blocked,
                            words: speaking != nil || words.isEmpty ? nil : words, loore: loore,
                            note: note, over: over, node: reply?.id ?? entry.id ?? lastReply?.id)
-    }
-
-    /// Whether there are words that only the recording has.
-    var hasUnheard: Bool {
-        over == nil && ((offlineSince != nil && voice)
-            || loose.contains { !$0.aside && !$0.echo && isMissing($0) })
     }
 }
