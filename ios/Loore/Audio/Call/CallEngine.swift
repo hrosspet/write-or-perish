@@ -565,7 +565,9 @@ final class CallEngine {
         } else if isEcho {
             segment.echo = true
             if segment.final {
-                falseAlarm()
+                // One that was not sure did not make Loore quieter: there is nothing to
+                // learn from it.
+                if segment.sure { falseAlarm() }
                 judgeStop(segment, false, isLoore: true)
                 entry.segments.removeAll { $0 == segment.number }
             }

@@ -21,7 +21,8 @@ enum CallVoice {
     /// cancellation: while it speaks the person has to be louder.
     static let overLoore = 6.0
     static let overLooreStep = 5.0 // so much louder it is known to be, each time it was taken for theirs
-    // INTRODUCED HEURISTICS (measured on an iPhone 11, 29 December 2026): iOS turns the microphone far below the quiet room while
+    // INTRODUCED HEURISTICS (measured on an iPhone 11, 29 December 2026): iOS turns the
+    // microphone far below the quiet room while
     // Loore speaks (from -75 to -96 dB), and what leaks of its voice comes in bursts
     // between (up to -40 over a second; the person's voice -22 to -33).
     /// The loudest part of what leaks from the phone's own loudspeaker, until it is known.
@@ -190,10 +191,20 @@ final class CallVoiceDetector {
     private var isSure = false
     private var isLoore = false
 
+    /// What a voice has to stand out from now. While Loore speaks the learned room can't
+    /// come down, though a fan may have stopped or the microphone may be turned down: the
+    /// quietest of the last seconds counts then, or words would not be sent before Loore has
+    /// finished. (That a leak stands out from it, too, is what the leak is learned for.)
+    private var floor: Double? {
+        guard let room else { return nil }
+        if sinceLoore > CallVoice.frames(CallVoice.recoverMs) { return room }
+        return min(room, (recent.min() ?? room) + CallVoice.lowest)
+    }
+
     /// What makes Loore quieter has to be this loud.
     var needed: Double? {
-        guard isLoore, let room else { return nil }
-        return max(room + CallVoice.aboveRoom + CallVoice.overLoore, leak + CallVoice.overLeak)
+        guard isLoore, let floor else { return nil }
+        return max(floor + CallVoice.aboveRoom + CallVoice.overLoore, leak + CallVoice.overLeak)
     }
 
     /// Where Loore's voice comes from: the phone's own loudspeaker leaks from the first
@@ -284,12 +295,12 @@ final class CallVoiceDetector {
         recent.append(smooth)
         if recent.count > CallVoice.frames(CallVoice.windowMs) { recent.removeFirst() }
         learn(smooth)
-        let room = room ?? smooth
+        let floor = floor ?? smooth
         let needed = needed
         // What is sent for its words stays as easy as it is: only a voice that is sure has
         // to be louder than the leak.
         let more = isLoore ? CallVoice.overLoore : 0
-        takeTone(level, tone >= CallVoice.tone && smooth > room + CallVoice.stillAbove + more,
+        takeTone(level, tone >= CallVoice.tone && smooth > floor + CallVoice.stillAbove + more,
                  isStrong: smooth >= needed ?? -.infinity)
         let hasSureTones = clearTones >= CallVoice.sureFrames && strongTones >= CallVoice.overLeakFrames
         learnLeak(smooth)
@@ -298,7 +309,7 @@ final class CallVoiceDetector {
         if !voice {
             let least = recent.suffix(CallVoice.frames(CallVoice.riseMs)).min() ?? smooth
             let risen = smooth - least >= CallVoice.rise
-            func isOver(_ x: Double) -> Bool { x > room + CallVoice.aboveRoom + more && x > CallVoice.faintest }
+            func isOver(_ x: Double) -> Bool { x > floor + CallVoice.aboveRoom + more && x > CallVoice.faintest }
             let loud = isOver(smooth)
             above = Array((above + [loud && (risen || above.contains(true))]).suffix(5))
             let isLoud = above.filter { $0 }.count >= CallVoice.beginFrames
@@ -332,7 +343,7 @@ final class CallVoiceDetector {
         }
         // One that was sure ends with what was above the leak, or the leak would keep it on.
         let least = isSure && isLoore ? leak + CallVoice.stillOverLeak : -.infinity
-        quiet = smooth < max(room + CallVoice.stillAbove + more, least) ? quiet + 1 : 0
+        quiet = smooth < max(floor + CallVoice.stillAbove + more, least) ? quiet + 1 : 0
         toneless = tone >= CallVoice.tone || whispers ? 0 : toneless + 1
         let isOver = quiet >= CallVoice.frames(CallVoice.endMs)
         guard isOver || toneless >= CallVoice.frames(CallVoice.tonelessMs) else { return nil }
