@@ -4,7 +4,7 @@ import { listenTo } from './microphone';
 import { createPlayer } from './player';
 import { sendRecording, transcribeRecording } from './recordings';
 import {
-  discardRecording, endCall, endCallNow, followReply, freshSecret, letGo, sendTurn, stopReply,
+  discardRecording, endCall, endCallNow, followReply, freshSecret, letGo, replyStays, sendTurn, stopReply,
 } from './server';
 import { NOT_UNDERSTOOD_TEXT, createSession } from './session';
 import { createTranscriber } from './transcriber';
@@ -24,7 +24,7 @@ jest.mock('./server', () => ({
   ...jest.requireActual('./server'),
   endCall: jest.fn(), endCallNow: jest.fn(), fetchSound: jest.fn(), followReply: jest.fn(),
   freshSecret: jest.fn(), sendTurn: jest.fn(), stopReply: jest.fn(), letGo: jest.fn(),
-  discardRecording: jest.fn(),
+  discardRecording: jest.fn(), replyStays: jest.fn(),
 }));
 jest.mock('../api', () => ({ __esModule: true, default: {} }));
 
@@ -43,13 +43,14 @@ let context;
 let recorder; // the recording that runs along
 let recorded; // the number of its next chunk
 let left;
+let changed; // where the page was told to ask what an answer changes
 
 const ON = { call_id: 'c', parent_id: 5, transcription: { value: 's', url: 'wss://x' } };
 const begin = (more = {}) => {
   session = createSession({
     context, recorder, nodeId: 5, starting: Promise.resolve(ON),
     onView: (view) => views.push(view), onOver: (o) => over.push(o),
-    onLeft: () => { left += 1; },
+    onLeft: () => { left += 1; }, onChanges: (...at) => changed.push(at),
     ...more,
   });
   return session.open();
@@ -80,9 +81,10 @@ beforeEach(async () => {
   views = [];
   over = [];
   left = 0;
+  changed = [];
   recorded = 0;
   [sendTurn, stopReply, endCall, endCallNow, sendRecording, transcribeRecording, followReply,
-    letGo, freshSecret, discardRecording].forEach((f) => f.mockReset());
+    letGo, freshSecret, discardRecording, replyStays].forEach((f) => f.mockReset());
   sendRecording.mockResolvedValue({ ok: true });
   letGo.mockResolvedValue({});
   recorder = {
@@ -93,6 +95,7 @@ beforeEach(async () => {
   };
   sendTurn.mockResolvedValue({ entryId: 11, replyId: 12 });
   stopReply.mockResolvedValue();
+  replyStays.mockResolvedValue();
   endCall.mockResolvedValue({ entry_id: null });
   followReply.mockImplementation((id, onEvent) => { reply = onEvent; return jest.fn(); });
   createPlayer.mockImplementation((options) => {
@@ -154,6 +157,60 @@ test('a pause sends the words, the reply is played, and the recording follows it
     callId: 'c', session: 'rec', before: 2, entryId: 11, parentId: 12,
   });
   expect(state()).toBe('listening');
+});
+
+test('what an answer changes: asked for when it stays, and when it is written to its end', async () => {
+  // What was proposed in the thread before is there from the start.
+  expect(changed).toEqual([[5, 'c']]);
+  await say('Add milk to my list.');
+  reply({ type: 'text', replyId: 12, text: 'I put it on your screen.' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 4, text: 'I put it on your screen.' });
+  voice.onSounding(12);
+  await frames(quiet, 2000);
+  expect(replyStays).not.toHaveBeenCalled();
+  await frames(quiet, 700);
+  expect(replyStays.mock.calls).toEqual([[12]]);
+  expect(changed).toEqual([[5, 'c'], [12, 'c']]);
+  reply({ type: 'done', replyId: 12, text: 'I put it on your screen.', speech: true });
+  expect(changed).toHaveLength(3);
+  voice.onHeard(12, 0);
+  await flush();
+  expect(replyStays).toHaveBeenCalledTimes(1);
+});
+
+test('spoken over after a while: the server hears how far, and its changes are asked for', async () => {
+  await say('Add milk to my list.');
+  reply({ type: 'text', replyId: 12, text: 'I put it on your screen.' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 4, text: 'I put it on your screen.' });
+  voice.onSounding(12);
+  await frames(quiet, 1500);
+  session.stop();
+  await frames(quiet, 200);
+  expect(stopReply).toHaveBeenCalledWith(12, expect.any(Number), true);
+  expect(replyStays).not.toHaveBeenCalled();
+  expect(changed).toEqual([[5, 'c'], [12, 'c']]);
+});
+
+test('Stop while Loore thinks on: that answer is handed over, and the recording closed', async () => {
+  await say('Think harder about it.');
+  reply({ type: 'text', replyId: 12, text: 'Give me a moment.' });
+  reply({
+    type: 'part', replyId: 12, index: 0, url: '/a', node_id: 12, seconds: 1, text: 'Give me a moment.',
+  });
+  voice.onSounding(12);
+  await frames(quiet, 1000);
+  voice.onHeard(12, 0);
+  await frames(quiet, 1500);
+  expect(state()).toBe('thinking');
+  session.stop();
+  await flush();
+  expect(stopReply).not.toHaveBeenCalled();
+  expect(sendTurn).toHaveBeenCalledTimes(1);
+  expect(over).toEqual([{
+    reason: 'answered', message: null, code: null, node: 12, replyId: 12, entryId: 11,
+    heard: [{ node: 12, url: '/a' }],
+  }]);
+  expect(endCall).toHaveBeenCalledWith(expect.objectContaining({ parentId: 12, text: null }));
 });
 
 test('a whisper over Loore: it goes on at its level until there is a word, and that stops it', async () => {

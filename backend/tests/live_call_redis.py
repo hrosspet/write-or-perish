@@ -47,6 +47,9 @@ class CallRedis(FakeRedis):
         self.every += [key, str(value)]
         return super().set(key, value, nx=nx, ex=ex)
 
+    def delete(self, *keys):
+        return sum(self.data.pop(key, None) is not None for key in keys)
+
     def hset(self, key, mapping):
         self.every += [key, *mapping, *map(str, mapping.values())]
         self.hashes.setdefault(key, {}).update(

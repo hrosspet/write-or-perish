@@ -6,7 +6,8 @@ A call has no table. Its entries and replies are ordinary Voice entries
 and replies in an ordinary thread; the reply is written and spoken by the
 task that writes every reply (tasks/llm_completion, with a call's
 settings: utils/live_call_reply). What the call itself has to remember is
-in Redis, ids and marks only, never a word that was said:
+in Redis, ids and marks only, never a word that was said (the one
+exception, encrypted, is utils/live_call_changes):
 
 - ``loore:call:<call>``: the newest entry and its reply (what ``replaces``
   may touch), and the answers already given, by request key;
@@ -15,8 +16,6 @@ in Redis, ids and marks only, never a word that was said:
 - ``loore:call:stop:<reply>``: this reply is to stop;
 - ``loore:call:outcome:<reply>``: whose reply it was and why it is gone
   (listening, until_stop, removed);
-- ``loore:call:promised:<reply>``: this reply told the person that Loore
-  prepares a change when they press Stop;
 - ``loore:call:recording:<session>``: the entry a recording that runs along
   belongs to (``link_recording``);
 - ``loore:call:lock:<user>``: one request of an account changes its call
@@ -44,7 +43,7 @@ from backend.extensions import db
 from backend.models import APICostLog, Node, NodeVersion, TTSChunk
 from backend.utils import run_locks
 from backend.utils.interrupted import mark_stopped
-from backend.utils.live_call_text import heard_value
+from backend.utils.live_call_text import heard_value, spoken_part
 
 logger = logging.getLogger(__name__)
 
@@ -307,19 +306,6 @@ def outcome_of(reply_id, user_id):
     owner, _, outcome = (_quietly("reading an outcome", lambda r: _s(r.get(
         f"loore:call:outcome:{reply_id}"))) or "").partition(":")
     return outcome if owner == str(int(user_id)) and outcome else None
-
-
-def promise_change(reply_id):
-    """The reply *reply_id* says that Loore prepares a change of the
-    person's lists when they press Stop: Stop then asks for that reply
-    also when nothing new was said."""
-    _quietly("noting a promise", lambda r: r.set(
-        f"loore:call:promised:{reply_id}", "1", ex=CALL_MAX_SECONDS))
-
-
-def is_promised(reply_id):
-    return bool(_quietly("asking for a promise", lambda r: r.get(
-        f"loore:call:promised:{reply_id}")))
 
 
 # ── The recording that runs along ────────────────────────────────────────
@@ -818,6 +804,8 @@ def remove_reply(reply_id, user_id):
     if _others_under(nodes):
         db.session.rollback()
         return False
+    from backend.utils.live_call_changes import forget
+    forget(reply_id)
     working = any(_still_worked_on(n) for n in nodes)
     ids = [n.id for n in nodes]
     now = datetime.utcnow()
@@ -860,12 +848,14 @@ STEP_GAP = "\n\n"
 
 
 def step_text(node):
-    """What is written of *node* so far."""
+    """What is written of *node* so far, without a proposal at its end:
+    that is shown as a card and not said."""
     if node.llm_task_status in RUNNING:
-        return (node.get_streaming_content() or "").strip()
+        return spoken_part(node.get_streaming_content() or "",
+                           final=False).strip()
     if node.llm_task_status != "completed":
         return ""
-    return (node.get_content() or "").strip()
+    return spoken_part(node.get_content() or "").strip()
 
 
 def reply_text(texts):

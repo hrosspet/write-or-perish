@@ -128,6 +128,19 @@ export const stopReply = (replyId, heard, ended = false) => {
     mayPass(error) ? wait(1000).then(send).catch(() => {}) : undefined));
 };
 
+// The answer can't be dropped any more: what it changes is carried out.
+export const replyStays = (replyId) => {
+  const send = () => api.post('/call/stays', { reply_id: replyId });
+  return send().catch((error) => (
+    mayPass(error) ? wait(1000).then(send).catch(() => {}) : undefined));
+};
+
+// What the screen shows of the changes in the thread up to *nodeId*:
+// {proposals, changes, busy}. *callId*: also of what this call has done.
+export const fetchChanges = (nodeId, callId) => (
+  api.get('/call/changes', { params: { node_id: nodeId, ...(callId ? { call_id: callId } : {}) } })
+    .then((res) => res.data));
+
 const endBody = ({
   callId, key, text, parentId, seconds, recording, unheard, session,
 }) => ({
@@ -199,7 +212,7 @@ const REFUSED_STREAMS = 20;
 
 /**
  * Follows a reply as it is written and spoken. Events: text {text}, part
- * {index, url, seconds, text}, listening, done, failed {error}. The browser
+ * {index, url, node_id, seconds, text}, listening, done, failed {error}. The browser
  * opens a broken stream again by itself, and the server then tells
  * everything from the start; what is known already changes nothing.
  * Returns the function that stops following.

@@ -379,6 +379,7 @@ ALLOWED = {
         # without the call the start gives out.
         "call.start", "call.secret", "call.turn", "call.stop",
         "call.entry_audio", "call.end", "call.recording",
+        "call.reply_stays",
     },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.

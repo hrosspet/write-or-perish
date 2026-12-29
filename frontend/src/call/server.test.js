@@ -1,13 +1,13 @@
 import api from '../api';
 import {
-  SECRET_KEPT_MS, discardRecording, endCall, endCallNow, followReply, freshSecret, letGo, sendTurn,
-  startCall, stopReply, uploadRecording,
+  SECRET_KEPT_MS, discardRecording, endCall, endCallNow, fetchChanges, followReply, freshSecret, letGo,
+  replyStays, sendTurn, startCall, stopReply, uploadRecording,
 } from './server';
 import {
   RETRY_MS, createRecordings, sendRecording, transcribeRecording,
 } from './recordings';
 
-jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn(), delete: jest.fn() } }));
+jest.mock('../api', () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn(), delete: jest.fn() } }));
 
 const refusal = (status, data = {}) => Object.assign(new Error('no'), { response: { status, data } });
 const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
@@ -60,6 +60,23 @@ test('a secret that comes for somebody who has signed out meanwhile is not the n
   await freshSecret('theirs');
   late({ data: { call_id: 'mine again', transcription: null } });
   expect((await mine).transcription.value).toBe('my secret');
+});
+
+test('an answer that stays is told, once more when the server was not reached; its changes are asked for', async () => {
+  api.post.mockRejectedValueOnce(new Error('Network Error'));
+  const told = replyStays(12);
+  await flush();
+  await pass(1000);
+  await told;
+  expect(api.post.mock.calls).toEqual(Array(2).fill(['/call/stays', { reply_id: 12 }]));
+  api.post.mockRejectedValue(refusal(404));
+  await replyStays(13); // nothing follows from a refusal
+  const shown = { proposals: [], changes: [], busy: false };
+  api.get.mockResolvedValue({ data: shown });
+  expect(await fetchChanges(12, 'c')).toBe(shown);
+  expect(api.get).toHaveBeenLastCalledWith('/call/changes', { params: { node_id: 12, call_id: 'c' } });
+  await fetchChanges(12, null);
+  expect(api.get).toHaveBeenLastCalledWith('/call/changes', { params: { node_id: 12 } });
 });
 
 test('the running recording lets go of what was answered; that may fail', async () => {

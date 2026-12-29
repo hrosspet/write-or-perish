@@ -1170,7 +1170,7 @@ describe('Stop', () => {
     expect(c.turns()).toHaveLength(0);
     c.words(1, 'I had a free evening', { final: true });
     expect(c.turns()).toMatchObject([{
-      ...REST, final: true, promised: false, after: null, missing: false, segments: [1],
+      ...REST, final: true, after: null, missing: false, segments: [1],
     }]);
     expect(c.answer(11, 12)).toEqual([
       { type: 'recording', entryId: 11, segments: [1] },
@@ -1447,63 +1447,119 @@ describe('Stop', () => {
   });
 });
 
-describe('a change they ask for is prepared at Stop', () => {
-  const promise = (done = {}) => {
-    const c = call();
+describe('an answer that stays', () => {
+  // Loore's voice has begun on the answer 12.
+  const answered = (text = 'I will add milk. What else is there to buy?') => {
+    const c = call({ parentId: 5 });
     c.say('Add milk to my list');
     c.wait(700);
     c.answer(11, 12);
-    c.send('text', { replyId: 12, text: 'I will prepare it at Stop.', atStop: true });
-    c.send('part', { replyId: 12, index: 0, url: '/p0', seconds: 2, text: 'I will prepare it at Stop.' });
-    c.at(0, 0);
-    c.send('sounding', { replyId: 12 });
-    c.send('done', { replyId: 12, atStop: true, ...done });
+    c.speak(12, text, { done: true });
+    return c;
+  };
+  const staying = (c) => c.all.filter((x) => x.type === 'stays');
+
+  test('what it changes counts once it cannot be dropped any more, and is told once', () => {
+    const c = answered();
+    c.wait(RULES.KEEP_MS - 100);
+    expect(staying(c)).toEqual([]);
+    c.wait(200);
+    expect(staying(c)).toEqual([{ type: 'stays', replyId: 12 }]);
+    c.send('heard', { replyId: 12, index: 0 });
+    expect(staying(c)).toHaveLength(1);
+  });
+
+  test('a short one when it was heard to its end', () => {
+    const c = answered('Yes.');
+    c.wait(600);
+    c.send('heard', { replyId: 12, index: 0 });
+    expect(staying(c)).toEqual([{ type: 'stays', replyId: 12 }]);
+  });
+
+  test('not one that was dropped, or that the person spoke over: the server knows how far it was heard', () => {
+    const dropped = call({ parentId: 5 });
+    dropped.say('Add milk to my list');
+    dropped.wait(700);
+    dropped.answer(11, 12);
+    dropped.say('and eggs');
+    expect(dropped.last('stop')).toMatchObject({ replyId: 12, heard: 0 });
+    expect(staying(dropped)).toEqual([]);
+    const over = answered();
+    over.wait(1000);
+    over.at(0, 0.5);
+    over.say('No wait, stop there please');
+    expect(over.last('stop')).toMatchObject({ replyId: 12, heard: expect.any(Number) });
+    expect(over.last('stop').heard).toBeGreaterThan(0);
+    expect(staying(over)).toEqual([]);
+  });
+});
+
+describe('Loore thinks on after its first sentence', () => {
+  // "Give me a moment." was heard to its end, and the answer is not there.
+  const thinking = () => {
+    const c = call({ parentId: 5 });
+    c.say('Think harder about this one');
+    c.wait(700);
+    c.answer(11, 12);
+    c.speak(12, 'Give me a moment.');
+    c.wait(1200);
+    c.send('heard', { replyId: 12, index: 0 });
     return c;
   };
 
-  test('also when nothing was said since: a final turn without words, under the answer', () => {
-    const c = promise();
-    c.wait(2000);
-    c.send('heard', { replyId: 12, index: 0 });
+  test('the page says so, until its voice goes on', () => {
+    const c = thinking();
     c.wait(500);
-    c.send('stop');
-    expect(c.last('turn')).toMatchObject({
-      text: '', parentId: 12, replaces: null, final: true, promised: true, segments: [],
+    expect(c.state()).toBe('speaking');
+    c.wait(600);
+    expect(c.view()).toMatchObject({ state: 'thinking', loore: 'Give me a moment.', node: 12 });
+    c.send('text', { replyId: 12, text: 'Give me a moment.\n\nHere is why.' });
+    c.send('part', {
+      replyId: 12, index: 1, url: '/p1', seconds: 2, text: 'Here is why.',
     });
-    c.answer(null, 13);
-    expect(c.last('over')).toMatchObject({ reason: 'answered', replyId: 13, entryId: null });
+    expect(c.state()).toBe('speaking');
+    c.send('done', { replyId: 12 });
+    c.send('heard', { replyId: 12, index: 1 });
+    expect(c.state()).toBe('listening');
   });
 
-  test('also when Stop is pressed while Loore says so, and turns later', () => {
-    const c = promise();
-    c.wait(500);
+  test('Stop then asks for that answer: it goes on being written, and is handed over', () => {
+    const c = thinking();
+    c.wait(3000);
+    const from = c.all.length;
     c.send('stop');
-    expect(c.last('turn')).toMatchObject({ text: '', final: true, promised: true });
-    const d = promise();
-    d.wait(1000);
-    d.send('heard', { replyId: 12, index: 0 });
-    d.say('How is the weather', { pause: 700 });
-    d.answer(21, 22);
-    d.speak(22, 'It is cold.', { done: true });
-    d.send('heard', { replyId: 22, index: 0 });
-    d.wait(500);
-    d.send('stop');
-    expect(d.last('turn')).toMatchObject({ text: '', parentId: 22, final: true, promised: true });
+    c.wait(200);
+    const after = c.all.slice(from);
+    expect(after.filter((x) => ['stop', 'turn'].includes(x.type))).toEqual([]);
+    expect(c.last('unfollow')).toEqual({ type: 'unfollow', replyId: 12 });
+    expect(c.last('finish')).toMatchObject({
+      reason: 'answered', replyId: 12, entryId: 11, text: null, missing: false,
+    });
+    expect(c.view().over).toMatchObject({ reason: 'answered' });
+    expect(c.count('stays')).toBe(1);
   });
 
-  test('after three minutes of silence it is prepared all the same', () => {
-    const c = promise();
-    c.send('heard', { replyId: 12, index: 0 });
-    c.wait(RULES.NOBODY_SPOKE_MS + 100);
-    expect(c.last('turn')).toMatchObject({ final: true, promised: true });
-  });
-
-  test('there is none to prepare: said so', () => {
-    const c = promise();
-    c.send('heard', { replyId: 12, index: 0 });
+  test('Stop while it still speaks ends that, as ever', () => {
+    const c = thinking();
+    c.wait(300);
     c.send('stop');
-    c.send('refused', { key: c.last('turn').key, message: 'Limit reached.', ends: true });
-    expect(c.last('over')).toMatchObject({ reason: 'refused', message: 'Limit reached.' });
+    c.wait(100);
+    expect(c.last('stop')).toMatchObject({ replyId: 12, ended: true });
+    expect(c.last('finish')).toMatchObject({ reason: 'stopped' });
+  });
+
+  test('something new was said when Stop is pressed: that is answered, and the other answer ends', () => {
+    const c = thinking();
+    c.wait(3000);
+    c.send('sound', { sure: true });
+    c.wait(200);
+    c.send('stop');
+    c.words(2, 'Never mind that, tell me about tomorrow', { final: true });
+    c.wait(100);
+    expect(c.last('stop')).toMatchObject({ replyId: 12, ended: true });
+    expect(c.last('turn')).toMatchObject({ final: true, parentId: 12 });
+    expect(c.all.findIndex((x) => x.type === 'stop'))
+      .toBeLessThan(c.all.findIndex((x) => x.type === 'turn' && x.final));
   });
 });
 

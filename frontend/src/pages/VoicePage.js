@@ -16,6 +16,7 @@ import OfflineBanner from '../components/OfflineBanner';
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
 import { useToolApprovals } from '../hooks/useToolApprovals';
+import { useCallChanges } from '../hooks/useCallChanges';
 import { voiceWaitingLine } from '../utils/toolApprovals';
 import { useToast } from '../contexts/ToastContext';
 import { isSpendBlocked, notifySpendBlocked, spendCapToastMessage } from '../utils/spendCap';
@@ -31,6 +32,7 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
+import CallChanges from '../call/CallChanges';
 import CallScreen from '../call/CallScreen';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
@@ -587,6 +589,9 @@ function VoiceSession({
     ?? getThreadParentIdRef.current?.()
     ?? (threadId ? Number(threadId) : null);
   const refreshApprovals = approvals.refresh;
+  // What a live conversation changes, and what is still proposed in the
+  // thread: also when it is over, or the page was opened again.
+  const held = useCallChanges();
   useEffect(() => {
     if (threadId) refreshApprovals(Number(threadId), { open: false });
   }, [threadId, refreshApprovals]);
@@ -624,6 +629,8 @@ function VoiceSession({
       refreshApprovals(nodeId, { open: false });
       setGleanAnchor(getThreadParentIdRef.current?.() ?? nodeId);
       setLlmContent(content);
+      // The answer to Stop may have changed what a conversation proposed.
+      if (user?.live_call) held.look(nodeId);
       // ProposalInline handles its own parsing + apply-status derivation
       // from tool_calls_meta. We just feed it the raw content + meta.
       api.get(`/nodes/${nodeId}/llm-status`).then(res => {
@@ -653,6 +660,7 @@ function VoiceSession({
     live: !!user?.live_call,
     craftMode: !!user?.craft_mode,
     onLiveNode: (nodeId) => { lastLlmNodeIdRef.current = nodeId; },
+    onLiveChanges: held.look,
     onLiveOver: ({ node }) => {
       if (!node) return;
       setReflectionKey(node);
@@ -660,6 +668,22 @@ function VoiceSession({
     },
     onInterruptedLeft: checkInterrupted,
   });
+
+  const { look: lookAtChanges, clear: clearChanges, isWaiting: isChangeWaiting } = held;
+  useEffect(() => {
+    if (!user?.live_call || phase !== 'ready') return;
+    const tip = threadTip();
+    if (tip) lookAtChanges(tip);
+    else clearChanges();
+    // Only a new phase or thread asks; the tip is read, not watched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, threadId, user?.live_call, lookAtChanges, clearChanges]);
+  // A change of a conversation waits for the user's approval: it is shown
+  // with its buttons, and by the dialog once the conversation is over.
+  useEffect(() => {
+    if (isChangeWaiting) refreshApprovals(threadTip(), { open: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isChangeWaiting, refreshApprovals]);
 
   setThreadParentIdRef.current = setThreadParentId;
   getThreadParentIdRef.current = getThreadParentId;
@@ -1017,6 +1041,7 @@ function VoiceSession({
           isPaused={streaming.isPaused}
           onStop={handleStop}
           onResume={handleResumeRecording}
+          changes={<CallChanges held={held} approvals={approvals} onError={addToast} />}
         >
           {textModeButton}
         </CallScreen>
@@ -1157,6 +1182,9 @@ function VoiceSession({
 
         {phase === 'ready' && gleanButton}
 
+        {/* What a live conversation proposed stays, also after Stop. */}
+        {phase === 'ready' && <CallChanges held={held} onError={addToast} />}
+
         {phase === 'recording' && (
           streaming.isPaused && !isStopping ? (
             // Paused (mic interruption or lock-screen pause): a single Play
@@ -1240,11 +1268,19 @@ function VoiceSession({
         >
           ✕
         </button>
+        <CallChanges held={held} onError={addToast} />
       </div>
     );
   }
 
   // --- PLAYBACK STATE ---
+
+  // The reply's own proposals are shown as after any recording; below them
+  // what the conversation proposed before and the reply didn't replace.
+  const proposedBefore = {
+    ...held,
+    proposals: held.proposals.filter((p) => p.node_id !== lastLlmNodeIdRef.current),
+  };
 
   return (
     <div style={{
@@ -1424,9 +1460,14 @@ function VoiceSession({
         content={llmContent}
         nodeId={lastLlmNodeIdRef.current}
         toolCallsMeta={toolCallsMeta}
-        onContentChange={setLlmContent}
+        onContentChange={(text) => {
+          setLlmContent(text);
+          held.edit(lastLlmNodeIdRef.current, text);
+        }}
+        onApplied={() => held.look()}
         onError={(msg, ms) => addToast(msg, ms)}
       />
+      <CallChanges held={proposedBefore} onError={addToast} />
 
       <div style={{ height: '32px' }} />
 

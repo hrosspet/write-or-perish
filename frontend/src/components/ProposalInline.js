@@ -620,11 +620,16 @@ export default function ProposalInline({
   // the accept endpoints only act on the owner's pending drafts, and
   // whether the owner accepted is theirs.
   canAct = true,
+  // Only the proposals of these tools ('propose_todo', ...), where another
+  // reply's took the place of the rest (call/CallChanges). null: all.
+  kinds = null,
 }) {
   const parsed = parseOrientResponse(content || '');
   // A note alone is NOT a todo proposal (matches the backend detector) —
   // otherwise any '### …note…' heading grew a stray Apply button.
-  const hasTodo = parsed.completed || parsed.newTasks || parsed.priority;
+  const isShown = (tool) => !kinds || kinds.includes(tool);
+  const hasTodo = isShown('propose_todo')
+    && (parsed.completed || parsed.newTasks || parsed.priority);
   const hasIssue = parsed.issueTitle && parsed.issueDescription;
   const issueBlocks = parseIssueBlocks(content || '');
   const hasFeedback = !!parsed.feedback;
@@ -888,14 +893,15 @@ export default function ProposalInline({
       || (Array.isArray(metaSavedShares) && metaSavedShares.includes(idx)))
       ? 'completed' : null);
 
-  const hasTodoUpdate = !shareOnly
+  const hasTodoUpdate = !shareOnly && isShown('propose_todo')
     && (hasTodo || toolCallsMeta?.some(tc => tc.name === 'propose_todo'));
-  const hasGithubIssue = !shareOnly
+  const hasGithubIssue = !shareOnly && isShown('propose_github_issue')
     && (hasIssue || toolCallsMeta?.some(tc => tc.name === 'propose_github_issue'));
-  const hasFeedbackProposal = !shareOnly
+  const hasFeedbackProposal = !shareOnly && isShown('propose_feedback')
     && (hasFeedback || toolCallsMeta?.some(tc => tc.name === 'propose_feedback'));
-  const hasShareProposal = hasShare || toolCallsMeta?.some(tc => tc.name === 'propose_share');
-  const hasPrefsUpdate = !shareOnly && toolCallsMeta?.some(
+  const hasShareProposal = isShown('propose_share')
+    && (hasShare || toolCallsMeta?.some(tc => tc.name === 'propose_share'));
+  const hasPrefsUpdate = !shareOnly && !kinds && toolCallsMeta?.some(
     tc => tc.name === 'update_ai_preferences' && tc.status === 'success'
   );
 

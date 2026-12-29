@@ -12,13 +12,15 @@ jest.mock('./useLongRecordingWarning', () => {
   return { useLongRecordingWarning: () => ({ armAlertContext }) };
 });
 let mockPolled;
+let mockReply;
 jest.mock('./useAsyncTaskPolling', () => ({
-  useAsyncTaskPolling: (url) => { mockPolled = url; return { data: null, status: 'idle', error: null }; },
+  useAsyncTaskPolling: (url) => { mockPolled = url; return mockReply; },
 }));
 jest.mock('./useLlmTaskWarnings', () => ({ useLlmTaskWarnings: () => {} }));
+let mockSpeech;
 jest.mock('./useSSE', () => {
   const sse = { reset: jest.fn(), disconnect: jest.fn() };
-  return { useTTSStreamSSE: () => sse };
+  return { useTTSStreamSSE: (id, options) => { mockSpeech = options; return sse; } };
 });
 jest.mock('./useMediaSession', () => ({ useMediaSession: () => {} }));
 jest.mock('./useOnlineStatus', () => ({ useOnlineStatus: () => true }));
@@ -64,15 +66,17 @@ let given;
 let records;
 
 const flush = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); }); // eslint-disable-line no-await-in-loop
-const page = (options = {}) => renderHook(() => useVoiceSession({
+const hook = (options = {}) => renderHook(() => useVoiceSession({
   apiEndpoint: '/voice', aiUsage: 'chat', live: true, model: 'gpt-5', ...given, ...options,
-})).result;
-const recording = async (options) => {
-  const result = page(options);
-  act(() => result.current.handleStart());
+}));
+const page = (options) => hook(options).result;
+const recordingHook = async (options) => {
+  const all = hook(options);
+  act(() => all.result.current.handleStart());
   await flush();
-  return result;
+  return all;
 };
+const recording = async (options) => (await recordingHook(options)).result;
 const view = (now) => act(() => mockSession.options.onView({
   state: 'listening', words: null, loore: null, note: null, node: null, ...now,
 }));
@@ -82,7 +86,9 @@ beforeEach(() => {
   records = true;
   mockSession = null;
   mockPolled = null;
-  [mockPost, mockAddToast, mockSay, mockAudio.stop].forEach((mock) => mock.mockReset());
+  mockReply = { data: null, status: 'idle', error: null };
+  [mockPost, mockAddToast, mockSay, mockAudio.stop, mockAudio.loadAudioQueue,
+    mockAudio.appendChunkToQueue].forEach((mock) => mock.mockReset());
   mockPost.mockResolvedValue(STARTED);
   given = {
     onAiUsageRefused: jest.fn(), onEntrySaved: jest.fn(), onApprovalPending: jest.fn(),
@@ -180,6 +186,45 @@ test('Stop goes to the conversation; its answer is followed as the one after a r
   // Asked for once: no second reply for the same words.
   expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/call/start']);
   expect(mockStreaming.stopStreaming).not.toHaveBeenCalled();
+});
+
+test('Stop while Loore thinks on: what it had said aloud is not played again', async () => {
+  const result = await recording();
+  act(() => result.current.handleStop());
+  isOver({
+    reason: 'answered', replyId: 14, entryId: 13, node: 14, heard: [{ node: 14, url: '/moment.mp3' }],
+  });
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/moment.mp3', chunk_index: 0, duration: 1 }));
+  expect(mockAudio.loadAudioQueue).not.toHaveBeenCalled();
+  expect(result.current.phase).toBe('processing');
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/answer.mp3', chunk_index: 1, duration: 4 }));
+  expect(mockAudio.loadAudioQueue.mock.calls.map(([urls]) => urls)).toEqual([['/answer.mp3']]);
+  expect(result.current.phase).toBe('playback');
+});
+
+test('and the step it said is written already: its speech is not asked for as a whole', async () => {
+  const { result, rerender } = await recordingHook();
+  mockReply = {
+    data: { node_id: 14, content: 'Give me a moment.', continuation_node_id: 15 }, status: 'completed', error: null,
+  };
+  act(() => result.current.handleStop());
+  isOver({
+    reason: 'answered', replyId: 14, entryId: 13, node: 14, heard: [{ node: 14, url: '/moment.mp3' }],
+  });
+  await flush();
+  expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/call/start']);
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/moment.mp3', chunk_index: 0, duration: 1 }));
+  act(() => mockSpeech.onAllComplete({ continuation_node_id: 15 }));
+  expect(mockPolled).toBe('/nodes/15/llm-status');
+  expect(mockAudio.loadAudioQueue).not.toHaveBeenCalled();
+  expect(result.current.phase).toBe('processing');
+  // The next step begins the playing: nothing is in the queue to go on from.
+  mockReply = { data: { node_id: 15, tts_streaming: true }, status: 'processing', error: null };
+  rerender();
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/answer.mp3', chunk_index: 0, duration: 4 }));
+  expect(mockAudio.loadAudioQueue.mock.calls.map(([urls]) => urls)).toEqual([['/answer.mp3']]);
+  expect(mockAudio.appendChunkToQueue).not.toHaveBeenCalled();
+  expect(result.current.phase).toBe('playback');
 });
 
 test.each([['stopped'], ['close']])('nothing unanswered (%s): the screen for another recording', async (reason) => {

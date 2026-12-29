@@ -788,6 +788,11 @@ def _timeout_kwargs(request_timeout):
     return {"timeout": float(request_timeout), "max_retries": 0}
 
 
+# The effort of one answer, sent as a system message in the conversation
+# (docs: "Per-message effort", beta since 2026-07-01).
+PER_MESSAGE_EFFORT_BETA = "mid-conversation-output-config-2026-07-01"
+
+
 class LLMProvider:
     """Unified interface for multiple LLM providers"""
 
@@ -805,7 +810,8 @@ class LLMProvider:
                        request_timeout: float = None,
                        explicit_cache: bool = False,
                        deadline: float = None,
-                       effort: str = None) -> dict:
+                       effort: str = None,
+                       turn_effort: str = None) -> dict:
         """
         Generate a completion using the specified model.
 
@@ -853,6 +859,12 @@ class LLMProvider:
                 or reasoning against *max_tokens*. The caller reads which
                 value a model takes from its SUPPORTED_MODELS entry
                 ("lowest_effort").
+            turn_effort: Optional other effort for this one answer, where
+                the conversation's requests are sent with *effort*. A
+                Claude model with "per_message_effort" gets it as a system
+                message at the prompt's end, and *effort* stays as it is,
+                so the prompt cache still matches; any other model gets it
+                in place of *effort*.
             explicit_cache: True for a request whose messages mark where
                 its shared prefix ends (CACHE_BREAKPOINT_KEY on a text
                 block): it asks OpenAI for explicit cache mode, so only
@@ -889,6 +901,8 @@ class LLMProvider:
         explicit = explicit_cache and takes_prompt_cache_options(config)
         if not explicit:
             messages = _without_cache_breakpoints(messages)
+        if turn_effort and not config.get("per_message_effort"):
+            effort, turn_effort = turn_effort, None
         if provider == "openai":
             if not config.get("cache_diagnostics"):
                 cache_comparison_response_id = None
@@ -910,7 +924,8 @@ class LLMProvider:
                 api_model, messages, api_keys["anthropic"], max_tokens,
                 tools=tools, output_schema=output_schema,
                 listener=listener, request_timeout=request_timeout,
-                deadline=deadline, effort=effort)
+                deadline=deadline, effort=effort,
+                **({"turn_effort": turn_effort} if turn_effort else {}))
         else:
             raise ValueError(f"Unknown provider: {provider}")
 
@@ -1287,7 +1302,8 @@ class LLMProvider:
                         listener: StreamListener = None,
                         request_timeout: float = None,
                         deadline: float = None,
-                        effort: str = None) -> dict:
+                        effort: str = None,
+                        turn_effort: str = None) -> dict:
         """
         Call Anthropic API with the given model and messages.
 
@@ -1331,6 +1347,14 @@ class LLMProvider:
                 "format": {"type": "json_schema", "schema": output_schema}}
         if effort:
             kwargs.setdefault("output_config", {})["effort"] = effort
+        if turn_effort:
+            # Per-message effort: directly after the last user turn, so
+            # the answer to it uses the new level.
+            kwargs["messages"] = anthropic_messages + [
+                {"role": "system", "content": [],
+                 "output_config": {"effort": turn_effort}}]
+            kwargs["extra_headers"] = {
+                "anthropic-beta": PER_MESSAGE_EFFORT_BETA}
 
         try:
             # Streamed, then collected into the same Message create()
@@ -1362,6 +1386,16 @@ class LLMProvider:
                 actual_tok = int(match.group(1))
                 max_tok = int(match.group(2))
                 raise PromptTooLongError(actual_tok, max_tok, e) from e
+            if turn_effort and "effort" in error_msg:
+                # The beta is not taken (any more): the answer matters more
+                # than the cache.
+                logger.warning("Per-message effort refused for %s; asking "
+                               "with the request's own effort", model)
+                return LLMProvider._call_anthropic(
+                    model, messages, api_key, max_tokens, tools=tools,
+                    output_schema=output_schema, listener=listener,
+                    request_timeout=request_timeout, deadline=deadline,
+                    effort=turn_effort)
             raise
 
         # Extract text content and tool calls from response

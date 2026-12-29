@@ -261,6 +261,7 @@ class PayloadLicence:
         """Saved references resolved into the payload — other people's
         writing, never licensed for training, whoever saved them."""
         ids = list(item_ids or ())
+        self.track_row("external_item", ids)
         if ids:
             self.to_chat(f"{what} {ids[0]} is other people's writing")
 

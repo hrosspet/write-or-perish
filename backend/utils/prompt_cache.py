@@ -70,9 +70,14 @@ _KEY_PREFIX = "wop:sysprompt:v6:"
 # the name read_full opens them by (ContextUsage.named_references).
 # *inputs* is {X_API_INPUT} when its rows held X API input
 # (ContextUsage.inputs, #689): what a reply written from it is marked with.
+# *held* is every row whose text it holds, {table: ids}, as they were noted
+# when it was made (ContextUsage.rows); None in an entry from before that was
+# kept. A live conversation sends its prompt again later, and asks for each
+# of them then (live_call_changes.may_go_out).
 CachedRender = namedtuple("CachedRender",
-                          ["text", "unlicensed", "references", "inputs"],
-                          defaults=((), ()))
+                          ["text", "unlicensed", "references", "inputs",
+                           "held"],
+                          defaults=((), (), None))
 
 
 def _client(config):
@@ -129,7 +134,7 @@ def _readable_entries(node_ids, user_id):
 
 
 def get_cached_render(config, node, variant="", user_id=None,
-                      call_root=None):
+                      call_root=None, with_held=False):
     """Return the cached render of *node* under *variant* as a
     ``CachedRender``, or None.
 
@@ -144,7 +149,8 @@ def get_cached_render(config, node, variant="", user_id=None,
     to AI usage None or (someone else's) made unreadable to the user,
     it reads as a miss, and the render is rebuilt without it. An
     unchanged conversation keeps its bytes. Entries stored before this
-    check carry no entry ids and are served until they expire.
+    check carry no entry ids and are served until they expire. With
+    *with_held* (a live conversation) one without ``held`` is a miss.
 
     Any Redis/decrypt failure degrades to a cache miss — the caller
     re-renders as before #192.
@@ -167,6 +173,8 @@ def get_cached_render(config, node, variant="", user_id=None,
                 logger.info("Cached render of node %s: %s; re-rendering",
                             node.id, lost)
                 return None
+        if with_held and entry.get("held") is None:
+            return None
         held = set(entry.get("nodes") or ())
         if held:
             withdrawn = held - _readable_entries(held, _reader(node, user_id))
@@ -177,7 +185,8 @@ def get_cached_render(config, node, variant="", user_id=None,
                 return None
         return CachedRender(entry["text"], unlicensed,
                             tuple(entry.get("references") or ()),
-                            tuple(entry.get("inputs") or ()))
+                            tuple(entry.get("inputs") or ()),
+                            entry.get("held"))
     except Exception:
         logger.warning("Prompt cache read failed; re-rendering",
                        exc_info=True)
@@ -202,6 +211,8 @@ def store_render(config, node, rendered_text, variant="",
             "text": rendered_text, "unlicensed": unlicensed,
             "rows": None if unlicensed else rows,
             "nodes": sorted(nodes),
+            "held": {table: sorted(ids)
+                     for table, ids in (rows or {}).items()},
             "references": sorted(references or ()),
             "inputs": sorted(inputs or ()),
         })

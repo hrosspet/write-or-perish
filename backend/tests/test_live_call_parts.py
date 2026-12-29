@@ -124,28 +124,30 @@ class TestGate:
             for i in range(0, len(text), size):
                 passed += gate.feed(text[i:i + size])
             assert passed == gate.close() == ""
-            assert gate.until_stop and not gate.promised
+            assert gate.until_stop and not gate.harder
 
-    @pytest.mark.parametrize("text", [
-        "[at stop] I'll prepare it when you press Stop.",
-        "[At stop]\nI'll prepare it when you press Stop."])
-    def test_a_promised_change_is_said_without_its_mark(self, text):
+    @pytest.mark.parametrize("text, harder, take_off", [
+        ("[think harder] Give me a moment.", "once", False),
+        ("[2026-12-29 10:00 CET] [Think harder]\nGive me a moment.",
+         "once", False),
+        ("[think harder from now on] Give me a moment.", "on", False),
+        ("[take it off] Give me a moment.", None, True),
+        ("[take it off] [think harder] Give me a moment.", "once", True)])
+    def test_a_mark_in_front_of_an_answer(self, text, harder, take_off):
         for size in (1, 4, len(text)):
             gate, passed = ListeningGate(), ""
             for i in range(0, len(text), size):
                 passed += gate.feed(text[i:i + size])
-            assert (passed + gate.close()).strip() == (
-                "I'll prepare it when you press Stop.")
-            assert gate.promised
+            assert (passed + gate.close()).strip() == "Give me a moment."
+            assert (gate.harder, gate.take_off) == (harder, take_off)
             assert not gate.listening and not gate.until_stop
 
     def test_later_in_an_answer_a_mark_is_only_left_out(self):
         gate = ListeningGate()
-        said = gate.feed("Yes. [silent until stop] And [at stop] more.")
+        said = gate.feed("Yes. [silent until stop] And [think harder] more.")
         assert " ".join((said + gate.close()).split()) == "Yes. And more."
-        # A promise is one wherever it stands.
-        assert gate.promised and not gate.until_stop
-        assert without_marker("[at stop] Go on.") == "Go on."
+        assert not gate.harder and not gate.until_stop
+        assert without_marker("[take it off] Go on.") == "Go on."
 
     def test_without_marker(self):
         assert without_marker("Go on. [Listening]") == "Go on."
@@ -300,12 +302,14 @@ def test_the_note_is_in_brackets_and_never_changes():
     assert note.startswith("[Mode: Live conversation. ")
     assert note.endswith("]")
     assert "[listening]" in note and "[silent until stop]" in note
-    assert "[at stop]" in note and call_note() is note
-    # Where there are no tools, nothing is promised.
+    assert "[take it off]" in note and call_note() is note
+    assert "[think harder]" not in note
+    assert "[think harder]" in call_note(harder=True)
+    # Where there are no tools, nothing is changed.
     without = call_note(tools=False)
     assert without is call_note(tools=False)
-    assert "[at stop]" not in without and "press Stop, and get" in without
-    assert "{" not in note + without
+    assert "[take it off]" not in without and "press Stop, and get" in without
+    assert "{" not in note + without + call_note(harder=True)
 
 
 # ── The providers' events ────────────────────────────────────────────────
@@ -458,7 +462,7 @@ def test_the_first_turn_of_a_new_call_begins_with_the_warmed_bytes(
     assert [r.request_type for r in APICostLog.query] == ["cache_warm"]
     (messages, sent), = warm.sent
     assert sent["effort"] == "low" and sent["max_tokens"] == 1
-    assert {t["name"] for t in sent["tools"]} <= _llm_task_mod.RETRIEVAL_TOOLS
+    assert sent["tools"] == _llm_task_mod.gated_voice_tools(warm.config)
 
     alice = _db.session.get(User, alice.id)
     entry = live_call_turns.new_entry(call, alice, "Hello there.", None)

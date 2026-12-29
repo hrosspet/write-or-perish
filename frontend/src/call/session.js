@@ -15,7 +15,7 @@ import { closeSound } from './press';
 import { createRecordings, sendRecording, transcribeRecording } from './recordings';
 import {
   discardRecording, endCall, endCallNow, fetchSound, followReply, freshSecret, letGo, mayPass, refusalOf,
-  sendTurn, stopReply,
+  replyStays, sendTurn, stopReply,
 } from './server';
 import { createTiming } from './timing';
 import { createTranscriber } from './transcriber';
@@ -61,19 +61,23 @@ const within = (promise, ms) => Promise.race([promise, wait(ms)]);
  *   craftMode() whether timings are shown in the console
  *   onView(view)  what the page shows (engine.view), when it has changed
  *   onOver(how) the call is over. how.reason:
- *               answered {replyId, entryId}   the answer to Stop, to be
- *                   followed as the one after a recording
+ *               answered {replyId, entryId, heard}   the answer to Stop, to
+ *                   be followed as the one after a recording; or the one
+ *                   Loore was still thinking about then. *heard*: the parts
+ *                   of it that were played already, [{node, url}]
  *               refused {message, code, entryId}   there is none
  *               recording {why}   the recording goes on alone; *finalize*:
  *                   Stop was pressed, and it has the words
  *               stopped, quiet, close   nothing is unanswered
  *               and node, the newest one of this call or null
+ *   onChanges(node, callId)  what the thread up to *node* changes may be
+ *               something else now (call/changes.js)
  *   onLeft()    something said is only in the recording (the call was
  *               refused or closed in the middle of it): it can be offered
  */
 export function createSession({
   context, recorder, starting, nodeId = null, entry = null, craftMode = () => false,
-  onView, onOver, onLeft = () => {},
+  onView, onOver, onLeft = () => {}, onChanges = () => {},
 }) {
   const recording = recorder.session();
   let callId = null;
@@ -106,6 +110,8 @@ export function createSession({
   let sinceTurn = Promise.resolve(0);
   let lettingGo = Promise.resolve();
   let finalKey = null; // of the turn that Stop sent
+  // The parts of the newest reply, and those that were played.
+  let sounds = { replyId: null, parts: [], heard: [] };
 
   const queue = [];
   let working = false;
@@ -117,7 +123,10 @@ export function createSession({
       timing.mark('firstSound', replyId);
       dispatch({ type: 'sounding', replyId });
     },
-    onHeard: (replyId, index) => dispatch({ type: 'heard', replyId, index }),
+    onHeard: (replyId, index) => {
+      if (replyId === sounds.replyId && sounds.parts[index]) sounds.heard.push(sounds.parts[index]);
+      dispatch({ type: 'heard', replyId, index });
+    },
   });
   wave.listenTo(player.analyser);
 
@@ -132,6 +141,8 @@ export function createSession({
 
   const start = starting.then((started) => { callId = started.call_id; return started; });
   start.catch(() => goOnAlone('refused', true));
+  // What was proposed in this thread before is on the screen again.
+  if (nodeId) start.then(() => onChanges(nodeId, callId), () => {});
 
   // Without a secret there is no live transcription, now or in a minute.
   const isRefused = (error) => !mayPass(error)
@@ -200,7 +211,6 @@ export function createSession({
       ...(command.missing ? { recording: true } : {}),
       ...(entry && !command.parentId ? { entry } : {}),
       ...(final ? { final: true } : {}),
-      ...(command.promised ? { promised: true } : {}),
       ...(command.after ? { after: command.after } : {}),
     }, {
       onTrouble: () => dispatch({ type: 'trouble', key }),
@@ -273,15 +283,29 @@ export function createSession({
     });
   };
 
-  const onReply = ({ at_stop: atStop, until_stop: untilStop, ...event }) => {
+  // What an answer changes counts once it can't be dropped any more, and it
+  // may still be written then.
+  const staying = new Set();
+  const stays = (replyId, told) => {
+    staying.add(replyId);
+    told.then(() => onChanges(replyId, callId));
+  };
+
+  const onReply = ({ until_stop: untilStop, ...event }) => {
     if (event.type === 'text') timing.mark('firstText', event.replyId);
-    if (event.type === 'part') timing.mark('firstPart', event.replyId);
+    if (event.type === 'part') {
+      timing.mark('firstPart', event.replyId);
+      if (event.replyId !== sounds.replyId) {
+        sounds = { replyId: event.replyId, parts: [], heard: [] };
+      }
+      sounds.parts[event.index] = { node: event.node_id, url: event.url };
+    }
     dispatch({
       ...event,
       ...(event.type === 'failed' ? { error: event.error || NO_ANSWER_TEXT } : {}),
-      ...(atStop ? { atStop } : {}),
       ...(untilStop ? { untilStop } : {}),
     });
+    if (event.type === 'done' && staying.has(event.replyId)) onChanges(event.replyId, callId);
   };
 
   const stopFollowing = (replyId) => {
@@ -313,7 +337,12 @@ export function createSession({
       case 'hold': player.hold(); break;
       case 'louder': player.louder(); break;
       case 'silence': player.silence(); break;
-      case 'stop': stopReply(command.replyId, command.heard, command.ended); break;
+      case 'stays': stays(command.replyId, replyStays(command.replyId)); break;
+      case 'stop': {
+        const told = stopReply(command.replyId, command.heard, command.ended);
+        if (command.heard) stays(command.replyId, told);
+        break;
+      }
       case 'recording': keepRecording(command); break;
       case 'passed': passed(command); break;
       case 'lessSensitive': detector.lessSensitive(); break;
@@ -509,7 +538,9 @@ export function createSession({
 
   async function finish(command) {
     over = true;
-    const { reason, message, code } = command;
+    const {
+      reason, message, code, replyId, entryId,
+    } = command;
     const holdsWords = !!command.text || command.missing || command.unheard;
     const end = () => ({
       callId,
@@ -532,7 +563,13 @@ export function createSession({
     // The last sound of it goes out first: onOver ends the recording.
     if (holdsWords) await within(stopped.then(() => recorder.saved()), SAVED_WITHIN_MS);
     onOver({
-      reason, message, code, node,
+      reason,
+      message,
+      code,
+      node,
+      ...(replyId ? {
+        replyId, entryId, heard: replyId === sounds.replyId ? sounds.heard : [],
+      } : {}),
     });
     if (await isEnded(last) || holdsWords) return;
     // No call to end: what was recorded holds no word.

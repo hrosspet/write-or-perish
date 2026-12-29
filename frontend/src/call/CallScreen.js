@@ -70,10 +70,11 @@ const stateOf = ({
  *   live        useLiveCall's
  *   question    what the page asked, until somebody speaks
  *   time        how long it has recorded, as text
+ *   changes     what the conversation changes (CallChanges), or null
  *   children    what the page shows on every screen
  */
 export default function CallScreen({
-  live, question, time, isStopping, isPaused, onStop, onResume, children,
+  live, question, time, isStopping, isPaused, onStop, onResume, changes = null, children,
 }) {
   const state = stateOf(live, { isStopping, isPaused });
   const isLive = live.phase !== null;
@@ -159,6 +160,7 @@ export default function CallScreen({
             </>
           )}
         </div>
+        {changes}
       </div>
     </div>
   );

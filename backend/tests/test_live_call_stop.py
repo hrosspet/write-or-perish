@@ -104,8 +104,7 @@ class TestFinal:
                              final=True, key="k1")
         started = task_mod.generate_llm_response.apply_async.call_count
         for more in ({"key": "k2"}, {}, {"key": "k3", "replaces": entry.id},
-                     {"key": "k4", "after": "k1"},
-                     {"key": "k5", "promised": True, "parent_id": reply.id}):
+                     {"key": "k4", "after": "k1"}):
             refused = _turn(call_app, alice, call, "And one more.",
                             final=True, **more)
             assert refused.get_json()["code"] == "call_over", more
@@ -142,33 +141,6 @@ class TestFinal:
         call = _start(call_app, alice)
         assert _turn(call_app, alice, call, " ", final=True
                      ).status_code == 400
-
-    def test_a_promised_change_without_new_words(
-            self, call_app, alice, task_mod):  # noqa: F811
-        call = _start(call_app, alice)
-        entry, reply = _said(call_app, alice, call, "Add milk to my list.")
-        _written(reply, "I'll prepare it when you press Stop.")
-        response = _turn(call_app, alice, call, "", final=True, promised=True,
-                         parent_id=reply.id, key="k1")
-        body = response.get_json()
-        assert response.status_code == 200 and body["entry_id"] is None
-        change = _db.session.get(Node, body["reply_id"])
-        assert change.parent_id == reply.id and call_of_reply(change) is None
-        args, kwargs = _task(task_mod)
-        assert args[:2] == (reply.id, change.id)
-        assert kwargs == {"source_mode": "voice", "promised": True}
-        again = _turn(call_app, alice, call, "", final=True, promised=True,
-                      parent_id=reply.id, key="k1").get_json()
-        assert again["reply_id"] == change.id
-
-    def test_a_promise_under_another_accounts_node(
-            self, call_app, alice):  # noqa: F811
-        bob = _user("bob")
-        theirs = _node(bob, privacy_level="public")
-        _db.session.commit()
-        call = _start(call_app, alice)
-        assert _turn(call_app, alice, call, "", final=True, promised=True,
-                     parent_id=theirs.id).status_code == 404
 
     def test_the_glean_card(self, call_app, alice, monkeypatch):  # noqa
         from backend.utils import glean
@@ -506,24 +478,6 @@ class TestStopTwice:
         assert call_recording.end_with_stop(draft)
         assert draft.streaming_warning == "The limit."
         assert call_recording.refused_entry(draft) == _mine(alice)[0].id
-
-    def test_a_promised_change_is_found_without_the_row(
-            self, call_app, alice, later):  # noqa: F811
-        draft = _running(alice)
-        call = _start(call_app, alice)
-        entry, reply = _said(call_app, alice, call, "Add milk.",
-                             session=SESSION)
-        _written(reply, "I'll prepare it when you press Stop.")
-        _client(call_app, alice).post("/api/call/recording", json={
-            "call_id": call["call_id"], "session": SESSION, "before": 3,
-            "entry_id": entry.id, "parent_id": reply.id})
-        change = _turn(call_app, alice, call, "", final=True, promised=True,
-                       parent_id=reply.id, key="k1",
-                       session=SESSION).get_json()["reply_id"]
-        assert draft.llm_node_id == change
-        call_recording.drop(draft)
-        assert call_recording.saved_as(SESSION, alice.id) == {
-            "llm_node_id": change}
 
     def test_the_entrys_own_sound_ends_it(
             self, call_app, alice, later):  # noqa: F811

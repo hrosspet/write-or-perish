@@ -31,17 +31,19 @@ const tooLate = (ms) => new Promise((_, reject) => {
  * server. Once it records: open({nodeId, entry}).
  *   onNode(node)  the newest node of the thread has changed
  *   onOver(how)   the call is over (call/session.js)
+ *   onChanges(node, callId)  what its answers change may be something else
+ *                 now (hooks/useCallChanges)
  *   onLeft()      something said is only in the recording: it can be offered
  *   onGone()      the browser brought back a page whose call had ended
  */
 export function useLiveCall({
-  recorder, craftMode = false, onNode, onOver, onLeft, onGone,
+  recorder, craftMode = false, onNode, onOver, onLeft, onGone, onChanges,
 }) {
   const [call, setCall] = useState(OFF);
   const [muted, setMuted] = useState(false);
   const callbacks = useRef({});
   callbacks.current = {
-    craftMode, onNode, onOver, onLeft, onGone,
+    craftMode, onNode, onOver, onLeft, onGone, onChanges,
   };
   const pressRef = useRef(null); // {context, starting}, until it records
   const sessionRef = useRef(null);
@@ -92,6 +94,7 @@ export function useLiveCall({
         callbacks.current.onOver(how);
       },
       onLeft: () => callbacks.current.onLeft(),
+      onChanges: (...at) => { if (callbacks.current.onChanges) callbacks.current.onChanges(...at); },
     });
     sessionRef.current = session;
     pressed.starting.then(() => {
