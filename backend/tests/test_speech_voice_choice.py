@@ -62,6 +62,15 @@ def test_every_listed_voice_can_read_whatever_loore_reads():
     assert [v.name for v in voices if v.sex is None] == ["Fable"]
 
 
+def test_no_two_voices_have_the_same_name():
+    """The page, the Account row and the phones show the name as it is."""
+    names = [v.name for v in speech_voices.listed()]
+    assert len(set(names)) == len(names)
+    assert {"Ava", "Ava HD", "Ava HD 2"} <= set(names)
+    for v in speech_voices.listed():
+        assert (" HD" in v.name) == (v.kind == "hd"), v
+
+
 def test_the_default_is_on_the_list(app):  # noqa: F811
     assert speech_voices.default_voice().name == "Seraphina"
     app.config["TTS_AZURE_VOICE"] = "cs-CZ-AntoninNeural"

@@ -68,7 +68,7 @@ def test_the_offer(server):
         {"id": VOICE, "name": "Seraphina", "sex": "woman", "home": "German",
          "kind": "standard", "sample": f"/api/voices/{VOICE}.mp3?v=abc",
          "volume": 0.9, "seconds": 11.2},
-        {"id": NOVA, "name": "Nova", "sex": "woman", "home": "US English",
+        {"id": NOVA, "name": "Nova HD", "sex": "woman", "home": "US English",
          "kind": "hd", "sample": f"/api/voices/{NOVA}.mp3?v=abc",
          "volume": 0.9, "seconds": 11.2}]
     # No name of Microsoft's, no price.
