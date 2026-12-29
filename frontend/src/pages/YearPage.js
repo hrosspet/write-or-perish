@@ -84,25 +84,28 @@ export function around(text, from, to) {
  * below the quote: when, and what stands around the quoted words, which are
  * set off; all of it on request. *id* names it for the quote it belongs
  * to. */
-function Entry({ id, reviewId, quote, onClose }) {
+function Entry({ id, review, quote, onClose }) {
   const [entry, setEntry] = useState(null);
   const [problem, setProblem] = useState('');
   const [whole, setWhole] = useState(false);
   const text = useRef(null);
   const mark = useRef(null);
+  // Asked again whenever the page was (*review* is what it got then): the
+  // entry can have been changed or closed in another tab.
   useEffect(() => {
     let current = true;
-    api.get(`/year/reviews/${reviewId}/entries/${quote.node_id}`)
-      .then((res) => { if (current) setEntry(res.data); })
-      .catch((err) => { if (current) setProblem(errorText(err)); });
+    api.get(`/year/reviews/${review.id}/entries/${quote.node_id}`)
+      .then((res) => { if (current) { setEntry(res.data); setProblem(''); } })
+      .catch((err) => { if (current) { setEntry(null); setProblem(errorText(err)); } });
     return () => { current = false; };
-  }, [reviewId, quote.node_id]);
+  }, [review, quote.node_id]);
   // The whole of a long entry scrolls in its box, to the quoted words.
+  const said = entry && entry.text;
   useEffect(() => {
-    if (entry && mark.current) {
+    if (said && mark.current) {
       text.current.scrollTop = mark.current.offsetTop - text.current.offsetTop - 60;
     }
-  }, [entry, whole]);
+  }, [said, whole]);
   // The words come with every run of white space as one space.
   const found = entry && new RegExp(quote.words.split(' ').map(
     (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')).exec(entry.text);
@@ -137,7 +140,7 @@ function Entry({ id, reviewId, quote, onClose }) {
 
 /** The person's own words inside a sentence. A press opens their entry below
  * them, after *close*: the quotation mark and what punctuation follows. */
-function Quote({ quote, close, reviewId }) {
+function Quote({ quote, close, review }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const link = useRef(null);
@@ -152,7 +155,7 @@ function Quote({ quote, close, reviewId }) {
           aria-expanded={open} aria-controls={open ? id : undefined} onClick={press}
           onKeyDown={(e) => { if (e.key === ' ') press(e); }}>{quote.words}</a>”{close}
       {open && (
-        <Entry id={id} reviewId={reviewId} quote={quote}
+        <Entry id={id} review={review} quote={quote}
                onClose={() => { setOpen(false); link.current.focus({ preventScroll: true }); }} />
       )}
     </>
@@ -163,7 +166,7 @@ const GONE = 'What stood here is gone, because an entry it was written from was 
 
 /** One paragraph: its pieces, each a list of text and quotes, or null where
  * something is gone. */
-function Paragraph({ pieces, reviewId }) {
+function Paragraph({ pieces, review }) {
   const parts = pieces.flatMap((piece, i) => [
     ...(i ? [' '] : []), ...(piece || [null])]);
   return (
@@ -176,7 +179,7 @@ function Paragraph({ pieces, reviewId }) {
         if (typeof part === 'string') return <React.Fragment key={key}>{part.slice(cut)}</React.Fragment>;
         const next = parts[i + 1];
         const close = typeof next === 'string' ? /^[.,:;!?)]*/.exec(next)[0] : '';
-        return <Quote key={key} quote={part} close={close} reviewId={reviewId} />;
+        return <Quote key={`${key} ${part.node_id} ${part.words}`} quote={part} close={close} review={review} />;
       })}
     </p>
   );
@@ -243,17 +246,17 @@ function Answer({ section, edit }) {
   );
 }
 
-function Section({ section, reviewId, edit }) {
+function Section({ section, review, edit }) {
   return (
     <section>
-      {section.heading && <h2>{section.heading}</h2>}
+      {section.kind !== 'opening' && <h2>{section.heading || '[…]'}</h2>}
       {section.own ? (
         <>
           <p className="year-small">In your words</p>
           <p className="year-own">{section.own}</p>
         </>
       ) : section.paragraphs.map((pieces, i) => (
-        <Paragraph key={`${i}`} pieces={pieces} reviewId={reviewId} />
+        <Paragraph key={`${i}`} pieces={pieces} review={review} />
       ))}
       {edit && <Answer section={section} edit={edit} />}
     </section>
@@ -459,7 +462,7 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
 /** A section the person took out, and the way back. */
 function TakenOut({ section, onChange }) {
   const { busy, problem, press } = usePress();
-  const name = section.heading || (section.kind === 'opening' ? 'The opening' : 'A section whose entries are gone');
+  const name = section.heading || (section.kind === 'opening' ? 'The opening' : 'A section of which something is gone');
   return (
     <li>
       {name}{' '}
@@ -492,7 +495,7 @@ function Review({ page, review, edit }) {
       )}
       <article className="year-text">
         {stays.map((s) => (
-          <Section key={`${review.id} ${s.id}`} section={s} reviewId={review.id} edit={change} />
+          <Section key={`${review.id} ${s.id}`} section={s} review={review} edit={change} />
         ))}
       </article>
       {out.length > 0 && change && (

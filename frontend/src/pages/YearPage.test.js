@@ -115,6 +115,30 @@ test('a quote opens its entry below it, and closes it', async () => {
   expect(quote).toHaveFocus();
 });
 
+test('an opened entry is asked for again with the page', async () => {
+  await open(page({ review: review() }));
+  const entry = (text) => ({ data: { node_id: 90, at: '2026-10-10T21:35', text } });
+  const answers = { page: { data: page({ review: review() }) }, entry: entry(`${DAY.words} Before.`) };
+  api.get.mockImplementation((url) => (url.includes('/entries/') ? (
+    answers.entry ? Promise.resolve(answers.entry) : Promise.reject(new Error('gone'))) : Promise.resolve(answers.page)));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: DAY.words })); });
+  expect(document.querySelector('.year-entry')).toHaveTextContent('Before.');
+  // Something was taken out of it in another tab.
+  answers.entry = entry(`${DAY.words} After.`);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(document.querySelector('.year-entry')).toHaveTextContent('After.');
+  answers.entry = null;
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  await waitFor(() => expect(document.querySelector('.year-entry')).not.toHaveTextContent('After.'));
+  expect(document.querySelector('.year-entry [role="alert"]')).toBeInTheDocument();
+  // Another quote stands there now: it is not the opened one.
+  answers.page = { data: page({ review: review({ sections: [section({
+    paragraphs: [[['Six people came in June.'], ['You were late: ', { node_id: 91, words: 'It rained all day.' }, '.']]],
+  })] }) }) };
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(document.querySelector('.year-entry')).toBeNull();
+});
+
 test('of a long entry what stands around the quote is shown first', async () => {
   await open(page({ review: review() }));
   const before = 'Rain. '.repeat(400); const after = ' The tram was late.'.repeat(300);
@@ -138,9 +162,11 @@ test('an entry that is closed by then is not shown, and it is said', async () =>
 
 test('where something is gone a mark stands, and the page says why', async () => {
   await open(page({ review: review({
-    something_gone: true, sections: [section({ whole: false, paragraphs: [[['Six people came in June.'], null]] })],
+    something_gone: true, sections: [OPENING, section({ heading: null, whole: false, paragraphs: [[['Six people came in June.'], null]] })],
   }) }));
-  expect(document.querySelector('.year-text p')).toHaveTextContent('Six people came in June. […]');
+  // Its heading can say what is gone; the opening never had one.
+  expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['[…]']);
+  expect(document.querySelectorAll('.year-text p')[1]).toHaveTextContent('Six people came in June. […]');
   expect(screen.getByRole('note')).toHaveTextContent(/deleted, changed or set to AI usage None/);
 });
 

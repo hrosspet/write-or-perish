@@ -354,7 +354,9 @@ class LongYear:
         entry: {"entry", "words", "about"}}, "entries": {number: entry}}.
         A note is {"numbers", "kind", "text", "quotes", "of", "when"}.
         An entry whose window found words in it that are not the person's
-        is there with ``own`` False: no quote of it counts."""
+        is there with ``own`` False: no quote of it counts. A topic of
+        which one of the entries is not there as it was read has no name:
+        that can say what the entry said."""
         answers = sorted((int(i), a) for i, a in list(
             self.work["answers"].items()) if a)
         now = {e.number: e for e in self.making.now(
@@ -368,12 +370,16 @@ class LongYear:
         for i, answer in answers:
             room = MAX_NOTES
             for raw in _dicts(answer.get("topics"))[:MAX_TOPICS]:
-                notes = [n for r in _dicts(raw.get("notes"))[:room]
-                         if (n := _note(r, now))]
+                raws = _dicts(raw.get("notes"))[:room]
+                notes = [n for r in raws if (n := _note(r, now))]
+                gone = [n for r in raws for n in yt.known_numbers(
+                    r.get("entries"), range(1, len(self.work["order"]) + 1))
+                    if n not in now]
                 room -= len(notes)
                 if notes:
                     out["topics"].append({
-                        "part": i + 1, "name": _line(raw.get("topic"), 80),
+                        "part": i + 1, "name": "" if gone else _line(
+                            raw.get("topic"), 80),
                         "about": ym.about_words(raw.get("about")),
                         "notes": notes})
         for topic in out["topics"]:
@@ -393,7 +399,7 @@ class LongYear:
         """The numbers of the entries in which a window found words that
         are not the person's."""
         return {n for a in list(self.work["answers"].values()) if a
-                for n in yt.known_numbers(a.get("not_own"), self.by_number)}
+                for n in _numbers_in(a.get("not_own")) if n in self.by_number}
 
     def _joined(self):
         """(found, the joining request's answer about it)."""
@@ -526,6 +532,13 @@ def _named(value):
     return out
 
 
+def _numbers_in(value):
+    """Every number in *value*, in whatever shape a model wrote the list:
+    "12 (pasted)" counts too. Of an entry too many only the quotes are
+    lost; one too few would let somebody else's words be quoted."""
+    return {int(n) for n in re.findall(r"\d{1,8}", json.dumps(value))}
+
+
 def _note(raw, now):
     """A model's note as ``found`` gives it, or None when it is empty, or
     names no entry or one that is not there as it was read."""
@@ -580,10 +593,10 @@ def _told(found):
     if not found["topics"]:
         return ""
     topics = {t["name"]: ", ".join(dict.fromkeys(t["about"]))
-              for t in found["topics"]}
+              for t in found["topics"] if t["name"]}
     out = ["\nThe topics of the first part of the year so far:\n"
            + "\n".join(f"- {name}" + (f" ({about})" if about else "")
-                       for name, about in topics.items())]
+                       for name, about in topics.items())] if topics else []
     who = [n["text"] for t in found["topics"] for n in t["notes"]
            if n["kind"] == "who"][:TOLD_WHO]
     if who:
@@ -616,12 +629,14 @@ def _as_line(note, quotes=()):
 
 def _noted(topics):
     """All notes, for the joining request. A wish has its sentence."""
-    return "\n\n".join(f"Part {t['part']}: {t['name']}\n" + "\n".join(
-        _as_line(n, [q["words"] for q in n["quotes"]]
-                 if n["kind"] == "wish" else ()) for n in t["notes"])
-        for t in topics)
+    def noted(t):
+        return "\n".join([f"Part {t['part']}: {t['name'] or NO_NAME}"] + [
+            _as_line(n, [q["words"] for q in n["quotes"]]
+                     if n["kind"] == "wish" else ()) for n in t["notes"]])
+    return "\n\n".join(map(noted, topics))
 
 
+NO_NAME = "A topic"
 WRITER_NOTES = (
     "You see a choice of the entries, not all of them: the numbers have "
     "gaps. Never write that something was not mentioned again or never "
@@ -651,7 +666,11 @@ def _for_the_writer(found, topics, together, there, people=()):
                 n, [q["words"] for q in n["quotes"] if q["number"] in there])
                 for n in some))
     for name, numbers in topics:
-        block(name, [n for n in notes if set(n["numbers"]) & set(numbers)])
+        # Of a topic with an entry that is gone: its name can say what the
+        # entry said.
+        there_still = set(numbers) <= set(found["entries"])
+        block(name if name and there_still else NO_NAME,
+              [n for n in notes if set(n["numbers"]) & set(numbers)])
     block("Who else and what else is in the entries:",
           [n for n in notes if n["kind"] == "who"
            and not any(n is t for t in told)][:MAX_WHO])

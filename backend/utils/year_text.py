@@ -18,14 +18,16 @@ rest can be read without it is the writer's task (it lets sentences that
 need each other share a mark), and the second reader joins those it
 overlooked.
 
-A section, stored: {"id", "kind": "opening" | "topic" | "closing",
-"heading", "paragraphs": [[piece, ...], ...], "own", "out"}; a piece:
-{"text": ["...", {"node", "words"}, ...], "rests_on": {node id: ...}}, or
-None where one is gone for good. *rests_on* holds the fingerprint of an
-entry that is not quoted (any change of it counts), and "" for one that is:
-there the words have to stand.
+A section, stored: {"id", "key", "kind": "opening" | "topic" | "closing",
+"heading", "paragraphs": [[piece, ...], ...], "own", "out"}. Its *id* is its
+number in this version; its *key* goes with it into later versions, when the
+person corrected it. A piece: {"text": ["...", {"node", "words"}, ...],
+"rests_on": {node id: ...}}, or None where one is gone for good. *rests_on*
+holds the fingerprint of an entry that is not quoted (any change of it
+counts), and "" for one that is: there the words have to stand.
 """
 import re
+import secrets
 
 from backend.utils import year_entries as ye
 
@@ -42,8 +44,9 @@ MIN_ANSWERED = 0.9
 # it is told to repair, not to write.
 CORRECTION_MARGIN, CORRECTION_ROOM = 1.5, 80
 # Two sections of two versions are about the same thing when they have this
-# share of the entries of the smaller one in common, and two at least.
-SAME_SHARE = 0.5
+# share of the entries of the smaller one in common, this share of those of
+# both, and two at least.
+SAME_SHARE, SAME_OF_BOTH = 0.5, 0.25
 
 
 # ── A model's numbers and quotes ────────────────────────────────────────
@@ -59,7 +62,7 @@ def known_numbers(value, by_number):
         try:
             if int(n) in by_number:
                 out.append(int(n))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     return out
 
@@ -72,7 +75,7 @@ def quote_of(raw, by_number):
         return None
     try:
         entry = by_number.get(int(raw.get("entry")))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     words = entry.quote(raw["words"]) if entry is not None \
         and isinstance(raw.get("words"), str) else None
@@ -107,7 +110,7 @@ def _question(text, numbers, by_number):
     known = known_numbers(numbers, by_number)
     text = tidy(text).strip() if isinstance(text, str) else ""
     if not text or len(text) > MAX_QUESTION_CHARS or not known \
-            or len(known) != len(numbers):
+            or len(known) != len(numbers) or _LEFT_OVER.search(text):
         return None
     entries = [by_number[n] for n in sorted(set(known))]
     return {"text": text, "rests_on": sorted(e.node_id for e in entries),
@@ -144,11 +147,15 @@ def question_holds(question, now):
 
 _TOKEN = re.compile(
     r"\[\[\s*(?P<entry>\d+)\s*\|(?P<words>.+?)\]\]"
-    r"|\{\s*(?P<mark>\d+(?:\s*[,;]\s*\d+)*)\s*\}", re.S)
+    r"|\{\s*(?P<mark>\d+(?:\s*(?:[,;]|and)\s*\d+)*)\s*\}", re.S)
+# What is left of a mark that could not be read.
+_LEFT_OVER = re.compile(r"\[\[|\]\]|[{}]|```")
 _END_OF_SENTENCE = re.compile(r"[.,;:!?…]*")
 # Words in quotation marks without their entry's number.
-_UNNUMBERED = re.compile(r"[“„«\"]([^“”„«»\"]+)[”“»\"]")
-_OPENS, _CLOSES = re.compile(r"[\"“„«‚‘']\s*$"), re.compile(
+_UNNUMBERED = re.compile(
+    r"[“„]([^“”„]+)[”“]|”([^“”„]+)”|«([^«»]+)»|»([^«»]+)«|\"([^\"]+)\""
+    r"|(?<!\w)[‘‚]((?:[^‘’‚]|(?<=\w)’(?=\w))+)[’‘](?!\w)")
+_OPENS, _CLOSES = re.compile(r"(?:^|(?<=[\s(]))[\"“„”«»‚‘']\s*$"), re.compile(
     r"^(\s*[.,;:!?…]?)[\"”“»‘’']")
 _QUESTION = re.compile(r"^\W*question\W*:[\s*_]*(?P<text>.*)$", re.I)
 
@@ -205,9 +212,9 @@ def _tidied(parts):
             parts[i + 1]["marked"] = True
         at = 0
         for m in _UNNUMBERED.finditer(text):
-            if len(m[1].strip()) >= ye.MIN_QUOTE_CHARS:
-                out += [text[at:m.start()],
-                        {"entry": None, "words": m[1].strip()}]
+            words = m[m.lastindex].strip()
+            if len(words) >= ye.MIN_QUOTE_CHARS:
+                out += [text[at:m.start()], {"entry": None, "words": words}]
                 at = m.end()
         out.append(text[at:])
     for part in out:
@@ -231,7 +238,8 @@ def read_text(answer):
     is no such text. A question whose text is None: the person asked for
     none, in the entries "numbers" or in their AI preferences."""
     sections, question = [_section(None)], None
-    lines = (answer or "").strip().splitlines()
+    lines = [line for line in (answer or "").splitlines()
+             if not line.strip().startswith("```")]
     while lines and not lines[-1].strip(" `*_"):
         lines.pop()
     last = _QUESTION.match(lines[-1].strip()) if lines else None
@@ -248,8 +256,7 @@ def read_text(answer):
         head = re.match(r"(#+)\s*(.*)", block)
         if head:
             if len(head[1]) > 1:
-                sections.append(_section(
-                    tidy(head[2]).strip(" *_#")[:MAX_HEADING_CHARS]))
+                sections.append(_section(_heading(head[2])))
             block = block[head.end():].strip()   # "# Your 2026" is left out
         pieces = pieces_in(block) if block else []
         if pieces:
@@ -265,6 +272,12 @@ def read_text(answer):
     if len(topics) > 1:
         topics[-1]["kind"] = "closing"
     return {"sections": sections, "question": question}
+
+
+def _heading(text):
+    """A heading without marks: nothing in it is quoted."""
+    text = _TOKEN.sub(lambda m: m["words"] or "", text)
+    return tidy(_LEFT_OVER.sub("", text)).strip(" *_#")[:MAX_HEADING_CHARS]
 
 
 def _section(heading):
@@ -319,6 +332,9 @@ def looked_up(piece, by_number):
                       + ", ".join(map(str, gone)) + " among those you see")
     if not numbers:
         faults.append("it names no entry")
+    if any(_LEFT_OVER.search(p) for p in parts if isinstance(p, str)):
+        faults.append("a mark in it can't be read: a quote is "
+                      "[[12|the words]], the entries are {12, 40}")
     if len("".join(map(_words, parts))) > MAX_PIECE_CHARS:
         faults.append("it is too long for one piece")
     return {**piece, "parts": parts, "numbers": sorted(numbers),
@@ -359,6 +375,16 @@ def _doubtful_dates(piece, by_number):
 
 # ── The second reading ──────────────────────────────────────────────────
 
+def _as_read(piece, by_number):
+    """*piece* looked up, with ``read``: the fingerprint of each of its
+    entries as the request carried it that the piece comes from
+    (*by_number*). An entry edited later is another one (``only_from``,
+    ``to_store``)."""
+    piece = looked_up(piece, by_number)
+    return {**piece, "read": {n: by_number[n].whole for n in piece["numbers"]
+                              if n in by_number}}
+
+
 def draft_from(read, by_number):
     """What ``read_text`` gave, looked up in the entries it was written
     from, its pieces numbered through."""
@@ -366,7 +392,7 @@ def draft_from(read, by_number):
     for section in read["sections"]:
         for i, paragraph in enumerate(section["paragraphs"]):
             section["paragraphs"][i] = [
-                {**looked_up(p, by_number), "n": (n := n + 1)}
+                {**_as_read(p, by_number), "n": (n := n + 1)}
                 for p in paragraph]
     question = read["question"] or {"text": "", "numbers": []}
     return {"sections": read["sections"],
@@ -392,26 +418,46 @@ def _kept(sections, keep):
     return out
 
 
+def _quoted(piece):
+    return {p["entry"] for p in piece["parts"] if isinstance(p, dict)}
+
+
 def only_from(draft, by_number):
     """*draft* without the pieces that were written from an entry that is
-    no longer there, or quote words that no longer stand in it: they are
-    in no later request. What never stood there keeps its fault, for the
-    second reader."""
+    no longer there, or no longer as it was read, or quote words that no
+    longer stand in it: they are in no later request and are not stored,
+    and neither is the heading above them, which can say the same. (An
+    entry that is quoted may be edited around the quoted words, as on the
+    page.) What never stood there keeps its fault, for the second
+    reader."""
     def still(piece):
         now = looked_up(piece, by_number)
-        return now if len(now["faults"]) <= len(piece["faults"]) else None
+        may_change = () if piece["faults"] else _quoted(piece)
+        if not set(now["faults"]) <= set(piece["faults"]) or any(
+                n not in by_number or by_number[n].whole != whole
+                and n not in may_change
+                for n, whole in piece["read"].items()):
+            return None
+        return now
     question = draft["question"]
     if not question_holds(question, {
             e.node_id: e.whole for e in by_number.values()}):
         question = None
-    return {**draft, "sections": _kept(draft["sections"], still),
-            "question": question}
+    sections = []
+    for s in draft["sections"]:
+        for kept in _kept([s], still):
+            sections.append(kept if len(_pieces(kept)) == len(_pieces(s))
+                            else {**kept, "heading": None})
+    return {**draft, "sections": sections, "question": question}
 
 
 def _with_marks(piece):
-    return "".join(p if isinstance(p, str) else
-                   f"[[{p['entry'] or '?'}|{p['words']}]]"
-                   for p in piece["parts"]) + (
+    def marked(p):
+        if isinstance(p, str):
+            return p
+        return f"[[{p['entry']}|{p['words']}]]" if p["entry"] \
+            else f"\"{p['words']}\""
+    return "".join(map(marked, piece["parts"])) + (
         " {" + ", ".join(map(str, piece["numbers"])) + "}")
 
 
@@ -420,8 +466,8 @@ def draft_for_reader(draft, by_number):
     and its marks, and below it what code found."""
     out = []
     for s in draft["sections"]:
-        if s["heading"]:
-            out.append("## " + s["heading"])
+        if s["kind"] != "opening":
+            out.append("## " + (s["heading"] or "[...]"))
         for paragraph in s["paragraphs"]:
             lines = []
             for p in paragraph:
@@ -452,13 +498,18 @@ def answers_for(draft, verdict):
     return len(asked & set(_said_of(verdict))) >= MIN_ANSWERED * len(asked)
 
 
+# "out", also with a reason behind it; but "Out of the four plans ..." is a
+# sentence.
+_VERDICT = re.compile(r"(?:out|ok)\b|(?:OUT|OK|Out|Ok)(?=\s*(?:$|[.:;,({–—-]))")
+
+
 def _repaired(piece, said):
     """What the second reader's *said* makes of *piece*: a list of
     pieces, [] when it goes."""
-    if said is None or said.casefold().strip(" .") == "out":
-        return []
-    if said.casefold().strip(" .") == "ok":
-        return [piece]
+    said = re.sub(r"^\(\d+\)\s*", "", said or "out")
+    word = _VERDICT.match(said)
+    if word:
+        return [piece] if word[0].casefold() == "ok" else []
     new = pieces_in(said)
     before = len("".join(map(_words, piece["parts"])))
     if sum(len(_words(p)) for n in new for p in n["parts"]) \
@@ -466,6 +517,19 @@ def _repaired(piece, said):
         return []
     return [{**n, "n": piece["n"],
              "numbers": n["numbers"] or piece["numbers"]} for n in new]
+
+
+def _with_neighbours(paragraphs, pairs):
+    """The paragraphs of a section, two as one where the last piece of one
+    and the first of the next are joined."""
+    out = []
+    for paragraph in paragraphs:
+        if out and paragraph and (out[-1][-1]["n"], paragraph[0]["n"]) \
+                in pairs:
+            out[-1] = out[-1] + paragraph
+        elif paragraph:
+            out.append(paragraph)
+    return out
 
 
 def _joined(paragraph, pairs):
@@ -488,7 +552,9 @@ def _as_one(pieces):
     for p in pieces:
         parts += ([" "] if parts else []) + p["parts"]
     return {**pieces[0], "parts": parts,
-            "numbers": sorted({n for p in pieces for n in p["numbers"]})}
+            "numbers": sorted({n for p in pieces for n in p["numbers"]}),
+            "read": {n: whole for p in pieces
+                     for n, whole in p["read"].items()}}
 
 
 def after_second_reader(draft, verdict, by_number, year):
@@ -496,19 +562,21 @@ def after_second_reader(draft, verdict, by_number, year):
     says nothing about goes, and so does one that still has a fault: it was
     told of it. Of pieces it joined, none stays without the others."""
     said = _said_of(verdict)
-    known = {p["n"] for s in draft["sections"] for p in _pieces(s)}
-    joins = [known_numbers(some, known) for some in as_list(
-        verdict.get("join"))]
-    pairs = {(n, n + 1) for some in joins if some
-             for n in range(min(some), max(some))}
+    # Neighbours are those of the draft as the second reader got it, without
+    # the pieces that had gone before.
+    order = [p["n"] for s in draft["sections"] for p in _pieces(s)]
+    joins = [[order.index(n) for n in known_numbers(some, order)]
+             for some in as_list(verdict.get("join"))]
+    pairs = {(order[i], order[i + 1]) for some in joins if some
+             for i in range(min(some), max(some))}
     sections = []
     for s in draft["sections"]:
         paragraphs = []
-        for paragraph in s["paragraphs"]:
+        for paragraph in _with_neighbours(s["paragraphs"], pairs):
             kept = []
             for group in _joined(paragraph, pairs):
                 new = [_repaired(p, said.get(p["n"])) for p in group]
-                whole = [looked_up(p, by_number) for some in new
+                whole = [_as_read(p, by_number) for some in new
                          for p in some]
                 if not all(new) or any(p["faults"] for p in whole):
                     if len(group) > 1:
@@ -544,16 +612,18 @@ def _judged(question, new, by_number, year):
 
 
 def to_store(sections, by_number):
-    """The sections of a finished draft as they are stored."""
+    """The sections of a finished draft as they are stored, each piece
+    with the fingerprints its entries had when they were read."""
     def stored(piece):
-        quoted = {p["entry"] for p in piece["parts"] if isinstance(p, dict)}
+        quoted = _quoted(piece)
         return {
             "text": [p if isinstance(p, str) else {
                 "node": by_number[p["entry"]].node_id, "words": p["words"]}
                 for p in piece["parts"]],
             "rests_on": {str(by_number[n].node_id): "" if n in quoted
-                         else by_number[n].whole for n in piece["numbers"]}}
-    return [{**s, "own": None, "out": None} for s in _kept(sections, stored)]
+                         else piece["read"][n] for n in piece["numbers"]}}
+    return [{**s, "key": secrets.token_hex(8), "own": None, "out": None}
+            for s in _kept(sections, stored)]
 
 
 # ── The person's corrections go on ──────────────────────────────────────
@@ -580,27 +650,34 @@ def corrected(sections):
 def _likeness(a, b):
     """How much two sections of two versions are about the same thing, 0
     when they are not: the opening and the closing always, a topic with
-    the same heading, or with enough of the same entries."""
+    the same heading, or with enough of the same entries. The best match
+    has the most in common of what both were written from: a short section
+    that lies within a long one is less like it than another long one."""
     if a["kind"] != b["kind"]:
         return 0
-    if a["kind"] != "topic" or (a["heading"] and a["heading"].casefold()
-                                == (b["heading"] or "").casefold()):
-        return 2
+    if a["kind"] != "topic":
+        return 3
     x, y = nodes_of(a), nodes_of(b)
-    share = len(x & y) / max(1, min(len(x), len(y)))
-    return share if len(x & y) > 1 and share >= SAME_SHARE else 0
+    of_both = len(x & y) / max(1, len(x | y))
+    if a["heading"] and a["heading"].casefold() == (
+            b["heading"] or "").casefold():
+        return 1 + of_both
+    alike = len(x & y) > 1 and of_both >= SAME_OF_BOTH \
+        and len(x & y) >= SAME_SHARE * min(len(x), len(y))
+    return of_both if alike else 0
 
 
-def is_same(a, b):
-    return _likeness(a, b) > 0
-
-
-def _same_place(section, sections):
-    """The index of the one of *sections* most like *section*, or None."""
-    best = max(range(len(sections)), default=None,
-               key=lambda i: _likeness(section, sections[i]))
-    return best if best is not None and _likeness(
-        section, sections[best]) else None
+def _pairs(some, others):
+    """[(index in *some*, index in *others*)] of sections about the same
+    thing, each at most once, those most alike first."""
+    found = sorted(((_likeness(a, b), -i, -j) for i, a in enumerate(some)
+                    for j, b in enumerate(others) if _likeness(a, b)),
+                   reverse=True)
+    out = []
+    for _much, i, j in found:
+        if not any(-i == x or -j == y for x, y in out):
+            out.append((-i, -j))
+    return out
 
 
 def corrections_note(kept, is_whole):
@@ -611,8 +688,8 @@ def corrections_note(kept, is_whole):
     for s in kept:
         if not is_whole(s):
             continue
-        name = f"The section \"{s['heading']}\"" if s["heading"] \
-            else "The opening"
+        name = f"The section \"{s['heading']}\"" if s["heading"] else (
+            "The opening" if s["kind"] == "opening" else "A section")
         quotes = " / ".join(f"\"{q['words']}\"" for q in quotes_of(s)[:4])
         if quotes:
             name += f" (it quoted {quotes})"
@@ -630,11 +707,11 @@ def corrections_note(kept, is_whole):
             "right:\n" + "\n".join(lines) + "\n\n")
 
 
-def _without_taken_out(sections, kept):
-    """*sections* without the pieces that quote what the person took out
-    of an earlier version, in whichever section they stand now. The *kept*
-    ones and those the person corrected stay as they are."""
-    gone = [q for s in kept if s.get("out") for q in quotes_of(s)]
+def _without_taken_out(sections, others):
+    """*sections* without the pieces that quote what the person took out,
+    in whichever section they stand now. Only the sections *others* names
+    by their keys lose something, and none the person corrected."""
+    gone = [q for s in sections if s.get("out") for q in quotes_of(s)]
 
     def stays(piece):
         return None if any(
@@ -644,8 +721,8 @@ def _without_taken_out(sections, kept):
             for g in gone) else piece
     out = []
     for s in sections:
-        out += [s] if not gone or is_corrected(s) or any(
-            s is k for k in kept) else _kept([s], stays)
+        out += _kept([s], stays) if gone and s["key"] in others \
+            and not is_corrected(s) else [s]
     return out
 
 
@@ -660,37 +737,53 @@ def _put(section, at, sections):
     sections.insert(at, section)
 
 
-def assemble(new, earlier, stays=is_corrected):
-    """The *new* sections with those of the version before (*earlier*) that
-    stay, the person's corrections, each in the place of the one about the
-    same thing, or where it stood. Ids are new, in order."""
-    kept, out = [s for s in earlier if stays(s)], list(new)
-    for i, s in enumerate(earlier):
-        if not any(s is k for k in kept):
-            continue
-        same = _same_place(s, out)
-        if same is None:
+def assemble(new, earlier):
+    """The *new* sections with the person's corrections of the version
+    before (*earlier*). A section keeps its ``key`` from version to
+    version: one of *new* that is in *earlier* too, because the writer was
+    told to leave it alone, stands there as it does in *earlier* now, also
+    when the correction was taken back meanwhile. Every other correction
+    goes in the place of the new section about the same thing, one for
+    one, or where it stood; none takes the place of another. Ids are new,
+    in order."""
+    there = {s["key"]: s for s in earlier}
+    out = [there.get(s["key"], s) for s in new]
+    fresh = [i for i, s in enumerate(out) if s["key"] not in there]
+    names = {out[i]["key"] for i in fresh}
+    placed = {s["key"] for s in out}
+    kept = [(i, s) for i, s in enumerate(earlier)
+            if is_corrected(s) and s["key"] not in placed]
+    pairs = dict(_pairs([s for _i, s in kept], [out[i] for i in fresh]))
+    for k, at in pairs.items():
+        out[fresh[at]] = kept[k][1]
+    for k, (i, s) in enumerate(kept):
+        if k not in pairs:
             _put(s, i, out)
-        else:
-            out[same] = s
     return [{**s, "id": f"s{n}"} for n, s in enumerate(
-        _without_taken_out(out, kept), 1)]
+        _without_taken_out(out, names), 1)]
 
 
 def carried_over(sections, s):
     """*sections* of the newest version with *s*, a section the person just
-    corrected in an earlier one, in the place of the one about the same
-    thing. The others keep their ids: somebody may be writing about one of
-    them."""
-    same = _same_place(s, sections)
+    corrected in an earlier one: in its own place when it is there too
+    (its key), else in the place of the one most like it that holds no
+    other correction. Of openings and closings there is one: the later
+    correction counts. The others keep their ids: somebody may be writing
+    about one of them."""
+    same = next((i for i, x in enumerate(sections)
+                 if x["key"] == s["key"]), None)
     if not is_corrected(s):     # taken back: Loore's words, or put back
         return [{**x, "own": None, "out": None} if i == same else x
                 for i, x in enumerate(sections)]
+    if same is None:
+        may = [i for i, x in enumerate(sections)
+               if not is_corrected(x) or x["kind"] != "topic"]
+        same = next((may[j] for _i, j in _pairs(
+            [s], [sections[i] for i in may])), None)
     number = 1 + max((int(x["id"][1:]) for x in sections), default=0)
     out = list(sections)
     if same is not None:
-        s = {**s, "id": out.pop(same)["id"]}
+        out[same] = {**s, "id": out[same]["id"]}
     else:
-        same, s = int(s["id"][1:]) - 1, {**s, "id": f"s{number}"}
-    _put(s, same, out)
-    return _without_taken_out(out, [s])
+        _put({**s, "id": f"s{number}"}, int(s["id"][1:]) - 1, out)
+    return _without_taken_out(out, {x["key"] for x in sections})

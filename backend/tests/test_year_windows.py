@@ -800,8 +800,12 @@ def test_the_writer_may_write_from_a_note():
     assert yt.looked_up({**piece, "numbers": [3]}, known)["faults"]
 
 
+@pytest.mark.parametrize("shape", [
+    lambda n: [str(n), 99999], lambda n: n, lambda n: f"{n} (a letter)",
+    lambda n: [f"{n} (pasted)"], lambda n: [{"entry": n}],
+    lambda n: {str(n): "a letter"}])
 def test_words_that_are_not_the_persons_are_told_and_never_quoted(
-        app, ready, year, monkeypatch):  # noqa: F811
+        app, ready, year, monkeypatch, shape):  # noqa: F811
     """A window names the entries that hold somebody else's words: the
     writer is told of them, and code refuses every quote from one."""
     reader, _provider = year
@@ -812,7 +816,7 @@ def test_words_that_are_not_the_persons_are_told_and_never_quoted(
     def with_foreign(i, text):
         answer = window(i, text)
         seen.extend(n for n, t in entries_in(text).items() if DOOR in t)
-        return {**answer, "not_own": [str(n) for n in seen] + [99999]}
+        return {**answer, "not_own": shape(seen[0]) if seen else None}
     monkeypatch.setattr(reader, "window", with_foreign)
     assert on_the_button(ready) == "done"
     [door] = seen
@@ -868,3 +872,29 @@ def test_the_parts_know_each_others_names(
     told, _known = yw._for_the_writer(found, [], [], set(), [
         {"numbers": {1}, "text": "Marit"}])
     assert "Marit" not in told
+
+
+@pytest.mark.parametrize("change", [_delete, _close, _edit])
+def test_the_name_of_a_topic_goes_with_its_entries(
+        app, ready, year, monkeypatch, change):  # noqa: F811
+    """A name the model gave can say what the entry said that is gone: no
+    later request has it."""
+    reader, _provider = year
+    year_of(ready, 150_000)
+    join = reader.join
+
+    def then_change(text):
+        answer = join(text)
+        change(next(n for n in Node.query.all()
+                    if DOOR in n.get_content()))
+        _db.session.commit()
+        return answer
+    monkeypatch.setattr(reader, "join", then_change)
+    assert on_the_button(ready) == "done"
+    assert "Part 2: the greenhouse" in reader.joins[0]
+    [writer] = reader.writers
+    assert "A topic\n[" in writer and "\nthe greenhouse\n" not in writer
+    found = {"topics": [{"part": 1, "name": "", "about": ["door"],
+                         "notes": []}], "wishes": {}}
+    assert "door" not in yw._told(found)
+    assert yw._noted(found["topics"]) == "Part 1: A topic"

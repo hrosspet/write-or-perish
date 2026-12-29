@@ -189,9 +189,15 @@ def text_of(page):
                        if not s["own"] and not s["out"])
 
 
+# The ids of the sections of ``draft``: the heading of one goes with any of
+# its pieces.
+CAFE, RADIO_S, END_S = "s2", "s3", "s4"
+
+
 def section(page, heading):
-    return next((s for s in page["sections"] if s["heading"] == heading),
-                None)
+    """The section with this heading, or this id."""
+    return next((s for s in page["sections"]
+                 if heading in (s["heading"], s["id"])), None)
 
 
 # ── The year ────────────────────────────────────────────────────────────
@@ -447,7 +453,42 @@ def test_an_entry_closed_while_the_writer_wrote_is_not_sent_again(
     page = yp.shown(ines, row)
     assert DAY not in (row.get_content() or "")
     assert "at the river" not in row.get_content()
-    assert page["question"] == NOBODYS and not page["something_gone"]
+    assert page["question"] == NOBODYS and page["something_gone"]
+    # The heading above it could say it too.
+    assert "## The café" not in model.requests[1]
+    assert "## [...]" in model.requests[1]
+    assert '"The café"' not in row.get_content()
+
+
+def test_an_entry_edited_while_it_was_read_does_not_count_as_unchanged(
+        app, ines, monkeypatch):
+    """What was told from its earlier text is neither sent again nor
+    stored: the fingerprint kept with a piece is the one of the text that
+    was read, not the one of the moment of storing."""
+    def edit():
+        node_with(DAY).set_content(DAY + " I took the rest out.")
+        _db.session.commit()
+
+    def writes(_text):
+        edit()
+        return draft()
+    model = Script(monkeypatch, writes, verdict())
+    row = make(app, ines)
+    told = "without you now"
+    assert told not in model.requests[1] and told not in row.get_content()
+
+    def reads(_text):
+        node_with(DAY).set_content(DAY + " And once more.")
+        _db.session.commit()
+        return verdict()
+    model = Script(monkeypatch, draft(), reads)
+    row = make(app, ines)
+    assert told in model.requests[1] and told not in row.get_content()
+    # Its quote still stands in it, word for word.
+    assert DAY in everything(yp.shown(ines, row))
+    # Nothing changed since: what is stored is what the entries say.
+    row = made(app, ines, monkeypatch)
+    assert told in everything(yp.shown(ines, row))
 
 
 def test_an_entry_closed_before_a_repeated_request_is_not_in_it(
@@ -491,7 +532,7 @@ def test_a_correction_is_told_only_while_its_entries_may_be_read(
     assert "Wenzel had let them in." not in "".join(model.requests[1:])
     # Theirs all the same: it stays on the page.
     page = yp.shown(ines, row)
-    assert section(page, "The café")["own"] == "Wenzel had let them in."
+    assert section(page, CAFE)["own"] == "Wenzel had let them in."
     assert DAY not in everything(page)
 
 
@@ -701,15 +742,18 @@ def test_whatever_was_written_from_an_entry_goes_with_it(
     assert DAY not in everything(page)
     assert "at the river" not in everything(page)
     # Of the paragraph about June and October nothing is left either.
-    assert section(page, "The café")["paragraphs"] == [
+    assert section(page, CAFE)["paragraphs"] == [
         [["Six people came in June."], None]]
-    assert yp.plain_text(section(page, "The café")) == (
+    assert yp.plain_text(section(page, CAFE)) == (
         "Six people came in June. [...]")
+    # The heading can say the same; the others stay.
+    assert [s["heading"] for s in page["sections"]] == [
+        None, None, "The radio", "At the end"]
     # Not quoted, only told: April. Its section has the plan left.
     close("on the table", how)
     page = yp.shown(ines, row)
     assert "on your table" not in everything(page)
-    assert section(page, "The radio")["paragraphs"][0][1] is None
+    assert section(page, RADIO_S)["paragraphs"][0][1] is None
 
 
 def test_with_all_its_pieces_the_heading_goes(app, ines, monkeypatch):
@@ -735,12 +779,12 @@ def test_a_whole_paragraph_that_is_gone_leaves_a_mark(
     row = made(app, ines, monkeypatch, draft(p4="It rained. {4}"))
     left = "Six people came in June. It rained.\n\n[...]"
     close(DAY, "none")
-    assert yp.plain_text(section(yp.shown(ines, row), "The café")) == left
+    assert yp.plain_text(section(yp.shown(ines, row), CAFE)) == left
     # Also when the entry is purged later.
     purge(DAY)
     assert yp.forget_deleted() == (1, 0)
-    assert yp.plain_text(section(yp.shown(ines, fresh(row)),
-                                 "The café")) == left
+    assert yp.plain_text(section(yp.shown(ines, fresh(row)), CAFE)) == left
+    assert '"The café"' not in fresh(row).get_content()
 
 
 def test_an_entry_opened_again_brings_its_pieces_back(
@@ -795,10 +839,11 @@ def test_quotes_of_a_purged_entry_leave_the_stored_year(
     assert "at the river" not in row.get_content()
     assert "without you now" not in row.get_content()
     assert yp.content_of(row)["question"] is None
-    assert WISH in row.get_content()
+    assert WISH in row.get_content() and '"The radio"' in row.get_content()
     # The mark in its place stays.
-    assert yp.plain_text(section(yp.shown(ines, row), "The café")) == (
+    assert yp.plain_text(section(yp.shown(ines, row), CAFE)) == (
         "Six people came in June. [...]")
+    assert '"The café"' not in row.get_content()
     # Done: the next day opens no year.
     monkeypatch.setattr(yp, "content_of", None)
     assert yp.forget_deleted() == (0, 0)

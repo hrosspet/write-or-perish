@@ -426,9 +426,9 @@ def _entries_of(user, data):
 
 def _shown_section(s, entries):
     """A stored section as it may be shown. In "paragraphs" stands None
-    once wherever pieces are gone, also in place of a whole paragraph.
-    Without a piece of it left it has no heading either: that says what
-    the pieces were about."""
+    once wherever pieces are gone, also in place of a whole paragraph. Its
+    heading, which can say the same as any of them, is there only while
+    all of them are."""
     paragraphs, whole = [], True
     for paragraph in s["paragraphs"]:
         now = [entries.piece(p) for p in paragraph]
@@ -440,7 +440,7 @@ def _shown_section(s, entries):
     if not any(p for paragraph in paragraphs for p in paragraph):
         paragraphs = []
     return {"id": s["id"], "kind": s["kind"],
-            "heading": s["heading"] if paragraphs else None,
+            "heading": s["heading"] if whole else None,
             "paragraphs": paragraphs,
             "own": (s.get("own") or {}).get("text"),
             "out": bool(s.get("out")),
@@ -475,8 +475,9 @@ def shown(user, row):
         "question": None if data.get("no_question") else (
             entries.question(data.get("question"))
             or general_question(row.year)),
-        "something_gone": any(not s["whole"] and not s["out"]
-                              and not s["own"] for s in sections),
+        "something_gone": any(
+            not s["whole"] or not s["heading"] and s["kind"] != "opening"
+            for s in sections if not s["out"] and not s["own"]),
         "left_out": bool(data.get("left_out")),
         "in_part": bool(data.get("in_part")),
         "unread": bool(data.get("unread")),
@@ -545,6 +546,9 @@ def iter_export_part(user):
         yield _export_version(user, row, row.id == newest[row.year])
 
 
+GONE_SECTION = "A section of which something is gone"
+
+
 def _export_version(user, row, is_newest):
     page = shown(user, row)
     made = row.finished_at or row.created_at
@@ -558,8 +562,8 @@ def _export_version(user, row, is_newest):
     for s in page["sections"]:
         if s["out"]:
             continue
-        if s["heading"]:
-            blocks.append(f"### {s['heading']}")
+        if s["kind"] != "opening":
+            blocks.append(f"### {s['heading'] or '[...]'}")
         blocks.append(f"In your words: {s['own']}" if s["own"]
                       else plain_text(s))
     out = [s for s in page["sections"] if s["out"]]
@@ -567,7 +571,7 @@ def _export_version(user, row, is_newest):
         blocks.append("### What you took out")
         blocks.append("\n".join("- " + (
             s["heading"] or (s["kind"] == "opening" and "The opening")
-            or "A section whose entries are gone") for s in out))
+            or GONE_SECTION) for s in out))
     if is_newest and page["question"]:
         blocks.append(f"### The question\n\n{page['question']}")
     return "\n\n".join(blocks) + "\n\n---\n\n"
@@ -637,19 +641,14 @@ def finish(row_id, user, data, read_at, **columns):
     if row is None:
         raise ym.YearFailed("stopped")
     year = row.year
-    made = [s for s in data["sections"] if not yt.is_corrected(s)]
-    told = yt.corrected(data["sections"])
 
     def prepare():
         before = _as_stored(_newest_done(user_id, year))
         before_id, was, now = before and before.id, None, data
         if before is not None:
-            was, stored = before.content, content_of(before)["sections"]
-            # The writer was told to leave these alone, and the person took
-            # their correction back meanwhile: they stay as they were.
+            was = before.content
             now = {**data, "sections": yt.assemble(
-                made, stored, lambda s: yt.is_corrected(s) or any(
-                    yt.is_same(s, k) for k in told))}
+                data["sections"], content_of(before)["sections"])}
         now = _sealed(now)
 
         def write():
@@ -722,18 +721,21 @@ def _forgetting(row_id):
 
 
 def _forgotten(data):
-    """*data* without the pieces written from entries whose text is
-    gone."""
+    """*data* without the pieces written from entries whose text is gone,
+    and without the headings above them."""
     there = {str(n) for n in _text_there(_rests_on(data))}
     kept = []
     for s in data["sections"]:
         s["paragraphs"] = [
             [p if p and set(p["rests_on"]) <= there else None
              for p in paragraph] for paragraph in s["paragraphs"]]
-        if any(p for paragraph in s["paragraphs"] for p in paragraph):
+        pieces = [p for paragraph in s["paragraphs"] for p in paragraph]
+        if None in pieces:
+            s["heading"] = None
+        if not any(pieces):
+            s["paragraphs"] = []
+        if any(pieces) or s.get("own"):
             kept.append(s)
-        elif s.get("own"):
-            kept.append({**s, "heading": None, "paragraphs": []})
     data["sections"] = kept
     if not {str(n) for n in (data.get("question") or {}).get(
             "rests_on") or []} <= there:
@@ -790,8 +792,8 @@ def session_note(user, root):
         # from, also of a section the person's words stand in place of.
         node_ids |= {int(n) for n in yt.nodes_of(stored)
                      if int(n) in entries.text}
-        if s["heading"]:
-            blocks.append(f"## {s['heading']}")
+        if s["kind"] != "opening":
+            blocks.append(f"## {s['heading'] or '[...]'}")
         blocks.append(f"In the person's own words: {s['own']}" if s["own"]
                       else plain_text(s, entries.when))
     values = {
