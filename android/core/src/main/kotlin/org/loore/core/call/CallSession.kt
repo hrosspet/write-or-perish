@@ -59,6 +59,9 @@ interface CallAlong {
     fun discard()
 }
 
+/** 20 ms of the microphone's sound, and when it was heard. */
+class CallHeard(val at: Double, val samples: ShortArray)
+
 /** The call is over. [node]: the newest one it made. [parentId]: where the recording goes on. */
 data class CallOutcome(val how: CallOver, val node: Int? = null, val parentId: Int? = null)
 
@@ -389,8 +392,21 @@ class CallSession(
         wave.voice(on, if (change == null) 0.0 else (if (change.from > 0) change.from else change.since) + 40)
     }
 
-    /** 20 ms of the microphone's sound ([CallVoice.FRAME] samples). */
-    fun frame(samples: ShortArray) {
+    /**
+     * What the microphone brought since the press on Record, before there was a recording
+     * for the conversation to run along with.
+     */
+    fun begin(early: List<CallHeard>) {
+        val first = early.firstOrNull() ?: return
+        engine.heard(since = first.at - CallVoice.FRAME_MS)
+        for (heard in early) frame(heard.samples, ago = maxOf(0.0, time.now - heard.at))
+    }
+
+    /** The conversation's sound brings nothing, and the recording goes on with the ordinary microphone. */
+    fun soundGaveUp() = goOnAlone(CallAlone.LOST, atOnce = true)
+
+    /** 20 ms of the microphone's sound ([CallVoice.FRAME] samples), heard [ago] ms ago. */
+    fun frame(samples: ShortArray, ago: Double = 0.0) {
         if (isOver || isDeaf) return
         frames += 1
         if (!isMuted) {
@@ -399,7 +415,8 @@ class CallSession(
             val change = detector.push(meter.level(samples), toneMeter.tone(samples))
             drawVoice(detector.voice && (detector.sure || !isLoore), change)
             if (change != null) {
-                dispatch(if (change.voice) CallEvent.Sound(change.since, change.sure) else CallEvent.Silence(change.since))
+                val since = change.since + ago
+                dispatch(if (change.voice) CallEvent.Sound(since, change.sure) else CallEvent.Silence(since))
             }
             if (isOver) return
             for (frame in gate.push(samples, detector.voice, change?.from ?: 0.0)) {
@@ -407,7 +424,7 @@ class CallSession(
                 recordings.append(segment, frame)
             }
         }
-        wave.frame(samples, CallVoice.FRAME_MS)
+        wave.frame(samples, CallVoice.FRAME_MS, ago)
         if (frames % TICK_FRAMES == 0) tick()
     }
 

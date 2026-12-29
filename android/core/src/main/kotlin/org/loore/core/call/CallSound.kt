@@ -21,6 +21,14 @@ interface CallSound {
     /** It is gone now: for a call that is on only after the microphone was opened. */
     val isLost: Boolean
 
+    /** It brings nothing, whatever was tried, and has stopped: the ordinary microphone has to take over. */
+    var onGaveUp: (() -> Unit)?
+        get() = null
+        set(value) {}
+
+    /** The microphone has brought sound for a while. */
+    val hasWorked: Boolean get() = true
+
     /** Throws when the phone gives no sound. */
     fun start(mixer: CallMixer)
     fun mute(on: Boolean)
@@ -67,6 +75,9 @@ class PhoneCallSound(
     override var onSound: ((ShortArray) -> Unit)? = null
     override var onLost: (() -> Unit)? = null
     override var onBack: (() -> Unit)? = null
+    override var onGaveUp: (() -> Unit)? = null
+    override var hasWorked = false
+        private set
 
     private var engine: CallSoundEngine? = null
     private var mixer: CallMixer? = null
@@ -136,6 +147,7 @@ class PhoneCallSound(
         lastFrameAt = time.now
         restarts = 0
         if (isSilenced) return
+        if (time.now - startedAt >= STEADY_AFTER_MS) hasWorked = true
         back()
         onFrame?.invoke(frame)
     }
@@ -158,6 +170,8 @@ class PhoneCallSound(
         // Muted, the microphone is off.
         if (isStopped || isHeld || isMuted || time.now - lastFrameAt <= STALLED_AFTER_MS) return
         lost()
+        // The silence of another app's microphone: the ordinary one would get the same.
+        if (onGaveUp != null && !isSilenced && time.now - lastFrameAt >= GIVE_UP_AFTER_MS) return giveUp()
         if (retry != null || time.now - startedAt <= STALLED_AFTER_MS) return
         note("call: no sound from the microphone")
         restart()
@@ -198,6 +212,15 @@ class PhoneCallSound(
         }
         if (attempt > 0) lost()
         retry = time.after(RESTART_DELAYS_MS.getOrElse(attempt) { AGAIN_EVERY_MS }) { tryAgain(attempt + 1) }
+    }
+
+    private fun giveUp() {
+        note("call: the conversation's sound brings nothing, the ordinary microphone takes over")
+        isStopped = true
+        retry?.cancel()
+        watch?.cancel()
+        stopEngine()
+        onGaveUp?.invoke()
     }
 
     override fun mute(on: Boolean) {
@@ -245,6 +268,11 @@ class PhoneCallSound(
         const val AGAIN_EVERY_MS = 3000.0
         const val STALLED_AFTER_MS = 2000.0
         const val LOOK_EVERY_MS = 500.0
+
+        // Nothing helped for this long: the ordinary microphone takes over. Sound this long
+        // after a start shows that the microphone works.
+        const val GIVE_UP_AFTER_MS = 6000.0
+        const val STEADY_AFTER_MS = 1000.0
 
         // So many tries at once without a sound from the microphone between them; then
         // each has to wait (AGAIN_EVERY_MS). One that ran this long was no failure.

@@ -495,6 +495,10 @@ class FakeLive : VoiceLive {
         isOn = true
     }
 
+    override fun stopEarly() {
+        calls += "stop early"
+    }
+
     override fun stop(): Boolean {
         if (isOn) calls += "stop"
         return isOn

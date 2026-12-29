@@ -223,6 +223,53 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertFalse(isFinalized())
     }
 
+    /** The server takes four seconds to open the recording: what was said until Stop is heard, so Stop counts, too. */
+    @Test
+    fun stopBeforeTheRecordingIsOpenIsRemembered() = test {
+        aReplyComes()
+        backend.startDelay = 4.0
+        turn.live = live
+        turn.start()
+        turn.stop()
+        turn.stop()
+        assertEquals(listOf("press 50", "stop early"), live.calls)
+        assertEquals(State.STARTING, turn.state)
+        assertTrue("the button says that it was pressed", turn.isStopping)
+        wait("open", timeout = 5.0) { turn.state == State.STOPPING }
+        assertEquals(listOf("press 50", "stop early", "open 50", "stop"), live.calls)
+        assertEquals("start sid-1 from 0", recorder.calls.first())
+        live.over(CallOver.Answered(replyId = 101, entryId = 100), node = 100)
+        assertEquals(State.AWAITING_AUDIO, turn.state)
+    }
+
+    @Test
+    fun stopAndTheRecordingNeverOpens() = test {
+        backend.startDelay = 0.2
+        backend.startResult = Result.failure(apiError(500, """{"error":"x"}"""))
+        turn.live = live
+        turn.start()
+        turn.stop()
+        wait("failed") { turn.state == State.IDLE }
+        assertFalse(turn.isStopping)
+        assertTrue("said as ever", turn.hasError)
+        assertEquals(1, notices.toasts.size)
+        assertEquals(listOf("press 50", "stop early", "reset"), live.calls)
+        assertTrue(recorder.calls.none { it.startsWith("start") })
+    }
+
+    /** Without the conversation the microphone is not on yet: there is nothing to stop. */
+    @Test
+    fun stopBeforeAnOrdinaryRecordingIsOpenIsAsBefore() = test {
+        live.isOffered = false
+        backend.startDelay = 0.2
+        turn.live = live
+        turn.start()
+        turn.stop()
+        assertFalse(turn.isStopping)
+        wait("records") { turn.state == State.RECORDING }
+        assertTrue(live.calls.isEmpty())
+    }
+
     /** Stop, and the conversation can't answer it: the recording is finalized, and nobody has to press again. */
     @Test
     fun stopFallsBackToTheRecording() = test {

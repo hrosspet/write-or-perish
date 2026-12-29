@@ -58,9 +58,9 @@ class CallWave(private val time: CallTime) {
             return ((looresLevel.value ?: USUAL_LEVEL) / yours).coerceIn(1f, HIGHEST_GAIN)
         }
 
-    /** A frame of the microphone, `ms` long. */
-    fun frame(samples: ShortArray, ms: Double) {
-        val now = time.now
+    /** A frame of the microphone, `ms` long, heard `ago` ms ago. */
+    fun frame(samples: ShortArray, ms: Double, ago: Double = 0.0) {
+        val now = time.now - ago
         val at = youTime?.let { if (abs(now - it - ms) > 80) now else it + ms } ?: now
         youTime = at
         val count = maxOf(1, (ms / POINT_MS).roundToInt())

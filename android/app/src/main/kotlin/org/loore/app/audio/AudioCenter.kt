@@ -135,6 +135,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         CallController(
             callTime, AndroidCallPhone(this.context, callTime, container.uploads.log, debugFolder),
             makeNetwork = { LiveCallNetwork(container.api, ::phoneLanguages, CallSpeech::samples, callTime::onThread) },
+            makeMicrophone = ::ordinaryMicrophone,
             // A recording that a debug build reads from a file is today's.
             isAllowed = { app.capabilities.liveCall && debugAudioFile == null },
             report = ::reportCallTiming,
@@ -278,6 +279,10 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         // Both hear the same: the live conversation and the recording that runs along.
         if (hasCall) call.microphone()?.let { return it }
         debugAudioFile?.let { return WavFileSource(it) }
+        return ordinaryMicrophone()
+    }
+
+    private fun ordinaryMicrophone(): org.loore.core.audio.PcmSource {
         val r = route ?: routing.beginRecording().also { route = it }
         return MicrophoneSource(r.source, r.preferredInput)
     }

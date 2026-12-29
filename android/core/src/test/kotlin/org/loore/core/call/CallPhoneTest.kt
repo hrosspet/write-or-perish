@@ -252,6 +252,70 @@ class PhoneCallSoundTest {
         assertEquals(listOf("lost", "back"), said)
     }
 
+    /** The ordinary microphone takes over within seconds, whatever this one's trouble is. */
+    @Test
+    fun oneThatBringsNothingGivesUp() {
+        for (trouble in listOf("silent", "does not start", "stops again")) {
+            engines.clear()
+            said.clear()
+            fails = false
+            var gaveUpAt: Double? = null
+            val sound = PhoneCallSound(time, onThread = { it() }) { Engine(fails).also { engines += it } }
+            val from = time.now
+            sound.onGaveUp = { gaveUpAt = time.now - from }
+            sound.start(CallMixer())
+            fails = trouble == "does not start"
+            repeat(80) {
+                if (trouble == "stops again") engines.last().broken!!("dead object")
+                time.pass(100.0)
+            }
+            assertEquals(trouble, PhoneCallSound.GIVE_UP_AFTER_MS, gaveUpAt!!, PhoneCallSound.LOOK_EVERY_MS)
+            assertFalse(sound.hasWorked)
+            assertFalse("nothing of it stays open", engines.any { it.isRunning })
+            val tried = engines.size
+            time.pass(60_000.0)
+            assertEquals("and nothing is tried any more", tried, engines.size)
+        }
+    }
+
+    @Test
+    fun oneThatHasWorkedGivesUpTooAndSaysSo() {
+        var gaveUp = 0
+        sound.onGaveUp = { gaveUp += 1 }
+        sound.start(CallMixer())
+        repeat(100) {
+            engines[0].hear()
+            time.pass(20.0)
+        }
+        assertTrue(sound.hasWorked)
+        time.pass(5000.0)
+        assertEquals("a headset may need a moment", 0, gaveUp)
+        time.pass(1500.0)
+        assertEquals(1, gaveUp)
+    }
+
+    /** Muted, held by a phone call, or silent for another app: that is no dead microphone. */
+    @Test
+    fun noneOfTheseGivesUp() {
+        var gaveUp = 0
+        sound.onGaveUp = { gaveUp += 1 }
+        sound.start(CallMixer())
+        sound.mute(true)
+        time.pass(60_000.0)
+        sound.mute(false)
+        engines.last().hear()
+        sound.hold()
+        time.pass(60_000.0)
+        sound.goOn()
+        engines.last().hear()
+        engines.last().silenced!!(true)
+        repeat(200) {
+            engines.last().hear()
+            time.pass(100.0)
+        }
+        assertEquals(0, gaveUp)
+    }
+
     @Test
     fun aPlayerThatBreaksIsOpenedAgainWithoutAWord() {
         sound.start(CallMixer())

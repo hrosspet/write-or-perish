@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.loore.core.audio.PcmSource
 import org.loore.core.json.LooreJson
 import org.loore.core.json.bool
 import org.loore.core.json.int
@@ -25,6 +26,15 @@ class CallControllerTest {
         var state = "made"
         var isMuted = false
         override val isLost: Boolean get() = state == "held"
+        override var onGaveUp: (() -> Unit)? = null
+        override var hasWorked = true
+
+        /** 20 ms of the microphone, as both of its listeners get it. */
+        fun hear(value: Int) {
+            val samples = ShortArray(CallVoice.FRAME) { value.toShort() }
+            onSound?.invoke(samples)
+            onFrame?.invoke(samples)
+        }
         override fun start(mixer: CallMixer) {
             state = "on"
         }
@@ -47,6 +57,34 @@ class CallControllerTest {
             state = "stopped"
             then()
         }
+    }
+
+    /** An ordinary recording's microphone. */
+    internal class Microphone : PcmSource {
+        override var onBuffer: ((ShortArray, Int) -> Unit)? = null
+        override var onEnd: (() -> Unit)? = null
+        override var onFailure: ((String) -> Unit)? = null
+        var state = "made"
+        var fails = false
+        override fun start() {
+            check(!fails) { "no input" }
+            state = "on"
+        }
+
+        override fun pause() {
+            state = "paused"
+        }
+
+        override fun resume() {
+            state = "on"
+        }
+
+        override fun stop() {
+            state = "stopped"
+        }
+
+        /** 20 ms at 48 kHz. */
+        fun hear(value: Int) = onBuffer!!(ShortArray(960) { value.toShort() }, 960)
     }
 
     /** The recording that runs along, and what it is told. */
@@ -151,7 +189,10 @@ class CallControllerTest {
     private val said = ArrayList<String>()
     private val outcomes = ArrayList<CallOutcome>()
     private var along = Along()
-    private val call = CallController(time, phone, makeNetwork = { Net(time).also { net = it } }).apply {
+    private var ordinary = Microphone()
+    private val call = CallController(
+        time, phone, makeNetwork = { Net(time).also { net = it } }, makeMicrophone = { ordinary },
+    ).apply {
         willStart = { said += "other sound stops" }
         onFinished = { said += "all is sent" }
         onOver = { outcomes += it }
@@ -229,6 +270,170 @@ class CallControllerTest {
         assertEquals("nothing jumps between two frames", listOf<Short>(50, 100, 150, 200, 300, 400), heard)
         microphone.stop()
         assertNull(phone.sound.onSound)
+    }
+
+    // Between the press on Record and the server's answer
+
+    /** What the recorder gets, by the loudness of each piece. */
+    private fun heardBy(microphone: PcmSource): List<Int> {
+        val heard = ArrayList<Int>()
+        microphone.onBuffer = { samples, count -> heard += samples[count - 1].toInt() }
+        return heard
+    }
+
+    @Test
+    fun whatIsSaidBeforeTheRecordingIsOpenComesFirstAndInItsOrder() {
+        assertTrue(call.press(7))
+        (1..200).forEach { phone.sound.hear(it) } // 4 s
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        // Some more comes while the recorder takes what was kept.
+        val take = microphone.onBuffer!!
+        microphone.onBuffer = { samples, count ->
+            if (heard.size == 100) phone.sound.onSound!!(ShortArray(CallVoice.FRAME) { 201 })
+            take(samples, count)
+        }
+        microphone.start()
+        assertEquals((1..201).toList(), heard)
+        phone.sound.hear(202)
+        assertEquals(202, heard.last())
+    }
+
+    @Test
+    fun theKeptSoundHasALimit() {
+        assertTrue(call.press(7))
+        val most = (CallMicrophone.LONGEST_KEPT_MS / CallVoice.FRAME_MS).toInt()
+        repeat(most + 100) { phone.sound.hear(it) }
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        microphone.start()
+        assertEquals("the beginning stays", (0 until most).toList(), heard)
+        phone.sound.hear(9999)
+        assertEquals("and it goes on from here", 9999, heard.last())
+    }
+
+    /** The server never opens it: the microphone goes off, and nothing of it is kept for the next one. */
+    @Test
+    fun aRecordingThatNeverOpensLeavesNothing() {
+        assertTrue(call.press(7))
+        repeat(200) { phone.sound.hear(500) }
+        call.reset()
+        assertEquals("stopped", phone.sound.state)
+        assertFalse(phone.isOpen)
+        assertNull(call.microphone())
+
+        assertTrue(call.press(7))
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        microphone.start()
+        assertTrue(heard.isEmpty())
+    }
+
+    @Test
+    fun stopBeforeTheRecordingIsOpenTurnsTheMicrophoneOff() {
+        assertTrue(call.press(7))
+        phone.sound.hear(1)
+        call.stopEarly()
+        assertTrue("off", phone.sound.isMuted)
+        assertFalse("nobody pressed Mute", live.isMuted)
+        phone.sound.hear(2)
+        call.appBecameActive()
+        assertTrue("it stays off", phone.sound.isMuted)
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        microphone.start()
+        assertEquals(listOf(1), heard)
+    }
+
+    // The conversation's sound brings nothing
+
+    @Test
+    fun theOrdinaryMicrophoneTakesOver() {
+        goLive()
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        microphone.start()
+        phone.sound.hear(1)
+        phone.sound.onGaveUp!!()
+        assertEquals("for the same recording", CallOver.Recording(CallAlone.LOST), outcomes.single().how)
+        assertEquals("on", ordinary.state)
+        assertFalse("the phone is as an ordinary recording finds it", phone.isOpen)
+        assertFalse("and so is everything else", call.hasMicrophone)
+        ordinary.hear(2)
+        assertEquals(listOf(1, 2), heard)
+        microphone.pause()
+        assertEquals("paused", ordinary.state)
+        microphone.resume()
+        assertEquals("on", ordinary.state)
+        call.reset()
+        assertEquals("stopped", ordinary.state)
+    }
+
+    /** It gives up before the server has opened the recording: nothing said from then on is missing. */
+    @Test
+    fun theOrdinaryMicrophoneTakesOverBeforeTheRecordingIsOpen() {
+        assertTrue(call.press(7))
+        phone.sound.onGaveUp!!()
+        ordinary.hear(3)
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        microphone.start()
+        assertEquals(listOf(3), heard)
+        call.open(along, 7, null)
+        assertEquals(CallOver.Recording(CallAlone.LOST), outcomes.single().how)
+        assertEquals(7, outcomes.single().parentId)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertFalse("the recording goes on", "stop" in along.told)
+        assertEquals("on", ordinary.state)
+    }
+
+    @Test
+    fun theOrdinaryMicrophoneFailsToo() {
+        ordinary.fails = true
+        assertTrue(call.press(7))
+        phone.sound.onGaveUp!!()
+        val microphone = call.microphone()!!
+        assertThrows("said as ever", IllegalStateException::class.java) { microphone.start() }
+        call.reset()
+
+        // While it records: held, until the person goes on.
+        goLive()
+        val second = call.microphone()!!
+        val failures = ArrayList<String>()
+        second.onFailure = { failures += it }
+        second.start()
+        phone.sound.onGaveUp!!()
+        assertEquals(listOf("no input"), failures)
+        second.pause()
+        ordinary.fails = false
+        second.resume()
+        assertEquals("on", ordinary.state)
+    }
+
+    /** Twice in a row there was no sound at all: the next recordings begin with the ordinary one. */
+    @Test
+    fun afterTwoWithoutASoundTheOrdinaryMicrophoneComesFirst() {
+        repeat(2) {
+            assertTrue(call.press(7))
+            phone.sound.hasWorked = false
+            phone.sound.onGaveUp!!()
+            call.reset()
+        }
+        said.clear()
+        assertFalse(call.press(7))
+        assertFalse(phone.isOpen)
+        assertNull(call.microphone())
+    }
+
+    @Test
+    fun oneThatWorkedBeginsTheCountAnew() {
+        for (works in listOf(false, true, false)) {
+            assertTrue(call.press(7))
+            phone.sound.hasWorked = works
+            if (!works) phone.sound.onGaveUp!!()
+            call.reset()
+        }
+        assertTrue(call.press(7))
     }
 
     // Without the conversation

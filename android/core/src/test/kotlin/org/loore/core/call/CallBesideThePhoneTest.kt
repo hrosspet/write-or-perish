@@ -41,6 +41,8 @@ class CallBesideThePhoneTest {
             val type = LooreJson.parseObject(message).string("type")
             if (type == "input_audio_buffer.append") network.sent += 1
             if (type != "input_audio_buffer.commit") return
+            network.answered -= 1
+            if (network.answered < 0) return
             if (isFirstWordKnown) isFirstWordKnown = false else network.items += 1
             val item = "item${network.items}"
             val text = network.sentences.removeFirstOrNull().orEmpty()
@@ -106,6 +108,9 @@ class CallBesideThePhoneTest {
         val sentences = ArrayDeque(listOf(SAID))
         var items = 0
         var sent = 0 // frames of sound
+
+        /** So many segments get their words; those after them never do. */
+        var answered = Int.MAX_VALUE
         lateinit var socket: Socket
         private var nodes = 10
 
@@ -167,7 +172,10 @@ class CallBesideThePhoneTest {
     private var isSentAll = false
     private val outcomes = ArrayList<CallOutcome>()
     private var along = CallControllerTest.Along()
-    private val call = CallController(time, PhoneWithEngines(), makeNetwork = { Network().also { networks += it } }).apply {
+    private val ordinary = CallControllerTest.Microphone()
+    private val call = CallController(
+        time, PhoneWithEngines(), makeNetwork = { Network().also { networks += it } }, makeMicrophone = { ordinary },
+    ).apply {
         onOver = { outcomes += it }
         onFinished = { isSentAll = true }
     }
@@ -314,6 +322,78 @@ class CallBesideThePhoneTest {
             assertFalse(call.isFinishing)
             assertTrue(isSentAll)
         }
+    }
+
+    // While the server still opens the recording
+
+    private fun open(node: Int?) {
+        along = CallControllerTest.Along()
+        call.open(along, node, null)
+    }
+
+    /** It takes four seconds. What was said meanwhile is answered, and the pause after it counts. */
+    @Test
+    fun aSlowServerCostsNoWord() {
+        assertTrue(call.press(7))
+        hear(voice = true, 1500.0)
+        hear(voice = false, 2500.0)
+        assertEquals(0, networks[0].sent)
+        open(7)
+        time.pass(700.0)
+        assertEquals(LiveState.Phase.LIVE, live.phase)
+        assertTrue(networks[0].sent > 0)
+        hear(voice = false, 600.0)
+        assertEquals("the pause was long enough already", 1, networks[0].timesArrived(SAID))
+    }
+
+    /** Some of the words from before it was open never came back: Stop notices, and the recording answers. */
+    @Test
+    fun wordsFromBeforeItWasOpenAreMissedAtStop() {
+        assertTrue(call.press(7))
+        hear(voice = true, 1500.0)
+        hear(voice = false, 1000.0)
+        hear(voice = true, 1500.0)
+        networks[0].answered = 1
+        open(7)
+        hear(voice = false, 300.0)
+        assertTrue(call.stop())
+        time.pass(5000.0)
+        assertEquals(CallOver.Recording(CallAlone.FINALIZE), outcomes.single().how)
+    }
+
+    /** Stop meanwhile: the microphone goes off at once, and what was said gets its answer. */
+    @Test
+    fun stopBeforeTheRecordingIsOpen() {
+        assertTrue(call.press(7))
+        hear(voice = true, 1500.0)
+        call.stopEarly()
+        assertTrue(phone.sound.isMuted)
+        time.pass(3000.0)
+        open(7)
+        assertTrue(call.stop())
+        assertEquals("stopped", phone.sound.state)
+        time.pass(5000.0)
+        assertTrue("${outcomes.single().how}", outcomes.single().how is CallOver.Answered)
+        assertEquals(1, networks[0].timesArrived(SAID))
+    }
+
+    // The conversation's sound brings nothing
+
+    /** Within seconds the recording has the ordinary microphone, and no error is said. */
+    @Test
+    fun aDeadMicrophoneAndTheOrdinaryOneTakesOver() {
+        val engines = ArrayList<PhoneCallSoundTest.Engine>().also { engines = it }
+        record(node = 7)
+        time.pass(PhoneCallSound.GIVE_UP_AFTER_MS + 2 * PhoneCallSound.LOOK_EVERY_MS)
+        assertEquals("on", ordinary.state)
+        assertEquals(CallOver.Recording(CallAlone.LOST), outcomes.single().how)
+        assertEquals(7, outcomes.single().parentId)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertFalse(phone.isOpen)
+        assertFalse(engines.any { it.isRunning })
+        assertFalse("Stop is the recording's", call.stop())
+        call.reset()
+        assertEquals("stopped", ordinary.state)
     }
 
     // While it starts

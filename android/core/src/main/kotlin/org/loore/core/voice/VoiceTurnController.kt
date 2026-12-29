@@ -179,6 +179,8 @@ class VoiceTurnController(
         val isLive: Boolean = false,
         /** Why the recording goes on without the live conversation it was to be; null for any other. */
         val alone: CallAlone? = null,
+        /** Stop was pressed while the server still opens the live recording: it follows as soon as that is open. */
+        val isStopWaiting: Boolean = false,
         /**
          * The Voice screen opens the approval dialog now; it calls
          * [approvalDialogOpened] when it does. Set once the reply's audio has
@@ -195,7 +197,7 @@ class VoiceTurnController(
                 State.PLAYING, State.DONE -> Phase.PLAYBACK
             }
 
-        val isStopping: Boolean get() = state == State.STOPPING
+        val isStopping: Boolean get() = state == State.STOPPING || (state == State.STARTING && isStopWaiting)
         val isActive: Boolean get() = state != State.IDLE && state != State.DONE
         val approvalWaiting: Boolean get() = waitingApprovals.isNotEmpty()
         val isGleaning: Boolean get() = gleanPhase != GleanPhase.Idle
@@ -251,7 +253,7 @@ class VoiceTurnController(
         get() = _snapshot.value.state
         private set(value) {
             val old = _snapshot.value.state
-            mutate { it.copy(state = value) }
+            mutate { it.copy(state = value, isStopWaiting = it.isStopWaiting && value == State.STARTING) }
             // Nothing records any more.
             if (phase != Phase.RECORDING) endLive()
             // The approval dialog waits for the reply's audio to end (or for any
@@ -765,10 +767,12 @@ class VoiceTurnController(
                 }
                 recorder.releaseHeldChunks(claimed.nextChunkIndex ?: draft.chunkCount)
             }
+            val stops = snapshot.value.isStopWaiting
             state = State.RECORDING
             startTicker(gen)
             audio.refreshNowPlaying()
             if (isLive) this@VoiceTurnController.live?.open(Along(gen, sid), threadParentId, entry)
+            if (stops) stop()
         }
     }
 
@@ -1148,6 +1152,14 @@ class VoiceTurnController(
 
     /** Stop tap, lock-screen "next" while recording, or the debug file's end (web `handleStop`). */
     fun stop() {
+        if (state == State.STARTING && isLive) {
+            // The microphone has heard everything since the press on Record.
+            if (isStopping) return
+            mutate { it.copy(isStopWaiting = true) }
+            live?.stopEarly()
+            audio.refreshNowPlaying()
+            return
+        }
         if (state != State.RECORDING || sessionId == null) return
         beginStopping()
         // A live conversation sends what has no answer yet, and says how it goes on ([liveOver]).

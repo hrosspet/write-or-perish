@@ -224,6 +224,12 @@ interface VoiceLive {
     /** It records: the conversation listens along. [entry]: "glean" for a thread started from the Glean card. */
     fun open(along: CallAlong, nodeId: Int?, entry: String?)
 
+    /**
+     * "Stop", before the server has opened the recording: the microphone goes off, and
+     * what was said since the press on Record is kept for [open].
+     */
+    fun stopEarly()
+
     /** "Stop". False: there is no conversation (any more), and Stop is the recording's. */
     fun stop(): Boolean
     fun mute(on: Boolean)

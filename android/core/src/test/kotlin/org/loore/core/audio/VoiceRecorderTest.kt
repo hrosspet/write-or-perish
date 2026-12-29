@@ -13,6 +13,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.loore.core.call.CallControllerTest
+import org.loore.core.call.CallMicrophone
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executors
@@ -410,6 +412,23 @@ class VoiceRecorderTest {
         sources.last().onFailure?.invoke("late")
         delay(30)
         assertEquals("nothing records any more", emptyList<String>(), said)
+    }
+
+    /** The server took four seconds to open the recording: the sound since the press comes at once. */
+    @Test
+    fun whatWasSaidBeforeTheRecordingWasOpenIsInIt() = test {
+        val sound = CallControllerTest.Sound()
+        val microphone = CallMicrophone(sound)
+        repeat(200) { sound.hear(1000) }
+        val recorder = VoiceRecorder(setup().first, scope, { microphone }, { FrameEncoder() }, segmentSeconds = 1.0)
+        recorder.start("s20", "http://x/c", 0, 0.0)
+        assertEquals("the clock counts from the press", 4.0, recorder.elapsed, 0.1)
+        sound.hear(1000)
+        val outcome = recorder.stop()
+        assertTrue("${outcome.produced} pieces", outcome.produced >= 4)
+        assertEquals(outcome.produced, outcome.stored)
+        assertEquals((0 until outcome.produced).toList(), sent.map { it.first })
+        assertTrue("its start first", sent.first().second)
     }
 
     @Test

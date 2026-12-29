@@ -58,6 +58,8 @@ class CallController(
     private val time: CallTime,
     private val phone: CallPhone,
     private val makeNetwork: () -> Net,
+    /** The microphone of an ordinary recording, for one whose conversation got no sound from its own. */
+    private val makeMicrophone: () -> PcmSource,
     /** The account's `live_call`. */
     private val isAllowed: () -> Boolean = { true },
     /** The times of a turn, for the server's measurements. */
@@ -111,6 +113,19 @@ class CallController(
     private var pressed: Pressed? = null
     private var session: CallSession? = null
     private var sound: CallSound? = null
+
+    /** The recording's side of the sound, from the press to its end. */
+    private var microphone: CallMicrophone? = null
+
+    /** What was heard between the press on Record and [open]. */
+    private val early = ArrayList<CallHeard>()
+
+    /**
+     * How many conversations in a row got no sound at all from theirs. INTRODUCED HEURISTIC,
+     * the iPhone's: after two, the recordings begin with the ordinary microphone until the
+     * app is started anew, so that no first words are lost.
+     */
+    private var gaveUp = 0
     private var node: Int? = null
     private var path: String? = null
     private var knowsPath = false
@@ -148,12 +163,17 @@ class CallController(
 
     override fun press(nodeId: Int?): Boolean {
         reset()
+        if (gaveUp >= MOST_GIVEN_UP) return false
         willStart()
         val mixer = CallMixer()
         val sound: CallSound
+        val microphone: CallMicrophone
         try {
             phone.open()
             sound = phone.makeSound()
+            microphone = CallMicrophone(sound)
+            sound.onFrame = { if (early.size < MOST_EARLY) early += CallHeard(time.now, it) }
+            sound.onGaveUp = { if (this.sound === sound) takeOrdinaryMicrophone() }
             lookAtPlaces()
             sound.start(mixer)
         } catch (_: Exception) {
@@ -162,6 +182,7 @@ class CallController(
             return false
         }
         this.sound = sound
+        this.microphone = microphone
         val network = makeNetwork().also { networks += it }
         val server = CallServer(network, time, secrets)
         val starting = CallLater<Result<CallStart>>()
@@ -176,12 +197,29 @@ class CallController(
         return true
     }
 
-    /** The recorder's microphone, when it is the conversation's. */
-    fun microphone(): PcmSource? = sound?.let(::CallMicrophone)
+    /** The recorder's microphone, when it is the conversation's, or was. */
+    fun microphone(): PcmSource? = microphone
+
+    /**
+     * The conversation's sound brings nothing, whatever is tried. The recording goes on with
+     * the ordinary microphone, and is in everything an ordinary one from here on.
+     */
+    private fun takeOrdinaryMicrophone() {
+        val sound = sound ?: return
+        if (!sound.hasWorked) gaveUp += 1
+        this.sound = null
+        notHeld()
+        isOnlyAloud = false
+        // First: the ordinary recording finds the phone as it always does.
+        phone.close()
+        microphone?.goOnWith(makeMicrophone())
+        // Before [open] there is none yet, and that one is told then.
+        session?.soundGaveUp()
+    }
 
     override fun open(along: CallAlong, nodeId: Int?, entry: String?) {
         val pressed = pressed ?: return
-        val sound = sound ?: return
+        val sound = sound
         this.pressed = null
         node = nodeId
         wasHeldTooLong = false
@@ -210,12 +248,15 @@ class CallController(
             if (this.session === session) closeSound()
         }
         session.onSettled = last::settled
-        sound.onFrame = session::frame
-        sound.onLost = { session.microphoneLost(now.held) }
-        sound.onBack = session::microphoneBack
+        val heard = early.toList()
+        early.clear()
+        session.begin(heard)
+        sound?.onFrame = { session.frame(it) }
+        sound?.onLost = { session.microphoneLost(now.held) }
+        sound?.onBack = session::microphoneBack
         // What happened since the press: the sound was taken, the microphone brought
         // nothing, "Mute" was pressed.
-        if (now.held != null || sound.isLost) session.microphoneLost(now.held)
+        if (now.held != null || sound?.isLost == true) session.microphoneLost(now.held)
         if (now.isMuted) session.mute(true)
         if (knowsPath && path == null) session.networkLost()
         pressed.starting.then { start ->
@@ -224,6 +265,8 @@ class CallController(
             }
             starting.set(start)
         }
+        // The ordinary microphone has taken over before this.
+        if (sound == null) session.soundGaveUp()
     }
 
     // What the conversation says
@@ -280,6 +323,14 @@ class CallController(
 
     // The end
 
+    override fun stopEarly() {
+        if (pressed == null) return
+        // Muted, the microphone is off; [mute] would say so on the screen.
+        sound?.onFrame = null
+        sound?.mute(true)
+        microphone?.close()
+    }
+
     override fun stop(): Boolean {
         val session = session ?: return false
         session.stop()
@@ -298,8 +349,12 @@ class CallController(
     }
 
     private fun closeSound() {
+        early.clear()
+        microphone?.close()
+        microphone = null
         val sound = sound ?: return
         this.sound = null
+        if (sound.hasWorked) gaveUp = 0
         notHeld()
         isOnlyAloud = false
         sound.stop {
@@ -477,6 +532,9 @@ class CallController(
 
         /** INTRODUCED HEURISTIC, the web's: a server that takes longer to answer the start has not started it. */
         const val START_MS = 5000L
+
+        private const val MOST_GIVEN_UP = 2
+        private val MOST_EARLY = (CallMicrophone.LONGEST_KEPT_MS / CallVoice.FRAME_MS).toInt()
 
         // INTRODUCED HEURISTICS: the sound is free again, and Android doesn't give it yet.
         private const val FREE_AGAIN_MS = 500.0

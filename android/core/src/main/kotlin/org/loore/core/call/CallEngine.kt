@@ -1169,6 +1169,15 @@ class CallEngine(
         }
     }
 
+    /**
+     * Only on the phones, not in the web's: the microphone is on before the recording is
+     * open, and what was said since then counts as said in this conversation.
+     */
+    fun heard(since: Double) {
+        passedAt = minOf(passedAt, since)
+        heldSince = minOf(heldSince, since)
+    }
+
     /** What happened; answers what has to be done. */
     fun handle(event: CallEvent): List<CallCommand> {
         out = ArrayList()
