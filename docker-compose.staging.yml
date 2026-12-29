@@ -44,9 +44,9 @@ services:
       - CIRCLES_V1=true
       - INTRODUCTIONS_V1=true
       - INTRODUCTIONS_FOR_ALL=true
-      # Loore's voice: OpenAI's Speech API unless .env.staging says `azure`
-      # and has a key (docs/SPEECH-AZURE.md).
-      - TTS_ENGINE=${TTS_ENGINE:-speech}
+      # Loore's voice: Microsoft's where .env.staging has its key, else OpenAI's
+      # (docs/SPEECH-AZURE.md). A TTS_ENGINE there wins, e.g. `speech`.
+      - TTS_ENGINE=${TTS_ENGINE:-${AZURE_SPEECH_KEY:+azure}}
       - AZURE_SPEECH_KEY=${AZURE_SPEECH_KEY:-}
       - AZURE_SPEECH_REGION=${AZURE_SPEECH_REGION:-germanywestcentral}
       # Payments, the free period's dialog and the uninvited period, from
@@ -99,7 +99,7 @@ services:
       - INTRODUCTIONS_V1=true
       - INTRODUCTIONS_FOR_ALL=true
       # As the backend: one voice for everything that speaks.
-      - TTS_ENGINE=${TTS_ENGINE:-speech}
+      - TTS_ENGINE=${TTS_ENGINE:-${AZURE_SPEECH_KEY:+azure}}
       - AZURE_SPEECH_KEY=${AZURE_SPEECH_KEY:-}
       - AZURE_SPEECH_REGION=${AZURE_SPEECH_REGION:-germanywestcentral}
       # As the backend: no KMS key on staging.
