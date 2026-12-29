@@ -10,15 +10,23 @@ for five weeks). The cap keeps every node comfortably below the
 
 Splitting is lossless — segments concatenate back to the original
 text — and boundaries fall on newlines unless a single line exceeds
-the cap by itself. Split parts are chained in series (each part the
-parent of the next) with strictly increasing created_at, so context
-assembly reads them as one continuous text and chunked exports can
-window between them.
+the cap by itself. The cap counts the text people see; with its
+language marks it may be twice as long. The marks stay with their
+passages; one across a boundary is closed before it and opened again
+after it (utils/language_marks). Split parts are
+chained in series (each part the parent of the next) with strictly
+increasing created_at, so context assembly reads them as one
+continuous text and chunked exports can window between them.
 """
 
 from datetime import timedelta
 
+from backend.utils import language_marks
+
 NODE_CHAR_CAP = 100_000
+# The same with its language marks. HEURISTIC: a mark takes about 16
+# characters, so there is room for one around every third word.
+MARKED_CHAR_CAP = 2 * NODE_CHAR_CAP
 
 # Each part of a split chain is created this long after the part before
 # it (here and in imports). split_chain_tip tells a part from a reply by
@@ -26,25 +34,24 @@ NODE_CHAR_CAP = 100_000
 PART_STEP = timedelta(milliseconds=1)
 
 
+def too_long(text):
+    """Whether *text* is too long for one entry. Its marks are only read
+    when its length allows it."""
+    return (len(text) > MARKED_CHAR_CAP
+            or len(language_marks.visible(text)) > NODE_CHAR_CAP)
+
+
 def split_text_at_cap(text, cap=NODE_CHAR_CAP):
     """Split *text* into segments of <= cap chars at newline boundaries.
 
-    Lossless: ``"".join(result) == text``. The boundary newline stays at
-    the end of the earlier segment. A single line longer than the cap is
-    hard-cut at the cap.
+    Lossless: ``"".join(result) == text``, but for a language mark across a
+    boundary and marks around nothing. The boundary newline stays at the end
+    of the earlier segment. A single line longer than the cap is hard-cut at
+    the cap.
     """
     if text is None or len(text) <= cap:
         return [text]
-    segments = []
-    rest = text
-    while len(rest) > cap:
-        cut = rest.rfind("\n", 0, cap)
-        cut_at = cut + 1 if cut != -1 else cap
-        segments.append(rest[:cut_at])
-        rest = rest[cut_at:]
-    if rest:
-        segments.append(rest)
-    return segments
+    return language_marks.in_parts(text, cap, most=2 * cap)
 
 
 def split_node_into_chain(node, segments=None):
@@ -66,7 +73,12 @@ def split_node_into_chain(node, segments=None):
     from backend.utils.tokens import approximate_token_count
 
     if segments is None:
-        segments = split_text_at_cap(node.get_content())
+        stored = node.get_raw_content()
+        segments = split_text_at_cap(stored)
+        if len(segments) == 1 and segments[0] != stored:
+            # Marks around nothing were most of it.
+            node.set_content(segments[0])
+            node.token_count = approximate_token_count(segments[0])
     if len(segments) <= 1:
         return []
 

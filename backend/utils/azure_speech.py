@@ -19,6 +19,8 @@ joins parts sees a difference between the engines. What is Azure's own:
   guess. A sentence or a quotation in another language than its part has
   its own ``<lang>``, all in one request and one reading. The voice reads
   one sentence in one language, so there each sentence is an ``<s>``.
+  What is marked as another language in the text itself
+  (language_marks.py) is taken as it says (``in_languages``).
 - **One voice for all languages** (90 locales), so a reply never changes
   its voice. A setting can name another voice for a language; then the
   reply's language decides once, and a part keeps that voice as long as it
@@ -43,14 +45,15 @@ from dataclasses import dataclass
 
 import httpx
 
+from backend.utils.language_marks import read_tags
 from backend.utils.realtime_speech import quiet_profile
 from backend.utils.speech_parts import (
     BUSY_WAITS, FLOOR_SECS, MAX_HOLE_SECS, MIN_FRACTION, PCM_BYTES_PER_SEC,
     QUIET_AFTER_SECS, QUIET_BEFORE_SECS, SAMPLE_RATE, Reading, SpeechGivenUp,
     Timeouts, _voiced_db, finish, plain_text)
 from backend.utils.text_language import (
-    is_short, joined, language_around_quotations, language_in, language_of,
-    passages, sentences)
+    _NAMES, is_short, joined, language_around_quotations, language_in,
+    language_of, passages, sentences)
 
 logger = logging.getLogger(__name__)
 
@@ -198,16 +201,16 @@ def ssml(said, voice, locale):
     Where the language changes every sentence is an ``<s>``: without it the
     words before a Czech quotation were read in Czech too (heard on
     2026-12-29)."""
+    def named(words, its):
+        words = xml_text(words)
+        return f"<lang xml:lang='{its}'>{words}</lang>" if its else words
     if _multilingual(voice):
         whole = locale or "en-US"
         if len(said) > 1:
-            inner = "".join(
-                f"<s><lang xml:lang='{its}'>{xml_text(one.strip())}</lang></s>"
-                for piece, its in said for one in sentences(piece))
+            inner = "".join(f"<s>{named(one.strip(), its)}</s>"
+                            for piece, its in said for one in sentences(piece))
         else:
-            inner = "".join(
-                f"<lang xml:lang='{its}'>{xml_text(piece)}</lang>" if its
-                else xml_text(piece) for piece, its in said)
+            inner = "".join(named(*one) for one in said)
     else:
         whole = "-".join(voice.split("-")[:2])
         inner = xml_text("".join(piece for piece, _its in said))
@@ -219,13 +222,46 @@ def ssml(said, voice, locale):
     return body, len(inner) + len(_CHINESE_CHARACTER.findall(inner))
 
 
-def in_languages(text, voice, locale):
+# {language: its locale} for a code without a region, or with one that no
+# voice has.
+_USUAL = {**{locale.split("-")[0]: locale for locale in sorted(LOCALES)},
+          **{name: locale for name, locale in _NAMES.items()
+             if locale in LOCALES}}
+_ALSO_CALLED = {"no": "nb", "nn": "nb", "tl": "fil", "iw": "he", "in": "id"}
+
+
+def _locale_of(code):
+    """The locale of a language as a mark names it ("cs", "pt-BR"); None
+    for one that no voice has."""
+    language, _, region = code.partition("-")
+    language = _ALSO_CALLED.get(language, language)
+    exact = f"{language}-{region}"
+    return exact if exact in LOCALES else _USUAL.get(language)
+
+
+def _heeded(marks, voice, locale):
+    """Which of the text's *marks*, [(start, end, code)], the voice is told,
+    as [(start, end, locale)]: every one, also around a single word (Peter,
+    2026-12-29); it is then read as a sentence of its own. But for a language
+    that is unknown or that *voice* can't say, and for the text's own: there
+    the text is looked at as if it weren't marked."""
+    told = []
+    for start, end, code in marks:
+        its = _locale_of(code)
+        if its and _says(voice, its) and (
+                its.split("-")[0] != (locale or "").split("-")[0]):
+            told.append((start, end, its))
+    return told
+
+
+def in_languages(text, voice, locale, marks=()):
     """(the text's locale, [(piece, its locale)]) as *voice* reads *text*:
     the pieces in another language than *locale* apart, and "Loore" written
-    for the language it stands in."""
+    for the language it stands in. *marks*: _heeded."""
     said = [(text, locale)]
     if _multilingual(voice):
-        found = passages(text, locale)
+        marked = _heeded(marks, voice, locale)
+        found = passages(text, locale, marked)
         if locale is None:
             # Two languages in equal parts show none: the one with more of
             # the text. One alone leaves it to the voice, as without it.
@@ -235,9 +271,10 @@ def in_languages(text, voice, locale):
             letters.pop(None, None)
             if len(letters) > 1:
                 locale = max(letters, key=letters.get)
-                found = passages(text, locale)
-        if locale is not None:
-            said = joined((piece, its if _says(voice, its) else locale)
+                marked = _heeded(marks, voice, locale)
+                found = passages(text, locale, marked)
+        if locale is not None or marked:
+            said = joined((piece, its if its and _says(voice, its) else locale)
                           for piece, its in found)
     return locale, [(say_name(piece, its), its) for piece, its in said]
 
@@ -307,6 +344,27 @@ def pieces(text, limit=None):
         out.append(text[:cut].strip())
         text = text[cut:].strip()
     return [piece for piece in out + [text] if piece]
+
+
+def _unmarked(pieces):
+    return " ".join(piece for piece, code in pieces if code is None)
+
+
+def _marked(text):
+    """(*text* as it can be sent, the marks in it: [(start, end,
+    code)], the text without what they mark)."""
+    out, length, marks = [], 0, []
+    for piece, code in read_tags(text):
+        piece = _NOT_IN_XML.sub("", piece)
+        if not length:
+            piece = piece.lstrip()
+        if piece:
+            out.append((piece, code))
+            length += len(piece)
+            if code:
+                marks.append((length - len(piece), length, code))
+    said = "".join(piece for piece, _code in out).rstrip()
+    return said, marks, _unmarked(out)
 
 
 def requests_of(said):
@@ -465,15 +523,17 @@ class Speaker:
         self._http.close()
 
     # ── language and voice ──────────────────────────────────────────────
-    def choose(self, text):
+    def choose(self, text, rest=None):
         """(locale or None, voice) for the part *text*: the part's own
-        language, a short part's in its reply; what it quotes says one only
-        when nothing else in the reply does."""
-        locale = None if is_short(text) else language_around_quotations(
-            text, lambda: self._of_reply(text))
+        language, a short part's in its reply; what it quotes, and what is
+        marked as another language (*rest*: the text without it), says one
+        only when nothing else in the reply does."""
+        own = text if rest is None else rest
+        locale = None if is_short(own) else language_around_quotations(
+            own, lambda: self._of_reply(own))
         if locale is None or self._reply_voice is None:
-            of_reply = self._of_reply(text)
-            locale = (locale or language_in(text, of_reply)
+            of_reply = self._of_reply(own)
+            locale = (locale or language_in(own, of_reply)
                       or language_of(text) or self._language
                       or self._of_conversation())
             if self._reply_voice is None:
@@ -488,13 +548,14 @@ class Speaker:
     def _of_reply(self, part):
         """The language of the reply *part* belongs to, as far as it is
         written; a short reply's in its conversation."""
-        reply = (self.reply_text() if self.reply_text is not None
-                 else "") or part
-        if is_short(reply):
-            its = language_in(reply, self._of_conversation())
+        pieces = read_tags((self.reply_text() if self.reply_text is not None
+                            else "") or part)
+        rest = _unmarked(pieces)
+        if is_short(rest):
+            its = language_in(rest, self._of_conversation())
         else:
-            its = language_around_quotations(reply, self._of_conversation)
-        return its or language_of(reply)
+            its = language_around_quotations(rest, self._of_conversation)
+        return its or language_of("".join(piece for piece, _its in pieces))
 
     def _of_conversation(self):
         """The language of what stands before the reply: that of the nearest
@@ -521,31 +582,31 @@ class Speaker:
     def speak(self, text, mark=None):
         """The reading of *text* as finished PCM. Raises AzureSpeechFailed
         when no attempt gave one, SpeechGivenUp when *stop* said so."""
-        text = _NOT_IN_XML.sub("", plain_text(text)).strip()
+        text, marks, rest = _marked(plain_text(text))
         if not text:
             # Nothing a voice could say (a line of pictures).
             return Reading(pcm=b"\0" * (int(
                 SAMPLE_RATE * (QUIET_BEFORE_SECS + QUIET_AFTER_SECS)) * 2))
         try:
-            reading = self._read(text, mark)
+            reading = self._read(text, marks, rest, mark)
         except AzureSpeechFailed as e:
             if self._instead is None or getattr(
                     e.__cause__, "status", None) not in _MAYBE_THE_VOICE:
                 raise
-            reading = self._read_instead(text, mark)
+            reading = self._read_instead(text, marks, rest, mark)
         # It can read: what is refused from now on isn't the voice, and a
         # reading keeps the voice it began with.
         self._instead = None
         return reading
 
-    def _read_instead(self, text, mark):
+    def _read_instead(self, text, marks, rest, mark):
         """The part once more with the voice that stands in. If that one is
         refused too, the voice wasn't the reason, and all is as it was."""
         refused = self.voice, self.voices
         self.voice, self.voices = self._instead
         self._reply_voice = None
         try:
-            reading = self._read(text, mark)
+            reading = self._read(text, marks, rest, mark)
         except BaseException:
             self.voice, self.voices = refused
             self._reply_voice = None
@@ -553,9 +614,9 @@ class Speaker:
         self._on_voice_refused(refused[0])
         return reading
 
-    def _read(self, text, mark):
-        locale, voice = self.choose(text)
-        locale, said = in_languages(text, voice, locale)
+    def _read(self, text, marks, rest, mark):
+        locale, voice = self.choose(text, rest)
+        locale, said = in_languages(text, voice, locale, marks)
         readings = [self._speak_piece(one, voice, locale, mark if n == 0
                                       else None)
                     for n, one in enumerate(requests_of(said))]

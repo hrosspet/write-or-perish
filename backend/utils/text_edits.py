@@ -5,9 +5,10 @@ Shared by the artifact tool (update_artifact's `edits`, resolved in
 tasks/llm_completion._resolve_artifact_write) and the todo merge
 (utils/todo_merge_edits.py), so both refuse the same anchors the same way.
 """
+from backend.utils import language_marks
 
 
-def apply_text_edits(text, edits, not_found_hint=""):
+def apply_text_edits(text, edits, not_found_hint="", marked=False):
     """Apply *edits* to *text* in order. Each edit's old_text must occur
     exactly once in the text as it is at that point (after the earlier
     edits) and is replaced by its new_text.
@@ -17,6 +18,10 @@ def apply_text_edits(text, edits, not_found_hint=""):
     index so the model can fix that anchor. *not_found_hint* is added to
     the "not found" error (the artifact tool points at its full-text
     mode there; the todo merge has none).
+
+    *marked* (the artifact tool): old_text is looked for in the text as
+    people see it, without the marks of its languages (A.260), and the
+    marks outside the change stay (language_marks.replaced).
 
     Returns (new_text, None) on success or (None, error_message).
     """
@@ -30,7 +35,11 @@ def apply_text_edits(text, edits, not_found_hint=""):
                           "needs the exact text to replace.")
         if new is None:
             return None, f"edits[{i}].new_text is missing."
-        count = text.count(old)
+        shown = text
+        if marked:
+            shown = language_marks.visible(text)
+            old = language_marks.as_shown(shown, old) or old
+        count = shown.count(old)
         if count == 0:
             return None, (
                 f"edits[{i}].old_text was not found in the current "
@@ -40,5 +49,10 @@ def apply_text_edits(text, edits, not_found_hint=""):
             return None, (
                 f"edits[{i}].old_text matches {count} places — include "
                 f"more surrounding context so it's unique.")
-        text = text.replace(old, new, 1)
+        if shown == text:
+            text = text.replace(old, new, 1)
+        else:
+            start = shown.find(old)
+            text = language_marks.replaced(
+                text, start, start + len(old), new)
     return text, None

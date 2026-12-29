@@ -917,17 +917,26 @@ def _of_line(line, around):
     return out, shown
 
 
-def passages(text, locale):
+def passages(text, locale, marked=()):
     """[(piece, its locale)] of a text in *locale*; the pieces together are
     the text. Another locale only where a sentence or a quotation clearly
-    shows it; one that doesn't has the language around it."""
-    lines = text.splitlines(keepends=True)
+    shows it; one that doesn't has the language around it.
+
+    *marked*: [(start, end, its locale)] where the text's writer says it.
+    That counts as it stands, also inside a sentence, and says nothing
+    about the words around it."""
+    looked_at, at = [], 0
+    for start, end, _its in marked:
+        looked_at += [text[at:start],
+                      re.sub(r"\S", _QUOTED, text[start:end])]
+        at = end
+    lines = "".join(looked_at + [text[at:]]).splitlines(keepends=True)
     read = [_of_line(line, locale) for line in lines]
     # Of each line the first locale shown in it and the last.
     ends = [[its for its in shown if its] or [None] for _out, shown in read]
     before = _before_each([its[-1] for its in ends])
     after = _before_each([its[0] for its in reversed(ends)])[::-1]
-    pieces = []
+    out = []
     for n, line in enumerate(lines):
         of_signs = read[n][0]
         if ends[n] == [None]:
@@ -936,10 +945,19 @@ def passages(text, locale):
                                   locale)
             if around != locale:
                 of_signs = _of_line(line, around)[0]
-        start = 0
-        for end in range(1, len(line) + 1):
-            if end == len(line) or of_signs[end] != of_signs[start]:
-                pieces.append((line[start:end], of_signs[start]))
+        out += of_signs
+    for start, end, its in marked:
+        # An opening mark before it belongs to it.
+        while start and not (text[start - 1].isalnum()
+                             or text[start - 1].isspace()):
+            start -= 1
+        out[start:end] = [its] * (end - start)
+    pieces, start = [], 0
+    for line in lines:
+        until = start + len(line)
+        for end in range(start + 1, until + 1):
+            if end == until or out[end] != out[start]:
+                pieces.append((text[start:end], out[start]))
                 start = end
     return joined(pieces)
 
