@@ -138,7 +138,12 @@ test('"Start a call" only for those who have live calls; it goes on in the threa
   without.unmount();
 
   const fresh = open('/voice', { live_call: true });
-  fireEvent.click(await screen.findByRole('button', { name: 'Start a call' }));
+  const handset = await screen.findByRole('button', { name: 'Start a call' });
+  // An icon; its name is in a tooltip.
+  expect(screen.queryByText('Start a call')).not.toBeInTheDocument();
+  fireEvent.mouseEnter(handset.parentElement);
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Start a call');
+  fireEvent.click(handset);
   expect(screen.getByText('at /call')).toBeInTheDocument();
   fresh.unmount();
 

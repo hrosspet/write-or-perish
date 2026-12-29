@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { FaMicrophone, FaMicrophoneSlash } from 'react-icons/fa';
 import EcgAnimation from '../components/EcgAnimation';
+import LooreTooltip from '../components/LooreTooltip';
 import { useOptionalAudio } from '../contexts/AudioContext';
 import { useUser } from '../contexts/UserContext';
 import { useCall } from '../hooks/useCall';
@@ -44,14 +45,21 @@ const threadPath = (node) => (node ? `/node/${node}` : null);
 
 const STARTING_TEXT = 'Starting. Your browser may ask for the microphone.';
 
-// The Voice page's round button, with its name under it.
-function Round({ name, children, ...button }) {
-  return (
-    <button type="button" className="call-round" {...button}>
+// The Voice page's round button. Its name is under it, or with `iconOnly` in
+// a tooltip.
+function Round({
+  name, iconOnly = false, children, ...button
+}) {
+  const round = (
+    <button type="button" className="call-round" aria-label={iconOnly ? name : undefined}
+      {...button}>
       <span className="call-ring">{children}</span>
-      <span className="call-name">{name}</span>
+      {!iconOnly && <span className="call-name">{name}</span>}
     </button>
   );
+  if (!iconOnly) return round;
+  // Wrapped: a disabled button gets no hover in some browsers.
+  return <LooreTooltip text={name} describe={false} wrap>{round}</LooreTooltip>;
 }
 
 // Above the sound: what is said, down to the sound's edge.
@@ -148,12 +156,12 @@ function Live({
               <FaMicrophone aria-hidden="true" />
             </Round>
           ) : (
-            <Round key="mute" name={muted ? 'Unmute' : 'Mute'} onClick={() => onMute(!muted)}
+            <Round key="mute" iconOnly name={muted ? 'Unmute' : 'Mute'} onClick={() => onMute(!muted)}
               disabled={ending} data-quiet={!muted}>
               {muted ? <FaMicrophoneSlash aria-hidden="true" /> : <FaMicrophone aria-hidden="true" />}
             </Round>
           )}
-          <Round name="End" onClick={onEnd} disabled={ending}>
+          <Round iconOnly name="End" onClick={onEnd} disabled={ending}>
             <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <rect x="3" y="3" width="14" height="14" rx="2" />
             </svg>

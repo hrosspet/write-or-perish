@@ -183,6 +183,9 @@
   align-items: center;
   gap: 10px;
   min-width: 88px;
+  /* A ring with a name under it. One without keeps the same room, so that
+     nothing moves when a call begins. */
+  min-height: calc(82px + 1.19rem);
   padding: 0;
   border: none;
   background: none;
@@ -292,21 +295,24 @@ button.call-link:hover {
   .call-said[data-who="loore"] { animation: none; transition: none; }
 }
 
-/* "Start a call" on the Voice page. */
-.start-a-call {
-  min-height: 44px;
+/* "Start a call" on the Voice page: a handset, quieter than the Record ring. */
+.start-a-call,
+.start-a-call:hover,
+.start-a-call:disabled:hover {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
   margin-top: 20px;
-  padding: 8px 12px;
-  border: none;
+  padding: 0;
+  border: 1px solid var(--border-hover);
+  border-radius: 50%;
   background: none;
-  font-size: 0.9rem;
-  font-weight: 300;
+  font-size: 18px;
   color: var(--text-secondary);
-  text-decoration: underline;
-  text-decoration-color: var(--border-hover);
-  text-underline-offset: 5px;
 }
-.start-a-call:not(:disabled):hover { color: var(--text-primary); }
+.start-a-call:not(:disabled):hover { color: var(--text-primary); background: var(--accent-subtle); }
 .start-a-call:disabled { opacity: 0.5; }
 .start-a-call:focus-visible {
   outline: 2px solid var(--accent);

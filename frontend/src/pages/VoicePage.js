@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
+import { FiPhone } from 'react-icons/fi';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
@@ -12,6 +13,7 @@ import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import EcgAnimation from '../components/EcgAnimation';
+import LooreTooltip from '../components/LooreTooltip';
 import OfflineBanner from '../components/OfflineBanner';
 import ProposalInline from '../components/ProposalInline';
 import ToolApprovalDialog from '../components/ToolApprovalDialog';
@@ -911,18 +913,21 @@ function VoiceSession({
   // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
   // one. This press starts it, once a call has been explained.
   const callButton = user?.live_call ? (
-    <button
-      type="button"
-      className="start-a-call"
-      disabled={!canRecord}
-      onClick={() => {
-        const tip = threadTip();
-        if (isExplained()) keepPress();
-        navigate(tip ? `/call?node=${tip}` : '/call');
-      }}
-    >
-      Start a call
-    </button>
+    <LooreTooltip text="Start a call" describe={false} wrap>
+      <button
+        type="button"
+        className="start-a-call"
+        aria-label="Start a call"
+        disabled={!canRecord}
+        onClick={() => {
+          const tip = threadTip();
+          if (isExplained()) keepPress();
+          navigate(tip ? `/call?node=${tip}` : '/call');
+        }}
+      >
+        <FiPhone aria-hidden="true" />
+      </button>
+    </LooreTooltip>
   ) : null;
   const recordTitle = recordBlocked
     ? 'Approve or reject the waiting change first' : undefined;
