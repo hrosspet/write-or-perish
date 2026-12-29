@@ -253,6 +253,8 @@ final class CallController: VoiceLive {
             lastWords.end(when: queue)
             self?.unsettled.removeAll { $0.session === session }
         }
+        session.onNote = { RecordingLog.shared.note("call: \($0)") }
+        session.leaks(fromTheLoudspeaker: place.kind == .speaker)
         session.begin(with: early)
         early = []
         sound.onFrame = { [weak session] in session?.frame($0) }
@@ -452,7 +454,9 @@ final class CallController: VoiceLive {
 
     private func lookAtPlaces() {
         guard debugFolder == nil else { return }
+        let was = place.kind
         if !isHeld { place = audio.currentCallPlace() }
+        if place.kind != was { session?.leaks(fromTheLoudspeaker: place.kind == .speaker) }
         places = audio.callPlaces()
         // At the ear the screen goes dark.
         UIDevice.current.isProximityMonitoringEnabled = hasSound && place.kind == .phone

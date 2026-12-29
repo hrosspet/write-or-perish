@@ -82,6 +82,144 @@ final class CallAudioSessionTests: XCTestCase {
     }
 }
 
+/// The levels of two real conversations on an iPhone 11 with its loudspeaker (29 December
+/// 2026, one number a second, from the recording's log): in a quiet room, and with a noise.
+/// Loore got quieter again and again, though nobody said a word.
+final class CallLeakTests: XCTestCase {
+    private static let quietRoom = -75.5
+    /// While Loore speaks: iOS turns the microphone down, and its voice comes through in
+    /// bursts.
+    private static let quietAnswers: [[Double]] = [
+        [-42.1, -39.8, -41.1, -41.9, -97.7, -53.7],
+        [-43.5, -76.8, -46.6, -48.3, -52.4],
+        [-44.0, -63.7, -46.8, -81.8, -79.6, -48.6, -49.5, -44.5, -61.4],
+        [-78.4, -99.6, -94.6, -45.6, -96.6, -96.4, -55.8, -56.5, -66.0, -51.4],
+        [-65.7, -48.1, -46.3, -53.0, -90.2, -44.6, -68.0, -94.9, -95.4, -96.1, -49.8],
+        [-52.4, -96.4, -48.7, -97.2, -96.9, -94.1, -47.3, -59.3, -48.0, -45.5, -47.8, -57.0, -53.9],
+        [-44.8, -42.5, -57.8, -47.7, -49.7, -51.8, -44.5, -58.7, -46.3, -48.9, -46.7, -74.5, -55.3, -44.4,
+         -45.8, -49.6, -96.8, -96.4, -48.3, -98.3, -48.1],
+    ]
+    private static let noise = -42.3
+    private static let noisyAnswers: [[Double]] = [
+        [-38.8, -39.8, -40.3, -42.7, -40.1, -40.4, -41.3, -39.4, -42.7, -42.9, -42.2, -42.4, -38.3, -41.4],
+        [-38.7, -36.1, -36.2, -42.2, -37.1, -36.5, -42.2],
+    ]
+
+    private var detector = CallVoiceDetector()
+    private var random = SystemRandomNumberGenerator()
+    private var at = 0
+    private var sureOverLoore = 0
+    private var isLoore = false
+
+    /// A second as loud as that on the whole: speech in syllables, or a room without a tone.
+    @discardableResult
+    private func hear(_ level: Double, speech: Bool, over room: Double, frames: Int = 50) -> [CallVoiceDetector.Change] {
+        var changes: [CallVoiceDetector.Change] = []
+        for _ in 0..<frames {
+            at += 1
+            // Four syllables a second: their middle is 4 dB louder than the whole.
+            let syllable = level + 4 - 22 * pow(cos(.pi * Double(at) * 4 / 50), 2)
+            let shake = Double.random(in: -1...1, using: &random)
+            let sound = max(speech ? syllable : level, room) + shake
+            let hasTone = speech && syllable > level - 8 && syllable > room
+            if let change = detector.push(sound, hasTone ? 0.9 : 0.2) { changes.append(change) }
+        }
+        if isLoore { sureOverLoore += changes.filter { $0.voice && $0.sure }.count }
+        return changes
+    }
+
+    private func loore(_ answer: [Double], room: Double) {
+        detector.loore(true)
+        isLoore = true
+        // In the noise iOS lets the room through; in the quiet it is turned down with it.
+        answer.forEach { hear($0, speech: abs($0 - room) > 1 && $0 > -90, over: room < -60 ? -99 : room) }
+        detector.loore(false)
+        isLoore = false
+        for _ in 0..<5 { hear(room, speech: false, over: room) }
+    }
+
+    private func begin(_ room: Double, knowsLeak: Bool = true) {
+        detector = CallVoiceDetector()
+        if knowsLeak { detector.leaks(fromTheLoudspeaker: true) }
+        sureOverLoore = 0
+        for _ in 0..<4 { hear(room, speech: false, over: room) }
+    }
+
+    func testItsOwnVoiceDoesNotMakeLooreQuieter() throws {
+        begin(Self.quietRoom)
+        for answer in Self.quietAnswers {
+            loore(answer, room: Self.quietRoom)
+            XCTAssertEqual(try XCTUnwrap(detector.room), Self.quietRoom, accuracy: 4, "the room is the room")
+        }
+        XCTAssertEqual(sureOverLoore, 0)
+        XCTAssertEqual(try XCTUnwrap(detector.leak), -40, accuracy: 6)
+
+        begin(Self.noise)
+        Self.noisyAnswers.forEach { loore($0, room: Self.noise) }
+        XCTAssertEqual(sureOverLoore, 0)
+    }
+
+    /// These levels are the ones that went wrong: as on the web, it happens all the time.
+    func testWithoutTheLeakItDoes() {
+        begin(Self.quietRoom, knowsLeak: false)
+        Self.quietAnswers.forEach { loore($0, room: Self.quietRoom) }
+        XCTAssertGreaterThan(sureOverLoore, 10)
+    }
+
+    /// The person's own level there was -22 to -33.
+    func testAPersonOverLooreIsHeardAtOnce() throws {
+        for answers in [Array(Self.quietAnswers.prefix(0)), Self.quietAnswers] {
+            begin(Self.quietRoom)
+            answers.forEach { loore($0, room: Self.quietRoom) }
+            detector.loore(true)
+            for level in [-44.0, -46.0] { hear(level, speech: true, over: -99) }
+            XCTAssertFalse(detector.sure)
+            let changes = hear(-27, speech: true, over: -99, frames: 25)
+            XCTAssertTrue(changes.contains { $0.voice && $0.sure }, "within half a second")
+            // And when they are done, Loore's own voice doesn't keep it on.
+            hear(-46, speech: true, over: -99)
+            XCTAssertFalse(detector.sure)
+        }
+    }
+
+    /// A soft word is sent for its words, as ever, and doesn't make Loore quieter.
+    func testASoftWordIsStillSent() {
+        begin(Self.quietRoom)
+        loore(Self.quietAnswers[0], room: Self.quietRoom)
+        detector.loore(true)
+        hear(-97, speech: false, over: -99)
+        let changes = hear(-50, speech: true, over: -99, frames: 25)
+        XCTAssertEqual(changes.first?.voice, true)
+        XCTAssertFalse(detector.sure)
+    }
+
+    /// A phone that leaks more: after one mistake each time it knows better.
+    func testALouderLeakIsLearned() {
+        begin(Self.quietRoom)
+        detector.loore(true)
+        isLoore = true
+        var mistakes = 0
+        for _ in 0..<30 {
+            if hear(-27, speech: true, over: -99).contains(where: { $0.voice && $0.sure }) {
+                mistakes += 1
+                hear(-97, speech: false, over: -99)
+                detector.wasNothing()
+            }
+        }
+        XCTAssertGreaterThan(mistakes, 0)
+        XCTAssertLessThan(mistakes, 4)
+    }
+
+    /// At the ear and on a headset nothing leaks: it is as sensitive as it was.
+    func testWhereNothingLeaksItIsAsSensitiveAsEver() {
+        begin(Self.quietRoom)
+        detector.leaks(fromTheLoudspeaker: false)
+        detector.loore(true)
+        for _ in 0..<5 { hear(-76, speech: false, over: -76) }
+        XCTAssertTrue(hear(-45, speech: true, over: -76, frames: 25).contains { $0.voice && $0.sure })
+    }
+}
+
 final class CallPlaceTests: XCTestCase {
     private let hfp = AudioRoute.Port(type: .bluetoothHFP, name: "Headphones", uid: "AA:BB:CC:DD:EE:FF-tsco")
     private let builtIn = AudioRoute.Port(type: .builtInMic, name: "iPhone Microphone", uid: "Built-In Microphone")
