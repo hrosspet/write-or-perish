@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +62,8 @@ class UnopenedRecordings(
     /** One of them on the Voice screen. */
     data class Waiting(
         val name: String,
+        /** Whose it is: nobody else sees it or discards it. */
+        val account: Int?,
         val saidAt: Instant,
         val seconds: Double,
         /** Why the server did not take it, in its words. Null: it could not be reached. */
@@ -122,6 +126,7 @@ class UnopenedRecordings(
     /** Whatever waits on this phone for the account signed in now. */
     fun sendAll() {
         val account = uploader.account ?: return
+        _waiting.update { waiting -> waiting.filter { it.account == account } }
         for ((name, recording) in unwritten.toMap()) {
             if (name !in trying && recording.account == account) attempt(name) { recording }
         }
@@ -136,8 +141,10 @@ class UnopenedRecordings(
         }
     }
 
-    /** The person discards one that waits. */
+    /** The person discards one that waits. One of another account is not theirs to discard. */
     fun discard(name: String) {
+        val account = uploader.account ?: return
+        if ((unwritten[name]?.account ?: accountOf(folder(name))) != account) return
         val tried = trying[name]
         tried?.cancel()
         forget(name)
@@ -181,9 +188,7 @@ class UnopenedRecordings(
             val recording = load() ?: return@launch
             for (wait in WAITS_SECONDS) {
                 delay((wait * 1000).toLong())
-                // Nobody is signed in, or somebody else: it waits for its account.
-                if (uploader.account != recording.account) return@launch
-                if (send(name, recording)) return@launch
+                if (!mayGoOn(recording) || send(name, recording)) return@launch
                 waits(name, recording)
             }
             notes.note("unopened recording: the server can't be reached; it waits on the phone")
@@ -195,9 +200,20 @@ class UnopenedRecordings(
         }
     }
 
-    private fun waits(name: String, recording: Recording, refusal: String? = null) = _waiting.update { others ->
-        val one = Waiting(name, recording.saidAt, recording.pieces.sumOf { it.duration }, refusal)
-        (others.filter { it.name != name } + one).sortedBy { it.saidAt }
+    /**
+     * To be asked after every answer of the server: the sign-in may have ended with it (401) or
+     * meanwhile. Throws when the try was ended by that; false when nobody is signed in or
+     * somebody else is. It waits for its account then.
+     */
+    private suspend fun mayGoOn(recording: Recording): Boolean {
+        currentCoroutineContext().ensureActive()
+        return uploader.account == recording.account
+    }
+
+    private suspend fun waits(name: String, recording: Recording, refusal: String? = null) {
+        if (!mayGoOn(recording)) return
+        val one = Waiting(name, recording.account, recording.saidAt, recording.pieces.sumOf { it.duration }, refusal)
+        _waiting.update { others -> (others.filter { it.name != name } + one).sortedBy { it.saidAt } }
     }
 
     /** False: the server could not be reached, or could not do it now. True: it has it, or trying again at once won't help. */
@@ -208,12 +224,14 @@ class UnopenedRecordings(
         }
         var answer = runCatching { backend.startSession(recording.parentId, recording.aiUsage) }
         if (recording.parentId != null && (answer.exceptionOrNull() as? ApiError)?.isNotFound == true) {
+            if (!mayGoOn(recording)) return true
             // The entry it was said under is deleted: the words don't go with it.
             answer = runCatching { backend.startSession(null, recording.aiUsage) }
         }
         val error = answer.exceptionOrNull()
         if (error != null) {
             if (error is CancellationException) throw error
+            if (!mayGoOn(recording)) return true
             if (!isRefusal(error)) return false
             val refusal = error as ApiError
             notes.note("unopened recording: refused (${refusal.status} ${refusal.code ?: ""})")
@@ -225,6 +243,7 @@ class UnopenedRecordings(
         val sid = answer.getOrThrow().sessionId
         // Before the queue has the first piece: an app that ends in between goes on with this one, not with a second.
         withContext(storage) { runCatching { writeAbout(folder(name), recording, sid) } }
+        if (!mayGoOn(recording)) return true
         handOver(name, recording, sid)
         return true
     }
@@ -241,7 +260,7 @@ class UnopenedRecordings(
             uploader.forget(sid)
             runCatching { backend.release(sid) }
         }
-        onOffered()
+        if (mayGoOn(recording)) onOffered()
     }
 
     private fun pieces(sound: PcmSource): List<RecordedChunk> {

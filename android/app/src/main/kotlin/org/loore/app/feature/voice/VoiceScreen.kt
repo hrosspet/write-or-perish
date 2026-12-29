@@ -152,7 +152,7 @@ fun VoiceScreen(
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
-        waiting = waiting,
+        waiting = waiting.filter { it.account != null && it.account == user?.id },
     )
     VoiceScreenContent(state, model, level, live, proposal)
 

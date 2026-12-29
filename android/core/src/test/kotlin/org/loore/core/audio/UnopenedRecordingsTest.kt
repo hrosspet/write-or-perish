@@ -53,8 +53,12 @@ class UnopenedRecordingsTest {
         val answers = ArrayDeque<Result<StreamingInitResponse>>()
         val asked = ArrayList<Pair<Int?, String>>()
         val released = ArrayList<String>()
+
+        /** What happens on the phone before the answer to a start is there. */
+        var meanwhile: () -> Unit = {}
         override suspend fun startSession(parentId: Int?, aiUsage: String): StreamingInitResponse {
             asked += parentId to aiUsage
+            meanwhile()
             return (if (answers.size > 1) answers.removeFirst() else answers.first()).getOrThrow()
         }
 
@@ -343,6 +347,71 @@ class UnopenedRecordingsTest {
         advanceUntilIdle()
         assertEquals(1, offered)
         assertEquals(0, waiting)
+    }
+
+    /** The start itself is answered with 401: the sign-in ends inside the try. Nothing of it is shown after that. */
+    @Test
+    fun aSignInThatEndsWithTheAnswer() = runTest {
+        server.answers += answers(401, "{}")
+        val (uploader, unopened) = app()
+        server.meanwhile = {
+            unopened.hold()
+            uploader.hold()
+        }
+        unopened.say(7)
+        advanceUntilIdle()
+        assertEquals("no further try", 1, server.asked.size)
+        assertEquals("it is kept", 1, waiting)
+        assertTrue("and shown to nobody", unopened.waiting.value.isEmpty())
+        assertFalse(unopened.isSaving)
+
+        // Somebody else signs in on this phone.
+        server.meanwhile = {}
+        uploader.resumePending(6)
+        unopened.sendAll()
+        advanceUntilIdle()
+        assertTrue(unopened.waiting.value.isEmpty())
+        unopened.discard(root.listFiles()!!.single().name)
+        advanceUntilIdle()
+        assertEquals("not theirs to discard", 1, waiting)
+        assertEquals(1, server.asked.size)
+
+        uploader.hold()
+        uploader.resumePending(5)
+        server.answers.clear()
+        server.answers += answers(402, """{"error":"monthly_spend_limit_reached","message":"The limit."}""")
+        unopened.sendAll()
+        advanceUntilIdle()
+        assertEquals("its account sees it", listOf(5), unopened.waiting.value.map { it.account })
+        unopened.discard(unopened.waiting.value.single().name)
+        advanceUntilIdle()
+        assertEquals("and may discard it", 0, waiting)
+    }
+
+    /** Another account is signed in by the time the answer is there, whatever the answer is. */
+    @Test
+    fun anAnswerThatComesUnderAnotherAccount() = runTest {
+        for (answer in listOf(answers(403, """{"error":"AI may not read this."}"""), answers(404, "{}"), offline, opens)) {
+            server.answers.clear()
+            server.answers += answer
+            server.asked.clear()
+            val (uploader, unopened) = app()
+            server.meanwhile = {
+                unopened.hold()
+                uploader.hold()
+                uploader.resumePending(6)
+                unopened.sendAll()
+            }
+            unopened.say(7)
+            advanceUntilIdle()
+            assertEquals("$answer", 1, server.asked.size)
+            assertTrue("$answer", unopened.waiting.value.isEmpty())
+            assertEquals("$answer: it waits for its account", 1, waiting)
+            root.deleteRecursively()
+        }
+        assertTrue("nothing is said to them", refused.isEmpty())
+        assertTrue(sent.isEmpty())
+        assertEquals(0, offered)
     }
 
     /** The app ends while the usual queue takes the pieces over: the next start goes on with the same recording. */

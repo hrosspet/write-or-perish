@@ -409,8 +409,9 @@ class VoiceScreenTest {
         val at = Instant.parse("2026-12-29T22:41:00Z")
         val host = Host()
         host.waiting.value = listOf(
-            UnopenedRecordings.Waiting("one", at, 12.0),
-            UnopenedRecordings.Waiting("two", at, 75.0, refusal = "A change waits for your approval."),
+            UnopenedRecordings.Waiting("one", USER.id, at, 12.0),
+            UnopenedRecordings.Waiting("of another account", USER.id + 1, at, 33.0),
+            UnopenedRecordings.Waiting("two", USER.id, at, 75.0, refusal = "A change waits for your approval."),
         )
         compose.setContent { LooreTheme(ThemeChoice.DARK) { VoiceScreen(model(host = host), MutableStateFlow(0f)) } }
         compose.waitForIdle()
