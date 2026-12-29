@@ -5,11 +5,11 @@ Three answers matter: the right one; none, when the text does not say it;
 and never a wrong one that sounds sure.
 """
 import itertools
-import time
 from pathlib import Path
 
 import pytest
 
+from backend.tests.growth import grows_evenly
 from backend.utils import text_language as tl
 
 SAID = [
@@ -136,13 +136,9 @@ def test_the_language_most_of_a_text_is_in_decides():
                           + czech) == "en-US"
 
 
-@pytest.mark.parametrize("text", [
-    "a" * 200_000, "a'" * 100_000, "ř" * 200_000, "川" * 200_000,
-    "' " * 100_000, "आ" * 200_000, " " * 200_000])
-def test_a_long_or_strange_text_takes_no_time(text):
-    started = time.perf_counter()
-    tl.language_of(text)
-    assert time.perf_counter() - started < 1.0
+@pytest.mark.parametrize("signs", ["a", "a'", "ř", "川", "' ", "आ", " "])
+def test_the_time_grows_with_a_strange_text_and_no_faster(signs):
+    grows_evenly(tl.language_of, lambda n: signs * (n // len(signs)), 50_000)
 
 
 # ── Passages in another language ────────────────────────────────────────
@@ -314,36 +310,34 @@ def test_foreign_words_in_a_sentence_have_the_sentences_language(text,
 
 
 LONG = {
-    "dots": "a" + "." * 4000 + "a",
-    "dots and a space": "a" + "." * 4000 + " a",
-    "two signs in turn": "a" + "?!" * 2000 + "a",
-    "a sign that ends and one that doesn't": "a" + ".-" * 2000 + "a",
-    "a line of dashes": "- " * 2000,
-    "a table row": "| river | bridge | 12:30 " * 170,
-    "a code block": "    x = f(a[0], \"b\").c('d')  # e.g. !!\n" * 110,
-    "one line of code": "x=f(a[0],\"b\").c('d');" * 180,
-    "short sentences": "a. " * 1300,
-    "introductions": "a: " * 1300,
-    **{f"{sign!r} again and again": sign * (4000 // len(sign)) for sign in (
+    "dots": lambda n: "a" + "." * n + "a",
+    "dots and a space": lambda n: "a" + "." * n + " a",
+    "two signs in turn": lambda n: "a" + "?!" * (n // 2) + "a",
+    "a sign that ends and one that doesn't": (
+        lambda n: "a" + ".-" * (n // 2) + "a"),
+    "a line of dashes": lambda n: "- " * (n // 2),
+    "a table row": lambda n: "| river | bridge | 12:30 " * (n // 25),
+    "a code block": lambda n: (
+        "    x = f(a[0], \"b\").c('d')  # e.g. !!\n" * (n // 38)),
+    "one line of code": lambda n: "x=f(a[0],\"b\").c('d');" * (n // 22),
+    "short sentences": lambda n: "a. " * (n // 3),
+    "introductions": lambda n: "a: " * (n // 3),
+    **{f"{sign!r} again and again": (
+        lambda n, sign=sign: sign * (n // len(sign))) for sign in (
         "“", "„", "'", "'a ", "a'", "‘a’a", "\"", ". ", "“a” ", "\n", "a.\n",
         "。", "。」", "»«", "ř “the ”")},
 }
 
 
 @pytest.mark.parametrize("what", sorted(LONG))
-def test_no_text_takes_time(what):
-    """A part of 4,000 signs. The time may grow with the text, not with its
-    square or its cube."""
-    def seconds():
-        started = time.perf_counter()
-        pieces = tl.passages(LONG[what], "en-US")
-        tl.language_around_quotations(LONG[what])
-        assert "".join(tl.sentences(LONG[what])) == LONG[what]
-        took = time.perf_counter() - started
-        assert "".join(piece for piece, _its in pieces) == LONG[what]
-        return took
-    seconds()   # The word lists are made once.
-    assert min(seconds() for _ in range(3)) < 0.1
+def test_the_time_grows_with_the_text_and_no_faster(what):
+    """Not with its square or its cube. A part has up to 4,000 signs."""
+    def look(text):
+        pieces = tl.passages(text, "en-US")
+        tl.language_around_quotations(text)
+        assert "".join(tl.sentences(text)) == text
+        assert "".join(piece for piece, _its in pieces) == text
+    grows_evenly(look, LONG[what], 1500)
 
 
 @pytest.mark.parametrize("text, most", [
