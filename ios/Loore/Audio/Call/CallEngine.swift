@@ -237,10 +237,15 @@ final class CallEngine {
         heldSince = min(heldSince, since)
     }
 
-    /// That sound goes out only now: none of its words is late yet.
+    /// That sound goes out only now: none of its words is late yet. As after a break
+    /// (`online`), the first of them may be the ones that a segment repeats, and only the
+    /// service can say which was the last.
     func nothingIsLate() {
         now = clock()
-        for s in loose where !s.final && s.committedAt != nil { s.committedAt = now }
+        for s in loose where !s.final && s.committedAt != nil {
+            s.committedAt = now
+            s.resent = true
+        }
     }
 
     private func command(_ command: CallCommand) { out.append(command) }
@@ -560,7 +565,9 @@ final class CallEngine {
         } else if isEcho {
             segment.echo = true
             if segment.final {
-                falseAlarm()
+                // One that was not sure did not make Loore quieter: there is nothing to
+                // learn from it.
+                if segment.sure { falseAlarm() }
                 judgeStop(segment, false, isLoore: true)
                 entry.segments.removeAll { $0 == segment.number }
             }

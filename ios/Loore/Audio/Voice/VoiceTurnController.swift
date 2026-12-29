@@ -573,6 +573,7 @@ final class VoiceTurnController {
                 } else if let microphone {
                     self.early = nil
                     try self.recorder.startAlong(sessionId: sid, uploadURL: uploadURL, source: microphone)
+                    if self.live?.isMuted == true { self.recorder.mute(true) }
                 } else {
                     try self.recorder.start(sessionId: sid, uploadURL: uploadURL, firstChunkIndex: 0,
                                             elapsedOffset: 0)
@@ -639,9 +640,10 @@ final class VoiceTurnController {
     /// Pause (lock screen or on-screen): the segment so far is flushed and uploaded.
     /// During a live conversation it is the mute button.
     func pauseRecording() {
-        if state == .recording, isLive {
+        if state == .recording || state == .starting, isLive {
+            // Also before the recording is open: what is said since the press on Record is kept.
             live?.mute(true)
-            recorder.mute(true)
+            if state == .recording { recorder.mute(true) }
             return
         }
         guard state == .recording, !isPaused else { return }
@@ -653,12 +655,12 @@ final class VoiceTurnController {
     /// Resume after a pause or an interruption (web `handleResumeRecording`).
     /// From the lock screen a toast is not seen, so a failure also notifies.
     func resumeRecording() {
-        if state == .recording, let live, live.isOn {
+        if state == .recording || state == .starting, let live, live.isOn {
             if live.isHeld {
                 if live.goOn() { notices.withdraw(.resumeFailed) } else { sayResumeFailed() }
             } else {
                 live.mute(false)
-                recorder.mute(false)
+                if state == .recording { recorder.mute(false) }
             }
             return
         }

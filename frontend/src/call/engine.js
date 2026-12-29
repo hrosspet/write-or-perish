@@ -558,7 +558,9 @@ export function createEngine({
     } else if (echo) {
       segment.echo = true;
       if (segment.final) {
-        falseAlarm();
+        // One that was not sure did not make Loore quieter: there is nothing
+        // to learn from it.
+        if (segment.sure) falseAlarm();
         judgeStop(segment, false, true);
         entry.segments = entry.segments.filter((n) => n !== segment.number);
       }

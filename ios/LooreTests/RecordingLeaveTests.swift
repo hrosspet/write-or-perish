@@ -406,6 +406,23 @@ final class RecordingAlongTests: XCTestCase {
         return chunk.body.subdata(in: head.upperBound..<end.lowerBound)
     }
 
+    /// The last piece comes after Stop's answer, and the server refuses it: the words are in
+    /// the thread, and nothing waits on the phone.
+    func testAPieceAfterStopsAnswerIsNotKept() async throws {
+        let recorder = recorder()
+        let along = try start(recorder, "s1")
+        await wait("a second") { recorder.elapsed >= 1 }
+        uploader.transport = { request, _ in
+            let body = Data(#"{"error":"Session is not active","code":"session_not_active"}"#.utf8)
+            return (body, HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+        }
+        _ = await known(along.stop())
+        XCTAssertTrue(isQueued("s1"))
+        recorder.over()
+        await wait("let go") { !isQueued("s1") }
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: nil))
+    }
+
     /// The server took long to open the recording: the sound since the press comes at once.
     func testWhatWasSaidBeforeTheRecordingWasOpenIsInIt() async throws {
         let outlet = CallOutlet()

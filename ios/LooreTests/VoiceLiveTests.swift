@@ -29,10 +29,15 @@ final class VoiceLiveTests: XCTestCase {
         var onMicrophoneFailed: (() -> Void)?
         var onChange: (() -> Void)?
 
+        private(set) weak var microphone: Microphone?
+
         func press(nodeId: Int?) -> PCMSource? {
             log.append("press \(nodeId ?? 0)")
             isOn = isOffered
-            return isOffered ? Microphone() : nil
+            guard isOffered else { return nil }
+            let microphone = Microphone()
+            self.microphone = microphone
+            return microphone
         }
         func open(along: CallAlong, nodeId: Int?, entry: String?) {
             log.append("open \(along.sessionId) \(nodeId ?? 0)" + (entry.map { " \($0)" } ?? ""))
@@ -134,6 +139,7 @@ final class VoiceLiveTests: XCTestCase {
         await wait("failed") { turn.state != .starting }
         XCTAssertEqual(live.log, ["press 50", "reset"])
         XCTAssertFalse(live.isOn)
+        await wait("what it had kept is let go of") { live.microphone == nil }
     }
 
     /// What is said while the server opens the recording is heard, so Stop counts, too.
@@ -199,6 +205,18 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(kept.log.count, 3)
         XCTAssertEqual(notices.toasts.count, 5)
         XCTAssertFalse(notices.toasts[3...].contains(VoiceTurnController.startKeptMessage))
+    }
+
+    func testMuteBeforeTheRecordingIsOpen() async {
+        backend.startDelay = 0.2
+        turn.start()
+        turn.pauseRecording()
+        XCTAssertEqual(live.log, ["press 50", "mute true"])
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(recorder.calls, ["start sid-1 along", "mute true"], "it stays muted")
+        turn.resumeRecording()
+        XCTAssertEqual(live.log.last, "mute false")
+        XCTAssertEqual(recorder.calls.last, "mute false")
     }
 
     func testStopAndTheRecordingNeverOpens() async {
