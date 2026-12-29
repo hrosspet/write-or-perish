@@ -73,16 +73,15 @@ final class CallTranscriber {
     private var sent = 0 // samples, for the bill
 
     /// - Parameters:
-    ///   - secret: the one that came with the call's start
+    ///   - getSecret: the one that came with the call's start, then fresh ones
     ///   - dispatch: takes `.words`, `.offline` and `.online`
-    init(time: CallTime, secret: CallSecret?,
+    init(time: CallTime,
          getSecret: @escaping (@escaping @MainActor (CallSecret?) -> Void) -> Void,
          openSocket: @escaping (CallSecret) -> CallSocket, dispatch: @escaping (CallEvent) -> Void) {
         self.time = time
         self.getSecret = getSecret
         self.openSocket = openSocket
         self.dispatch = dispatch
-        kept = secret.map { Secret($0, since: time.now) }
         connect()
     }
 
@@ -230,7 +229,7 @@ final class CallTranscriber {
         getSecret { [weak self] value in
             guard let self else { return }
             guard let value else { return self.giveUp(attempt) }
-            let fresh = Secret(value, since: since)
+            let fresh = Secret(value, since: value.since ?? since)
             self.kept = fresh
             self.open(attempt, fresh)
         }

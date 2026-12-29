@@ -111,7 +111,7 @@ final class CallRecordingQueue {
 
     private let network: CallNetwork
     private let time: CallTime
-    private var waiting: [CallUpload] = []
+    private var waiting: [(upload: CallUpload, isSaved: CallLater<Bool>)] = []
     private var isSending = false
     /// Called when the last one is saved or given up.
     var onEmpty: (() -> Void)?
@@ -122,9 +122,13 @@ final class CallRecordingQueue {
         self.time = time
     }
 
-    func send(_ upload: CallUpload) {
-        waiting.append(upload)
+    /// Known when it is saved (true) or given up.
+    @discardableResult
+    func send(_ upload: CallUpload) -> CallLater<Bool> {
+        let isSaved = CallLater<Bool>()
+        waiting.append((upload, isSaved))
         if !isSending { next() }
+        return isSaved
     }
 
     private func next() {
@@ -134,14 +138,20 @@ final class CallRecordingQueue {
             return
         }
         isSending = true
-        attempt(waiting.removeFirst(), 0)
+        let first = waiting.removeFirst()
+        attempt(first.upload, first.isSaved, 0)
     }
 
-    private func attempt(_ upload: CallUpload, _ i: Int) {
+    private func attempt(_ upload: CallUpload, _ isSaved: CallLater<Bool>, _ i: Int) {
         network.upload(upload) { answer in
-            if case .failure(let failure) = answer, failure.mayPass, i < Self.retry.count {
-                self.time.after(Self.retry[i]) { self.attempt(upload, i + 1) }
-            } else {
+            switch answer {
+            case .failure(let failure) where failure.mayPass && i < Self.retry.count:
+                self.time.after(Self.retry[i]) { self.attempt(upload, isSaved, i + 1) }
+            case .failure:
+                isSaved.set(false)
+                self.next()
+            case .success:
+                isSaved.set(true)
                 self.next()
             }
         }
@@ -150,6 +160,7 @@ final class CallRecordingQueue {
     struct Heard {
         var replyId: Int?
         var text: String?
+        var then: CallThen?
         var failure: CallFailure?
     }
 
@@ -169,7 +180,8 @@ final class CallRecordingQueue {
                     if i >= Self.retry.count { done(Heard()) } else { attempt(i + 1) }
                 case .success(let body):
                     let text = body["text"]?.stringValue
-                    done(Heard(replyId: body["reply_id"]?.intValue, text: text?.isEmpty == true ? nil : text))
+                    done(Heard(replyId: body["reply_id"]?.intValue, text: text?.isEmpty == true ? nil : text,
+                               then: body["then"]?.stringValue.flatMap(CallThen.init)))
                 case .failure(let failure):
                     if !failure.mayPass || i >= Self.retry.count { return done(Heard(failure: failure)) }
                     self.time.after(Self.retry[i]) { attempt(i + 1) }
