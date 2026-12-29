@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
+import org.loore.core.audio.PcmSource
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.call.CallAlone
@@ -498,6 +499,10 @@ class FakeLive : VoiceLive {
     override fun stopEarly() {
         calls += "stop early"
     }
+
+    /** What was heard before the recording was open. */
+    var kept: PcmSource? = null
+    override fun takeKept(): PcmSource? = kept?.also { calls += "take kept" }
 
     override fun stop(): Boolean {
         if (isOn) calls += "stop"

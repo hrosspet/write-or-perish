@@ -230,6 +230,13 @@ interface VoiceLive {
      */
     fun stopEarly()
 
+    /**
+     * The screen is left before the server has opened the recording: the microphone goes
+     * off, and what was heard since the press on Record is handed over. Null: too little
+     * to keep, as for a recording that was left.
+     */
+    fun takeKept(): PcmSource?
+
     /** "Stop". False: there is no conversation (any more), and Stop is the recording's. */
     fun stop(): Boolean
     fun mute(on: Boolean)

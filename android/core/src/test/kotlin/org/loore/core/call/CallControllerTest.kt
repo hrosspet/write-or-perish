@@ -345,6 +345,72 @@ class CallControllerTest {
         assertEquals(listOf(1), heard)
     }
 
+    /** Voice is left before the server has opened the recording. */
+    @Test
+    fun whatWasHeardIsHandedOverWhenVoiceIsLeft() {
+        assertNull("nothing runs", call.takeKept())
+        for (stops in listOf(false, true)) {
+            assertTrue(call.press(7))
+            repeat(99) { phone.sound.hear(it) }
+            assertNull("a press on Record by accident", call.takeKept())
+            phone.sound.hear(99)
+            if (stops) call.stopEarly()
+            val kept = call.takeKept()!!
+            phone.sound.hear(100)
+            call.reset()
+            assertEquals("stopped", phone.sound.state)
+            assertFalse(phone.isOpen)
+            val heard = heardBy(kept)
+            kept.start()
+            assertEquals((0..99).toList(), heard)
+        }
+        goLive()
+        repeat(100) { phone.sound.hear(1) }
+        assertNull("the recording has it", call.takeKept())
+        call.reset()
+
+        assertTrue(call.press(7))
+        repeat(200) { phone.sound.hear(1) }
+        call.signedOut()
+        assertNull("nothing is kept for the next account", call.takeKept())
+    }
+
+    /** It ends before the server has opened the recording: it goes on by itself, as later. */
+    @Test
+    fun aPhoneCallThatIsOverBeforeTheRecordingIsOpen() {
+        assertTrue(call.press(7))
+        phone.sound.hear(1)
+        phone.isTaken = true
+        phone.onTaken!!(true)
+        assertEquals("held", phone.sound.state)
+        assertEquals(CallController.HELD_TEXT, live.held)
+        // Android may need a moment longer until it gives the sound to anybody.
+        phone.onTaken!!(false)
+        assertEquals("held", phone.sound.state)
+        phone.isTaken = false
+        time.pass(600.0)
+        assertEquals("on", phone.sound.state)
+        assertNull(live.held)
+        phone.sound.hear(2)
+        val microphone = call.microphone()!!
+        val heard = heardBy(microphone)
+        microphone.start()
+        assertEquals(listOf(1, 2), heard)
+        call.open(along, 7, null)
+        net.answer(CallPath.START, started)
+        assertEquals(CallPicture.State.LISTENING, live.picture?.state)
+    }
+
+    @Test
+    fun afterStopNoPhoneCallTurnsTheMicrophoneOnAgain() {
+        assertTrue(call.press(7))
+        phone.onTaken!!(true)
+        call.stopEarly()
+        phone.onTaken!!(false)
+        time.pass(6000.0)
+        assertEquals("held", phone.sound.state)
+    }
+
     // The conversation's sound brings nothing
 
     @Test

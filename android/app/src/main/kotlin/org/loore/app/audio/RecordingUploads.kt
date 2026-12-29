@@ -5,9 +5,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordingDevice
+import org.loore.core.audio.UnopenedRecordings
 import org.loore.core.model.DeletedAccount
 import org.loore.core.net.ApiClient
 import org.loore.core.state.RecordingHooks
+import org.loore.core.voice.LiveVoiceBackend
 import java.io.File
 import java.time.Duration
 
@@ -37,6 +39,12 @@ class RecordingUploads(context: Context, private val api: ApiClient, private val
 
     val log = RecordingLog(File(appContext.noBackupFilesDir, "recording-logs"))
 
+    /** What was said before the server had opened a recording for it, when Voice was left meanwhile. */
+    val unopened = UnopenedRecordings(
+        File(appContext.noBackupFilesDir, "voice-unopened"), uploader, scope,
+        LiveVoiceBackend(api = { api }, deviceKey = { deviceKey }), makeEncoder = { MediaCodecAacEncoder() }, notes = log,
+    )
+
     /** `POST …/release` for a session a killed app left (set where the Voice backend is made). */
     var release: suspend (String) -> Unit = {}
 
@@ -47,17 +55,20 @@ class RecordingUploads(context: Context, private val api: ApiClient, private val
     override fun signedIn(account: Int) {
         val toRelease = uploader.resumePending(account, releaseMargin = Duration.ofSeconds(5))
         if (toRelease.isNotEmpty()) releasing = scope.launch { toRelease.forEach { runCatching { release(it) } } }
+        unopened.sendAll()
     }
 
     override fun signedOutByPerson(account: Int?) {
+        unopened.delete(account)
         uploader.reset(account)
         UploadWorker.cancelAll(appContext)
         log.deleteAll()
     }
 
-    override fun holdsUnsentAudio(account: Int?): Boolean = uploader.holdsUnsentAudio(account)
+    override fun holdsUnsentAudio(account: Int?): Boolean = uploader.holdsUnsentAudio(account) || unopened.holds(account)
 
     override fun signedOutBySystem(deleted: DeletedAccount?) {
+        if (deleted != null) unopened.delete(deleted.account) else unopened.hold()
         uploader.hold()
         UploadWorker.cancelAll(appContext)
         deleted?.let(uploader::accountDeleted)

@@ -20,7 +20,14 @@ class CallMicrophone(private val sound: CallSound) : PcmSource {
     /** Until the recorder has it; null from then on: what comes goes straight on. */
     private var kept: ArrayDeque<ShortArray>? = ArrayDeque()
     private var samplesKept = 0
-    private var isClosed = false
+
+    /** Nothing more is heard: Stop, or the end. */
+    @Volatile
+    var isClosed = false
+        private set
+
+    /** Of the sound that the recorder has not got yet. */
+    val secondsKept: Double get() = synchronized(lock) { samplesKept.toDouble() / (2 * CallVoice.RATE) }
 
     /** The ordinary recording's microphone, once it has taken over ([goOnWith]). */
     private var ordinary: PcmSource? = null

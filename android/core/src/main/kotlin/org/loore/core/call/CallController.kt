@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.loore.core.audio.PcmSource
+import org.loore.core.audio.VoiceRecorder
 import org.loore.core.voice.VoiceLive
 import java.util.Collections
 import java.util.WeakHashMap
@@ -150,7 +151,7 @@ class CallController(
             goingOn?.cancel()
             when {
                 taken -> taken(HELD_TEXT)
-                session != null -> goOnWhenGiven(FREE_TRIES)
+                session != null || pressed != null -> goOnWhenGiven(FREE_TRIES)
                 // The recording alone goes on with the person's "Resume", as ever.
                 now.held != null -> onTaken?.invoke(false)
             }
@@ -331,6 +332,13 @@ class CallController(
         microphone?.close()
     }
 
+    override fun takeKept(): PcmSource? {
+        val kept = microphone?.takeIf { pressed != null && it.secondsKept >= VoiceRecorder.SHORTEST_KEPT_RECORDING } ?: return null
+        kept.close()
+        microphone = null
+        return kept
+    }
+
     override fun stop(): Boolean {
         val session = session ?: return false
         session.stop()
@@ -461,8 +469,12 @@ class CallController(
         goOnByItself()
     }
 
-    /** Never aloud in place of a headset: that takes the person's "Continue". */
-    private fun goOnByItself(): Boolean = session != null && !isOnlyAloud && goOn()
+    /**
+     * Never aloud in place of a headset: that takes the person's "Continue". Also before the
+     * recording is open, unless Stop was pressed meanwhile.
+     */
+    private fun goOnByItself(): Boolean =
+        (session != null || (pressed != null && microphone?.isClosed == false)) && !isOnlyAloud && goOn()
 
     /** "Continue". While the other app still has the sound it can't, and waits on. */
     fun goOn(): Boolean {

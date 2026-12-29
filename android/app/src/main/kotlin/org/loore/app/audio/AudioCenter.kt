@@ -148,6 +148,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     /** The conversation is left, and its last words are still on their way: the service stays until they are out. */
     private var isSaving = false
+    private val isStillSaving: Boolean get() = (hasCall && call.isFinishing) || container.uploads.unopened.isSaving
 
     private fun phoneLanguages(): List<String> =
         android.os.LocaleList.getDefault().let { list -> List(list.size()) { list[it].toLanguageTag() } }
@@ -164,7 +165,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     /** The last words of the conversations that were left are out. */
     private fun callFinished() {
-        if (!isSaving) return
+        if (!isSaving || isStillSaving) return
         isSaving = false
         if (controller?.isActive != true && activeDictation == null) AudioService.stop(context)
     }
@@ -217,6 +218,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         AudioService.bindPlayer(this.context, engine.player)
         player.mayPlay = { !hasCall || !call.hasMicrophone }
         container.uploads.release = { backend.release(it) }
+        container.uploads.unopened.onIdle = ::callFinished
+        container.uploads.unopened.onOffered = { controller?.onInterruptedLeft?.invoke() }
+        container.uploads.unopened.onRefused = { toast(it, 8.0) }
         player.onDrained = { if (player.source == ChunkQueue.Source.Voice) controller?.queueDrained() }
         player.onStartedPlaying = { if (player.source == ChunkQueue.Source.Voice) controller?.queueStartedPlaying() }
         player.onFinished = {
@@ -303,6 +307,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         v.appIsActive = { Alerts.appInFront }
         v.onGleaningReady = { id -> app.open(AppRoute.Thread(id)) }
         v.live = call
+        v.onLeftUnopened = container.uploads.unopened::keep
         scope.launch {
             // Not with every word that is said.
             call.state.map { listOf(it.phase, it.picture?.state, it.isMuted, it.held) }.distinctUntilChanged().collect { refreshNotification() }
@@ -345,6 +350,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     fun setVoiceScreenVisible(visible: Boolean) {
         _voiceScreenVisible.value = visible
+        if (visible) container.uploads.unopened.sendAll()
     }
 
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
@@ -617,7 +623,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         notices.reset()
         clockBase = null
         // Without its notification Android lets the app sleep as soon as another one is in front.
-        isSaving = hasCall && call.isFinishing && AudioService.running
+        isSaving = isStillSaving && AudioService.running
         if (isSaving) AudioService.show(context, VoiceNotice("Saving", "Loore · Voice")) else AudioService.stop(context)
     }
 

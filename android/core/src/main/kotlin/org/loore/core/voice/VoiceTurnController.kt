@@ -406,6 +406,9 @@ class VoiceTurnController(
     /** Something that was said is only in an interrupted recording: the owner looks for it, to offer it. */
     var onInterruptedLeft: (() -> Unit)? = null
 
+    /** Left before the server had opened the recording: what was heard, the node it goes under, and the AI usage. */
+    var onLeftUnopened: ((PcmSource, Int?, String) -> Unit)? = null
+
     /** Whether the app is in the foreground; the glean wait counts its limits only then. */
     var appIsActive: () -> Boolean = { true }
 
@@ -2382,6 +2385,11 @@ class VoiceTurnController(
         // continued session waiting for its claim, which sends nothing (#388);
         // `sessionId` may still name the last turn's session, and a new session
         // created meanwhile is discarded by the start flow.
+        if (isLive && state == State.STARTING) {
+            // The server has not opened the recording: what was said waits on the phone for
+            // one. The start flow discards the session that may still come.
+            live?.takeKept()?.let { onLeftUnopened?.invoke(it, threadParentId, aiUsage()) }
+        }
         if (isLive) {
             // It ends the recording, and the server says whether something of it is left to offer.
             isLeaving = true

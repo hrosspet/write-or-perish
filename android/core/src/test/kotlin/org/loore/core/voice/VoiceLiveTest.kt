@@ -6,9 +6,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.loore.core.audio.PcmSource
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
 import org.loore.core.call.CallAlone
+import org.loore.core.call.CallControllerTest
 import org.loore.core.call.CallEndReason
 import org.loore.core.call.CallOver
 import org.loore.core.voice.VoiceTurnController.Phase
@@ -469,6 +471,31 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         wait("gone") { backend.discarded == listOf("sid-1") }
         assertTrue(backend.released.isEmpty())
     }
+
+    /** What was said waits on the phone until the server opens a recording for it. */
+    private suspend fun leaveBeforeTheRecordingIsOpen(stops: Boolean) {
+        backend.startDelay = 4.0
+        val kept = CallControllerTest.Microphone()
+        live.kept = kept
+        val left = mutableListOf<Triple<PcmSource, Int?, String>>()
+        turn.onLeftUnopened = { sound, parentId, usage -> left += Triple(sound, parentId, usage) }
+        turn.live = live
+        turn.start()
+        delay(1000)
+        if (stops) turn.stop()
+        turn.tearDown()
+        assertEquals(State.IDLE, turn.state)
+        assertEquals(listOf(Triple<PcmSource, Int?, String>(kept, 50, "chat")), left)
+        assertEquals(listOf("press 50") + (if (stops) listOf("stop early") else emptyList()) + listOf("take kept", "reset"), live.calls)
+        wait("the session that comes late is of no use", timeout = 5.0) { backend.discarded == listOf("sid-1") }
+        assertTrue(recorder.calls.none { it.startsWith("start") })
+    }
+
+    @Test
+    fun leavingBeforeTheRecordingIsOpenKeepsWhatWasSaid() = test { leaveBeforeTheRecordingIsOpen(stops = false) }
+
+    @Test
+    fun leavingAfterStopAndBeforeTheRecordingIsOpenKeepsItToo() = test { leaveBeforeTheRecordingIsOpen(stops = true) }
 
     @Test
     fun leavingWhileItStarts() = test {
