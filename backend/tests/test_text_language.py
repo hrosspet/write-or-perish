@@ -249,11 +249,50 @@ def test_what_is_no_other_language_stays(text, locale):
     assert "".join(piece for piece, _its in tl.passages(text, locale)) == text
 
 
-@pytest.mark.parametrize("sign", ["“", "„", "'", "'a ", "‘a’a", "\"", ". ",
-                                  ": ", "“a” ", "\n", "ř “the ”", "»«"])
-def test_strange_signs_take_no_time(sign):
-    text = sign * (4000 // len(sign))
-    started = time.perf_counter()
-    pieces = tl.passages(text, "en-US")
-    assert time.perf_counter() - started < 1.0
-    assert "".join(piece for piece, _its in pieces) == text
+LONG = {
+    "dots": "a" + "." * 4000 + "a",
+    "dots and a space": "a" + "." * 4000 + " a",
+    "two signs in turn": "a" + "?!" * 2000 + "a",
+    "a sign that ends and one that doesn't": "a" + ".-" * 2000 + "a",
+    "a line of dashes": "- " * 2000,
+    "a table row": "| river | bridge | 12:30 " * 170,
+    "a code block": "    x = f(a[0], \"b\").c('d')  # e.g. !!\n" * 110,
+    "one line of code": "x=f(a[0],\"b\").c('d');" * 180,
+    "short sentences": "a. " * 1300,
+    "introductions": "a: " * 1300,
+    **{f"{sign!r} again and again": sign * (4000 // len(sign)) for sign in (
+        "“", "„", "'", "'a ", "a'", "‘a’a", "\"", ". ", "“a” ", "\n", "a.\n",
+        "。", "。」", "»«", "ř “the ”")},
+}
+
+
+@pytest.mark.parametrize("what", sorted(LONG))
+def test_no_text_takes_time(what):
+    """A part of 4,000 signs. The time may grow with the text, not with its
+    square or its cube."""
+    def seconds():
+        started = time.perf_counter()
+        pieces = tl.passages(LONG[what], "en-US")
+        tl.language_around_quotations(LONG[what])
+        took = time.perf_counter() - started
+        assert "".join(piece for piece, _its in pieces) == LONG[what]
+        return took
+    seconds()   # The word lists are made once.
+    assert min(seconds() for _ in range(3)) < 0.1
+
+
+@pytest.mark.parametrize("line, sentences", [
+    ("One. Two! Three?", ["One. ", "Two! ", "Three?"]),
+    ("Wait... what?! No.\n", ["Wait... ", "what?! ", "No.\n"]),
+    ("She said it.” Then she left.", ["She said it.” ", "Then she left."]),
+    ("(It was late.) We left.", ["(It was late.) ", "We left."]),
+    ("You wrote: it rained", ["You wrote: ", "it rained"]),
+    ("**You wrote:** it rained", ["**You wrote:** it rained"]),
+    ("At 12:30 we had 3.5 km to loore.org", None),
+    ("雨だ。川へ行く。", ["雨だ。", "川へ行く。"]),
+    ("「雨だ。」と言った。", ["「雨だ。」", "と言った。"]),
+    ("a - b, c\n", None), ("", []),
+])
+def test_where_a_sentence_ends(line, sentences):
+    assert [line[start:end] for start, end in tl._sentences(line)] == (
+        [line] if sentences is None else sentences)
