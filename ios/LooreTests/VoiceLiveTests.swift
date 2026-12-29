@@ -232,7 +232,7 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(kept.accounts, [5, 5])
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(kept.accounts, [5, 5])
-        XCTAssertEqual(kept.log, ["1 under 50 none", "1 under 50 none"])
+        XCTAssertEqual(kept.log, ["1 under 50 none", "1 under 0 none"], "Voice opened again: a new thread")
     }
 
     func testMuteBeforeTheRecordingIsOpen() async {
