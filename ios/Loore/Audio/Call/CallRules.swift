@@ -36,6 +36,11 @@ enum CallRules {
     static let hold = 700.0
     static let wrongStops = 3
     static let noEcho = 2000.0
+    /// Stop means "answer now". Pressed when less than this of an answer was heard, the
+    /// person did not mean that answer but was still waiting for it: it is said to its end,
+    /// and no other is made. From here on, or pressed once more after this long, it means
+    /// silence.
+    static let stopHeard = 1000.0
     /// Stop waits this long for the last words.
     static let ending = 2000.0
     /// A final turn that does not get through for this long: Stop is that of the
@@ -143,6 +148,9 @@ enum CallCommand: Equatable {
     /// Tell the server; heard in characters; ended: not the person's voice stopped
     /// it (Stop, the screen left, live gave way).
     case stop(replyId: Int, heard: Int, ended: Bool = false)
+    /// Stop, as Loore began to speak: nothing more is heard, the microphone goes off, and
+    /// the answer goes on.
+    case deaf
     /// The entry is complete.
     case recording(entryId: Int, segments: [Int])
     /// And answered: what is recorded now belongs to the next one, under `parentId`.
@@ -223,4 +231,6 @@ struct CallPicture: Equatable {
     var over: Over?
     /// Where the thread opens: the newest node this call made.
     var node: Int?
+    /// Stop was pressed: the microphone is off, and this is the last answer.
+    var last = false
 }

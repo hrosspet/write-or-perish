@@ -19,6 +19,8 @@ protocol CallSound: AnyObject {
     var onGaveUp: (() -> Void)? { get set }
     /// The microphone has brought sound for a while.
     var hasWorked: Bool { get }
+    /// Stop, as Loore began its answer: the microphone goes off, its voice goes on.
+    func stopListening()
     /// After `onLost` it goes on trying by itself, until `onBack` or `onGaveUp`.
     var triesOn: Bool { get }
     func start(_ mixer: CallMixer) throws
@@ -37,6 +39,7 @@ extension CallSound {
     var onGaveUp: (() -> Void)? { get { nil } set {} }
     var hasWorked: Bool { true }
     var triesOn: Bool { false }
+    func stopListening() {}
 }
 
 /// Hands the microphone's buffers (one channel) to the recording, on the tap's
@@ -125,9 +128,10 @@ protocol CallSoundEngine: AnyObject {
     var notificationObject: AnyObject { get }
     var isRunning: Bool { get }
     /// Microphone and loudspeaker with the phone's voice processing (echo
-    /// cancellation, noise suppression, gain control).
+    /// cancellation, noise suppression, gain control). Without a `tap` the microphone stays
+    /// off.
     func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
-               tap: @escaping (AVAudioPCMBuffer) -> Void) throws
+               tap: ((AVAudioPCMBuffer) -> Void)?) throws
     /// The same engine again after iOS has stopped it, with the formats of now.
     func startAgain() throws
     /// The formats, for the recording's log.
@@ -157,13 +161,15 @@ final class AVCallSoundEngine: CallSoundEngine {
     }
 
     func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
-               tap: @escaping (AVAudioPCMBuffer) -> Void) throws {
+               tap: ((AVAudioPCMBuffer) -> Void)?) throws {
         try attempt {
-            let input = engine.inputNode
-            try input.setVoiceProcessingEnabled(true)
-            // Loore's own voice is not "other audio" to be turned down.
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false,
-                                                                         duckingLevel: .min)
+            if tap != nil {
+                let input = engine.inputNode
+                try input.setVoiceProcessingEnabled(true)
+                // Loore's own voice is not "other audio" to be turned down.
+                input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false,
+                                                                             duckingLevel: .min)
+            }
             guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: CallMixer.rate,
                                              channels: 1, interleaved: false) else {
                 throw MicrophoneSource.SourceError.noInput
@@ -178,7 +184,7 @@ final class AVCallSoundEngine: CallSoundEngine {
             engine.attach(source)
             engine.connect(source, to: engine.mainMixerNode, format: format)
             self.tap = tap
-            try listen()
+            if tap != nil { try listen() }
             engine.prepare()
             try engine.start()
         }
@@ -188,7 +194,8 @@ final class AVCallSoundEngine: CallSoundEngine {
     /// engine's would.
     func startAgain() throws {
         try attempt {
-            if engine.inputNode.outputFormat(forBus: 0) != tapped {
+            // Even to ask for the input node would turn the microphone on.
+            if tap != nil, engine.inputNode.outputFormat(forBus: 0) != tapped {
                 stopTap()
                 try listen()
             }
@@ -217,10 +224,12 @@ final class AVCallSoundEngine: CallSoundEngine {
     var summary: String {
         var formats: [AVAudioFormat] = []
         try? ObjCException.catching {
-            formats = [engine.inputNode.outputFormat(forBus: 0), engine.inputNode.inputFormat(forBus: 0),
-                       engine.outputNode.outputFormat(forBus: 0)]
+            formats = [engine.outputNode.outputFormat(forBus: 0)]
+            if tap != nil {
+                formats += [engine.inputNode.outputFormat(forBus: 0), engine.inputNode.inputFormat(forBus: 0)]
+            }
         }
-        let names = zip(["in", "hardware", "out"], formats).map { "\($0) \(Int($1.sampleRate)) Hz \($1.channelCount) ch" }
+        let names = zip(["out", "in", "hardware"], formats).map { "\($0) \(Int($1.sampleRate)) Hz \($1.channelCount) ch" }
         let session = AVAudioSession.sharedInstance()
         return (names + ["session \(Int(session.sampleRate)) Hz, buffer \(Int(session.ioBufferDuration * 1000)) ms"])
             .joined(separator: ", ")
@@ -341,6 +350,7 @@ final class PhoneCallSound: CallSound {
     private var isMuted = false
     private var isHeld = false
     private var isStopped = false
+    private var isListening = true
     private var whenStopped: (@MainActor () -> Void)?
     private(set) var isLost = false
     private var generation = 0 // of the engine: what an old one still sends is ignored
@@ -390,7 +400,7 @@ final class PhoneCallSound: CallSound {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.changed(number) } }
         }
         do {
-            try engine.start(render: { mixer.render($0, $1) }, tap: { [weak self, outlet, recordingLog] buffer in
+            try engine.start(render: { mixer.render($0, $1) }, tap: !isListening ? nil : { [weak self, outlet, recordingLog] buffer in
                 guard let mono = CallFrames.firstChannel(buffer) else { return }
                 recordingLog.measure(mono)
                 outlet.give(mono)
@@ -409,7 +419,8 @@ final class PhoneCallSound: CallSound {
     }
 
     private func started(_ engine: CallSoundEngine, _ what: String) {
-        if isMuted { engine.mute(true) }
+        // To mute it, the microphone's node would be made, and the microphone go on.
+        if isMuted, isListening { engine.mute(true) }
         mixer?.latency = latency()
         startedAt = time.now
         hasSound = false
@@ -425,7 +436,7 @@ final class PhoneCallSound: CallSound {
     }
 
     private func take(_ taken: [[Int16]], _ number: Int) {
-        guard number == generation, !isStopped, !isHeld else { return }
+        guard number == generation, !isStopped, !isHeld, isListening else { return }
         lastFrameAt = time.now
         if !hasSound {
             hasSound = true
@@ -458,7 +469,7 @@ final class PhoneCallSound: CallSound {
     private func lookForFrames() {
         // Muted, the system may bring nothing at all.
         let patience = hasSound ? Self.stalledAfter : Self.firstSoundWithin
-        guard !isStopped, !isHeld, !isMuted, time.now - lastFrameAt > patience else { return }
+        guard !isStopped, !isHeld, !isMuted, isListening, time.now - lastFrameAt > patience else { return }
         lost()
         guard retry == nil, time.now - startedAt > patience else { return }
         recordingLog.note("call: no sound from the microphone")
@@ -514,15 +525,16 @@ final class PhoneCallSound: CallSound {
             try startEngine()
             // Its own start stops it once more: it is started again like the first one.
             again = 0
-            // Muted, no frame may come to say so.
-            if isMuted { back() }
+            // Muted, or without the microphone, no frame comes to say so.
+            if isMuted || !isListening { back() }
         } catch {
             next(failed: true)
         }
     }
 
     private func giveUp() {
-        recordingLog.note("call: the conversation's sound brings nothing; the ordinary microphone takes over")
+        recordingLog.note(isListening ? "call: the conversation's sound brings nothing; the ordinary microphone takes over"
+                          : "call: the last answer has no sound")
         retry?.cancel()
         watch?.cancel()
         stopEngine()
@@ -534,7 +546,18 @@ final class PhoneCallSound: CallSound {
     func mute(_ on: Bool) {
         isMuted = on
         lastFrameAt = time.now
-        engine?.mute(on)
+        if isListening { engine?.mute(on) }
+    }
+
+    /// In the same audio session, so that the voice stays where it is and as loud as it is.
+    /// The mixer goes on in the new engine where it stopped.
+    func stopListening() {
+        guard !isStopped, isListening else { return }
+        isListening = false
+        retry?.cancel()
+        engine?.stopTap()
+        works()
+        if !isHeld { newEngine() }
     }
 
     func hold() {

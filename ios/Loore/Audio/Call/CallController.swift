@@ -192,7 +192,8 @@ final class CallController: VoiceLive {
             },
             // The ordinary microphone may have taken the sound's place: it has the same outlet.
             end: { [weak self, weak outlet] in
-                if let self, let outlet, self.sound?.outlet === outlet { self.closeSound() }
+                guard let self, let outlet, let sound = self.sound, sound.outlet === outlet else { return }
+                if self.session?.isSayingItsLast == true { sound.stopListening() } else { self.closeSound() }
             })
     }
 
@@ -289,6 +290,8 @@ final class CallController: VoiceLive {
     /// conversation gives way. What is said is never lost to a sound that doesn't come.
     private func takeOrdinaryMicrophone() {
         guard let broken = sound, !isOrdinary else { return }
+        // No microphone is needed any more, and nobody hears the answer.
+        if let session, session.isSayingItsLast { return session.goOnAlone(.lost, atOnce: true) }
         if !broken.hasWorked { gaveUp += 1 }
         isOrdinary = true
         UIDevice.current.isProximityMonitoringEnabled = false
@@ -368,6 +371,8 @@ final class CallController: VoiceLive {
         return false
     }
 
+    var letsAnswerEnd: Bool { session?.letsAnswerEnd == true }
+
     func stopEarly() {
         guard pressed != nil, let sound, !hasStoppedEarly else { return }
         RecordingLog.shared.note("call: Stop, before the recording was open")
@@ -378,7 +383,8 @@ final class CallController: VoiceLive {
     }
 
     func mute(_ on: Bool) {
-        guard isOn else { return }
+        // While the last answer is said, the microphone is off.
+        guard isOn, session?.isSayingItsLast != true else { return }
         isMuted = on
         session?.mute(on)
         sound?.mute(on)

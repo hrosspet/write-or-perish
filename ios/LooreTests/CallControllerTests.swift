@@ -35,6 +35,7 @@ final class CallControllerTests: XCTestCase {
         var onFrame: (([Int16]) -> Void)?
         var onLost: (() -> Void)?
         var onBack: (() -> Void)?
+        var onGaveUp: (() -> Void)?
         let outlet = CallOutlet()
         var isOn = false
         var isBroken = false
@@ -43,6 +44,8 @@ final class CallControllerTests: XCTestCase {
             if isBroken { throw CallFailure() }
             isOn = true
         }
+        var isListening = true
+        func stopListening() { isListening = false }
         func mute(_ on: Bool) {}
         func hold() { isOn = false; onLost?() }
         func goOn() throws { isOn = true; onBack?() }
@@ -69,7 +72,7 @@ final class CallControllerTests: XCTestCase {
         var isRunning = false
         var tap: ((AVAudioPCMBuffer) -> Void)?
         func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
-                   tap: @escaping (AVAudioPCMBuffer) -> Void) throws {
+                   tap: ((AVAudioPCMBuffer) -> Void)?) throws {
             isRunning = true
             self.tap = tap
         }
@@ -331,6 +334,50 @@ final class CallControllerTests: XCTestCase {
         XCTAssertNotNil(entryId)
         XCTAssertFalse(call.isOn)
         XCTAssertFalse(call.stop(), "there is nothing to stop any more")
+    }
+
+    /// Stop, as the answer that was waited for begins.
+    func testStopAsLooreBeginsLetsItSayItsAnswer() async throws {
+        try start()
+        XCTAssertFalse(call.letsAnswerEnd)
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertTrue(call.letsAnswerEnd)
+        XCTAssertTrue(call.stop())
+        XCTAssertTrue(along.isStopped, "nothing more is recorded")
+        XCTAssertFalse(sounds[0].isListening, "the microphone is off")
+        XCTAssertTrue(sounds[0].isOn, "and Loore's voice goes on")
+        XCTAssertEqual(audio.timesToPlayback, 0)
+        XCTAssertEqual(call.phase, .live)
+        XCTAssertEqual(call.picture?.state, .speaking)
+        XCTAssertEqual(call.picture?.last, true)
+        call.mute(true)
+        XCTAssertFalse(call.isMuted, "there is nothing to mute")
+        time.pass(1100)
+        XCTAssertEqual(overs.count, 0)
+        XCTAssertEqual(networks[0].timesArrived(to: CallPath.stop), 0)
+
+        // Pressed once more, it means silence.
+        XCTAssertFalse(call.letsAnswerEnd)
+        XCTAssertTrue(call.stop())
+        time.pass(3000)
+        XCTAssertEqual(networks[0].timesArrived(to: CallPath.stop), 1)
+        XCTAssertEqual(overs.count, 1)
+        XCTAssertFalse(sounds[0].isOn)
+        XCTAssertEqual(audio.timesToPlayback, 1)
+        XCTAssertFalse(call.isOn)
+    }
+
+    /// Its sound can't go on without the microphone: nobody waits for an answer that isn't
+    /// heard, and no other microphone goes on.
+    func testTheLastAnswerWithoutASound() async throws {
+        try start()
+        try await sayASentenceAndLetLooreSpeak()
+        XCTAssertTrue(call.stop())
+        sounds[0].onGaveUp?()
+        time.pass(3000)
+        XCTAssertEqual(overs.count, 1)
+        XCTAssertEqual(microphones.count, 0)
+        XCTAssertFalse(call.isOn)
     }
 
     // MARK: The recording goes on alone

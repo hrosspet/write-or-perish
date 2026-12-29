@@ -43,6 +43,7 @@ final class VoiceLiveTests: XCTestCase {
             log.append("open \(along.sessionId) \(nodeId ?? 0)" + (entry.map { " \($0)" } ?? ""))
         }
         func stop() -> Bool { log.append("stop"); return isOn }
+        var letsAnswerEnd = false
         func stopEarly() { log.append("stopEarly") }
         func mute(_ on: Bool) { log.append("mute \(on)"); isMuted = on }
         func goOn() -> Bool { log.append("goOn"); isHeld = false; return true }
@@ -261,6 +262,31 @@ final class VoiceLiveTests: XCTestCase {
         turn.start()
         await wait("recording") { turn.state == .recording }
         XCTAssertTrue(live.log.contains("press 101"))
+    }
+
+    /// Stop, as the answer that was waited for begins: the turn goes on until it was heard.
+    func testStopAsLooreBegins() async throws {
+        try answered(101)
+        await record()
+        live.letsAnswerEnd = true
+        turn.stop()
+        XCTAssertEqual(live.log.last, "stop")
+        XCTAssertEqual(turn.state, .recording)
+        XCTAssertFalse(turn.isStopping)
+        XCTAssertFalse(audio.cueOn, "Loore speaks")
+        // Said to its end, and nothing is left to answer.
+        live.over(.finished(.stopped, message: nil, code: nil), node: 101)
+        XCTAssertEqual(turn.state, .idle)
+        XCTAssertEqual(recorder.calls.last, "over")
+        XCTAssertEqual(turn.threadParentId, 101)
+
+        // Pressed once more: as any Stop.
+        await record()
+        turn.stop()
+        live.letsAnswerEnd = false
+        turn.stop()
+        XCTAssertTrue(turn.isStopping)
+        XCTAssertEqual(live.log.suffix(2), ["stop", "stop"])
     }
 
     /// What was said last has no words here: the recording is transcribed.
@@ -521,6 +547,8 @@ final class LiveStateTests: XCTestCase {
         XCTAssertEqual(muted.phase, .listening)
         XCTAssertTrue(muted.muted)
         XCTAssertEqual(card(.init(state: .noMicrophone, held: true)).phase, .held)
+        XCTAssertTrue(card(.init(state: .speaking, last: true)).last, "no Mute")
+        XCTAssertFalse(card(.init(state: .speaking)).last)
         XCTAssertEqual(card(.init(state: .listening), turn: .stopping).phase, .sending)
         XCTAssertEqual(card(.init(state: .listening), turn: .starting).phase, .starting)
     }
