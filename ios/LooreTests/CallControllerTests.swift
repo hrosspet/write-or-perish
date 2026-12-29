@@ -321,7 +321,10 @@ final class CallControllerTests: XCTestCase {
         try await sayASentenceAndLetLooreSpeak()
         XCTAssertEqual(nodes.count, 1, "the thread's newest node")
         networks[0].sentences = ["And my brother?"]
-        try hear(voice: true, 1000)
+        try hear(voice: true, 600)
+        networks[0].socket?.understand("And") // which ends the answer
+        try hear(voice: true, 400)
+        XCTAssertFalse(call.letsAnswerEnd)
         XCTAssertTrue(call.stop())
         XCTAssertTrue(along.isStopped, "nothing more is recorded")
         XCTAssertFalse(sounds[0].isOn, "the microphone is off at once")
