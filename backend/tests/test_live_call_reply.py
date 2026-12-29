@@ -1076,8 +1076,8 @@ class TestSpeech:
                 for n in range(3)] == [b"shorter", b"shorter", b"whole"]
 
     @pytest.mark.parametrize("engine, after", [
-        (None, 60), ("speech", 60), ("realtime", None)])
-    def test_clauses_only_with_the_engine_that_was_measured(
+        (None, 60), ("speech", 60), ("azure", 60), ("realtime", None)])
+    def test_clauses_only_with_the_engines_that_were_measured(
             self, call, engine, after, monkeypatch):
         monkeypatch.setitem(call.config, "TTS_ENGINE", engine)
         alice, entry, reply = _turn()

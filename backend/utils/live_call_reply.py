@@ -259,12 +259,22 @@ class _Inline:
 
 # ── The reply ────────────────────────────────────────────────────────────
 
+# The engines whose first part may end inside a sentence. "speech": the
+# silence at that seam is shortened (tasks/tts.SpeechAsReceived). "azure":
+# its parts always have 0.5 s between them (utils/speech_parts.finish).
+# Measured on five first sentences of real answers, 2026-12-29: read as a
+# whole the voice pauses 0.1 to 0.8 s at that place, 0.4 in the middle, and
+# the pitch of the two parts there is within 2 semitones of the whole's.
+# The first sound of a long sentence comes about a second sooner.
+SPLIT_SENTENCE_ENGINES = ("speech", "azure")
+
+
 def first_clause_after(app):
-    """FIRST_CLAUSE_AFTER_CHARS with the engine the seam was measured with
-    (and whose parts can be trimmed there: tasks/tts.SpeechAsReceived),
+    """FIRST_CLAUSE_AFTER_CHARS with the engines whose seam was measured,
     None with another one."""
     engine = app.config.get("TTS_ENGINE") or "speech"
-    return FIRST_CLAUSE_AFTER_CHARS if engine == "speech" else None
+    return (FIRST_CLAUSE_AFTER_CHARS if engine in SPLIT_SENTENCE_ENGINES
+            else None)
 
 
 class CallReply:
