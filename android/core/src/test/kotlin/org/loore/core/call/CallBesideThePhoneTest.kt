@@ -230,7 +230,7 @@ class CallBesideThePhoneTest {
     /** The loudspeaker plays for so long. */
     private fun looreIsHeard(ms: Double) {
         repeat((ms / 20).toInt()) {
-            phone.sound.mixer!!.render(FloatArray(CallMixer.RATE / 50))
+            phone.sound.mixer!!.render(FloatArray((CallMixer.RATE / 50).toInt()))
             time.pass(20.0)
         }
     }
