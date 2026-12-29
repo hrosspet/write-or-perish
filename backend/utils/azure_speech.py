@@ -49,7 +49,8 @@ from backend.utils.speech_parts import (
     QUIET_AFTER_SECS, QUIET_BEFORE_SECS, SAMPLE_RATE, Reading, SpeechGivenUp,
     Timeouts, _voiced_db, finish, plain_text)
 from backend.utils.text_language import (
-    joined, language_around_quotations, language_of, passages, sentences)
+    is_short, joined, language_around_quotations, language_in, language_of,
+    passages, sentences)
 
 logger = logging.getLogger(__name__)
 
@@ -331,11 +332,9 @@ class AzureError(Exception):
     the HTTP status. *again*: sending it once more can help; *busy*: after
     waiting."""
 
-    def __init__(self, code, status=None, again=False, busy=False,
-                 request_id=None):
+    def __init__(self, code, status=None, again=False, busy=False):
         super().__init__(
-            f"{code}" + (f" (HTTP {status})" if status else "")
-            + (f", request {request_id}" if request_id else ""))
+            f"{code}" + (f" (HTTP {status})" if status else ""))
         self.code = code
         self.status = status
         self.again = again
@@ -359,19 +358,13 @@ _STATUS = {
 _MAYBE_THE_VOICE = (400, 403, 404)
 
 
-def _error_of(status, request_id):
+def _error_of(status):
     # 429 is mostly a full service for this voice in this region, not the
     # account's limit; it says so for either.
     busy = status in (429, 503)
     return AzureError(_STATUS.get(status, "error"), status,
                       again=busy or status == 408 or status >= 500,
-                      busy=busy, request_id=request_id)
-
-
-def _request_id(headers):
-    """Which header names the request is not documented."""
-    found = headers.get("x-requestid") or headers.get("apim-request-id") or ""
-    return re.sub(r"[^A-Za-z0-9-]", "", found)[:64] or None
+                      busy=busy)
 
 
 def _check(text, pcm):
@@ -394,8 +387,8 @@ def _check(text, pcm):
 
 def _silent(pcm):
     import numpy as np
-    samples = np.frombuffer(bytes(pcm[:len(pcm) // 2 * 2]), dtype="<i2")
-    return _voiced_db(samples / 32768.0) is None
+    return _voiced_db(
+        np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)) is None
 
 
 # ── One part ────────────────────────────────────────────────────────────
@@ -449,6 +442,8 @@ class Speaker:
         self._sleep = sleep
         self._reply_voice = None
         self._language = None
+        # (the earlier texts it was asked of, their language)
+        self._conversation = None, None
         self._http = httpx.Client(
             base_url=base_url or f"https://{region}.tts.speech.microsoft.com",
             headers={"Ocp-Apim-Subscription-Key": api_key,
@@ -471,18 +466,16 @@ class Speaker:
 
     # ── language and voice ──────────────────────────────────────────────
     def choose(self, text):
-        """(locale or None, voice) for the part *text*. What it quotes says
-        its language only when nothing else in the reply does."""
-        locale = language_around_quotations(text)
-        if self._reply_voice is None or locale is None:
-            reply = self.reply_text() if self.reply_text is not None else ""
-            of_reply = (language_around_quotations(reply)
-                        or language_of(reply))
-            locale = (locale or of_reply or language_of(text)
-                      or self._language)
-            if locale is None and self.earlier_texts is not None:
-                locale = next(filter(None, map(
-                    language_of, self.earlier_texts())), None)
+        """(locale or None, voice) for the part *text*: the part's own
+        language, a short part's in its reply; what it quotes says one only
+        when nothing else in the reply does."""
+        locale = None if is_short(text) else language_around_quotations(
+            text, lambda: self._of_reply(text))
+        if locale is None or self._reply_voice is None:
+            of_reply = self._of_reply(text)
+            locale = (locale or language_in(text, of_reply)
+                      or language_of(text) or self._language
+                      or self._of_conversation())
             if self._reply_voice is None:
                 self._reply_voice = self._voice_of(of_reply or locale)
         self._language = locale or self._language
@@ -491,6 +484,35 @@ class Speaker:
             # The one reason to change it: this voice can't say this part.
             voice = self._voice_of(locale)
         return locale, voice
+
+    def _of_reply(self, part):
+        """The language of the reply *part* belongs to, as far as it is
+        written; a short reply's in its conversation."""
+        reply = (self.reply_text() if self.reply_text is not None
+                 else "") or part
+        if is_short(reply):
+            its = language_in(reply, self._of_conversation())
+        else:
+            its = language_around_quotations(reply, self._of_conversation)
+        return its or language_of(reply)
+
+    def _of_conversation(self):
+        """The language of what stands before the reply: that of the nearest
+        text that shows one. A short one is looked at in what stands before
+        it, so that is read too, and no more than needed."""
+        if self._conversation[0] is not self.earlier_texts:
+            locale, short = None, []
+            for text in self.earlier_texts():
+                if is_short(text):
+                    short.append(text)
+                else:
+                    locale = language_of(text)
+                    if locale:
+                        break
+            for text in reversed(short):
+                locale = language_in(text, locale)
+            self._conversation = self.earlier_texts, locale
+        return self._conversation[1]
 
     def _voice_of(self, locale):
         return self.voices.get((locale or "").split("-")[0], self.voice)
@@ -607,14 +629,12 @@ class Speaker:
                     headers={"Content-Type": "application/ssml+xml",
                              "X-Microsoft-OutputFormat": OUTPUT_FORMAT},
                     content=body.encode("utf-8")) as resp:
-                reading.request_id = _request_id(resp.headers)
                 if resp.status_code != 200:
-                    raise _error_of(resp.status_code, reading.request_id)
+                    raise _error_of(resp.status_code)
                 reading.taken = True
                 kind = resp.headers.get("content-type", "")
                 if any(k in kind for k in ("json", "text", "xml")):
-                    raise AzureError("no_audio", 200, again=True,
-                                     request_id=reading.request_id)
+                    raise AzureError("no_audio", 200, again=True)
                 for data in resp.iter_bytes():
                     if not received and data:
                         reading.first_audio_s = self._clock() - started
@@ -630,20 +650,17 @@ class Speaker:
                             < elapsed * t.slow_min_realtime):
                         raise AzureError(
                             f"slow: {reading.seconds:.1f} s of audio in "
-                            f"{elapsed:.0f} s", again=True,
-                            request_id=reading.request_id)
+                            f"{elapsed:.0f} s", again=True)
                     if reading.seconds > longest:
                         raise AzureError(
                             f"wrong_length: more than {longest:.1f} s",
-                            again=True, request_id=reading.request_id)
+                            again=True)
         except httpx.HTTPError as e:
-            raise AzureError(type(e).__name__, again=True,
-                             request_id=reading.request_id) from e
+            raise AzureError(type(e).__name__, again=True) from e
         reading.total_s = self._clock() - started
         if not received:
             # Also what a voice gives that can't say the text's language.
-            raise AzureError("no_audio", 200, again=True,
-                             request_id=reading.request_id)
+            raise AzureError("no_audio", 200, again=True)
         reading.pcm = bytes(received)
         if mark is not None:
             mark("tts_last_byte")

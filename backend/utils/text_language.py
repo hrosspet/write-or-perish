@@ -100,102 +100,112 @@ _CANTONESE = re.compile("[嘅係唔咗哋喺嚟冇啲嗰咁喇]")
 # ── 2. Frequent words and marked letters ────────────────────────────────
 
 _WORDS = {
-    "en": "i a am the of and to in is you that it for was on are as "
-          "with they be at this have from or had by but not what all "
-          "were we when your can there an which their if do will how "
-          "about up out them then she he so would like him has more "
-          "could no my than been who its now did get me i'm it's "
-          "don't you're that's just some something because into where "
-          "after before here feel want know today i'll i've i'd we're "
-          "they're isn't sounds sound good thanks thank yes okay sure "
-          "got great hear really think maybe going day time very "
-          "still back way much any well see make made let's yourself "
-          "myself doing being though while every other those these "
-          "over does come go",
-    "cs": "a že se je na to v s z do i o k jsem jsi jste jsme není nejsem "
-          "co jak ale když už nebo jako být byl byla bylo byli ti tě si "
-          "tak pro za po od až které který která kde proč protože jen "
-          "jenom ještě také taky může můžeš můžete mám máš má máte by "
-          "bych bys mě mně mi můj tvůj svůj své svou tím tom toho tomu "
-          "tady teď něco nic všechno velmi více při před jeho její jejich "
-          "ho ji ve ze ke nad pod mezi aby pokud však než dnes den vás "
-          "vám vaše ano ne děkuji dobře já ty ses sis tobě chci chceš "
-          "cítíš myslím víš vím dál zase třeba trochu zítra včera možná "
-          "asi hodně moc opravdu potom pak pořád někdy někdo nikdy "
+    "en": "i a am the of and to in is you that it for was on are as with "
+          "they be at this have from or had by but not what all were we "
+          "when your can there an which their if do will how about up "
+          "out them then she he so would like him has more could no my "
+          "than been who its now did get me i'm it's don't you're that's "
+          "just some something because into where after before here feel "
+          "want know today i'll i've i'd we're they're isn't sounds "
+          "sound good thanks thank yes okay sure got great hear really "
+          "think maybe going day time very still back way much any well "
+          "see make made let's yourself myself doing being though while "
+          "every other those these over does come go take may also end "
+          "most mind word plus per pro us min ten sense care man men "
+          "door met net son hi ai",
+    "cs": "a že se je na to v s z do i o k jsem jsi jste jsme není "
+          "nejsem co jak ale když už nebo jako být byl byla bylo byli ti "
+          "tě si tak pro za po od až které který která kde proč protože "
+          "jen jenom ještě také taky může můžeš můžete mám máš má máte "
+          "by bych bys mě mně mi můj tvůj svůj své svou tím tom toho "
+          "tomu tady teď něco nic všechno velmi více při před jeho její "
+          "jejich ho ji ve ze ke nad pod mezi aby pokud však než dnes "
+          "den vás vám vaše ano ne děkuji dobře já ty ses sis tobě chci "
+          "chceš cítíš myslím víš vím dál zase třeba trochu zítra včera "
+          "možná asi hodně moc opravdu potom pak pořád někdy někdo nikdy "
           "vždycky rozumím jasně díky prosím jaké jaký jaká spíš tohle "
           "toto ten ta jestli nebyl nebylo chtěl chtěla šel šla jsou zní "
-          "jakoby kolem",
+          "jakoby kolem li u bez jej vždy stále sem svoje bod no tu či "
+          "moje tebe mu plus ní zato sama",
     "sk": "a že sa je na to v s z do i o k som si ste sme nie čo ako ale "
           "keď už alebo byť bol bola bolo boli ti ťa tak pre za po od až "
-          "ktoré ktorý ktorá kde prečo pretože len iba ešte aj môže môžeš "
-          "môžete mám máš má máte by ma mne mi môj tvoj svoj svoje svoju "
-          "tým tom toho tomu tu teraz niečo nič všetko veľmi viac pri "
-          "pred jeho jej ich ho ju vo zo ku nad pod medzi aby ak však než "
-          "dnes deň vás vám vaše áno ďakujem dobre lebo sú ja ty teba "
-          "tebe chcem chceš cítiš myslím vieš viem ďalej zase trochu "
-          "zajtra včera možno asi veľa naozaj potom stále niekedy niekto "
-          "nikdy vždy rozumiem jasné vďaka prosím aké aký aká skôr toto "
-          "tá ten tie ktorých či nebol nebolo chcel chcela šiel šla znie "
-          "akoby popri okolo",
-    "pl": "i w na z do nie się że to jest o a jak co ale po za od tak czy "
-          "dla ja ty mnie ci cię mi już tylko jego jej ich był była było "
-          "są być może ma mam masz przez przy gdy kiedy bo więc jeszcze "
-          "też ten ta te tego tej tym który która które oraz lub aby "
-          "jeśli nawet bardzo wszystko coś nic gdzie ze we pan moje swoje "
-          "dziś twoje możesz",
+          "ktoré ktorý ktorá kde prečo pretože len iba ešte aj môže "
+          "môžeš môžete mám máš má máte by ma mne mi môj tvoj svoj svoje "
+          "svoju tým tom toho tomu tu teraz niečo nič všetko veľmi viac "
+          "pri pred jeho jej ich ho ju vo zo ku nad pod medzi aby ak "
+          "však než dnes deň vás vám vaše áno ďakujem dobre lebo sú ja "
+          "ty teba tebe chcem chceš cítiš myslím vieš viem ďalej zase "
+          "trochu zajtra včera možno asi veľa naozaj potom stále niekedy "
+          "niekto nikdy vždy rozumiem jasné vďaka prosím aké aký aká "
+          "skôr toto tá ten tie ktorých či nebol nebolo chcel chcela "
+          "šiel šla znie akoby popri okolo so bez u sem bod no mu moje "
+          "plus zato sama",
+    "pl": "i w na z do nie się że to jest o a jak co ale po za od tak "
+          "czy dla ja ty mnie ci cię mi już tylko jego jej ich był była "
+          "było są być może ma mam masz przez przy gdy kiedy bo więc "
+          "jeszcze też ten ta te tego tej tym który która które oraz lub "
+          "aby jeśli nawet bardzo wszystko coś nic gdzie ze we pan moje "
+          "swoje dziś twoje możesz jako teraz go je dalej nad pod tu u "
+          "im sen bez on dom temu ile",
     "de": "der die und in den von zu das mit sich des auf für ist im dem "
           "nicht ein eine als auch es an werden aus er hat dass sie nach "
-          "wird bei einer um am sind noch wie einem über einen so zum war "
-          "haben nur oder aber vor zur bis mehr durch man sein wurde ich "
-          "du wir ihr mir dir mich dich was wenn kann schon hier heute "
-          "dein deine mein meine ihre ihnen etwas immer gut danke ja nein "
-          "morgen vielleicht wirklich weil also dann diese dieser dieses "
-          "habe hast bist bin klar alles klingt",
-    "nl": "de en van het een in is dat op te zijn met voor niet aan "
-          "er om ook als dan maar bij nog uit wat door over ze zich "
-          "hij ik je jij jou jouw mij mijn we wij hebben heeft had "
-          "was waren worden wordt naar deze dit die of zo geen kan "
-          "kun kunt meer al heel iets waar hoe omdat want toen nu "
-          "vandaag uw u hun haar hem toch wel niets alle andere moet "
-          "moeten wil willen zal zullen tot tussen na onder goed gaan "
-          "ben bent veel zonder alleen dus weer steeds toe nou",
-    "fr": "le la les de des du et à un une en est que qui dans pour "
-          "pas sur ce il elle je tu vous nous on ne au aux avec se sa "
-          "son ses plus par mais ou où tout comme cette ces être été "
-          "fait sont ont avoir peut si leur leurs votre vos notre ton "
-          "ta tes mon ma mes moi toi lui y bien même encore très "
-          "aussi quand rien c'est j'ai d'un d'une n'est qu'il cela ça "
-          "a",
-    "es": "el la de que y en un ser se no por con su para como estar "
-          "le lo todo pero más hacer o poder este ir otro ese si me "
-          "ya ver porque dar cuando él muy sin vez mucho saber qué "
-          "sobre mi alguno mismo yo también hasta los las una al del "
-          "es son está están fue ha han he tu tus sus te nos usted "
-          "algo nada donde aquí hoy eso esto esta cómo sí a puede "
-          "pueden cada entre desde solo sólo tiene tengo ahora así "
-          "otra ni les nuestro nuestra era estoy eres quiero siento "
-          "después antes siempre nunca bien dos ti",
+          "wird bei einer um am sind noch wie einem über einen so zum "
+          "war haben nur oder aber vor zur bis mehr durch man sein wurde "
+          "ich du wir ihr mir dir mich dich was wenn kann schon hier "
+          "heute dein deine mein meine ihre ihnen etwas immer gut danke "
+          "ja nein morgen vielleicht wirklich weil also dann diese "
+          "dieser dieses habe hast bist bin klar alles klingt alle "
+          "andere neu ort will waren worden da nun nie her all los je "
+          "lang plus",
+    "nl": "de en van het een in is dat op te zijn met voor niet aan er "
+          "om ook als dan maar bij nog uit wat door over ze zich hij ik "
+          "je jij jou jouw mij mijn we wij hebben heeft had was waren "
+          "worden wordt naar deze dit die of zo geen kan kun kunt meer "
+          "al heel iets waar hoe omdat want toen nu vandaag uw u hun "
+          "haar hem toch wel niets alle andere moet moeten wil willen "
+          "zal zullen tot tussen na onder goed gaan ben bent veel zonder "
+          "alleen dus weer steeds toe nou ga hier pas wanneer af dag ter "
+          "wie per ten morgen alles los lang me back up out time",
+    "fr": "le la les de des du et à un une en est que qui dans pour pas "
+          "sur ce il elle je tu vous nous on ne au aux avec se sa son "
+          "ses plus par mais ou où tout comme cette ces être été fait "
+          "sont ont avoir peut si leur leurs votre vos notre ton ta tes "
+          "mon ma mes moi toi lui y bien même encore très aussi quand "
+          "rien c'est j'ai d'un d'une n'est qu'il cela ça a non as hier "
+          "entre ci me va là te met",
+    "es": "el la de que y en un ser se no por con su para como estar le "
+          "lo todo pero más hacer o poder este ir otro ese si me ya ver "
+          "porque dar cuando él muy sin vez mucho saber qué sobre mi "
+          "alguno mismo yo también hasta los las una al del es son está "
+          "están fue ha han he tu tus sus te nos usted algo nada donde "
+          "aquí hoy eso esto esta cómo sí a puede pueden cada entre "
+          "desde solo sólo tiene tengo ahora así otra ni les nuestro "
+          "nuestra era estoy eres quiero siento después antes siempre "
+          "nunca bien dos ti va ve vas sal tú mes mis di has e da dan "
+          "van",
     "pt": "o a de que e do da em um para com não uma os no se na por "
-          "mais as dos como mas ao ele das seu sua ou quando muito "
-          "nos já eu também só pelo pela até isso ela entre era "
-          "depois sem mesmo aos ter seus quem nas me esse eles está "
-          "você tinha foi essa num nem suas meu minha às têm numa "
-          "pelos teu tua são ser há estou algo nada onde aqui hoje "
-          "isto este esta pode podem cada outro outra ainda fazer "
-          "agora assim então vai vou tenho quero sinto obrigado "
-          "porque qualquer deve antes sempre nunca bem sobre ti vós "
-          "todo saiba",
+          "mais as dos como mas ao ele das seu sua ou quando muito nos "
+          "já eu também só pelo pela até isso ela entre era depois sem "
+          "mesmo aos ter seus quem nas me esse eles está você tinha foi "
+          "essa num nem suas meu minha às têm numa pelos teu tua são ser "
+          "há estou algo nada onde aqui hoje isto este esta pode podem "
+          "cada outro outra ainda fazer agora assim então vai vou tenho "
+          "quero sinto obrigado porque qualquer deve antes sempre nunca "
+          "bem sobre ti vós todo saiba é à ver dia vez estar som ir ano "
+          "te tom saber",
     "it": "di e il la che è a un per in una non sono con si le i da ma "
           "come lo al nel del della dei delle alla gli ho hai ha hanno "
-          "questo questa più anche se mi ti ci io tu lui lei noi voi loro "
-          "mio tuo suo sua era stato essere fare quando dove perché cosa "
-          "molto solo poi già ancora tutto qualcosa niente qui oggi c'è "
-          "dal dalla sul sulla così",
+          "questo questa più anche se mi ti ci io tu lui lei noi voi "
+          "loro mio tuo suo sua era stato essere fare quando dove perché "
+          "cosa molto solo poi già ancora tutto qualcosa niente qui oggi "
+          "c'è dal dalla sul sulla così su o tua deve vai alle sempre va "
+          "ne mai te ai chi ce",
     "ro": "și în de la a cu că pe nu este un o să din mai pentru care se "
           "ce sunt au fost sau dar ca le al ale lui ei el ea eu tu îmi "
           "îți mă te ne am ai are acest această după când unde cum doar "
-          "foarte tot toate ceva nimic aici astăzi azi dacă prin fi poate "
-          "poți tău ta meu mea",
+          "foarte tot toate ceva nimic aici astăzi azi dacă prin fi "
+          "poate poți tău ta meu mea va vor pot nou ar e jos sus noi una "
+          "dat voi sa da mi i dans era",
     "ca": "de la que i el en a un les per una amb no és els es del al si "
           "més com però ha són va o aquest aquesta quan on què jo tu em "
           "et ens us hi ho li seva seu teva teu meva meu molt també fins "
@@ -203,27 +213,31 @@ _WORDS = {
     "hu": "a az és hogy nem is egy ez van volt meg de ha csak már mint "
           "azt ezt el még mert én te ő mi ti ők vagy vagyok lesz lehet "
           "kell sem majd most itt ott ami aki amikor ahol mit miért "
-          "nagyon minden valami semmi után előtt között alatt neked nekem "
-          "engem téged ma igen jó lett",
+          "nagyon minden valami semmi után előtt között alatt neked "
+          "nekem engem téged ma igen jó lett ki be fel le más ne ben",
     "tr": "ve bir bu da de için ile çok ne o ben sen biz siz ama gibi "
           "daha var yok mi mı mu mü ki en kadar sonra önce olarak olan "
           "oldu değil her şey şu ya bana sana beni seni bunu onu nasıl "
           "neden çünkü şimdi bugün burada veya eğer hiç bile olduğu "
           "tarafından senin benim",
-    "sv": "och i att det som en på är av för med den till inte om ett har "
-          "de du jag vi så var men sig kan ska när hur vad från eller mer "
-          "mycket man min din sin mig dig honom henne oss er där här nu "
-          "bara också efter innan något någon inget alla blir blev varför "
-          "eftersom idag ditt mitt vill några utan själv skulle kunde "
-          "alltid kanske göra gör använda få får ut upp tillbaka genom "
-          "denna detta dessa vår våra deras vilka än dem",
+    "sv": "och i att det som en på är av för med den till inte om ett "
+          "har de du jag vi så var men sig kan ska när hur vad från "
+          "eller mer mycket man min din sin mig dig honom henne oss er "
+          "där här nu bara också efter innan något någon inget alla blir "
+          "blev varför eftersom idag ditt mitt vill några utan själv "
+          "skulle kunde alltid kanske göra gör använda få får ut upp "
+          "tillbaka genom denna detta dessa vår våra deras vilka än dem "
+          "in ta just se klar ha e del tom hem ser dag all per par bil "
+          "ja igen fel",
     "da": "og i at det som en på er af for med den til ikke om et har de "
           "du jeg vi så var men sig kan skal når hvordan hvad fra eller "
-          "mere meget man min din sin mig dig ham hende os der her nu kun "
-          "også efter før noget nogen intet alle bliver blev hvorfor "
+          "mere meget man min din sin mig dig ham hende os der her nu "
+          "kun også efter før noget nogen intet alle bliver blev hvorfor "
           "fordi dag dit mit vil være blive nogle uden selv hvis kunne "
           "skulle altid måske gøre gør bruge bruger få får sådan ud op "
-          "tilbage gennem denne dette disse vores jeres deres hvilke end",
+          "tilbage gennem denne dette disse vores jeres deres hvilke end "
+          "igen se vis over dem nyt del tom klar have nå al lang bare "
+          "par ser bil da morgen to",
     "nb": "og i at det som en på er av for med den til ikke om et har de "
           "du jeg vi så var men seg kan skal når hvordan hva fra eller "
           "mer mye man min din sin meg deg ham henne oss der her nå bare "
@@ -236,14 +250,17 @@ _WORDS = {
           "myös vain nyt sitten tämä tämän sen sitä siitä minun sinun "
           "minua sinua olet olen voi voit jo vielä kanssa koska enemmän "
           "hyvin kaikki jotain mitään tänään sekä voidaan kuten jotta "
-          "jotka näiden näitä niitä niiden tätä ennen jälkeen ehkä oikein "
-          "todella olemme olisi pitää täytyy sinulle minulle",
-    "hr": "i je u se na da za od s su ne to što kao ali bi iz o po sam si "
-          "smo ste ili nije biti bio bila bilo koji koja koje kako kada "
-          "gdje zašto jer samo još više vrlo sve nešto ništa ovdje danas "
-          "svoj svoje moj tvoj mi ti ga ju mu ako nakon prije između te "
-          "će ću ćeš može možete vaš vaše vam vas ovaj ova ovo ove tih "
-          "toga taj ima bez nisam nisi zato možda",
+          "jotka näiden näitä niitä niiden tätä ennen jälkeen ehkä "
+          "oikein todella olemme olisi pitää täytyy sinulle minulle ne "
+          "et saat alla tuo oma alle",
+    "hr": "i je u se na da za od s su ne to što kao ali bi iz o po sam "
+          "si smo ste ili nije biti bio bila bilo koji koja koje kako "
+          "kada gdje zašto jer samo još više vrlo sve nešto ništa ovdje "
+          "danas svoj svoje moj tvoj mi ti ga ju mu ako nakon prije "
+          "između te će ću ćeš može možete vaš vaše vam vas ovaj ova ovo "
+          "ove tih toga taj ima bez nisam nisi zato možda li do a kad "
+          "treba sa svoju dan jeste pri uz ta vi ja dom ko ni pod nad tu "
+          "par tim",
     "sl": "in je v na se da za so ne ki pa z s od do po kot ali bi sem si "
           "smo ste ni biti bil bila bilo kako kaj ko kdaj kje zakaj ker "
           "samo še več zelo vse nekaj nič tukaj danes svoj svoje moj tvoj "
@@ -274,20 +291,23 @@ _WORDS = {
           "các để khi đến tôi bạn anh em chúng ta mình nó cũng như nhưng "
           "vì nếu thì rằng ở từ về ra vào lại sẽ đang rất nhiều gì sao "
           "đâu nào chỉ còn hơn tất cả hôm nay đây đó việc",
-    "ru": "и в не на я что он с как это а то все она так его но да ты к у "
-          "же вы за бы по только ее мне было вот от меня еще ещё нет о из "
-          "ему теперь когда даже ну вдруг ли если уже или ни быть был "
+    "ru": "и в не на я что он с как это а то все она так его но да ты к "
+          "у же вы за бы по только ее мне было вот от меня еще ещё нет о "
+          "из ему теперь когда даже ну вдруг ли если уже или ни быть был "
           "него до вас опять уж вам ведь там потом себя ничего ей может "
           "они тут где есть надо для мы тебя их чем была сам чтоб без "
           "будто чего раз тоже себе под будет тогда кто этот который "
           "очень твой мой сегодня чтобы также при этого этой эти эта "
           "которые которая вами ваш ваша ваше ваших могут почему поэтому "
-          "потому просто хочу хочешь думаю сейчас завтра вчера",
-    "uk": "і в не на я що він з як це а то все вона так його але та ти до "
-          "у ж ви за б по тільки її мені було від мене ще ні про із йому "
-          "тепер коли навіть якщо вже або бути був там потім себе нічого "
-          "їй може вони тут де є треба для ми тебе їх ніж була без також "
-          "буде тоді хто цей який дуже твій мій сьогодні щоб й",
+          "потому просто хочу хочешь думаю сейчас завтра вчера после во "
+          "со тебе много ко",
+    "uk": "і в не на я що він з як це а то все вона так його але та ти "
+          "до у ж ви за б по тільки її мені було від мене ще ні про із "
+          "йому тепер коли навіть якщо вже або бути був там потім себе "
+          "нічого їй може вони тут де є треба для ми тебе їх ніж була "
+          "без також буде тоді хто цей який дуже твій мій сьогодні щоб й "
+          "чи ваш раз вас вам ваше ваших ваша вами хочу просто те той "
+          "при завтра би о е уже",
     "bg": "и в не на аз че той с как това а то все тя така но да ти към у "
           "ще вие за бих по само я ми беше ето от мен няма о из му сега "
           "когато дори ли ако вече или бъде бил до вас вам там после себе "
@@ -397,13 +417,15 @@ _COMMON = {
 }
 _WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
 
-# INTRODUCED HEURISTICS. A frequent word gives its language one point; a
-# word with marked letters gives POINT_LETTERS to a language that writes
-# with all of them and takes one from each that doesn't. A word with a
-# capital letter can be a name from anywhere: half of that. The best
-# language is the answer with a point and a half, a point more than the
-# next one and, in a longer text, one more for every 50 words.
+# INTRODUCED HEURISTICS. A frequent word gives its language one point, or
+# POINT_NAME where it may be part of a name; a word with marked letters gives
+# POINT_LETTERS to a language that writes with all of them and takes one from
+# each that doesn't. A word with a capital letter can be a name from
+# anywhere: half of that. The best language is the answer with a point and a
+# half, a point more than the next one and, in a longer text, one more for
+# every 50 words.
 POINT_LETTERS = 0.5
+POINT_NAME = 0.5
 LEAST_POINTS = 1.5
 LEAST_AHEAD = 1.0
 AHEAD_PER_WORD = 0.02
@@ -447,6 +469,27 @@ def _index(script):
     return index
 
 
+# Between two words of one sentence.
+_ON_ITS_WAY = re.compile(r"[\s,'’/&+-]*")
+
+
+def _words_in(text):
+    """(the word, the word as it is in the lists, whether it is a name as
+    often as not) of each word of *text*: one with a capital letter inside
+    a sentence ("Vision Pro"), unless everything is in capitals, or one
+    letter with a full stop ("U.S.")."""
+    capitals = text.isupper()
+    until = 0
+    for match in _WORD.finditer(text):
+        written = match.group(0)
+        name = bool(until and written[:1].isupper() and not capitals
+                    and _ON_ITS_WAY.fullmatch(text, until, match.start()))
+        until = match.end()
+        if len(written) == 1 and text[until:until + 1] == ".":
+            name = True
+        yield written, written.lower().replace("’", "'"), name
+
+
 def _points(text, script):
     """({language: points}, {language: its frequent words}, words)."""
     index, common = _index(script), _COMMON[script]
@@ -454,20 +497,17 @@ def _points(text, script):
     points = dict.fromkeys(languages, 0.0)
     frequent = dict.fromkeys(languages, 0)
     words = 0
-    for match in _WORD.finditer(text):
-        written = match.group(0)
-        word = written.lower().replace("’", "'")
+    for written, word, name in _words_in(text):
         words += 1
         for language in index.get(word, ()):
             frequent[language] += 1
+            points[language] += POINT_NAME if name else 1
         marked = set(word) - common
         if marked:
             weight = 1.0 if written[:1] == word[:1] else 0.5
             for language in languages:
                 fits = marked <= _LETTER_SETS[language]
                 points[language] += weight * (POINT_LETTERS if fits else -1)
-    for language in languages:
-        points[language] += frequent[language]
     if "kk" in points and not _KAZAKH.search(text):
         points["kk"] = 0.0
     if "tr" in points and _AZERBAIJANI.search(text):
@@ -475,12 +515,15 @@ def _points(text, script):
     return points, frequent, words
 
 
-def _by_words(text, script):
+def _by_words(text, script, or_a_relative=False):
     points, frequent, words = _points(text, script)
-    best, second, third = sorted(
-        points, key=points.get, reverse=True)[:3]
+    best, second, third, *others = sorted(
+        points, key=points.get, reverse=True)
     if {best, second} == _ALIKE and points[best] > points[second]:
         second = third
+    if or_a_relative:
+        second = next(one for one in (second, third, *others)
+                      if one != best and not _related(one, best))
     ahead = points[best] - points[second]
     if (points[best] >= LEAST_POINTS
             and ahead >= max(LEAST_AHEAD, words * AHEAD_PER_WORD)
@@ -525,9 +568,10 @@ def _chinese(text):
     return "zh-tw" if traditional > len(_SIMPLIFIED.findall(text)) else "zh"
 
 
-def language_of(text):
+def language_of(text, or_a_relative=False):
     """The locale *text* is written in, or None when it does not say it
-    clearly."""
+    clearly. *or_a_relative*: also when it can be a close relative's as
+    well; then the one that stands first in _GROUPS."""
     text = (text or "")[:SAMPLE_CHARS]
     found = {name: worth * len(pattern.findall(text))
              for name, pattern, worth in _SCRIPTS}
@@ -544,7 +588,7 @@ def language_of(text):
     if not letters or found[script] < letters * LEAST_SHARE_OF_SCRIPT:
         return None
     if script in _GROUPS:
-        language = _by_words(text, script)
+        language = _by_words(text, script, or_a_relative)
     elif script == "han":
         language = _chinese(text)
     elif script == "devanagari":
@@ -568,7 +612,7 @@ def language_of(text):
 # say "fresh start" in Czech, and not as in English (Peter, 2026-12-29).
 AHEAD_OF_RELATIVE = 2.0
 _RELATIVES = tuple(map(frozenset, (
-    ("da", "nb", "sv"), ("id", "ms"), ("nl", "af"),
+    ("cs", "sk"), ("da", "nb", "sv"), ("id", "ms"), ("nl", "af"),
     ("es", "pt", "gl", "ca", "it"), ("hr", "sl"),
     ("ru", "uk", "bg", "mk", "sr"))))
 
@@ -590,6 +634,10 @@ _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 _SIGNS_AFTER = re.compile(r".[,;:.!?…)\]]*")
 
 
+def _related(one, other):
+    return any({one, other} <= some for some in _RELATIVES)
+
+
 def _language(locale):
     return (locale or "").split("-")[0]
 
@@ -605,10 +653,44 @@ def _points_ahead(text, of, before):
     return None
 
 
+# A sentence stands out of the text around it only when at least this many
+# of its words can't be the text's, and the evidence for the sentence's own
+# language is this many times that for the text's.
+LEAST_EVIDENCE = 2
+EVIDENCE_AGAINST = 4
+
+
+def _stands_out(text, its, around):
+    """Whether *text*, found to be in the language *its*, can't just as well
+    be in *around*. For it speak words that are frequent in *its* and not in
+    *around*, and words with letters only *its* writes with; against it words
+    that are frequent in *around* only. What may be a name says nothing."""
+    group = next((script for script, languages in _GROUPS.items()
+                  if its in languages and around in languages), None)
+    if group is None:
+        # Another script, or one that is told by its signs.
+        return True
+    index, common = _index(group), _COMMON[group]
+    own = against = 0
+    for _written, word, name in _words_in(text):
+        if name:
+            continue
+        languages = index.get(word, ())
+        marked = set(word) - common
+        if its in languages and around not in languages:
+            own += 1
+        elif around in languages and its not in languages:
+            against += 1
+        if marked and marked <= _LETTER_SETS[its] and (
+                not marked <= _LETTER_SETS[around]):
+            own += 1
+    return own >= max(LEAST_EVIDENCE, against * EVIDENCE_AGAINST)
+
+
 def _clearly(text, around):
     """The locale *text*, a passage of a text in *around*, clearly shows, or
     None. One language is one locale: in a text in en-GB that one."""
-    found = language_of(text)
+    found = language_of(text, or_a_relative=bool(around))
     if found is None or around is None:
         return found
     if _language(found) == _language(around):
@@ -616,10 +698,11 @@ def _clearly(text, around):
     if _language(around) == "ja" and _language(found) == "zh":
         # A Japanese word can be written without kana.
         return None
+    if not _stands_out(text, _language(found), _language(around)):
+        return None
     ahead = _points_ahead(text, found, around)
-    if ahead is not None and ahead < AHEAD_OF_RELATIVE and any(
-            {_language(found), _language(around)} <= some
-            for some in _RELATIVES):
+    if ahead is not None and ahead < AHEAD_OF_RELATIVE and _related(
+            _language(found), _language(around)):
         return None
     return found
 
@@ -662,10 +745,35 @@ def _ends(line):
             yield until
 
 
+# "5. Mai", "J. Novák", "Dr. Smith".
+_NO_END = re.compile(
+    r"(?<!\w)(?:\d+|[^\W\d_]|Dr|Mr|Mrs|Ms|St|Prof|Ing|Mgr|Nr|vs|sv|bzw)\.$")
+_YEAR = re.compile(r"(?<!\d)\d{4}\.$")
+_NEXT = re.compile(f"[^\\W_]|{_QUOTED}")
+
+
+def _goes_on(line, end, small_letters):
+    """Whether the full stop before *end* belongs to a number, an initial or
+    a title, or stands before a small letter: "3. ledna", "am 3. Mai",
+    "12. 5. 2026", "the U.S. is", "např. když". *small_letters*: the line
+    has no other, so they say nothing."""
+    said = line[max(0, end - 12):end].rstrip()
+    following = _NEXT.search(line, end, end + 40)
+    if not said.endswith(".") or not following:
+        return False
+    following = following.group()
+    if following.islower() and not small_letters or following.isdigit():
+        return True
+    return bool(_NO_END.search(said)) and not (
+        following.isupper() and _YEAR.search(said))
+
+
 def _sentences(line):
     """(start, end) of each sentence of a line."""
-    start = 0
+    start, small_letters = 0, line.islower()
     for end in _ends(line):
+        if _goes_on(line, end, small_letters):
+            continue
         yield start, end
         start = end
     if start < len(line):
@@ -683,11 +791,86 @@ def _quotations(line):
     return found, "".join(without)
 
 
-def language_around_quotations(text):
-    """The locale of *text* apart from what it quotes; that of all of it
-    comes from ``language_of``."""
-    return language_of("\n".join(
-        _quotations(line)[1] for line in (text or "").split("\n")))
+def _unquoted(text):
+    return "\n".join(
+        _quotations(line)[1] for line in (text or "").split("\n"))
+
+
+# INTRODUCED HEURISTIC: of two languages in a text the one whose sentences
+# are this many times as long together is the text's; nearer than that it is
+# close.
+CLEARLY_MORE = 1.5
+
+
+def _lengths(text, locales):
+    """{one of *locales*: the length, in Latin letters, of the sentences
+    that are more in it than in the others}, and the locale of the first
+    such sentence."""
+    lengths, first = dict.fromkeys(locales, 0), None
+    for line in text.splitlines(keepends=True):
+        for start, end in _sentences(line):
+            sentence = line[start:end]
+            its = language_of(sentence)
+            if its not in lengths:
+                points = {}
+                for script, languages in _GROUPS.items():
+                    mine = [one for one in locales
+                            if _language(one) in languages]
+                    if mine:
+                        of_all = _points(sentence, script)[0]
+                        points.update((one, of_all[_language(one)])
+                                      for one in mine)
+                best = max(points.values(), default=0)
+                its = [one for one in points if points[one] == best > 0]
+                if len(its) != 1:
+                    continue
+                (its,) = its
+            lengths[its] += sum(worth * len(pattern.findall(sentence))
+                                for _name, pattern, worth in _SCRIPTS)
+            first = first or its
+    return lengths, first
+
+
+def language_around_quotations(text, conversations=lambda: None):
+    """The locale most of *text* is in, apart from what it quotes; that of
+    all of it comes from ``language_of``. Where sentences are in different
+    languages the longer part counts, whatever the marks on the letters of
+    the other. Where that is close it is the answer of *conversations*(), if
+    that is one of the two, or the first sentence's."""
+    text = _unquoted(text)[:SAMPLE_CHARS]
+    whole = language_of(text)
+    shown = {whole} | {language_of(line[start:end])
+                       for line in text.splitlines(keepends=True)
+                       for start, end in _sentences(line)}
+    shown.discard(None)
+    if len(shown) < 2:
+        return whole
+    lengths, first = _lengths(text, sorted(shown))
+    best, second = sorted(lengths, key=lengths.get, reverse=True)[:2]
+    if lengths[best] >= lengths[second] * CLEARLY_MORE:
+        return best
+    around = conversations()
+    return around if around in (best, second) else first
+
+
+# INTRODUCED HEURISTIC: so few sentences show their language no better than
+# a sentence inside a text does ("Ten sen se vrací." is all Galician words).
+SHORT_SENTENCES = 2
+
+
+def is_short(text):
+    """Whether *text* has at most SHORT_SENTENCES sentences."""
+    return len(text) < SAMPLE_CHARS and len(sentences(text)) <= (
+        SHORT_SENTENCES)
+
+
+def language_in(text, around):
+    """The locale of a reply in a conversation in *around*, or of a part of
+    a reply in *around*, apart from what it quotes. A short one leaves
+    *around* only on the evidence that a sentence inside a text needs."""
+    if around and is_short(text):
+        return _clearly(_unquoted(text), around) or around
+    return language_around_quotations(text, lambda: around) or around
 
 
 def _before_each(shown):
@@ -759,11 +942,6 @@ def passages(text, locale):
                 pieces.append((line[start:end], of_signs[start]))
                 start = end
     return joined(pieces)
-
-
-# "5. Mai", "J. Novák", "Dr. Smith".
-_NO_END = re.compile(
-    r"(?<!\w)(?:\d+|[^\W\d_]|Dr|Mr|Mrs|Ms|St|Prof|Ing|Mgr|Nr|vs|sv|bzw)\.$")
 
 
 def _surely_ends(line, end):

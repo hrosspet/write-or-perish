@@ -177,22 +177,43 @@ QUIET_BEFORE_SECS = 0.1
 QUIET_AFTER_SECS = 0.4
 
 
-def _levels(samples, window):
-    """The highest absolute sample of each window."""
+# INTRODUCED HEURISTIC: a part is worked on in pieces of this many seconds.
+# As 64-bit numbers it is four times its size, and more than one such array
+# is needed: a part of 266 s took up to 310 MB as a whole, 39 MB in pieces.
+PIECE_SECS = 10
+
+
+def _floats(samples):
+    """*samples* with 1.0 as the loudest there is."""
+    return samples / 32768.0 if samples.dtype.kind == "i" else samples
+
+
+def _of_windows(samples, window, measure):
+    """*measure* of each window: it gets a row of numbers per window, and
+    returns one number per row."""
     import numpy as np
     n = len(samples) // window
-    return np.abs(samples[:n * window]).reshape(n, window).max(axis=1)
+    rows = max(1, PIECE_SECS * SAMPLE_RATE // window)
+    return np.concatenate([np.zeros(0)] + [
+        measure(_floats(samples[row * window:min(n, row + rows) * window])
+                .reshape(-1, window))
+        for row in range(0, n, rows)])
+
+
+def _peaks(samples, window):
+    """The highest absolute sample of each window."""
+    import numpy as np
+    return _of_windows(samples, window, lambda x: np.abs(x).max(axis=1))
 
 
 def _voiced_db(samples):
     """The loudness of the places where somebody speaks: the RMS of the
     20 ms windows within 20 dB of the loud ones. None for silence."""
     import numpy as np
-    w = SAMPLE_RATE // 50
-    n = len(samples) // w
-    if n == 0:
+    rms = _of_windows(samples, SAMPLE_RATE // 50,
+                      lambda x: np.sqrt((x ** 2).mean(axis=1)))
+    if not len(rms):
         return None
-    rms = np.sqrt((samples[:n * w].reshape(n, w) ** 2).mean(axis=1))
     loud = float(np.percentile(rms, 95))
     if loud < 1e-3:
         return None
@@ -200,22 +221,30 @@ def _voiced_db(samples):
     return 20 * math.log10(float(np.sqrt((voiced ** 2).mean())))
 
 
-def _limited(samples):
-    """*samples* with every place above CEILING turned down: the gain of
-    each 5 ms follows its own and its neighbours' peak and moves in a line
-    from one to the next, so nothing is clipped."""
+def _louder(samples, factor):
+    """*samples* times *factor*, with every place above CEILING turned
+    down: the gain of each 5 ms follows its own and its neighbours' peak
+    and moves in a line from one to the next, so nothing is clipped."""
     import numpy as np
     w = SAMPLE_RATE // 200
-    padded = np.concatenate([samples, np.zeros(-len(samples) % w)])
-    peaks = np.abs(padded.reshape(-1, w)).max(axis=1)
-    if not len(peaks) or peaks.max() <= CEILING:
-        return samples
-    gain = np.minimum(1.0, CEILING / np.maximum(peaks, 1e-9))
-    around = np.minimum(np.minimum(gain, np.append(gain[1:], 1.0)),
-                        np.append(1.0, gain[:-1]))
-    centres = np.arange(len(around)) * w + w / 2
-    curve = np.interp(np.arange(len(samples)), centres, around)
-    return np.clip(samples * curve, -CEILING, CEILING)
+    peaks = _peaks(np.append(samples, np.zeros(-len(samples) % w, "<i2")),
+                   w) * factor
+    too_loud = len(peaks) and peaks.max() > CEILING
+    if too_loud:
+        gain = np.minimum(1.0, CEILING / np.maximum(peaks, 1e-9))
+        around = np.minimum(np.minimum(gain, np.append(gain[1:], 1.0)),
+                            np.append(1.0, gain[:-1]))
+        centres = np.arange(len(around)) * w + w / 2
+    out = np.empty(len(samples), "<i2")
+    piece = PIECE_SECS * SAMPLE_RATE
+    for start in range(0, len(samples), piece):
+        x = _floats(samples[start:start + piece]) * factor
+        if too_loud:
+            places = np.arange(start, start + len(x))
+            x = np.clip(x * np.interp(places, centres, around),
+                        -CEILING, CEILING)
+        out[start:start + piece] = (x * 32767.0).round()
+    return out
 
 
 def finish(pcm):
@@ -223,14 +252,12 @@ def finish(pcm):
     and QUIET_AFTER_SECS after the last one: longer quiet is cut, missing
     quiet is added. Silence comes back as it is."""
     import numpy as np
-    samples = np.frombuffer(
-        bytes(pcm[:len(pcm) // 2 * 2]), dtype="<i2").astype(np.float64)
-    samples = samples / 32768.0
+    samples = np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 2)
     level = _voiced_db(samples)
     if level is None:
         return bytes(pcm)
     step = SAMPLE_RATE // 100
-    levels = _levels(samples, step)
+    levels = _peaks(samples, step)
     floor = max(float(np.percentile(levels, 95)) * 0.05, 0.005)
     sounding = np.nonzero(levels > floor)[0]
     if not len(sounding):
@@ -240,12 +267,11 @@ def finish(pcm):
     first = int(sounding[0]) * step
     last = (int(sounding[-1]) + 1) * step
     samples = np.concatenate([
-        np.zeros(max(0, before - first)),
+        np.zeros(max(0, before - first), "<i2"),
         samples[max(0, first - before):last + after],
-        np.zeros(max(0, last + after - len(samples)))])
+        np.zeros(max(0, last + after - len(samples)), "<i2")])
     gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, LOUDNESS_DB - level))
-    samples = _limited(samples * 10 ** (gain / 20))
-    return (samples * 32767.0).round().astype("<i2").tobytes()
+    return _louder(samples, 10 ** (gain / 20)).tobytes()
 
 
 class Mp3Writer:
@@ -295,7 +321,6 @@ class Reading:
     """What one request delivered."""
     pcm: bytes = b""
     chars: int = 0
-    request_id: str = None
     first_audio_s: float = None
     total_s: float = None
 
