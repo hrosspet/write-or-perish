@@ -34,6 +34,37 @@ final class CallAudioSessionTests: XCTestCase {
         controller.deactivate()
     }
 
+    /// The loudspeaker is the category's option: forced, iOS sets it anew at each start of
+    /// the voice processing, which stops the engine.
+    func testTheLoudspeakerIsNotForced() throws {
+        let controller = AudioSessionController(recordingLog: log())
+        let session = AVAudioSession.sharedInstance()
+        try controller.activateForCall()
+        XCTAssertTrue(session.categoryOptions.contains(.defaultToSpeaker))
+        controller.apply(.phone)
+        XCTAssertFalse(session.categoryOptions.contains(.defaultToSpeaker))
+        XCTAssertEqual(session.mode, .voiceChat)
+        controller.apply(.speaker)
+        XCTAssertTrue(session.categoryOptions.contains(.defaultToSpeaker))
+        try controller.reactivateForCall(on: .phone)
+        XCTAssertFalse(session.categoryOptions.contains(.defaultToSpeaker))
+        controller.callToPlayback()
+        controller.deactivate()
+    }
+
+    /// The conversation's sound brought nothing: the ordinary recording's session.
+    func testTheOrdinaryRecordingTakesTheSessionOver() throws {
+        let controller = AudioSessionController(recordingLog: log())
+        let session = AVAudioSession.sharedInstance()
+        try controller.activateForCall()
+        try controller.callToRecording()
+        XCTAssertEqual(session.mode, .default)
+        XCTAssertEqual(session.categoryOptions, AudioSessionController.recording.options)
+        controller.switchToPlaybackAfterRecording()
+        XCTAssertEqual(session.category, .playback, "Stop, as after any recording")
+        controller.deactivate()
+    }
+
     /// iOS has started its sound services anew, and the call could not go on.
     func testAfterAResetTheCallsSettingsAreTakenBackToo() throws {
         let controller = AudioSessionController(recordingLog: log())
@@ -94,6 +125,7 @@ final class PhoneCallSoundTests: XCTestCase {
         var isRunning = false
         var isMuted = false
         var isTapped = false
+        var timesAgain = 0
         var fails: Bool
         var tap: ((AVAudioPCMBuffer) -> Void)?
 
@@ -104,6 +136,12 @@ final class PhoneCallSoundTests: XCTestCase {
             if fails { throw MicrophoneSource.SourceError.noInput }
             (isRunning, isTapped, self.tap) = (true, true, tap)
         }
+        func startAgain() throws {
+            timesAgain += 1
+            if fails { throw MicrophoneSource.SourceError.noInput }
+            isRunning = true
+        }
+        let summary = "made up"
         func mute(_ on: Bool) { isMuted = on }
         func stopTap() { isTapped = false }
         func stop() { (isRunning, isTapped) = (false, false) }
@@ -123,6 +161,14 @@ final class PhoneCallSoundTests: XCTestCase {
     private var frames = 0
     private var said: [String] = []
 
+    /// iOS has changed the route, and stopped the engine.
+    private func change() {
+        let engine = engines.last!
+        engine.isRunning = false
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine.notificationObject)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+
     private func makeSound() -> PhoneCallSound {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("call-\(UUID().uuidString)")
         let sound = PhoneCallSound(time: time, recordingLog: RecordingLog(directory: folder), latency: { 0 }) { [unowned self] in
@@ -132,6 +178,7 @@ final class PhoneCallSoundTests: XCTestCase {
         sound.onFrame = { [unowned self] _ in self.frames += 1 }
         sound.onLost = { [unowned self] in self.said.append("lost") }
         sound.onBack = { [unowned self] in self.said.append("back") }
+        sound.onGaveUp = { [unowned self] in self.said.append("gave up") }
         return sound
     }
 
@@ -166,31 +213,85 @@ final class PhoneCallSoundTests: XCTestCase {
         XCTAssertEqual(said, ["lost", "back"])
     }
 
-    /// An engine whose start changes the route, which stops it again, and so on.
-    func testRestartsHaveALimit() throws {
+    /// An iPhone 11, 29 December 2026: the start of the voice processing changes the route,
+    /// and iOS stops the engine 100 ms later. A new engine would begin with the same change.
+    func testAnEngineThatItsOwnStartHasStoppedIsStartedAgain() throws {
         let sound = makeSound()
         try sound.start(CallMixer())
-        func change() {
-            let engine = engines.last!
-            engine.isRunning = false
-            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine.notificationObject)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        for _ in 0..<10 { change() }
-        XCTAssertEqual(engines.count, 1 + PhoneCallSound.atOnce)
-        XCTAssertEqual(said, ["lost"], "the page says so")
-        time.pass(PhoneCallSound.againEvery + 1)
-        XCTAssertEqual(engines.count, 2 + PhoneCallSound.atOnce)
-        for _ in 0..<10 { change() }
-        XCTAssertEqual(engines.count, 2 + PhoneCallSound.atOnce, "from then on each waits")
-
-        // It works at last, and the next change is an ordinary one.
-        time.pass(PhoneCallSound.againEvery + 1)
-        hear(try XCTUnwrap(engines.last))
-        XCTAssertEqual(said, ["lost", "back"])
-        let before = engines.count
+        time.pass(100)
         change()
-        XCTAssertEqual(engines.count, before + 1)
+        XCTAssertEqual(engines.count, 1)
+        XCTAssertEqual(engines[0].timesAgain, 1)
+        XCTAssertTrue(engines[0].isRunning)
+        time.pass(100)
+        change()
+        XCTAssertEqual(engines[0].timesAgain, 2, "a second change")
+        for _ in 0..<80 {
+            time.pass(100)
+            hear(engines[0])
+        }
+        XCTAssertEqual(engines.count, 1)
+        XCTAssertEqual(said, [])
+        XCTAssertTrue(sound.hasWorked)
+
+        // Headphones, minutes later: its formats are the old route's, so a new one, whose
+        // own start is a change again.
+        change()
+        XCTAssertEqual(engines.count, 2)
+        time.pass(100)
+        change()
+        XCTAssertEqual(engines.count, 2)
+        XCTAssertEqual(engines[1].timesAgain, 1)
+        XCTAssertTrue(engines[1].isRunning)
+    }
+
+    /// Every start stops it again: nothing goes round for ever.
+    func testWhereNothingHelpsItGivesUpSoon() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        var waited = 0.0
+        while !said.contains("gave up"), waited < 10_000 {
+            time.pass(100)
+            waited += 100
+            if engines.last!.isRunning { change() }
+        }
+        XCTAssertLessThan(waited, 3000)
+        XCTAssertEqual(engines.map(\.timesAgain), [2, 0])
+        XCTAssertFalse(engines.contains { $0.isRunning }, "the ordinary microphone can have it")
+        XCTAssertFalse(sound.hasWorked)
+        time.pass(60_000)
+        XCTAssertEqual(engines.count, 2)
+        XCTAssertEqual(said.filter { $0 == "gave up" }.count, 1)
+    }
+
+    /// Engines that run and bring nothing.
+    func testWithoutAnySoundItGivesUpWithinSixSeconds() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        time.pass(PhoneCallSound.giveUpAfter)
+        XCTAssertEqual(said, ["lost", "gave up"])
+        XCTAssertFalse(engines.contains { $0.isRunning })
+    }
+
+    /// Bluetooth that needs a moment after the change.
+    func testARouteThatIsNotReadyIsWaitedFor() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        time.pass(1000)
+        hear(engines[0])
+        fails = true
+        change()
+        XCTAssertEqual(engines.count, 2)
+        time.pass(600)
+        XCTAssertEqual(engines.count, 3)
+        fails = false
+        time.pass(1000)
+        XCTAssertEqual(engines.count, 4)
+        hear(engines[3])
+        XCTAssertFalse(said.contains("gave up"))
+        time.pass(600)
+        hear(engines[3])
+        XCTAssertFalse(sound.isLost)
     }
 
     /// Engines that start and bring nothing: each new one doesn't count as sound.
@@ -213,9 +314,11 @@ final class PhoneCallSoundTests: XCTestCase {
         fails = true
         time.pass(2600)
         XCTAssertEqual(said, ["lost"])
-        XCTAssertGreaterThan(engines.count, 1)
+        time.pass(500)
+        XCTAssertEqual(engines.count, 2)
         fails = false
-        time.pass(4000)
+        time.pass(1000)
+        XCTAssertEqual(engines.count, 3)
         hear(try XCTUnwrap(engines.last))
         XCTAssertEqual(said, ["lost", "back"])
     }

@@ -11,6 +11,8 @@ protocol CallAudio: AnyObject {
     var microphone: AVAudioApplication.recordPermission { get }
     func activateForCall() throws
     func reactivateForCall(on place: CallPlace) throws
+    /// The ordinary recording's session, for a recording that is running.
+    func callToRecording() throws
     /// The microphone is off: the session stays active, for what the turn plays next.
     func callToPlayback()
     func apply(_ place: CallPlace)
@@ -61,7 +63,13 @@ final class CallController: VoiceLive {
     var isOn: Bool { phase != nil }
     /// The microphone and the loudspeaker are in use here, also for a recording that
     /// goes on alone.
-    var hasSound: Bool { sound != nil }
+    var hasSound: Bool { sound != nil && !isOrdinary }
+    /// The conversation's sound brought nothing, and the ordinary recording's microphone
+    /// has taken its place: everything is as in any recording then.
+    @ObservationIgnored private var isOrdinary = false
+    /// So often in a row. INTRODUCED HEURISTIC: after two the recordings of this start of
+    /// the app begin with the ordinary microphone, so that no first words are lost.
+    @ObservationIgnored private var gaveUp = 0
 
     /// Every recording of this account is a live conversation.
     @ObservationIgnored var isOffered: () -> Bool = { false }
@@ -80,6 +88,7 @@ final class CallController: VoiceLive {
     @ObservationIgnored private let time: CallTime
     @ObservationIgnored private let makeNetwork: @MainActor (APIClient) -> CallPhoneNetwork
     @ObservationIgnored private let makePhoneSound: @MainActor (CallTime) -> CallSound
+    @ObservationIgnored private let makeMicrophone: @MainActor () -> PCMSource
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "call")
     /// Of this sign-in. The next one gets its own: what an older request still brings
     /// goes where nobody looks any more.
@@ -114,12 +123,14 @@ final class CallController: VoiceLive {
 
     init(audio: CallAudio, api: @escaping () -> APIClient, debugFolder: URL?, time: CallTime? = nil,
          makeNetwork: @escaping @MainActor (APIClient) -> CallPhoneNetwork = { LiveCallNetwork(api: $0) },
-         makeSound: @escaping @MainActor (CallTime) -> CallSound = { PhoneCallSound(time: $0) }) {
+         makeSound: @escaping @MainActor (CallTime) -> CallSound = { PhoneCallSound(time: $0) },
+         makeMicrophone: @escaping @MainActor () -> PCMSource = { MicrophoneSource() }) {
         self.audio = audio
         self.api = api
         self.time = time ?? RealCallTime()
         self.makeNetwork = makeNetwork
         makePhoneSound = makeSound
+        self.makeMicrophone = makeMicrophone
         self.debugFolder = debugFolder
         // No queue: iOS ends the app as soon as the observer returns.
         observers.append(NotificationCenter.default.addObserver(
@@ -134,13 +145,16 @@ final class CallController: VoiceLive {
         alone = nil
         guard isOffered() else { return nil }
         // Without the permission the recording says what is missing.
-        guard debugFolder != nil || audio.microphone == .granted else { return refuse() }
+        guard debugFolder != nil || audio.microphone == .granted, gaveUp < 2 else { return refuse() }
         willStart()
         let mixer = CallMixer()
         do {
             if debugFolder == nil { try audio.activateForCall() }
             let sound = makeSound()
             self.sound = sound
+            sound.onGaveUp = { [weak self, weak sound] in
+                if let self, let sound, self.sound === sound { self.takeOrdinaryMicrophone() }
+            }
             if let chosen, debugFolder == nil, audio.callPlaces().contains(chosen) { audio.apply(chosen) }
             lookAtPlaces()
             try sound.start(mixer)
@@ -154,9 +168,9 @@ final class CallController: VoiceLive {
         let server = CallServer(network: network, time: time, kept: secrets)
         pressed = Pressed(network: network, server: server, mixer: mixer, starting: server.start(nodeId))
         phase = .starting
-        guard let sound else { return refuse() }
+        guard let outlet = sound?.outlet else { return refuse() }
         return CallMicrophone(
-            outlet: sound.outlet,
+            outlet: outlet,
             hold: { [weak self] in
                 self?.sound?.onLost = nil // the recording knows
                 self?.sound?.hold()
@@ -165,7 +179,10 @@ final class CallController: VoiceLive {
                 try self?.takeSound()
                 self?.listenAlone()
             },
-            end: { [weak self, weak sound] in if self?.sound === sound { self?.closeSound() } })
+            // The ordinary microphone may have taken the sound's place: it has the same outlet.
+            end: { [weak self, weak outlet] in
+                if let self, let outlet, self.sound?.outlet === outlet { self.closeSound() }
+            })
     }
 
     private func refuse() -> PCMSource? {
@@ -231,7 +248,7 @@ final class CallController: VoiceLive {
         sound.onBack = { [weak session] in session?.microphoneBack() }
         wave = session.wave
         // It rang while the recording began, or the microphone has brought nothing yet.
-        if isHeld || sound.isLost { session.microphoneLost(blocked: isHeld ? Self.heldText : nil) }
+        if isHeld || (sound.isLost && !isOrdinary) { session.microphoneLost(blocked: isHeld ? Self.heldText : nil) }
         if isMuted { session.mute(true) }
         watchNetwork()
         pressed.starting.then { [weak self] started in
@@ -244,6 +261,28 @@ final class CallController: VoiceLive {
             }
             starting.set(started)
         }
+        // Its sound had given up before the recording had its session.
+        if isOrdinary { session.goOnAlone(.lost, atOnce: true) }
+    }
+
+    /// The phone has a microphone, and the conversation's sound brings nothing of it. The
+    /// recording goes on with the ordinary one, in the ordinary session, and the
+    /// conversation gives way. What is said is never lost to a sound that doesn't come.
+    private func takeOrdinaryMicrophone() {
+        guard let broken = sound, !isOrdinary else { return }
+        if !broken.hasWorked { gaveUp += 1 }
+        isOrdinary = true
+        UIDevice.current.isProximityMonitoringEnabled = false
+        let ordinary = OrdinaryCallSound(outlet: broken.outlet, microphone: makeMicrophone(), time: time)
+        sound = ordinary
+        do {
+            try audio.callToRecording()
+        } catch {
+            log.error("the ordinary recording's session was refused")
+        }
+        try? ordinary.start(CallMixer())
+        if let session { session.goOnAlone(.lost, atOnce: true) } else if pressed == nil { listenAlone() }
+        onChange?()
     }
 
     // MARK: How it goes on
@@ -272,7 +311,10 @@ final class CallController: VoiceLive {
     /// For a recording that goes on alone, a microphone that brings nothing is said
     /// as ever: nobody is to speak into a dead one.
     private func listenAlone() {
-        guard session == nil, let sound, !sound.isLost else { return }
+        guard session == nil, let sound else { return }
+        // Not even the ordinary microphone started, before anybody could hear of it.
+        if isOrdinary, sound.isLost { onMicrophoneFailed?() }
+        guard !sound.isLost else { return }
         sound.onLost = { [weak self] in self?.onMicrophoneFailed?() }
     }
 
@@ -341,6 +383,9 @@ final class CallController: VoiceLive {
     private func closeSound() {
         guard let closing = sound else { return }
         sound = nil
+        if !isOrdinary, closing.hasWorked { gaveUp = 0 }
+        let wasOrdinary = isOrdinary
+        isOrdinary = false
         notHeld()
         UIDevice.current.isProximityMonitoringEnabled = false
         UIApplication.shared.isIdleTimerDisabled = false
@@ -348,7 +393,7 @@ final class CallController: VoiceLive {
         closing.stop { [weak self] in
             guard let self, self.fading === closing else { return }
             self.fading = nil
-            if self.debugFolder == nil { self.audio.callToPlayback() }
+            if self.debugFolder == nil, !wasOrdinary { self.audio.callToPlayback() }
         }
     }
 
@@ -363,6 +408,8 @@ final class CallController: VoiceLive {
     /// recording that goes on alone.
     private func takeSound() throws {
         guard let sound else { return }
+        // Its session is taken as after any recording's pause (`AudioCenter.reactivate`).
+        if isOrdinary { return try sound.goOn() }
         if debugFolder == nil { try audio.reactivateForCall(on: place) }
         try sound.goOn()
         lookAtPlaces()

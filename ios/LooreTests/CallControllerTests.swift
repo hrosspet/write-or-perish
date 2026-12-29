@@ -24,6 +24,8 @@ final class CallControllerTests: XCTestCase {
             if isTaken { throw CallFailure() }
         }
         func callToPlayback() { timesToPlayback += 1 }
+        var timesToRecording = 0
+        func callToRecording() throws { timesToRecording += 1 }
         func apply(_ place: CallPlace) { applied.append(place); self.place = place }
         func currentCallPlace() -> CallPlace { place }
         func callPlaces() -> [CallPlace] { places }
@@ -71,9 +73,22 @@ final class CallControllerTests: XCTestCase {
             isRunning = true
             self.tap = tap
         }
+        func startAgain() throws { isRunning = true }
+        let summary = "made up"
         func mute(_ on: Bool) {}
         func stopTap() { tap = nil }
         func stop() { isRunning = false }
+    }
+
+    /// The ordinary recording's microphone.
+    private final class Microphone: PCMSource {
+        var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+        var onEnd: (() -> Void)?
+        var isOn = false
+        func start() throws { isOn = true }
+        func pause() { isOn = false }
+        func resume() throws { isOn = true }
+        func stop() { isOn = false }
     }
 
     private final class Stream: CallStream { func cancel() {} }
@@ -212,6 +227,7 @@ final class CallControllerTests: XCTestCase {
     private var isSlow = false
     private var engines: [Engine]? // with these the call has the phone's own sound
     private var isBroken = false // the call's sound can't start
+    private var microphones: [Microphone] = []
     private var along: Along!
     private var overs: [CallOutcome] = []
     private lazy var call = CallController(
@@ -233,6 +249,10 @@ final class CallControllerTests: XCTestCase {
             sounds.append(Sound())
             sounds.last!.isBroken = isBroken
             return sounds.last!
+        },
+        makeMicrophone: { [unowned self] in
+            microphones.append(Microphone())
+            return microphones.last!
         })
 
     private let headset = CallPlace(kind: .headset, name: "Headphones", uid: "AA-tsco")
@@ -680,16 +700,81 @@ final class CallControllerTests: XCTestCase {
         XCTAssertEqual(call.phase, .live)
         XCTAssertEqual(call.picture?.state, .noMicrophone)
         XCTAssertNil(call.picture?.blocked, "nothing to continue: no other app has said that it has the sound")
-        time.pass(10_000)
-        XCTAssertEqual(call.picture?.state, .noMicrophone)
 
         // It comes after all.
+        engines?.last?.tap?(try sound())
+        for _ in 0..<500 where call.picture?.state == .noMicrophone { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(call.picture?.state, .listening)
+    }
+
+    private func sound() throws -> AVAudioPCMBuffer {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
         buffer.frameLength = 4800
-        engines?.last?.tap?(buffer)
-        for _ in 0..<500 where call.picture?.state == .noMicrophone { try await Task.sleep(nanoseconds: 2_000_000) }
-        XCTAssertEqual(call.picture?.state, .listening)
+        return buffer
+    }
+
+    /// The phone has a microphone, and the conversation's sound brings nothing of it: the
+    /// ordinary one takes over within six seconds, and the recording goes on with it.
+    func testAConversationWithoutSoundLeavesTheRecordingTheOrdinaryMicrophone() throws {
+        engines = []
+        try start(in: 7)
+        var heard = 0
+        along.microphone.onBuffer = { _ in heard += 1 }
+        try along.microphone.start()
+        var hasFailed = false
+        call.onMicrophoneFailed = { hasFailed = true }
+        time.pass(5500)
+        XCTAssertEqual(overs.map(\.how), [.recording(.lost)])
+        XCTAssertEqual(overs.first?.parentId, 7)
+        XCTAssertEqual(call.alone, .lost)
+        XCTAssertEqual(audio.timesToRecording, 1)
+        XCTAssertFalse(engines!.contains { $0.isRunning })
+        let ordinary = try XCTUnwrap(microphones.last)
+        XCTAssertTrue(ordinary.isOn)
+        ordinary.onBuffer?(try sound())
+        XCTAssertEqual(heard, 1, "the same recording has its sound now")
+        XCTAssertFalse(call.hasSound, "no place to choose, as in any recording")
+        XCTAssertFalse(hasFailed, "nobody is alarmed")
+
+        // A phone call, and the end, as in any recording.
+        along.microphone.pause()
+        XCTAssertFalse(ordinary.isOn)
+        try along.microphone.resume()
+        XCTAssertTrue(ordinary.isOn)
+        XCTAssertEqual(audio.timesAgain, 0, "not the conversation's session")
+        along.microphone.stop()
+        XCTAssertFalse(ordinary.isOn)
+        XCTAssertEqual(audio.timesToPlayback, 0)
+        time.pass(60_000)
+        XCTAssertEqual(microphones.count, 1)
+    }
+
+    /// The server was slow to begin the recording.
+    func testTheSoundGaveUpBeforeTheRecordingHadItsSession() throws {
+        engines = []
+        let microphone = try XCTUnwrap(call.press(nodeId: nil))
+        time.pass(7000)
+        XCTAssertEqual(microphones.map(\.isOn), [true])
+        along = Along("recording", microphone)
+        call.open(along: along, nodeId: nil, entry: nil)
+        time.pass(100)
+        XCTAssertEqual(overs.map(\.how), [.recording(.lost)])
+        XCTAssertFalse(call.isOn)
+        XCTAssertTrue(microphones[0].isOn)
+    }
+
+    /// Twice in a row, and the next recording begins with the ordinary microphone: nothing
+    /// of its first seconds is lost.
+    func testAPhoneWithoutThatSoundIsNotAskedForEver() throws {
+        engines = []
+        for _ in 0..<2 {
+            try start()
+            time.pass(6000)
+            along.microphone.stop()
+        }
+        XCTAssertEqual(overs.map(\.how), [.recording(.lost), .recording(.lost)])
+        XCTAssertNil(call.press(nodeId: nil), "the recording takes the microphone itself")
     }
 
     // MARK: Over Loore's voice
