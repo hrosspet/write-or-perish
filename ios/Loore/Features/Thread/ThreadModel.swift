@@ -576,6 +576,7 @@ final class ThreadModel {
             }
             if completedId == nodeId {
                 node?.content = data.content ?? node?.content ?? ""
+                node?.interrupted = data.interrupted
                 if let meta = data.toolCallsMeta { node?.toolCallsMeta = meta }
                 if let picks = data.feedPicksCount { node?.feedPicksCount = picks }
                 node?.llmTaskStatus = .completed
@@ -596,7 +597,10 @@ final class ThreadModel {
         case .cancelled?:
             app.toasts.show(data.error ?? "Read cancelled", duration: 8)
             if trackedId == nodeId {
-                if let content = data.content { node?.content = content }
+                if let content = data.content {
+                    node?.content = content
+                    node?.interrupted = data.interrupted
+                }
                 if let meta = data.toolCallsMeta { node?.toolCallsMeta = meta }
                 // Why, under the text (ReadCancelledLine); owner only, like the toast.
                 if let error = data.error { node?.llmTaskError = error }
@@ -1172,6 +1176,7 @@ final class ThreadModel {
             await load()
         } else if let edited = result.editedNode {
             self.node?.content = edited.content
+            self.node?.interrupted = edited.interrupted
             self.node?.privacyLevel = edited.privacyLevel
             self.node?.aiUsage = edited.aiUsage
             self.node?.updatedAt = edited.updatedAt
