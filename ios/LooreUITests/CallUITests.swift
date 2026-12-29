@@ -1,9 +1,9 @@
 import XCTest
 
-/// A live call (`docs/LIVE-CALL.md`, "iPhone") from the Voice screen to its thread in
-/// the Log, without a model, a microphone or a loudspeaker: `scripts/call_server.js`
-/// is the server and the transcription, and the app plays sound files as the person
-/// (`-LooreDebugCallSound`). Not in CI.
+/// Recordings that are live conversations (`docs/LIVE-CALL.md`, "iPhone"), from Record
+/// to the thread in the Log, without a model, a microphone or a loudspeaker:
+/// `scripts/call_server.js` is the server and the transcription, and the app plays
+/// sound files as the person (`-LooreDebugCallSound`). Not in CI.
 ///
 /// Inputs (`TEST_RUNNER_` environment): `LOORE_CALL_SERVER` (`http://127.0.0.1:5091`),
 /// `LOORE_CALL_SOUND` (the folder the server was started with), `LOORE_SCREENSHOT_DIR`,
@@ -63,16 +63,15 @@ final class CallUITests: XCTestCase {
         (try server()["events"] as? [[String: Any]] ?? []).filter { $0["what"] as? String == what }
     }
 
-    private func launch(explained: Bool, route: String = "/voice", liveCall: Bool = true) throws {
-        try server(["down": false, "start": NSNull(), "turn": NSNull(), "signedOut": false, "aiUsage": "chat",
-                    "liveCall": liveCall])
+    private func launch(route: String = "/voice", liveCall: Bool = true) throws {
+        try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
+                    "aiUsage": "chat", "liveCall": liveCall])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
                                 "-LooreSkipUpdates", "YES", "-LooreTheme", value("LOORE_THEME") ?? "dark",
                                 "-LooreRoute", route, "-LooreDebugCallSound", folder,
                                 "-loore.debug.localBackendURL", value("LOORE_CALL_SERVER") ?? ""]
-        app.launchArguments += ["-loore_call_explained", explained ? "YES" : "NO"]
         if let size = value("LOORE_TEXT_SIZE") {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
         }
@@ -90,7 +89,7 @@ final class CallUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         snapshot("failed")
-        XCTFail("not in \(seconds) s: \(what); the call says \"\(state)\"")
+        XCTFail("not in \(seconds) s: \(what); the screen says \"\(state)\"")
     }
 
     private func pass(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
@@ -101,31 +100,43 @@ final class CallUITests: XCTestCase {
                                              CFNotificationName("org.loore.debug.call.\(name)" as CFString), nil, nil, true)
     }
 
-    private func startFromVoice() throws {
-        let link = element("voice.startCall")
-        XCTAssertTrue(link.waitForExistence(timeout: 20), "Start a call on the Voice screen")
-        link.tap()
+    private func record() throws {
+        let button = element("voice.record")
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "Record on the Voice screen")
+        button.tap()
+    }
+
+    /// Stop, and the usual spoken reply after it.
+    private func stopAndHearTheReply() throws {
+        element("voice.stop").tap()
+        try wait("the usual reply", 30) { self.element("voice.continue").exists }
+        XCTAssertEqual(state, "")
+    }
+
+    private func openLog() {
+        app.tabBars.buttons["Log"].tap()
+        pass(2)
     }
 
     // MARK: The walks
 
-    /// The whole conversation: the first wait for a press, every state once, End, the thread, the Log.
-    func testWholeCall() throws {
-        try launch(explained: false)
-        XCTAssertTrue(element("voice.startCall").waitForExistence(timeout: 20))
+    /// One way to speak: Record, a conversation with every state once, Stop, the usual
+    /// reply, Record again, and the thread with an answer that was spoken over.
+    func testWholeConversation() throws {
+        try launch()
+        XCTAssertTrue(element("voice.record").waitForExistence(timeout: 20))
+        XCTAssertFalse(element("voice.startCall").exists)
         snapshot("voice")
-        try startFromVoice()
-        XCTAssertTrue(element("call.start").waitForExistence(timeout: 5), "the first time the call waits for a press")
-        pass(1)
-        snapshot("before")
-        element("call.start").tap()
-        try wait("the call is on") { self.state == "Listening" }
+        try record()
+        pass(0.2)
+        snapshot("pressed")
+        try wait("it is live") { self.state == "Listening" }
         pass(0.4)
         snapshot("listening")
         var seen: [String] = []
         var last = ""
         // Every state, a moment after it came.
-        try wait("the conversation is over", 260) {
+        try wait("the last question", 260) {
             let now = self.state
             if now != last {
                 last = now
@@ -133,29 +144,40 @@ final class CallUITests: XCTestCase {
                 self.pass(now == "Thinking" ? 0.3 : 2.5)
                 if seen.count <= 14 { self.snapshot(now.lowercased()) }
             }
-            let turns = try self.happened("turn")
-            return (turns.last?["text"] as? String ?? "").contains("about the spring") && now == "Speaking"
+            return (try self.happened("turn").last?["text"] as? String ?? "").contains("about the spring")
         }
-        try wait("Loore has finished", 30) { self.state == "Listening" }
+        XCTAssertGreaterThan(try happened("stop").count, 0, "she spoke over Loore")
+        XCTAssertGreaterThan(try happened("let go").count, 0, "what is answered leaves the recording")
+        element("voice.stop").tap()
+        pass(0.2)
+        snapshot("stopping")
+        try wait("the usual reply", 30) { self.element("voice.continue").exists }
         pass(1)
-        XCTAssertGreaterThan(try happened("stop").count, 0, "she interrupted Loore")
-        element("call.end").tap()
-        XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 15), "the thread opens")
-        pass(1)
-        snapshot("thread")
-        XCTAssertFalse(element("call.state").exists)
-        XCTAssertEqual(try happened("not found").filter { ($0["path"] as? String ?? "").contains("call") }.count, 0)
-        try wait("the recordings are sent", 15) { try !self.happened("recording").isEmpty }
-        app.tabBars.buttons["Log"].tap()
-        pass(2)
+        snapshot("reply")
+        XCTAssertTrue(try happened("finalize").isEmpty, "Stop was answered in the conversation")
+
+        // The next recording is live again.
+        element("voice.continue").tap()
+        try wait("it is live again") { ["Listening", "Thinking"].contains(self.state) }
+        snapshot("live-again")
+        element("voice.stop").tap()
+        openLog()
         snapshot("log")
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "I")).firstMatch.tap()
+        XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 15))
+        for _ in 0..<6 where !element("answer.neverSaid").exists {
+            app.swipeUp()
+            pass(0.5)
+        }
+        snapshot("thread")
+        XCTAssertEqual(try happened("not found").filter { ($0["path"] as? String ?? "").contains("call") }.count, 0)
     }
 
-    /// Mute, the places, a phone call, a lost connection, End without a connection.
+    /// Mute, the places, a phone call, a lost connection that comes back.
     func testStates() throws {
-        try launch(explained: true)
-        try startFromVoice()
-        try wait("the call starts by the press") { self.state == "Listening" }
+        try launch()
+        try record()
+        try wait("the press starts both") { self.state == "Listening" }
         try wait("words") { self.element("call.words").exists }
         pass(3)
         snapshot("words")
@@ -175,15 +197,13 @@ final class CallUITests: XCTestCase {
         app.buttons["Phone"].firstMatch.tap()
         pass(0.5)
         XCTAssertEqual(element("call.place").label, "Sound: Phone")
-        notify("headset")
-        pass(0.5)
-        snapshot("headset")
 
         notify("hold")
-        try wait("a phone call takes the sound") { self.element("call.continue").exists }
+        try wait("a phone call takes the sound") { self.element("voice.resume").exists }
         pass(0.5)
         snapshot("held")
-        element("call.continue").tap()
+        XCTAssertEqual(element("voice.resume").label, "Continue")
+        element("voice.resume").tap()
         try wait("it goes on") { self.element("call.mute").exists && self.state != "No microphone" }
         pass(1)
         snapshot("goes-on")
@@ -200,89 +220,98 @@ final class CallUITests: XCTestCase {
         try wait("Muted", 40) { self.state == "Muted" }
         snapshot("muted")
         element("call.mute").tap()
-
-        element("call.end").tap()
-        XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 15), "the thread opens")
+        try stopAndHearTheReply()
     }
 
-    /// The connection is gone when the call ends: the words stand on the screen until they are saved.
-    func testLastWordsWithoutConnection() throws {
-        try launch(explained: true)
-        try startFromVoice()
-        try wait("words") { self.element("call.words").exists }
-        pass(4)
+    /// Whatever happens to the conversation, the recording has every word, and nobody is
+    /// alarmed.
+    func testTheRecordingGoesOnAlone() throws {
+        // Not started: too many in an hour.
+        try launch()
+        try server(["start": "hour"])
+        try record()
+        try wait("a recording as ever") { self.state == "Recording" }
+        pass(2)
+        snapshot("not-live")
+        XCTAssertTrue(element("voice.elapsed").exists)
+        XCTAssertTrue(element("call.explanation").label.contains("Loore answers when you press Stop."))
+        element("call.mute").tap()
+        try wait("Muted") { self.state == "Muted" }
+        snapshot("not-live-muted")
+        element("call.mute").tap()
+        try stopAndHearTheReply()
+        XCTAssertEqual(try happened("finalize").count, 1)
+
+        // The connection goes in the middle of it, for longer than it is waited for.
+        try server(["start": NSNull()])
+        element("voice.continue").tap()
+        try wait("live") { self.state == "Listening" }
         try server(["down": true])
+        try wait("it says so") { self.state == "Reconnecting" }
+        try wait("the recording is all there is", 60) { self.state == "Recording" }
         pass(1)
-        element("call.end").tap()
-        pass(0.5)
-        snapshot("ending")
-        try wait("the words that are not saved") { self.element("call.unsaved").exists }
-        pass(0.5)
-        snapshot("not-saved-yet")
-        XCTAssertFalse(element("call.startAgain").exists, "it still tries")
+        snapshot("went-on-alone")
         try server(["down": false])
-        try wait("saved, and the thread opens", 40) { self.element("thread.focal").exists }
-        snapshot("saved")
-        XCTAssertFalse(try happened("end").isEmpty)
+        pass(2)
+        try stopAndHearTheReply()
+        XCTAssertEqual(try happened("finalize").count, 2)
     }
 
-    /// Why a call does not start; and the sign-in the server no longer takes during one.
+    /// "Just listen": from then on Loore only listens (a folder whose answer to the words
+    /// is `[silent until stop]`).
+    func testJustListen() throws {
+        try launch()
+        try record()
+        try wait("it was asked to only listen", 60) { self.state == "Listening until you press Stop" }
+        pass(1)
+        snapshot("until-stop")
+        let turns = try happened("turn").count
+        pass(15)
+        XCTAssertEqual(try happened("turn").count, turns, "no pause is a question any more")
+        try stopAndHearTheReply()
+    }
+
+    /// What refuses a recording says so as it always has.
     func testRefusals() throws {
-        try launch(explained: true)
-        XCTAssertTrue(element("voice.startCall").waitForExistence(timeout: 20))
-        for reason in ["none", "hour", "limit", "thread"] {
-            try server(["start": reason])
-            try startFromVoice()
-            XCTAssertTrue(element("call.problem").waitForExistence(timeout: 10), reason)
-            pass(0.7)
+        try launch()
+        for reason in ["none", "limit", "thread"] {
+            try server(["record": reason])
+            try record()
+            pass(2)
             snapshot("refused-\(reason)")
-            XCTAssertTrue(element("call.start").isEnabled)
-            app.navigationBars.buttons.firstMatch.tap()
-            XCTAssertTrue(element("voice.startCall").waitForExistence(timeout: 5))
+            XCTAssertEqual(state, "", reason)
+            if element("voice.aiBlock.back").exists { element("voice.aiBlock.back").tap() }
+            app.terminate()
+            try launch()
         }
-        try server(["start": NSNull(), "down": true])
-        try startFromVoice()
-        XCTAssertTrue(element("call.problem").waitForExistence(timeout: 20))
-        pass(0.7)
+        try server(["down": true])
+        try record()
+        pass(3)
         snapshot("refused-no-connection")
-        try server(["down": false])
-        element("call.start").tap()
-        try wait("the second try") { self.state == "Listening" }
-        try wait("words") { self.element("call.words").exists }
-        pass(4)
-        try server(["signedOut": true])
-        try wait("the sign-in is over", 60) { self.element("call.why").exists }
-        pass(0.5)
-        snapshot("signed-out")
-        XCTAssertTrue(element("call.unsaved").exists, "what they said last can be copied")
-        element("call.copy").tap()
-        XCTAssertEqual(element("call.copy").label, "Copied")
-        element("call.signIn").tap()
-        try wait("the sign-in screen") { !self.element("call.why").exists }
-        pass(1.5)
-        snapshot("sign-in")
+        XCTAssertEqual(state, "")
     }
 
-    /// A link to a call: its page waits for the button, and without live calls Voice opens.
-    func testALinkToACall() throws {
-        try launch(explained: true, route: "/call?node=501")
-        XCTAssertTrue(element("call.start").waitForExistence(timeout: 20))
-        pass(1)
-        snapshot("link")
-        XCTAssertTrue(try happened("start").isEmpty, "a link starts nothing")
-        app.terminate()
-        try launch(explained: true, route: "/call?node=501", liveCall: false)
+    /// The old address of a call, and the app with the switch off.
+    func testSwitchedOffNothingIsNew() throws {
+        try launch(route: "/call?node=501", liveCall: false)
         XCTAssertTrue(element("voice.record").waitForExistence(timeout: 20))
+        XCTAssertTrue(try happened("start").isEmpty, "a link starts nothing")
         pass(1)
-        snapshot("link-without-live-calls")
-        XCTAssertFalse(element("call.start").exists)
-        XCTAssertFalse(element("voice.startCall").exists)
+        snapshot("off")
+        try record()
+        XCTAssertTrue(element("voice.elapsed").waitForExistence(timeout: 10))
+        pass(2)
+        snapshot("off-recording")
+        XCTAssertFalse(element("call.state").exists)
+        XCTAssertFalse(element("call.mute").exists)
+        XCTAssertTrue(try happened("start").isEmpty)
+        XCTAssertEqual(try happened("recording begins").last?["parent"] as? Int, 501, "in the link's thread")
     }
 
-    /// The card on the lock screen, and Mute on it (iOS 18).
+    /// The card on the lock screen, and Mute and Stop on it (iOS 18).
     func testLockScreen() throws {
-        try launch(explained: true)
-        try startFromVoice()
+        try launch()
+        try record()
         try wait("words") { self.element("call.words").exists }
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let lock = NSSelectorFromString("pressLockButton")
@@ -299,30 +328,23 @@ final class CallUITests: XCTestCase {
         pass(4)
         snapshot("lock-screen-muted")
         XCTAssertTrue(springboard.buttons["Unmute"].firstMatch.exists)
+        springboard.buttons["Unmute"].firstMatch.tap()
+        pass(2)
+        springboard.buttons["Stop and send"].firstMatch.tap()
+        pass(4)
+        snapshot("lock-screen-reply")
         app.activate()
-        pass(1.5) // the page comes up from the lock screen
-        try wait("the page says so, too") { self.element("call.mute").exists && self.element("call.mute").label == "Unmute" }
-        element("call.end").tap()
-        XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 20), "the thread opens")
-        XCUIDevice.shared.press(.home)
-        XCUIDevice.shared.perform(lock)
-        pass(2)
-        XCUIDevice.shared.press(.home)
-        pass(2)
-        snapshot("lock-screen-after")
-        XCTAssertFalse(springboard.staticTexts["Call with Loore"].exists)
+        try wait("the usual reply", 30) { self.element("voice.continue").exists }
     }
 
-    /// Nobody speaks for three minutes.
+    /// Nobody speaks for three minutes (a folder without sound files).
     func testSilence() throws {
-        try launch(explained: true)
-        try startFromVoice()
-        try wait("the call is on") { self.state == "Listening" }
+        try launch()
+        try record()
+        try wait("it is live") { self.state == "Listening" }
         pass(20)
         snapshot("silence")
-        try wait("the call ends", 220) { self.element("call.why").exists }
-        pass(0.5)
+        try wait("it ends", 220) { self.element("voice.record").exists }
         snapshot("silence-over")
-        XCTAssertFalse(element("call.openThread").exists, "nothing was said, so there is no thread")
     }
 }
