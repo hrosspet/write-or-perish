@@ -22,7 +22,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock
@@ -31,6 +30,7 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 
+from backend.tests.growth import grows_evenly
 from backend.tests.test_speech_engine_switch import (  # noqa: F401
     Config, _db, _node, _rows, _settings, alice, app, tts, RealAudioSegment)
 from backend.tests.test_speech_parts import (
@@ -892,13 +892,12 @@ def test_pieces_lose_nothing(text):
 
 @pytest.mark.parametrize("what", sorted(_hostile_lines(0)))
 def test_the_time_grows_with_the_text(what):
-    line = _hostile_lines(5000)[what]
-    started = time.perf_counter()
-    text = az.plain_text(line)
-    said = az.in_languages(text, VOICE, text_language.language_of(text))[1]
-    for one in az.requests_of(said):
-        az.ssml(one, VOICE, "en-US")
-    assert time.perf_counter() - started < 1.0
+    def read(line):
+        text = az.plain_text(line)
+        said = az.in_languages(text, VOICE, text_language.language_of(text))[1]
+        for one in az.requests_of(said):
+            az.ssml(one, VOICE, "en-US")
+    grows_evenly(read, lambda n: _hostile_lines(n)[what], 2000)
 
 
 # ── What is decided while a text is read ────────────────────────────────
