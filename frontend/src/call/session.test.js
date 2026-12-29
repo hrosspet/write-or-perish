@@ -285,6 +285,32 @@ test('Stop with nothing new: no answer is asked for, and the recording is closed
   expect(left).toBe(0);
 });
 
+test('Stop as Loore begins to speak: the microphone goes off, and the answer is heard to its end', async () => {
+  await say('I had a free evening.');
+  reply({ type: 'text', replyId: 12, text: 'And then?' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 1, text: 'And then?' });
+  voice.onSounding(12);
+  jest.advanceTimersByTime(300);
+  session.stop();
+  await flush();
+  expect(microphone.close).toHaveBeenCalled();
+  expect(recorder.stop).toHaveBeenCalledTimes(1);
+  expect(voice.silence).not.toHaveBeenCalled();
+  expect(views[views.length - 1]).toMatchObject({ state: 'speaking', last: true });
+  jest.advanceTimersByTime(5000);
+  await flush();
+  expect(over).toEqual([]);
+  reply({ type: 'done', replyId: 12, text: 'And then?', speech: true });
+  voice.onHeard(12, 0);
+  await flush();
+  expect(sendTurn).toHaveBeenCalledTimes(1);
+  expect(recorder.stop).toHaveBeenCalledTimes(1);
+  expect(over).toEqual([{
+    reason: 'stopped', message: null, code: null, node: 12,
+  }]);
+  expect(endCall).toHaveBeenCalledTimes(1);
+});
+
 test('Stop, and its turn does not get through: the recording takes over, once', async () => {
   sendTurn.mockImplementation((turn, { onTrouble, isTaken }) => {
     onTrouble();
