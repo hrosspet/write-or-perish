@@ -211,16 +211,24 @@ final class VoiceRecorder: VoiceRecording {
 
     private func drainInbox() {
         guard let sessionId, !holdingChunks else { return }
+        queued = max(queued, drain(inbox, sessionId: sessionId, indexShift: indexShift, storeOnly: isOnlyStored))
+        let known = waiting.filter { $0.before <= queued }
+        waiting.removeAll { $0.before <= queued }
+        known.forEach { $0.told.set(true) }
+    }
+
+    /// One past the highest chunk that was queued now (0: none).
+    @discardableResult
+    private func drain(_ inbox: ChunkInbox, sessionId: String, indexShift: Int, storeOnly: Bool) -> Int {
+        var next = 0
         for var chunk in inbox.popAll() {
             chunk.index += indexShift
             recordingLog.note("chunk \(chunk.index): \(String(format: "%.1f", chunk.duration)) s, \(chunk.data.count / 1024) KB")
             chunkObserver?(chunk)
-            uploader.enqueue(sessionId: sessionId, chunk: chunk, storeOnly: isOnlyStored)
-            queued = max(queued, chunk.index + 1)
+            uploader.enqueue(sessionId: sessionId, chunk: chunk, storeOnly: storeOnly)
+            next = max(next, chunk.index + 1)
         }
-        let known = waiting.filter { $0.before <= queued }
-        waiting.removeAll { $0.before <= queued }
-        known.forEach { $0.told.set(true) }
+        return next
     }
 
     func pause() {
@@ -323,14 +331,17 @@ final class VoiceRecorder: VoiceRecording {
         }
     }
 
+    /// Another recording may begin on this recorder while this one is still being sent.
     func stop() async -> ChunkUploader.Outcome {
         gate.set(open: false)
         source?.stop()
         source = nil
+        let inbox = inbox, sessionId = sessionId, indexShift = indexShift, token = ownerToken, held = holdingChunks
+        let writer = writer, finishing = finishing, storeOnly = isOnlyStored
+        self.finishing = nil
         await finishing?.value
-        finishing = nil
         if let writer { await writer.finish() }
-        if holdingChunks {
+        if held {
             // Stopped before the claim answered (the turn does not allow it):
             // nothing was sent, nothing is finalized (#388).
             cancel()
@@ -338,13 +349,18 @@ final class VoiceRecorder: VoiceRecording {
                                          fatalMessage: VoiceTurnController.claimFailedMessage,
                                          prior: heldFirstIndex)
         }
-        drainInbox()
         guard let sessionId else {
             return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil)
         }
+        if ownerToken == token {
+            drainInbox()
+        } else {
+            drain(inbox, sessionId: sessionId, indexShift: indexShift, storeOnly: storeOnly)
+        }
         let outcome = await uploader.settle(sessionId: sessionId)
         recordingLog.note("recorder stop: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
-        writer = nil
+        guard ownerToken == token else { return outcome }
+        self.writer = nil
         currentWriterUnsafe = nil
         live = nil
         releaseOwnership()
