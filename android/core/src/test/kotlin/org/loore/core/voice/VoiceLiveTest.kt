@@ -1,0 +1,338 @@
+package org.loore.core.voice
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.loore.core.audio.RecordingLeft
+import org.loore.core.call.CallAlone
+import org.loore.core.call.CallEndReason
+import org.loore.core.call.CallOver
+import org.loore.core.voice.VoiceTurnController.Phase
+import org.loore.core.voice.VoiceTurnController.State
+
+/**
+ * One way to speak: a recording that is a live conversation too (docs/LIVE-CALL.md),
+ * as the turn sees it. How the conversation itself goes is `CallControllerTest`'s
+ * and the conformance files' matter.
+ */
+class VoiceLiveTest : VoiceTurnTestBase() {
+    private val live = FakeLive()
+
+    private suspend fun record() {
+        turn.live = live
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+    }
+
+    private fun isFinalized() = backend.log.any { it.startsWith("finalize") }
+
+    /** The reply 101 comes as after any recording. */
+    private fun aReplyComes() {
+        backend.llmStatuses[101] = listOf(llm(101, "completed", content = "Short."))
+    }
+
+    // Record
+
+    @Test
+    fun recordStartsTheConversationOnTheRecordingsMicrophone() = test {
+        record()
+        assertEquals(listOf("press 50", "open 50"), live.calls)
+        assertTrue(turn.isLive)
+        assertTrue("the server writes these pieces down no second time", recorder.storeOnly)
+        assertTrue("activate.live" in audio.events)
+        assertFalse("one microphone", "activate.record" in audio.events)
+        assertEquals("the recording is today's", listOf("start sid-1 from 0"), recorder.calls)
+    }
+
+    /** The switch is off: everything is as it was, and nothing of the conversation is asked. */
+    @Test
+    fun switchedOffNothingIsDifferent() = test {
+        live.isOffered = false
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        aReplyComes()
+        record()
+        assertFalse(turn.isLive)
+        assertNull(turn.alone)
+        assertFalse(recorder.storeOnly)
+        assertTrue("activate.record" in audio.events)
+        turn.stop()
+        wait("attached") { backend.streams[101] != null }
+        assertTrue("finalize total=2 parent=50 model=gpt-6-luna" in backend.log)
+        turn.tearDown()
+        assertTrue(live.calls.isEmpty())
+        assertFalse("activate.live" in audio.events)
+    }
+
+    @Test
+    fun aRecordingThatIsGoneOnWithIsNoConversation() = test {
+        turn.live = live
+        turn.resumeInterrupted(
+            draft("""{"id":3,"session_id":"old","parent_id":9,"label":"Voice","content":"","chunk_count":4,"has_stored_chunks":true,"streaming_mime_type":"audio/mp4"}"""),
+        )
+        wait("recording") { turn.state == State.RECORDING }
+        assertTrue(live.calls.isEmpty())
+        assertFalse(recorder.storeOnly)
+        assertNull("no word about it", turn.alone)
+    }
+
+    /** The phone doesn't give the conversation its sound: a recording as ever, said on the screen. */
+    @Test
+    fun withoutThePhonesSoundItIsARecording() = test {
+        live.givesSound = false
+        record()
+        assertEquals(CallAlone.REFUSED, turn.alone)
+        assertFalse(turn.isLive)
+        assertTrue("activate.record" in audio.events)
+        assertFalse(recorder.storeOnly)
+        assertTrue("no alarm", notices.toasts.isEmpty())
+        turn.stop()
+        wait("finalized") { isFinalized() }
+    }
+
+    // Stop
+
+    @Test
+    fun stopIsAnsweredWithTheUsualReply() = test {
+        aReplyComes()
+        record()
+        turn.stop()
+        assertEquals("stop", live.calls.last())
+        assertEquals(State.STOPPING, turn.state)
+        assertTrue("no silence between the microphone and the reply", audio.cueOn)
+
+        live.over(CallOver.Answered(replyId = 101, entryId = 100), node = 100)
+        assertEquals(State.AWAITING_AUDIO, turn.state)
+        assertTrue(turn.hasRecordedMessage)
+        wait("attached") { backend.streams[101] != null }
+        assertFalse("the server has ended the recording", isFinalized())
+        assertTrue("stop" in recorder.calls)
+        wait("the phone keeps nothing of it") { "forget" in recorder.calls }
+
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/b0.mp3","duration":2}""")
+        backend.push(101, "all_complete", """{"continuation_node_id":null}""")
+        wait("not generating") { turn.state == State.PLAYING && !audio.fakeQueue.generatingTTS }
+        turn.queueFinished()
+        assertEquals("the next turn replies to this reply", 101, turn.threadParentId)
+
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        turn.continueConversation()
+        wait("recording again") { turn.state == State.RECORDING }
+        assertEquals("live again", "open 101 glean", live.calls.last())
+    }
+
+    /** All was answered in the pauses: nothing thinks, and the screen is ready. */
+    @Test
+    fun stopWithNothingUnanswered() = test {
+        record()
+        live.onNode!!(77)
+        turn.stop()
+        live.over(CallOver.Ended(CallEndReason.STOPPED), node = 77)
+        assertEquals(Phase.READY, turn.phase)
+        assertFalse(audio.cueOn)
+        assertEquals("the next recording goes on there", 77, turn.threadParentId)
+        assertTrue(notices.toasts.isEmpty())
+        wait("forgotten") { "forget" in recorder.calls }
+        assertFalse(isFinalized())
+    }
+
+    @Test
+    fun threeQuietMinutesEndItWithAWord() = test {
+        record()
+        live.over(CallOver.Ended(CallEndReason.QUIET))
+        assertEquals(Phase.READY, turn.phase)
+        assertEquals(listOf(VoiceTurnController.NOBODY_SPOKE_MESSAGE), notices.toasts)
+        assertFalse(isFinalized())
+    }
+
+    /** Refused as after a recording: said aloud, and in words. */
+    @Test
+    fun stopIsRefused() = test {
+        record()
+        turn.stop()
+        live.over(CallOver.Refused("You have used what is included this month.", "monthly_spend_limit_reached", entryId = 100), node = 100)
+        wait("said") { spoken.isNotEmpty() }
+        assertEquals(1, notices.capped)
+        assertTrue("what was said is in the thread", turn.hasRecordedMessage)
+        assertEquals(Phase.READY, turn.phase)
+        assertFalse(isFinalized())
+    }
+
+    // Without the conversation
+
+    /** Refused, or its connection is gone for good: a recording as today, without a word lost. */
+    @Test
+    fun theRecordingGoesOnAlone() = test {
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        aReplyComes()
+        record()
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        assertEquals(State.RECORDING, turn.state)
+        assertFalse(turn.isLive)
+        assertEquals(CallAlone.LOST, turn.alone)
+        assertFalse("the server writes the rest down", recorder.storeOnly)
+        assertTrue("no alarm", notices.toasts.isEmpty())
+        assertFalse("the microphone goes on", "reset" in live.calls)
+
+        turn.stop()
+        assertFalse("Stop is the recording's", "stop" in live.calls)
+        wait("attached") { backend.streams[101] != null }
+        assertTrue("under what was answered", "finalize total=2 parent=77 model=gpt-6-luna" in backend.log)
+        assertTrue("the microphone goes with the recording", "reset" in live.calls)
+        assertNull(turn.alone)
+    }
+
+    /** Stop, and the conversation can't answer it: the recording is finalized, and nobody has to press again. */
+    @Test
+    fun stopFallsBackToTheRecording() = test {
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        aReplyComes()
+        record()
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 77)
+        assertEquals(State.STOPPING, turn.state)
+        assertFalse(recorder.storeOnly)
+        wait("attached") { backend.streams[101] != null }
+        assertEquals(1, recorder.calls.count { it == "stop" })
+        assertTrue("finalize total=2 parent=77 model=gpt-6-luna" in backend.log)
+    }
+
+    /** Stop was answered, and that answer never came here: the server names the reply. */
+    @Test
+    fun stopWasAnsweredAfterAll() = test {
+        aReplyComes()
+        backend.finalizeError = apiError(404, """{"error":"Session not found"}""")
+        backend.statusError = apiError(404, """{"error":"Session not found","llm_node_id":101,"user_node_id":100}""")
+        record()
+        turn.stop()
+        live.over(CallOver.Recording(CallAlone.FINALIZE), parentId = 50)
+        wait("attached") { backend.streams[101] != null }
+        assertEquals(0, errorSounds)
+        assertTrue("forget" in recorder.calls)
+    }
+
+    @Test
+    fun aRecordingThatWasNeverLiveIsMissedAsBefore() = test {
+        live.isOffered = false
+        backend.statusError = apiError(404, """{"error":"Session not found","llm_node_id":101,"user_node_id":100}""")
+        record()
+        turn.stop()
+        wait("failed") { turn.hasError }
+        assertNull(backend.streams[101])
+    }
+
+    // The clock, "Mute", another app
+
+    @Test
+    fun whatIsAnsweredIsNoLongerOnTheClock() = test {
+        record()
+        val along = live.along!!
+        recorder.elapsed = 40.0
+        val first = along.next()
+        recorder.elapsed = 60.0
+        wait("the clock runs") { turn.elapsed == 60.0 }
+        along.answered(before = first)
+        wait("only what has no answer") { turn.elapsed == 20.0 }
+    }
+
+    @Test
+    fun muteIsTheConversationsAlsoWhenItIsAlone() = test {
+        record()
+        turn.mute(true)
+        turn.mute(false)
+        assertEquals(listOf("mute true", "mute false"), live.calls.takeLast(2))
+        live.over(CallOver.Recording(CallAlone.UNTIL_STOP), parentId = 50)
+        turn.mute(true)
+        assertEquals("mute true", live.calls.last())
+        assertFalse("the samples aren't dropped twice", "pause" in recorder.calls)
+    }
+
+    /** Its own recorder's microphone: "Mute" is the pause it always had. */
+    @Test
+    fun muteWithoutTheConversationsMicrophone() = test {
+        live.givesSound = false
+        record()
+        turn.mute(true)
+        assertTrue(turn.isPaused)
+        assertTrue("pause" in recorder.calls)
+        turn.mute(false)
+        assertFalse(turn.isPaused)
+    }
+
+    @Test
+    fun aPhoneCallWhileTheRecordingIsAlone() = test {
+        record()
+        live.over(CallOver.Recording(CallAlone.REFUSED), parentId = 50)
+        live.onTaken!!(true)
+        assertTrue(turn.isInterrupted)
+        assertTrue("sound.interruption" in audio.events)
+        live.onTaken!!(false)
+        assertTrue("the person says when it goes on", turn.isInterrupted)
+        turn.resumeRecording()
+        assertFalse(turn.isInterrupted)
+        live.onHeadsetLost!!()
+        assertTrue(turn.isInterrupted)
+    }
+
+    // Leaving
+
+    /** What has no answer yet is offered the next time, once the server has all of it and says so. */
+    @Test
+    fun leavingALiveRecording() = test {
+        var looked = 0
+        turn.onInterruptedLeft = { looked += 1 }
+        record()
+        val along = live.along!!
+        turn.tearDown()
+        assertEquals(State.IDLE, turn.state)
+        assertTrue("reset" in live.calls)
+        wait("sent") { "all is sent" in live.calls }
+        assertTrue("leave" in recorder.calls)
+        assertTrue("not before the conversation's end says so", backend.released.isEmpty())
+        assertFalse(isFinalized())
+        along.left()
+        wait("offered") { looked == 1 }
+        assertEquals(listOf("sid-1"), backend.released)
+        assertTrue(backend.discarded.isEmpty())
+    }
+
+    /** A piece is still on the phone: it goes on being sent, and the recording isn't given free before. */
+    @Test
+    fun leavingWhileAPieceIsStillHere() = test {
+        recorder.leaveResult = RecordingLeft.Pending("sid-1")
+        var looked = 0
+        turn.onInterruptedLeft = { looked += 1 }
+        record()
+        val along = live.along!!
+        turn.tearDown()
+        wait("sent") { "all is sent" in live.calls }
+        along.left()
+        wait("looked for") { looked == 1 }
+        assertTrue(backend.released.isEmpty())
+        assertTrue(backend.discarded.isEmpty())
+    }
+
+    /** Everything was answered: the server says that nothing of it is left. */
+    @Test
+    fun leavingWithNothingUnanswered() = test {
+        record()
+        val along = live.along!!
+        turn.tearDown()
+        along.discard()
+        wait("gone") { backend.discarded == listOf("sid-1") }
+        assertTrue(backend.released.isEmpty())
+    }
+
+    @Test
+    fun leavingWhileItStarts() = test {
+        backend.startDelay = 0.2
+        turn.live = live
+        turn.start()
+        assertEquals(State.STARTING, turn.state)
+        wait("asked for") { backend.log.isNotEmpty() }
+        turn.tearDown()
+        assertEquals(listOf("press 50", "reset"), live.calls)
+        wait("nothing records into it") { backend.discarded == listOf("sid-1") }
+    }
+}

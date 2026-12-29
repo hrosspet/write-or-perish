@@ -70,6 +70,7 @@ class VoiceRecorderTest {
     private val sources = mutableListOf<FeedSource>()
     private val encoders = mutableListOf<FrameEncoder>()
     private val sent = mutableListOf<Pair<Int, Boolean>>() // index, starts with ftyp
+    private val storeOnly = mutableListOf<String?>()
 
     private fun setup(online: Boolean = true): Pair<ChunkUploader, VoiceRecorder> {
         val uploader = ChunkUploader(root, "KEY", scope).apply { retryDelay = { 1L } }
@@ -80,6 +81,8 @@ class VoiceRecorderTest {
             val index = text.substring(text.indexOf(marker) + marker.length).takeWhile { it.isDigit() }.toInt()
             val start = text.indexOf("\r\n\r\n") + 4
             if (!online) throw java.io.IOException("offline")
+            val only = "name=\"store_only\"\r\n\r\n"
+            storeOnly += if (only in text) text.substringAfter(only).substringBefore("\r\n") else null
             sent += index to (text.substring(start + 4, start + 8) == "ftyp")
             ChunkUploader.UploadAnswer(202, "{}".toByteArray())
         }
@@ -113,6 +116,30 @@ class VoiceRecorderTest {
         uploader.onStorageFull!!.invoke("s7")
         assertEquals(listOf(ChunkUploader.STORAGE_FULL_MESSAGE), limits)
         recorder.stop()
+    }
+
+    /**
+     * A live conversation answers in the pauses: the piece ends there, the next one goes on in
+     * the same stream, and what was recorded before the conversation gave way is marked as it was.
+     */
+    @Test
+    fun aCutEndsThePieceAndTheRecordingGoesOn() = test {
+        val (_, recorder) = setup()
+        recorder.storeOnly = true
+        recorder.start("s8", "http://x/c", firstChunkIndex = 0, elapsedOffset = 0.0)
+        assertEquals("nothing before it", 0, recorder.cut())
+        sources.last().feed(0.5)
+        assertEquals("all so far is before this one", 1, recorder.cut())
+        assertEquals("nothing new", 1, recorder.cut())
+        sources.last().feed(0.5)
+        recorder.storeOnly = false
+        sources.last().feed(0.3)
+        val outcome = recorder.stop()
+        assertEquals("the header stands once", listOf(0 to true, 1 to false), sent.take(2))
+        assertEquals(outcome.produced, sent.size)
+        assertEquals("no sound is lost", 1.3, recorder.elapsed, 0.05)
+        assertEquals("the first piece", "1", storeOnly[0])
+        assertEquals("the last one is written down with the rest", null, storeOnly.last())
     }
 
     @Test

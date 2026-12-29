@@ -184,6 +184,29 @@ class PhoneCallSoundTest {
         assertEquals(listOf("lost", "back"), said)
     }
 
+    /** The recording hears it at once, on the sound's own thread, and nothing while the microphone isn't ours. */
+    @Test
+    fun theRecordingHearsTheSameMicrophone() {
+        var heard = 0
+        sound.onSound = { heard += 1 }
+        sound.start(CallMixer())
+        engines[0].hear()
+        assertEquals(1, heard)
+        engines[0].silenced!!(true)
+        engines[0].hear()
+        assertEquals("the silence of another app's microphone", 1, heard)
+        engines[0].silenced!!(false)
+        sound.hold()
+        engines[0].hear()
+        assertEquals(1, heard)
+        sound.goOn()
+        engines[1].hear()
+        assertEquals(2, heard)
+        sound.stop {}
+        engines[1].hear()
+        assertEquals("after Stop there is nothing", 2, heard)
+    }
+
     /** Both open, and stop again at once, and so on. */
     @Test
     fun tryingAgainHasALimit() {

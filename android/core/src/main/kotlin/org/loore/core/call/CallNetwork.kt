@@ -126,19 +126,26 @@ data class CallSecret(val value: String, val url: String, val since: Double? = n
 /**
  * A key opens connections for five minutes, and an account gets so many in an hour.
  * Every press on Record is a call, so the next one uses the last one's key again
- * while it is good. One per app, in memory only.
+ * while it is good. One per app, in memory only, and never from one account to the next.
  */
 class CallSecrets(private val time: CallTime) {
     private var kept: CallSecret? = null
 
+    /** Raised by every sign-out. Taken when a request goes out: its answer belongs to this sign-in only. */
+    var epoch = 0
+        private set
+
     val isGood: Boolean get() = kept?.since?.let { time.now - it < KEPT_MS } ?: false
 
-    fun keep(secret: CallSecret?): CallSecret? {
+    /** [askedIn]: the [epoch] of the request. Null for an answer that comes after a sign-out: nothing of it is kept. */
+    fun keep(secret: CallSecret?, askedIn: Int): CallSecret? {
+        if (askedIn != epoch) return null
         if (secret != null) kept = secret.copy(since = time.now)
         return kept
     }
 
     fun forget() {
+        epoch += 1
         kept = null
     }
 
@@ -206,21 +213,25 @@ class CallServer(
             if (nodeId != null) put("node_id", nodeId)
             if (secrets.isGood) put("have_secret", true)
         }
+        val epoch = secrets.epoch
         network.post(CallPath.START, body, timeoutMs) { answer ->
-            val started = (answer as? CallAnswer.Ok)?.let { CallStart.of(it.body) }
-            done(started?.copy(secret = secrets.keep(started.secret)))
+            val started = (answer as? CallAnswer.Ok)?.takeIf { epoch == secrets.epoch }?.let { CallStart.of(it.body) }
+            done(started?.copy(secret = secrets.keep(started.secret, epoch)))
         }
     }
 
     /** [refused]: there will be none in a minute either. */
     fun freshSecret(callId: String, done: (secret: CallSecret?, refused: Boolean) -> Unit) {
+        val epoch = secrets.epoch
         network.post(CallPath.SECRET, buildJsonObject { put("call_id", callId) }, 60_000) { answer ->
-            when (answer) {
-                is CallAnswer.Ok -> {
+            when {
+                // Signed out meanwhile.
+                epoch != secrets.epoch -> done(null, true)
+                answer is CallAnswer.Ok -> {
                     val secret = CallSecret.of(answer.body.obj("transcription") ?: answer.body)
-                    done(secret?.let(secrets::keep), false)
+                    done(secret?.let { secrets.keep(it, epoch) }, false)
                 }
-                is CallAnswer.Failed -> done(null, !answer.failure.mayPass || answer.failure.status == 429)
+                answer is CallAnswer.Failed -> done(null, !answer.failure.mayPass || answer.failure.status == 429)
             }
         }
     }

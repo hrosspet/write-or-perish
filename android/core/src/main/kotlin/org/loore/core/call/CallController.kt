@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.loore.core.audio.PcmSource
 import org.loore.core.voice.VoiceLive
+import java.util.Collections
+import java.util.WeakHashMap
 
 /** What the screen shows of the live conversation of a recording. */
 data class LiveState(
@@ -64,6 +66,9 @@ class CallController(
     /** The network of one call: [CallNetwork], and what else is asked of it. */
     interface Net : CallNetwork {
         fun loadSound(url: String, done: (CallLoaded) -> Unit)
+
+        /** Signed out: what is under way ends, nothing more is sent, and no answer comes any more. */
+        fun close()
     }
 
     private val _state = MutableStateFlow(LiveState())
@@ -97,6 +102,12 @@ class CallController(
     )
 
     private val secrets = CallSecrets(time)
+
+    /**
+     * The networks of this sign-in, for its end. Weakly: one that still sends, or waits to
+     * try again, is held by that, and the others have nothing to end.
+     */
+    private val networks: MutableSet<Net> = Collections.newSetFromMap(WeakHashMap())
     private var pressed: Pressed? = null
     private var session: CallSession? = null
     private var sound: CallSound? = null
@@ -151,7 +162,7 @@ class CallController(
             return false
         }
         this.sound = sound
-        val network = makeNetwork()
+        val network = makeNetwork().also { networks += it }
         val server = CallServer(network, time, secrets)
         val starting = CallLater<Result<CallStart>>()
         server.startCall(nodeId, START_MS) { start ->
@@ -342,6 +353,10 @@ class CallController(
         leaving.forEach { it.stopWaiting() }
         leaving.clear()
         calls.forEach { it.drop() }
+        // Also what no conversation waits for any more: a start whose recording never came, an
+        // end that was given up. The next account's sign-in must not go out with it.
+        networks.toList().forEach { it.close() }
+        networks.clear()
         secrets.forget()
         closeSound()
         wave = null

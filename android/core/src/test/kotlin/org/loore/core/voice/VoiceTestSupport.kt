@@ -15,6 +15,10 @@ import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
 import org.loore.core.audio.RecordingLeft
 import org.loore.core.audio.UploadOutcome
+import org.loore.core.call.CallAlone
+import org.loore.core.call.CallAlong
+import org.loore.core.call.CallOutcome
+import org.loore.core.call.CallOver
 import org.loore.core.feature.ToolApproval
 import org.loore.core.json.LooreJson
 import org.loore.core.model.GleanSources
@@ -74,8 +78,11 @@ class FakeVoiceBackend(private val now: () -> Double) : VoiceBackend {
         finalizeError?.let { throw it }
     }
 
+    var statusError: Throwable? = null
+
     override suspend fun sessionStatus(sessionId: String): StreamingSessionStatus {
         log += "status"
+        statusError?.let { throw it }
         return if (statuses.size > 1) statuses.removeAt(0) else statuses[0]
     }
 
@@ -233,6 +240,14 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
         holding = false
     }
 
+    // Not in [calls]: a recording without a live conversation has neither.
+    override var storeOnly = false
+    private var cuts = 0
+    override fun cut(): Int {
+        cuts += 1
+        return cuts
+    }
+
     var resumeError: Exception? = null
 
     override fun pause() {
@@ -364,6 +379,10 @@ class FakeAudio : VoiceAudio {
         events += "activate.record"
     }
 
+    override fun activateForLive() {
+        events += "activate.live"
+    }
+
     override fun activateForReply() {
         events += "activate.reply"
     }
@@ -445,6 +464,61 @@ class FakeAudio : VoiceAudio {
 
     override fun announcementQueued(nodeId: Int, url: String) {
         events += "announcement $nodeId $url"
+    }
+}
+
+/** The live conversation as the turn sees it; the test says how it goes ([over]). */
+class FakeLive : VoiceLive {
+    override var isOffered = true
+    override var hasMicrophone = false
+    override var onNode: ((Int) -> Unit)? = null
+    override var onOver: ((CallOutcome) -> Unit)? = null
+    override var onTaken: ((Boolean) -> Unit)? = null
+    override var onHeadsetLost: (() -> Unit)? = null
+    val calls = mutableListOf<String>()
+
+    /** Whether the phone gives its sound. */
+    var givesSound = true
+    var along: CallAlong? = null
+    private var isOn = false
+
+    override fun press(nodeId: Int?): Boolean {
+        calls += "press $nodeId"
+        hasMicrophone = givesSound
+        return givesSound
+    }
+
+    override fun open(along: CallAlong, nodeId: Int?, entry: String?) {
+        calls += "open $nodeId" + (entry?.let { " $it" } ?: "")
+        this.along = along
+        isOn = true
+    }
+
+    override fun stop(): Boolean {
+        if (isOn) calls += "stop"
+        return isOn
+    }
+
+    override fun mute(on: Boolean) {
+        calls += "mute $on"
+    }
+
+    override fun takeBack() {
+        calls += "take back"
+    }
+
+    /** Left: as the real one, it ends the recording with it. */
+    override fun reset() {
+        calls += "reset"
+        hasMicrophone = false
+        if (isOn) along?.stop { calls += "all is sent" }
+        isOn = false
+    }
+
+    fun over(how: CallOver, node: Int? = null, parentId: Int? = null) {
+        isOn = false
+        if (how !is CallOver.Recording || how.why == CallAlone.FINALIZE) hasMicrophone = false
+        onOver!!(CallOutcome(how, node, parentId))
     }
 }
 

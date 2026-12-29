@@ -5,18 +5,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.loore.core.json.LooreJson
+import org.loore.core.json.bool
 import org.loore.core.json.int
-import org.loore.core.net.ApiEvent
+import org.loore.core.json.string
 
-/** What the app does around a call: starting, the screen, phone calls, headsets, the notification, the end. */
+/** What the app does around the live conversation of a recording: the press, phone calls, headsets, the end. */
 class CallControllerTest {
     private val time = SimulatedTime()
 
     internal class Sound : CallSound {
         override var onFrame: ((ShortArray) -> Unit)? = null
+        override var onSound: ((ShortArray) -> Unit)? = null
         override var onLost: (() -> Unit)? = null
         override var onBack: (() -> Unit)? = null
         var state = "made"
@@ -46,13 +49,35 @@ class CallControllerTest {
         }
     }
 
-    internal class Phone : CallPhone {
-        override var isMicrophoneAllowed = true
-        var asked: ((Boolean) -> Unit)? = null
-        override fun askForMicrophone(done: (Boolean) -> Unit) {
-            asked = done
+    /** The recording that runs along, and what it is told. */
+    internal class Along : CallAlong {
+        override val sessionId = "s1"
+        val told = ArrayList<String>()
+        private var pieces = 0
+        override fun next(): Int {
+            pieces += 1
+            return pieces
         }
 
+        override fun answered(before: Int) {
+            told += "answered before $before"
+        }
+
+        override fun stop(saved: () -> Unit) {
+            told += "stop"
+            saved()
+        }
+
+        override fun left() {
+            told += "left"
+        }
+
+        override fun discard() {
+            told += "discard"
+        }
+    }
+
+    internal class Phone : CallPhone {
         var isOpen = false
         var isTaken = false
         override fun open() {
@@ -76,12 +101,6 @@ class CallControllerTest {
         override var onTaken: ((Boolean) -> Unit)? = null
         override var onPlaces: ((Boolean) -> Unit)? = null
         override var onNetwork: ((String?) -> Unit)? = null
-        val cards = ArrayList<CallCard?>()
-        override fun show(card: CallCard?) {
-            if (cards.lastOrNull() != card || cards.isEmpty()) cards += card
-        }
-
-        override var isExplained = true
     }
 
     private class Socket : CallSocket {
@@ -99,6 +118,9 @@ class CallControllerTest {
 
         val asked = ArrayList<Asked>()
         val sockets = ArrayList<Socket>()
+
+        /** What the connections to the transcription were opened with. */
+        val secrets = ArrayList<String>()
         override fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit) {
             asked += Asked(path, body, done)
         }
@@ -107,10 +129,15 @@ class CallControllerTest {
         override fun follow(replyId: Int, news: (CallStreamNews) -> Unit) = CallStream {}
         override fun socket(url: String, secret: String): CallSocket = Socket().also { socket ->
             sockets += socket
+            secrets += secret
             time.after(10.0) { socket.onMessage?.invoke("""{"type":"session.created"}""") }
         }
 
         override fun loadSound(url: String, done: (CallLoaded) -> Unit) = done(CallLoaded.Samples(FloatArray(2400)))
+        var isClosed = false
+        override fun close() {
+            isClosed = true
+        }
 
         fun answer(path: String, body: String) = take(path).done(CallAnswer.Ok(LooreJson.parseObject(body)))
         fun refuse(path: String, status: Int?, body: String = "{}") =
@@ -122,154 +149,311 @@ class CallControllerTest {
     private val phone = Phone()
     private var net = Net(time)
     private val said = ArrayList<String>()
+    private val outcomes = ArrayList<CallOutcome>()
+    private var along = Along()
     private val call = CallController(time, phone, makeNetwork = { Net(time).also { net = it } }).apply {
         willStart = { said += "other sound stops" }
-        didEnd = { said += "over at $it" }
-        openThread = { said += "thread $it" }
-        signOut = { said += "sign out" }
+        onFinished = { said += "all is sent" }
+        onOver = { outcomes += it }
+        onTaken = { said += if (it) "taken" else "free" }
+        onHeadsetLost = { said += "headset lost" }
     }
-    private val screen get() = call.screen.value
+    private val live get() = call.state.value
 
     private val started = """{"call_id":"c1","transcription":{"value":"key","url":"ws://127.0.0.1/t"}}"""
 
+    /** Record is pressed, and it records; the server has not answered yet. */
+    private fun record() {
+        assertTrue(call.press(7))
+        along = Along()
+        call.open(along, 7, null)
+    }
+
     private fun goLive() {
-        call.appeared(7)
-        call.start()
+        record()
         net.answer(CallPath.START, started)
-        assertEquals(CallScreenState.Phase.LIVE, screen.phase)
+        assertEquals(LiveState.Phase.LIVE, live.phase)
     }
 
+    /** The recording goes on without the conversation. */
+    private fun goOnAlone() {
+        record()
+        net.refuse(CallPath.START, 403, """{"code":"live_call_off"}""")
+        assertEquals(CallOver.Recording(CallAlone.REFUSED), outcomes.single().how)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        said.clear()
+    }
+
+    // The press
+
     @Test
-    fun aPressStartsTheCallAndALinkDoesNot() {
-        call.appeared(null)
-        assertEquals("a link", CallScreenState.Phase.BEFORE, screen.phase)
-        call.closed()
-        call.press()
-        time.pass(6000.0)
-        call.appeared(null)
-        assertEquals("an old press", CallScreenState.Phase.BEFORE, screen.phase)
-        call.closed()
-        phone.isExplained = false
-        call.press()
-        call.appeared(null)
-        assertEquals("the first call is explained", CallScreenState.Phase.BEFORE, screen.phase)
-        call.closed()
-        phone.isExplained = true
-        call.press()
-        call.appeared(7)
-        assertEquals(CallScreenState.Phase.STARTING, screen.phase)
-        assertEquals(7, net.asked.single().body.int("node_id"))
+    fun aPressTakesTheMicrophoneAndAsksTheServerAtOnce() {
+        assertTrue(call.press(7))
         assertEquals(listOf("other sound stops"), said)
-        assertEquals(CallCard("Starting"), phone.cards.last())
-    }
-
-    @Test
-    fun theMicrophoneIsAskedForFirst() {
-        phone.isMicrophoneAllowed = false
-        call.appeared(null)
-        call.start()
-        assertTrue(screen.asksForMicrophone)
-        assertTrue("no paid key before it is there", net.asked.isEmpty())
-        phone.asked!!(false)
-        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
-        assertEquals(CallProblem.Help.PHONE_SETTINGS, screen.problem?.help)
-        assertFalse(phone.isOpen)
-        call.start()
-        phone.asked!!(true)
+        assertTrue(phone.isOpen)
+        assertEquals("on", phone.sound.state)
+        assertEquals("before the recording has its session", 7, net.asked.single().body.int("node_id"))
+        assertEquals(LiveState.Phase.STARTING, live.phase)
+        assertTrue(call.hasMicrophone)
         net.answer(CallPath.START, started)
-        assertEquals(CallScreenState.Phase.LIVE, screen.phase)
-        assertNull(screen.problem)
-    }
-
-    @Test
-    fun whyACallHasNotStarted() {
-        call.appeared(null)
-        call.isRecording = { true }
-        call.start()
-        assertEquals(CallController.RECORDING_TEXT, screen.problem?.text)
-        call.isRecording = { false }
-
-        phone.isTaken = true
-        call.start()
-        assertEquals(CallController.NO_MICROPHONE_TEXT, screen.problem?.text)
-        assertNull("the notification goes", phone.cards.last())
-        phone.isTaken = false
-
-        call.start()
-        net.refuse(CallPath.START, null)
-        assertEquals(CallController.UNREACHABLE_TEXT, screen.problem?.text)
-        assertFalse(phone.isOpen)
-        assertNull(phone.cards.last())
-
-        call.start()
-        net.refuse(CallPath.START, 403, """{"code":"ai_usage_none","error":"AI usage is off here."}""")
-        assertEquals(CallProblem("AI usage is off here.", CallProblem.Help.ACCOUNT_SETTINGS), screen.problem)
-    }
-
-    @Test
-    fun whatAStartStillBringsAfterItWasLeftIsIgnored() {
-        call.appeared(null)
-        call.start()
-        call.closed()
-        assertFalse(phone.isOpen)
-        net.answer(CallPath.START, started)
-        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
-        assertTrue(net.sockets.isEmpty())
-        assertNull(phone.cards.last())
-    }
-
-    @Test
-    fun theThreadOpensAfterEnd() {
-        goLive()
+        assertTrue("nothing is said about it before it records", outcomes.isEmpty())
+        call.open(along, 7, null)
+        assertEquals(LiveState.Phase.LIVE, live.phase)
+        assertEquals(CallPicture.State.LISTENING, live.picture?.state)
         assertNotNull(call.wave)
-        assertEquals(CallCard("Listening"), phone.cards.last())
-        call.end()
+        assertEquals(1, net.sockets.size)
+    }
+
+    @Test
+    fun withoutThePhonesSoundThereIsOnlyTheRecording() {
+        phone.isTaken = true
+        assertFalse(call.press(7))
+        assertFalse(call.hasMicrophone)
+        assertNull(call.microphone())
+        assertFalse(phone.isOpen)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertTrue("no paid key for it", net.asked.isEmpty())
+        assertFalse("Stop is the recording's", call.stop())
+    }
+
+    /** The recording has the same sound, from the press on, twice as many samples a second. */
+    @Test
+    fun theRecordingHearsWhatTheConversationHears() {
+        assertTrue(call.press(null))
+        val heard = ArrayList<Short>()
+        val microphone = call.microphone()!!
+        microphone.onBuffer = { samples, count -> heard += samples.take(count) }
+        microphone.start()
+        phone.sound.onSound!!(shortArrayOf(100, 200))
+        phone.sound.onSound!!(shortArrayOf(400))
+        assertEquals("nothing jumps between two frames", listOf<Short>(50, 100, 150, 200, 300, 400), heard)
+        microphone.stop()
+        assertNull(phone.sound.onSound)
+    }
+
+    // Without the conversation
+
+    @Test
+    fun aRefusedStartLeavesTheMicrophoneToTheRecording() {
+        goOnAlone()
+        assertEquals("where it goes on", 7, outcomes.single().parentId)
+        assertTrue(call.hasMicrophone)
+        assertTrue(phone.isOpen)
+        assertEquals("on", phone.sound.state)
+        assertFalse("the recording goes on", "stop" in along.told)
+        assertTrue(net.sockets.isEmpty())
+        assertFalse("Stop is the recording's", call.stop())
+        call.reset()
+        assertEquals("stopped", phone.sound.state)
+        assertFalse(phone.isOpen)
+        assertFalse(call.hasMicrophone)
+    }
+
+    @Test
+    fun aServerThatTakesTooLongHasNotStartedIt() {
+        record()
+        time.pass(CallController.START_MS - 100.0)
+        assertTrue(outcomes.isEmpty())
+        time.pass(200.0)
+        assertEquals(CallOver.Recording(CallAlone.REFUSED), outcomes.single().how)
+        net.answer(CallPath.START, started)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertTrue(net.sockets.isEmpty())
+    }
+
+    @Test
+    fun aPhoneCallWhileTheRecordingIsAlone() {
+        goOnAlone()
+        phone.isTaken = true
+        phone.onTaken!!(true)
+        assertEquals(listOf("taken"), said)
+        assertEquals("held", phone.sound.state)
+        assertThrows(IllegalStateException::class.java) { call.takeBack() }
+        phone.isTaken = false
+        phone.onTaken!!(false)
+        assertEquals("the person says when it goes on", listOf("taken", "free"), said)
+        assertEquals("held", phone.sound.state)
+        call.takeBack()
+        assertEquals("on", phone.sound.state)
+        assertNull(live.held)
+    }
+
+    @Test
+    fun theHeadsetGoesWhileTheRecordingIsAlone() {
+        phone.place = CallPlace.headset("Buds", 3)
+        goOnAlone()
+        phone.place = CallPlace.PHONE
+        phone.onPlaces!!(false)
+        assertEquals(listOf("headset lost"), said)
+        assertNull("Loore says nothing aloud here", live.held)
+    }
+
+    @Test
+    fun mutedItStaysMutedWhenTheRecordingGoesOnAlone() {
+        record()
+        call.mute(true)
+        net.refuse(CallPath.START, null)
+        assertTrue(live.isMuted)
+        assertTrue(phone.sound.isMuted)
+        call.mute(false)
+        assertFalse(phone.sound.isMuted)
+        call.reset()
+        call.press(7)
+        assertFalse(live.isMuted)
+    }
+
+    // The end
+
+    @Test
+    fun stopWithNothingUnanswered() {
+        goLive()
+        assertTrue(call.stop())
         assertEquals("the microphone goes off with the press", "stopped", phone.sound.state)
         assertFalse(phone.isOpen)
-        assertEquals("Ending", phone.cards.last()?.word)
-        time.pass(3000.0)
-        net.answer(CallPath.END, "{}")
-        assertEquals(listOf("other sound stops", "over at 7", "thread 7"), said)
-        assertNull("everything is sent", phone.cards.last())
-        assertFalse(net.sockets.single().isOpen)
+        assertEquals(CallOver.Ended(CallEndReason.STOPPED), outcomes.single().how)
+        assertEquals(LiveState.Phase.OFF, live.phase)
         assertNull(call.wave)
+        assertFalse(net.sockets.single().isOpen)
+        assertTrue("its end is on its way", call.isFinishing)
+        assertEquals("s1", net.asked.single().body.string("session"))
+        net.answer(CallPath.END, "{}")
+        assertFalse(call.isFinishing)
+        assertEquals("all is sent", said.last())
+        assertEquals("the server has dropped the recording", listOf("stop"), along.told)
     }
 
     @Test
-    fun anotherEndStaysOnTheScreen() {
+    fun threeQuietMinutes() {
         goLive()
         time.pass(CallRules.NOBODY_SPOKE_MS + 5000)
-        net.answer(CallPath.END, "{}")
-        assertEquals(CallScreenState.Phase.OVER, screen.phase)
-        assertEquals(CallEndReason.QUIET, screen.over?.reason)
-        assertEquals(listOf("other sound stops", "over at 7"), said)
-        // "Start again" goes on in the same thread.
-        call.start()
-        assertEquals(7, net.asked.single().body.int("node_id"))
+        assertEquals(CallOver.Ended(CallEndReason.QUIET), outcomes.single().how)
+        assertFalse(phone.isOpen)
     }
+
+    @Test
+    fun theScreenIsLeft() {
+        goLive()
+        call.reset()
+        assertEquals("stopped", phone.sound.state)
+        assertTrue("nobody asks how it went on", outcomes.isEmpty())
+        assertEquals(listOf("stop"), along.told)
+        assertTrue("the app stays awake", call.isFinishing)
+        net.answer(CallPath.END, """{"recording":true}""")
+        assertEquals("it can be offered", listOf("stop", "left"), along.told)
+        assertFalse(call.isFinishing)
+
+        // Before the recording has its session.
+        call.press(7)
+        call.reset()
+        assertFalse(phone.isOpen)
+        net.answer(CallPath.START, started)
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertTrue(net.sockets.isEmpty())
+    }
+
+    @Test
+    fun signedOutNothingMoreIsSent() {
+        goLive()
+        call.signedOut()
+        assertEquals(LiveState.Phase.OFF, live.phase)
+        assertFalse(phone.isOpen)
+        assertFalse(call.isFinishing)
+        assertTrue("for nobody", net.asked.isEmpty())
+        assertTrue(outcomes.isEmpty())
+    }
+
+    private val firstAccounts = """{"call_id":"c1","transcription":{"value":"first","url":"ws://127.0.0.1/t"}}"""
+
+    /**
+     * The answer to the start is still on its way when the person signs out, and it comes
+     * before another account speaks on this phone: that one starts with its own secret.
+     */
+    @Test
+    fun signedOutWhileTheStartsAnswerIsOnItsWay() {
+        record()
+        val first = net
+        call.signedOut()
+        assertTrue("its request ends", first.isClosed)
+        first.answer(CallPath.START, firstAccounts)
+
+        record()
+        assertNull("it has none yet", net.asked.single().body.bool("have_secret"))
+        net.answer(CallPath.START, """{"call_id":"c2","transcription":{"value":"second","url":"ws://127.0.0.1/t"}}""")
+        assertEquals(listOf("second"), net.secrets)
+
+        call.reset()
+        record()
+        assertEquals("its own is used again", true, net.asked.single().body.bool("have_secret"))
+        net.answer(CallPath.START, """{"call_id":"c3"}""")
+        assertEquals(listOf("second"), net.secrets)
+    }
+
+    /** It comes only when the other account has pressed Record, and the server sends that one no secret of its own. */
+    @Test
+    fun theAnswerOfTheFirstAccountComesDuringTheSecondOnes() {
+        record()
+        val first = net
+        call.signedOut()
+        record()
+        first.answer(CallPath.START, firstAccounts)
+        assertEquals("nothing starts with it", LiveState.Phase.STARTING, live.phase)
+        net.answer(CallPath.START, """{"call_id":"c2"}""")
+        assertTrue(net.secrets.isEmpty())
+        assertTrue("it asks for its own", net.asked.any { it.path == CallPath.SECRET })
+    }
+
+    /** The same for a secret that a conversation asked for later. */
+    @Test
+    fun signedOutWhileAFreshSecretIsOnItsWay() {
+        val secrets = CallSecrets(time)
+        val server = CallServer(net, time, secrets)
+        val got = ArrayList<Pair<CallSecret?, Boolean>>()
+        server.freshSecret("c1") { secret, refused -> got += secret to refused }
+        secrets.forget()
+        net.answer(CallPath.SECRET, """{"value":"first","url":"ws://127.0.0.1/t"}""")
+        assertEquals(listOf(null to true), got)
+        assertFalse(secrets.isGood)
+
+        server.freshSecret("c2") { secret, refused -> got += secret to refused }
+        net.answer(CallPath.SECRET, """{"value":"second","url":"ws://127.0.0.1/t"}""")
+        assertEquals("second", got.last().first?.value)
+        assertTrue(secrets.isGood)
+    }
+
+    /** Pressed and left before it recorded: nobody waits for that start, and signing out ends it. */
+    @Test
+    fun signingOutEndsAlsoAStartThatWasLeft() {
+        call.press(7)
+        val left = net
+        call.reset()
+        call.signedOut()
+        assertTrue(left.isClosed)
+    }
+
+    // Phone calls
 
     @Test
     fun aPhoneCallThatIsTakenAndIsOver() {
         goLive()
         call.mute(true)
         assertTrue(phone.sound.isMuted)
-        assertEquals(CallCard("Muted", isMuted = true), phone.cards.last())
+        assertEquals(CallPicture.State.MUTED, live.picture?.state)
         call.mute(false)
 
         phone.isTaken = true
         phone.onTaken!!(true)
-        assertEquals(CallController.HELD_TEXT, screen.held)
+        assertEquals(CallController.HELD_TEXT, live.held)
         assertEquals("held", phone.sound.state)
-        assertEquals(CallCard("No microphone", isHeld = true), phone.cards.last())
+        assertEquals(CallPicture.State.NO_MICROPHONE, live.picture?.state)
         assertFalse("while it goes on, Continue can't", call.goOn())
         call.appBecameActive()
-        assertNotNull(screen.held)
+        assertNotNull(live.held)
 
         phone.isTaken = false
         phone.onTaken!!(false)
-        assertNull(screen.held)
+        assertNull(live.held)
         assertEquals("on", phone.sound.state)
-        assertEquals("Listening", phone.cards.last()?.word)
+        assertEquals(CallPicture.State.LISTENING, live.picture?.state)
     }
 
     /** Android says that the phone call is over a moment before it gives the sound to anybody. */
@@ -279,12 +463,12 @@ class CallControllerTest {
         phone.isTaken = true
         phone.onTaken!!(true)
         phone.onTaken!!(false)
-        assertNotNull(screen.held)
+        assertNotNull(live.held)
         time.pass(700.0)
-        assertNotNull(screen.held)
+        assertNotNull(live.held)
         phone.isTaken = false
         time.pass(400.0)
-        assertNull("it goes on by itself", screen.held)
+        assertNull("it goes on by itself", live.held)
         assertEquals("on", phone.sound.state)
 
         // It is taken again meanwhile: then nobody tries.
@@ -294,18 +478,31 @@ class CallControllerTest {
         phone.onTaken!!(true)
         phone.isTaken = false
         time.pass(20_000.0)
-        assertNotNull(screen.held)
+        assertNotNull(live.held)
         assertTrue(call.goOn())
     }
 
     @Test
-    fun aPhoneCallWhileTheCallBegins() {
-        call.appeared(null)
-        call.start()
+    fun aPhoneCallWhileItBegins() {
+        assertTrue(call.press(7))
         phone.onTaken!!(true)
+        call.open(along, 7, null)
         net.answer(CallPath.START, started)
-        assertEquals(CallPicture.State.NO_MICROPHONE, screen.picture?.state)
-        assertEquals(CallController.HELD_TEXT, screen.picture?.blocked)
+        assertEquals(CallPicture.State.NO_MICROPHONE, live.picture?.state)
+        assertEquals(CallController.HELD_TEXT, live.held)
+    }
+
+    /** The person talks on the phone for longer than nobody has to speak. */
+    @Test
+    fun aLongPhoneCallEndsIt() {
+        goLive()
+        phone.onTaken!!(true)
+        time.pass(170_000.0)
+        assertNotNull(live.held)
+        time.pass(15_000.0)
+        assertEquals(CallOver.Ended(CallEndReason.QUIET), outcomes.single().how)
+        assertFalse(phone.isOpen)
+        assertFalse(call.goOn())
     }
 
     /** Without an earpiece a headset's end doesn't make Loore speak aloud. */
@@ -313,20 +510,20 @@ class CallControllerTest {
     fun onlyTheLoudspeakerIsLeft() {
         phone.place = CallPlace.headset("Buds", 3)
         goLive()
-        assertEquals(CallPlace.Kind.HEADSET, screen.place.kind)
+        assertEquals(CallPlace.Kind.HEADSET, live.place.kind)
         phone.places = listOf(CallPlace.SPEAKER)
         phone.onPlaces!!(true)
-        assertEquals(CallController.ONLY_ALOUD_TEXT, screen.held)
+        assertEquals(CallController.ONLY_ALOUD_TEXT, live.held)
         call.appBecameActive()
         phone.onTaken!!(false)
-        assertNotNull("only the person's press goes on aloud", screen.held)
+        assertNotNull("only the person's press goes on aloud", live.held)
         assertTrue(call.goOn())
-        assertEquals(CallPlace.SPEAKER, screen.place)
+        assertEquals(CallPlace.SPEAKER, live.place)
 
         phone.onPlaces!!(true)
         phone.place = CallPlace.headset("Buds", 4)
         phone.onPlaces!!(false)
-        assertNull("the headset is back", screen.held)
+        assertNull("the headset is back", live.held)
     }
 
     /** It goes while a phone call has the sound: then only the person's press goes on aloud. */
@@ -339,26 +536,26 @@ class CallControllerTest {
             phone.onTaken!!(on)
         }
         phoneCall(true)
-        assertEquals(CallController.HELD_TEXT, screen.held)
+        assertEquals(CallController.HELD_TEXT, live.held)
         phone.places = listOf(CallPlace.SPEAKER)
         phone.onPlaces!!(true)
-        assertEquals(CallController.ONLY_ALOUD_TEXT, screen.held)
+        assertEquals(CallController.ONLY_ALOUD_TEXT, live.held)
         phoneCall(false)
         call.appBecameActive()
         time.pass(20_000.0)
-        assertNotNull(screen.held)
+        assertNotNull(live.held)
         assertEquals("held", phone.sound.state)
         assertTrue(call.goOn())
-        assertEquals(CallPlace.SPEAKER, screen.place)
+        assertEquals(CallPlace.SPEAKER, live.place)
 
         // It is back before the phone call is over.
         phone.place = CallPlace.headset("Buds", 3)
         phoneCall(true)
         phone.onPlaces!!(true)
         phone.onPlaces!!(false)
-        assertEquals("the reason is the phone call again", CallController.HELD_TEXT, screen.held)
+        assertEquals("the reason is the phone call again", CallController.HELD_TEXT, live.held)
         phoneCall(false)
-        assertNull(screen.held)
+        assertNull(live.held)
     }
 
     /** The phone call is over, the sound isn't given yet, and in this moment the headset goes. */
@@ -372,71 +569,8 @@ class CallControllerTest {
         phone.onPlaces!!(true)
         phone.isTaken = false
         time.pass(20_000.0)
-        assertEquals(CallController.ONLY_ALOUD_TEXT, screen.held)
+        assertEquals(CallController.ONLY_ALOUD_TEXT, live.held)
         assertEquals("held", phone.sound.state)
-    }
-
-    @Test
-    fun theLastWordsAreSentWhenTheScreenIsLeftOrTheAppIsSwipedAway() {
-        goLive()
-        call.closed()
-        assertEquals("stopped", phone.sound.state)
-        assertEquals("over at 7", said.last())
-        assertEquals("the notification waits for them", "Ending", phone.cards.last()?.word)
-        assertTrue(phone.cards.last()!!.isEnding)
-        time.pass(3000.0)
-        net.answer(CallPath.END, "{}")
-        assertTrue("sent once", net.asked.isEmpty())
-        assertNull(phone.cards.last())
-
-        goLive()
-        call.appCloses()
-        assertEquals("stopped", phone.sound.state)
-        assertEquals("Ending", phone.cards.last()?.word)
-        time.pass(3000.0)
-        assertEquals("an ordinary end", 1, net.asked.count { it.path == CallPath.END })
-        net.answer(CallPath.END, "{}")
-        assertNull(phone.cards.last())
-        assertEquals(CallEndReason.LEAVE, screen.over?.reason)
-    }
-
-    @Test
-    fun aCallThatOnlyStartsDoesNotBeginAfterTheAppIsSwipedAway() {
-        call.appeared(7)
-        call.start()
-        call.appCloses()
-        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
-        assertFalse(phone.isOpen)
-        assertNull(phone.cards.last())
-        net.answer(CallPath.START, started)
-        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
-        assertTrue(net.sockets.isEmpty())
-
-        phone.isMicrophoneAllowed = false
-        call.start()
-        call.appCloses()
-        assertFalse(screen.asksForMicrophone)
-        phone.asked!!(true)
-        assertEquals("the answer comes too late", CallScreenState.Phase.BEFORE, screen.phase)
-        assertFalse(phone.isOpen)
-    }
-
-    @Test
-    fun signingOutWaitsForWordsThatAreNowhereElse() {
-        assertFalse(call.waitsWithSignOut(ApiEvent.Unauthorized()))
-        goLive()
-        assertTrue(call.waitsWithSignOut(ApiEvent.Unauthorized()))
-        call.closed()
-        assertEquals("sign out", said.last())
-        said.clear()
-
-        goLive()
-        call.signedOut()
-        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
-        assertNull(screen.nodeId)
-        assertNull(phone.cards.last())
-        assertTrue("nothing is sent for nobody", net.asked.isEmpty())
-        assertFalse(phone.isOpen)
     }
 
     @Test
@@ -456,6 +590,6 @@ class CallControllerTest {
         time.pass(1000.0)
         assertEquals("another way needs another connection", 2, net.sockets.size)
         assertFalse(net.sockets.first().isOpen)
-        assertEquals(CallPicture.State.LISTENING, screen.picture?.state)
+        assertEquals(CallPicture.State.LISTENING, live.picture?.state)
     }
 }

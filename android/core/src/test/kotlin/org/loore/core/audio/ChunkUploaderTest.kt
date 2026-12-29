@@ -85,6 +85,7 @@ class ChunkUploaderTest {
         assertTrue(first.contains("name=\"chunk\"; filename=\"chunk_0.mp4\"\r\nContent-Type: audio/mp4"))
         assertTrue(first.contains("name=\"mime_type\"\r\n\r\naudio/mp4"))
         assertTrue("every chunk carries this phone's key", first.contains("name=\"device_key\"\r\n\r\n$key"))
+        assertFalse("without a live conversation nothing is said of one", bodies.any { it.contains("store_only") })
         assertEquals("stored chunks leave no files behind", listOf("manifest.json"), files("s1"))
         u.forget("s1")
         assertFalse(File(root, "s1").exists())

@@ -1,5 +1,9 @@
 package org.loore.app
 
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -26,6 +30,7 @@ import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.voice.VoiceScreen
 import org.loore.app.feature.voice.VoiceScreenContent
 import org.loore.app.feature.voice.VoiceScreenState
+import org.loore.core.call.CallAlone
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.QueueChapter
 import org.loore.core.audio.QueueEngine
@@ -118,6 +123,8 @@ class VoiceScreenTest {
         override fun start(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) = Unit
         override fun startHoldingChunks(sessionId: String, uploadUrl: String, firstChunkIndex: Int, elapsedOffset: Double) = Unit
         override fun releaseHeldChunks(firstChunkIndex: Int) = Unit
+        override var storeOnly = false
+        override fun cut() = 0
         override fun pause() = Unit
         override fun resume() = Unit
         override fun interrupt() = Unit
@@ -144,6 +151,7 @@ class VoiceScreenTest {
     private class Audio : VoiceAudio {
         override val queue: VoiceQueue = Queue()
         override fun activateForRecording() = Unit
+        override fun activateForLive() = Unit
         override fun activateForReply() = Unit
         override fun reactivate() = Unit
         override fun switchToPlayback() = Unit
@@ -275,6 +283,32 @@ class VoiceScreenTest {
         compose.onNodeWithText("00:42").assertIsDisplayed()
         compose.onNodeWithTag("voice.stop").assertIsDisplayed()
         compose.onNodeWithTag("voice.record").assertDoesNotExist()
+    }
+
+    /** An account that speaks live has its own screen while it records, and only then. */
+    @Test
+    fun aLiveRecordingHasItsOwnScreen() {
+        var turn by mutableStateOf(VoiceTurnController.Snapshot())
+        val model = model()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                VoiceScreenContent(state(turn = turn), model, level = 0.5f, live = { _, question -> Text("live: $question") })
+            }
+        }
+        compose.onNodeWithTag("voice.record").assertIsDisplayed()
+        compose.onNodeWithText("live: What's on your mind?").assertDoesNotExist()
+        for (now in listOf(
+            VoiceTurnController.Snapshot(state = State.RECORDING, isLive = true),
+            VoiceTurnController.Snapshot(state = State.STOPPING, isLive = true),
+            VoiceTurnController.Snapshot(state = State.RECORDING, alone = CallAlone.LOST),
+        )) {
+            compose.runOnIdle { turn = now }
+            compose.onNodeWithText("live: What's on your mind?").assertIsDisplayed()
+            compose.onNodeWithTag("voice.elapsed").assertDoesNotExist()
+        }
+        compose.runOnIdle { turn = VoiceTurnController.Snapshot(state = State.RECORDING, elapsed = 42.0) }
+        compose.onNodeWithText("live: What's on your mind?").assertDoesNotExist()
+        compose.onNodeWithTag("voice.elapsed").assertIsDisplayed()
     }
 
     @Test
