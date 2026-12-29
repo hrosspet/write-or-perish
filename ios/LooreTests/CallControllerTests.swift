@@ -680,6 +680,116 @@ final class CallControllerTests: XCTestCase {
         XCTAssertFalse(sounds[0].isOn)
     }
 
+    // MARK: Between the press on Record and the server's answer
+
+    private func buffer(_ count: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+        buffer.frameLength = count
+        return buffer
+    }
+
+    /// The server opens the recording after four seconds (staging, 29 December 2026).
+    /// What was said since the press is in the recording and in the conversation.
+    func testASlowServerCostsNoWord() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        var heard: [AVAudioFrameCount] = []
+        microphone.onBuffer = { heard.append($0.frameLength) }
+        for i in 1...40 { sounds[0].outlet.give(try buffer(AVAudioFrameCount(4800 + i))) }
+        networks[0].sentences = ["I called my sister this morning."]
+        try hear(voice: true, 1500)
+        try hear(voice: false, 2500)
+        XCTAssertEqual(networks[0].sent, 0)
+
+        along = Along("recording", microphone)
+        try microphone.start()
+        XCTAssertEqual(heard, (1...40).map { AVAudioFrameCount(4800 + $0) }, "all of it, in its order")
+        sounds[0].outlet.give(try buffer(1))
+        XCTAssertEqual(heard.last, 1, "and what comes now after it")
+        call.open(along: along, nodeId: 7, entry: nil)
+        time.pass(700)
+        XCTAssertEqual(call.phase, .live)
+        XCTAssertGreaterThan(networks[0].sent, 0)
+        XCTAssertEqual(call.picture?.words, "I called my sister this morning.")
+        try hear(voice: false, 600)
+        XCTAssertTrue(networks[0].arrived.contains { $0.text == "I called my sister this morning." },
+                      "the pause was long enough already: Loore answers")
+    }
+
+    /// Words from before the recording was open that never got a transcription: Stop
+    /// notices that they are missing, and the recording answers.
+    func testWordsFromBeforeTheOpeningAreMissedAtStop() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: nil))
+        networks[0].sentences = []
+        try hear(voice: true, 2500)
+        along = Along("recording", microphone)
+        call.open(along: along, nodeId: nil, entry: nil)
+        try hear(voice: false, 100)
+        XCTAssertTrue(call.stop())
+        time.pass(5000)
+        XCTAssertEqual(overs.map(\.how), [.recording(.finalize)])
+    }
+
+    /// It never opens it: the microphone goes off, and nothing of it is kept for the next.
+    func testARecordingThatNeverOpensLeavesNothing() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: nil))
+        sounds[0].outlet.give(try buffer(4800))
+        try hear(voice: true, 4000)
+        call.reset()
+        XCTAssertFalse(sounds[0].isOn)
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(networks[0].arrived.contains { !$0.text.isEmpty })
+        XCTAssertEqual(overs, [])
+
+        var heard = 0
+        microphone.onBuffer = { _ in heard += 1 }
+        let next = try XCTUnwrap(call.press(nodeId: nil))
+        next.onBuffer = { _ in heard += 1 }
+        try next.start()
+        along = Along("recording", next)
+        call.open(along: along, nodeId: nil, entry: nil)
+        time.pass(1000)
+        XCTAssertEqual(heard, 0)
+        XCTAssertEqual(networks[1].sent, 0)
+    }
+
+    /// Stop while the server still opens it: the microphone goes off at once, and what was
+    /// said gets its answer.
+    func testStopBeforeTheRecordingIsOpen() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        var heard = 0
+        microphone.onBuffer = { _ in heard += 1 }
+        sounds[0].outlet.give(try buffer(4800))
+        networks[0].sentences = ["I called my sister this morning."]
+        try hear(voice: true, 1500)
+        call.stopEarly()
+        XCTAssertFalse(sounds[0].isOn)
+        time.pass(3000)
+        call.appBecameActive()
+        XCTAssertFalse(sounds[0].isOn, "it stays off")
+
+        along = Along("recording", microphone)
+        try microphone.start()
+        XCTAssertEqual(heard, 1)
+        call.open(along: along, nodeId: 7, entry: nil)
+        XCTAssertNotEqual(call.picture?.state, .noMicrophone)
+        XCTAssertTrue(call.stop())
+        time.pass(3000)
+        XCTAssertEqual(overs.count, 1)
+        guard case .answered? = overs.first?.how else { return XCTFail("\(overs)") }
+        XCTAssertEqual(networks[0].timesArrived("I called my sister this morning."), 1)
+    }
+
+    func testTheKeptSoundHasALimit() throws {
+        let outlet = CallOutlet()
+        for i in 1...2000 { outlet.give(try buffer(AVAudioFrameCount(4800 + i))) }
+        var heard: [AVAudioFrameCount] = []
+        outlet.set { heard.append($0.frameLength) }
+        XCTAssertEqual(heard.first, 4801, "the beginning stays")
+        let seconds = heard.reduce(0.0) { $0 + Double($1) / 48000 }
+        XCTAssertEqual(seconds, CallOutlet.longestKept, accuracy: 0.2)
+    }
+
     // MARK: A microphone that brings nothing from the start
 
     func testTheMicrophoneBringsNothingAndTheServerIsQuick() async throws {

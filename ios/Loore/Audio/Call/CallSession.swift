@@ -403,8 +403,18 @@ final class CallSession {
 
     // MARK: The microphone
 
-    /// 20 ms of the microphone's sound (`CallVoice.frame` samples).
-    func frame(_ samples: [Int16]) {
+    /// What the microphone brought since the press on Record, before there was a
+    /// recording for a conversation to run along with.
+    func begin(with early: [[Int16]]) {
+        guard !early.isEmpty else { return }
+        engine.heard(since: time.now - Double(early.count) * CallVoice.frameMs)
+        for (i, samples) in early.enumerated() {
+            frame(samples, ago: Double(early.count - 1 - i) * CallVoice.frameMs)
+        }
+    }
+
+    /// 20 ms of the microphone's sound (`CallVoice.frame` samples), heard `ago` ms ago.
+    func frame(_ samples: [Int16], ago: Double = 0) {
         if isOver || isDeaf { return }
         frames += 1
         if !isMuted {
@@ -413,7 +423,8 @@ final class CallSession {
             let change = detector.push(meter.level(samples), toneMeter.tone(samples))
             drawVoice(detector.voice && (detector.sure || !isLoore), change)
             if let change {
-                dispatch(change.voice ? .sound(since: change.since, sure: change.sure) : .silence(since: change.since))
+                let since = change.since + ago
+                dispatch(change.voice ? .sound(since: since, sure: change.sure) : .silence(since: since))
             }
             if isOver { return }
             for frame in gate.push(samples, detector.voice, since: change?.from ?? 0) {

@@ -228,6 +228,13 @@ final class CallEngine {
         heldSince = now
     }
 
+    /// Only here, not in the web's: the phone's microphone is on before the recording is
+    /// open, and what was said since then counts as said in this conversation.
+    func heard(since: Double) {
+        passedAt = min(passedAt, since)
+        heldSince = min(heldSince, since)
+    }
+
     private func command(_ command: CallCommand) { out.append(command) }
 
     private var allSegments: [Segment] { segments.values.sorted { $0.number < $1.number } }

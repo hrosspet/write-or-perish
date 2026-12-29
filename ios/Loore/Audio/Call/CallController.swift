@@ -70,6 +70,11 @@ final class CallController: VoiceLive {
     /// So often in a row. INTRODUCED HEURISTIC: after two the recordings of this start of
     /// the app begin with the ordinary microphone, so that no first words are lost.
     @ObservationIgnored private var gaveUp = 0
+    /// What the microphone brought between the press on Record and `open`.
+    @ObservationIgnored private var early: [[Int16]] = []
+    /// Stop came before `open`: the microphone is off since then.
+    @ObservationIgnored private var hasStoppedEarly = false
+    @ObservationIgnored private let timeToOpen = CallBackgroundTime()
 
     /// Every recording of this account is a live conversation.
     @ObservationIgnored var isOffered: () -> Bool = { false }
@@ -154,6 +159,10 @@ final class CallController: VoiceLive {
             self.sound = sound
             sound.onGaveUp = { [weak self, weak sound] in
                 if let self, let sound, self.sound === sound { self.takeOrdinaryMicrophone() }
+            }
+            sound.onFrame = { [weak self] in
+                guard let self, Double(self.early.count) * CallVoice.frameMs < CallOutlet.longestKept * 1000 else { return }
+                self.early.append($0)
             }
             if let chosen, debugFolder == nil, audio.callPlaces().contains(chosen) { audio.apply(chosen) }
             lookAtPlaces()
@@ -241,6 +250,8 @@ final class CallController: VoiceLive {
             lastWords.end(when: queue)
             self?.unsettled.removeAll { $0.session === session }
         }
+        session.begin(with: early)
+        early = []
         sound.onFrame = { [weak session] in session?.frame($0) }
         sound.onLost = { [weak self, weak session] in
             session?.microphoneLost(blocked: self?.isHeld == true ? Self.heldText : nil)
@@ -248,10 +259,13 @@ final class CallController: VoiceLive {
         sound.onBack = { [weak session] in session?.microphoneBack() }
         wave = session.wave
         // It rang while the recording began, or the microphone has brought nothing yet.
-        if isHeld || (sound.isLost && !isOrdinary) { session.microphoneLost(blocked: isHeld ? Self.heldText : nil) }
+        if isHeld || (sound.isLost && !isOrdinary && !hasStoppedEarly) { session.microphoneLost(blocked: isHeld ? Self.heldText : nil) }
         if isMuted { session.mute(true) }
         watchNetwork()
+        let since = time.now
         pressed.starting.then { [weak self] started in
+            RecordingLog.shared.note(started == nil ? "call: the server began no conversation"
+                                     : "call: the conversation began \(Int(time.now - since)) ms after the recording")
             if started != nil {
                 hasStarted = true
                 if let self, isNow(), self.phase == .starting {
@@ -290,6 +304,11 @@ final class CallController: VoiceLive {
     /// The conversation is over: its answer to Stop is on the way, or the recording
     /// goes on alone, with the sound it has.
     private func over(_ outcome: CallOutcome) {
+        switch outcome.how {
+        case .answered: RecordingLog.shared.note("call: over, Stop was answered")
+        case .recording(let why): RecordingLog.shared.note("call: over, the recording has to answer (\(why))")
+        case .refused, .finished, .leave: RecordingLog.shared.note("call: over")
+        }
         var isAlone = false
         if case .recording(let why) = outcome.how, why != .finalize {
             alone = why
@@ -332,6 +351,7 @@ final class CallController: VoiceLive {
 
     func stop() -> Bool {
         if let session {
+            RecordingLog.shared.note("call: Stop")
             session.stop()
             return true
         }
@@ -340,6 +360,15 @@ final class CallController: VoiceLive {
             phase = nil
         }
         return false
+    }
+
+    func stopEarly() {
+        guard pressed != nil, let sound, !hasStoppedEarly else { return }
+        RecordingLog.shared.note("call: Stop, before the recording was open")
+        hasStoppedEarly = true
+        // Nothing sounds any more: a locked phone's app would sleep.
+        timeToOpen.begin()
+        sound.hold()
     }
 
     func mute(_ on: Bool) {
@@ -383,6 +412,9 @@ final class CallController: VoiceLive {
     private func closeSound() {
         guard let closing = sound else { return }
         sound = nil
+        early = []
+        hasStoppedEarly = false
+        timeToOpen.end()
         if !isOrdinary, closing.hasWorked { gaveUp = 0 }
         let wasOrdinary = isOrdinary
         isOrdinary = false
@@ -407,7 +439,7 @@ final class CallController: VoiceLive {
     /// The sound again after another app had it, for the conversation or for a
     /// recording that goes on alone.
     private func takeSound() throws {
-        guard let sound else { return }
+        guard let sound, !hasStoppedEarly else { return }
         // Its session is taken as after any recording's pause (`AudioCenter.reactivate`).
         if isOrdinary { return try sound.goOn() }
         if debugFolder == nil { try audio.reactivateForCall(on: place) }
@@ -558,6 +590,8 @@ final class CallController: VoiceLive {
 
     private func report(_ replyId: Int, _ marks: [String: Double]) {
         let api = api()
+        let times = marks.sorted { $0.value < $1.value }.map { "\($0.key) \(Int($0.value))" }
+        RecordingLog.shared.note("call: an answer's times: " + times.joined(separator: ", "))
         Task { await LiveCallNetwork.reportTiming(api, replyId, marks) }
     }
 }

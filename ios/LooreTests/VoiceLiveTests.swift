@@ -37,6 +37,7 @@ final class VoiceLiveTests: XCTestCase {
             log.append("open \(along.sessionId) \(nodeId ?? 0)" + (entry.map { " \($0)" } ?? ""))
         }
         func stop() -> Bool { log.append("stop"); return isOn }
+        func stopEarly() { log.append("stopEarly") }
         func mute(_ on: Bool) { log.append("mute \(on)"); isMuted = on }
         func goOn() -> Bool { log.append("goOn"); isHeld = false; return true }
         func reset() { log.append("reset"); isOn = false }
@@ -121,6 +122,36 @@ final class VoiceLiveTests: XCTestCase {
         await wait("failed") { turn.state != .starting }
         XCTAssertEqual(live.log, ["press 50", "reset"])
         XCTAssertFalse(live.isOn)
+    }
+
+    /// What is said while the server opens the recording is heard, so Stop counts, too.
+    func testStopBeforeTheRecordingIsOpenIsRemembered() async throws {
+        try answered(101)
+        backend.startDelay = 0.3
+        turn.start()
+        turn.stop()
+        turn.stop()
+        XCTAssertEqual(live.log, ["press 50", "stopEarly"])
+        XCTAssertEqual(turn.state, .starting)
+        XCTAssertTrue(turn.isStopping, "the button says that it was pressed")
+        await wait("stopped") { turn.state == .stopping }
+        XCTAssertEqual(live.log, ["press 50", "stopEarly", "open sid-1 50", "stop"])
+        live.over(.answered(replyId: 101, entryId: 100), node: 101)
+        XCTAssertEqual(turn.state, .awaitingAudio)
+    }
+
+    func testStopAndTheRecordingNeverOpens() async {
+        backend.startDelay = 0.1
+        backend.startResult = .failure(APIError.server(status: 500, body: nil))
+        turn.start()
+        turn.stop()
+        await wait("failed") { turn.state != .starting }
+        XCTAssertFalse(turn.isStopping)
+        XCTAssertEqual(live.log, ["press 50", "stopEarly", "reset"])
+        XCTAssertFalse(live.isOn)
+        live.isOn = false
+        turn.stop()
+        XCTAssertFalse(turn.isStopping)
     }
 
     // MARK: Stop

@@ -841,6 +841,8 @@ final class ChunkUploader: NSObject {
         let began = now()
         do {
             let (data, http) = try await transport(request, file)
+            RecordingLog.shared.note("chunk \(index): the server's answer \(http.statusCode) after "
+                                     + "\(Int(now().timeIntervalSince(began) * 1000)) ms")
             let result = Self.classify(status: http.statusCode, body: data, index: index)
             // Persisted by the caller's `stored`.
             if case .stored = result { manifests[sessionId]?.lastUploadAt = began }

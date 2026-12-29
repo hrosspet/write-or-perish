@@ -38,19 +38,33 @@ extension CallSound {
 
 /// Hands the microphone's buffers (one channel) to the recording, on the tap's
 /// thread. What the recording keeps is the sound as it came, not the call's 24 kHz.
+///
+/// The microphone is on from the press on Record, the recording begins when the server
+/// has opened it. What is said until then is kept, and the recording gets it first.
 final class CallOutlet: @unchecked Sendable {
+    // INTRODUCED HEURISTIC (seconds): more than the app waits for the server's answer.
+    static let longestKept = 90.0
     private let lock = NSLock()
     private var taker: ((AVAudioPCMBuffer) -> Void)?
+    private var kept: [AVAudioPCMBuffer] = []
+    private var secondsKept = 0.0
+    private var isKeeping = true
 
     func set(_ take: ((AVAudioPCMBuffer) -> Void)?) {
+        // What comes in meanwhile waits for the lock, so that the order stays.
         lock.lock()
-        taker = take
-        lock.unlock()
+        defer { lock.unlock() }
+        if let take { kept.forEach(take) }
+        (kept, isKeeping, taker) = ([], false, take)
     }
 
     func give(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         let take = taker
+        if take == nil, isKeeping, secondsKept < Self.longestKept {
+            kept.append(buffer)
+            secondsKept += Double(buffer.frameLength) / buffer.format.sampleRate
+        }
         lock.unlock()
         take?(buffer)
     }

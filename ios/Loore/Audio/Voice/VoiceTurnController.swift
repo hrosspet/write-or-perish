@@ -223,7 +223,10 @@ final class VoiceTurnController {
         }
     }
 
-    var isStopping: Bool { state == .stopping }
+    var isStopping: Bool { state == .stopping || (state == .starting && isStopWaiting) }
+    /// Stop was pressed while the server still opened the recording. The microphone has
+    /// heard everything since the press on Record: Stop follows as soon as it is open.
+    private var isStopWaiting = false
     var isActive: Bool { state != .idle && state != .done }
 
     // MARK: Configuration
@@ -454,6 +457,7 @@ final class VoiceTurnController {
         generation += 1
         let gen = generation
         state = .starting
+        isStopWaiting = false
         hasError = false
         isPaused = false
         isInterrupted = false
@@ -593,6 +597,10 @@ final class VoiceTurnController {
                 self.live?.open(along: along, nodeId: nodeId, entry: self.entry)
             }
             self.audio.refreshNowPlaying()
+            if self.isStopWaiting {
+                self.isStopWaiting = false
+                self.stop()
+            }
         }
     }
 
@@ -773,6 +781,12 @@ final class VoiceTurnController {
     /// Stop tap, lock-screen "next track" while recording, or the debug file's end
     /// (web `handleStop`).
     func stop() {
+        if state == .starting, !isStopWaiting, let live, live.isOn {
+            isStopWaiting = true
+            live.stopEarly()
+            audio.refreshNowPlaying()
+            return
+        }
         guard state == .recording, let sid = sessionId else { return }
         beginStopping()
         // A live conversation sends what has no answer yet, and says how it goes on

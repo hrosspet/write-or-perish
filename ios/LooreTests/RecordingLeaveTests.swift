@@ -406,6 +406,31 @@ final class RecordingAlongTests: XCTestCase {
         return chunk.body.subdata(in: head.upperBound..<end.lowerBound)
     }
 
+    /// The server took long to open the recording: the sound since the press comes at once.
+    func testWhatWasSaidBeforeTheRecordingWasOpenIsInIt() async throws {
+        let outlet = CallOutlet()
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        for _ in 0..<400 { // 40 s
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            buffer.frameLength = 4800
+            let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+            for i in 0..<4800 { samples[i] = Float(sin(2 * Double.pi * 440 * Double(i) / 48_000) * 0.3) }
+            outlet.give(buffer)
+        }
+        let recorder = recorder()
+        let microphone = CallMicrophone(outlet: outlet, hold: {}, goOn: {}, end: {})
+        try recorder.startAlong(sessionId: "s1", uploadURL: URL(string: "http://test/s1/audio-chunk")!, source: microphone)
+        XCTAssertEqual(recorder.elapsed, 40, accuracy: 0.2, "the clock counts from the press")
+        let outcome = await recorder.stop()
+        XCTAssertEqual(stored.map(\.index), [0, 1, 2])
+        XCTAssertEqual(outcome.totalForFinalize, 3)
+        // Every second of it: the pieces one after the other are a file.
+        let file = root.appendingPathComponent("all.mp4")
+        try stored.map(sound).reduce(Data(), +).write(to: file)
+        let seconds = try await AVURLAsset(url: file).load(.duration).seconds
+        XCTAssertEqual(seconds, 40, accuracy: 0.3)
+    }
+
     func testWhatIsAnsweredIsCutOffAndTheRestIsReadableWithoutIt() async throws {
         let recorder = recorder()
         let along = try start(recorder, "s1")
