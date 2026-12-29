@@ -18,6 +18,7 @@ import functools
 import os
 import re
 
+from backend.utils.markdown_cut import cut_place, words_after
 from backend.utils.timefmt import _LEADING_STAMPS_RE
 from backend.utils.tts_stream_text import _is_stamp_prefix
 
@@ -500,32 +501,17 @@ class ListeningGate:
         return "" if self.listening else held
 
 
-# The end of a sentence: its mark, closing quotes or brackets, then a
-# space or the text's end; or an empty line.
-_SENTENCE_END_RE = re.compile(
-    r"[.!?…]+[\"'”’»)\]*_]*(?=\s|$)|\n\s*\n")
-
-
-def nearest_sentence_end(text, at):
-    """The place in *text* nearest to the character *at* where a sentence
-    ends (or the text's start or end). Of two equally near ones the
-    earlier. A pure function of its arguments, so the model reads the
-    same bytes on every later turn."""
-    end = len(text.rstrip())
-    at = max(0, min(int(at), end))
-    places = [0, end] + [m.end() if text[m.start()] != "\n" else m.start()
-                         for m in _SENTENCE_END_RE.finditer(text)]
-    return min((p for p in places if p <= end),
-               key=lambda p: (abs(p - at), p))
-
-
 def with_heard_line(content, heard):
     """*content*, an interrupted reply, with the line that says where the
-    person began to speak, as the model reads it. Unchanged with *heard*
-    None. Never stored, shown to the person or exported."""
+    person began to speak, as the model reads it: at the place where the
+    thread divides the reply for people (utils/interrupted), also in the
+    middle of a sentence. The text is cut there as it is; emphasis or a link
+    may stand open. A pure function of its arguments, so the model reads the
+    same bytes on every later turn. Unchanged with *heard* None. The line is
+    never stored, shown to the person or exported."""
     if heard is None or not content:
         return content
-    place = nearest_sentence_end(content, heard)
+    place = cut_place(content, heard)
     before, after = content[:place].rstrip(), content[place:].strip()
     if not after:
         return f"{before}\n{HEARD_LINE_AT_END}"
@@ -536,10 +522,13 @@ def with_heard_line(content, heard):
 def heard_value(text, heard, cut):
     """What to store as Node.heard_chars for a reply with *text* of which
     *heard* characters were heard when the person began to speak: None
-    when they had heard it to its end and it was finished. *cut*: the
-    reply was still being written and ends where it was stopped."""
+    when it was finished and they had heard it to its end. *heard* is an
+    estimate, so the last word of several may be missing. *cut*: the reply
+    was still being written and ends where it was stopped."""
     length = len(text.rstrip())
     heard = max(0, min(int(heard), length))
-    if not cut and nearest_sentence_end(text, heard) >= length:
+    missing = words_after(text, heard)
+    if not cut and (missing == 0
+                    or missing == 1 and words_after(text, 0) > 1):
         return None
     return heard

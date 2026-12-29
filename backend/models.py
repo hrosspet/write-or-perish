@@ -1177,9 +1177,10 @@ class Node(db.Model):
     streaming_content = db.Column(db.Text, nullable=True)
     # A live call (docs/LIVE-CALL.md): the person began to speak while this
     # reply was being said, after they had heard this many characters of
-    # its text. Only the model is shown it, as one line at the nearest
-    # sentence end (utils/live_call_text.with_heard_line); it is in no
-    # text shown to the person and in no export. None: not interrupted.
+    # its text. The model reads one line at that place
+    # (utils/live_call_text.with_heard_line); people see the rest of the
+    # reply apart from what was said (utils/interrupted). None: not
+    # interrupted.
     heard_chars = db.Column(db.Integer, nullable=True)
 
     # Session kind of an agentic thread root: the UserPrompt.prompt_key

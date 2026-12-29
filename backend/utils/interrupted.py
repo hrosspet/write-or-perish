@@ -5,9 +5,9 @@ spoken over").
 
 ``interrupted_of`` gives both as Markdown with the line between them. Every
 place that shows or hands on such an answer uses it: the thread, the Log,
-quotes, public pages, the export. What the model is told of an interruption
-is another thing and stays as it is (utils/live_call_text.with_heard_line),
-and so is the whole text when it is read aloud later.
+quotes, public pages, the export. The model reads the whole text with one line
+at the same place (utils/live_call_text.with_heard_line). Read aloud later it
+is the whole text.
 """
 import json
 
@@ -72,9 +72,12 @@ def interrupted_of(node, viewer_id=None, content=None):
 
 
 def _is_later_part(node):
+    """Whether Loore had said an earlier part of this answer, to its end or
+    not."""
     above = node.parent if node.parent_id is not None else None
     return (above is not None and above.node_type == "llm"
-            and above.heard_chars is not None)
+            and (above.heard_chars is not None
+                 or above.continuation_node_id == node.id))
 
 
 def _who(node, viewer_id):

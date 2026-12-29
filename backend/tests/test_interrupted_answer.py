@@ -82,6 +82,17 @@ def test_a_later_part_of_the_same_answer(alice):
         == "Loore didn't say this."
 
 
+def test_nothing_of_a_later_part_after_one_heard_to_its_end(alice):
+    """Loore had spoken, so nobody spoke before it did."""
+    _, first = _answer(alice, None)
+    _, later = _answer(alice, 0, content="And the rest.", parent=first)
+    assert interrupted_of(later, alice.id)["line"] \
+        == "You spoke before Loore did. It would have said:"
+    first.continuation_node_id = later.id
+    _db.session.commit()
+    assert interrupted_of(later, alice.id)["line"] == "Loore didn't say this:"
+
+
 def test_no_block_without_a_rest(alice):
     """It was heard to its last word; also an answer nobody spoke over."""
     for heard in (None, len(TEXT), len(TEXT) - 1):

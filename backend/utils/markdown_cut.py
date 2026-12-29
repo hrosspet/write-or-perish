@@ -6,7 +6,8 @@ nearest place between two words. Emphasis and links that are open there are
 closed in the first half and opened again in the second. A code span, an
 image, a table and a code block are never cut: the place moves to their
 nearer end. The rest of a list item becomes a paragraph, and the items after
-it a list that goes on counting.
+it a list that goes on counting. ``cut_place(text, at)`` is the place of that
+cut in the text as it is.
 
 Used for an answer that somebody interrupted (utils/interrupted). Pure
 functions of the text.
@@ -38,21 +39,49 @@ def cut_markdown(text, at):
     """(before, after): *text* cut near its character *at*. One of the two
     is "" when there are no words on that side."""
     text = text or ""
+    place, before, after = _placed(text, at)
+    if place == 0:
+        return "", text.strip()
+    if place == len(text):
+        return text.strip(), ""
+    return _with_definitions(text, before.rstrip(), after.strip("\n").rstrip())
+
+
+def cut_place(text, at):
+    """Where ``cut_markdown`` cuts: a place in *text* between two words. 0
+    or the text's length when there are no words on that side."""
+    return _placed(text or "", at)[0]
+
+
+def words_after(text, at):
+    """How many words of *text* stand after the place between two words
+    that is nearest to *at*."""
+    rest = text[_place_between_words(text, at, 0, len(text)):]
+    rest = _DEFINITION_RE.sub("", rest)
+    count, start = 0, 0
+    for place in range(1, len(rest) + 1):
+        if _is_between_words(rest, place, 0, len(rest)):
+            count += bool(_HAS_WORDS_RE.search(rest, start, place))
+            start = place
+    return count
+
+
+def _placed(text, at):
+    """(place, before, after) of the cut near *at*."""
     at = max(0, min(int(at), len(text)))
-    whole = text.strip()
     if not _has_words(text[:at]):
         # Not one word yet, or only the first letters of one.
         at = _place_between_words(text, at, 0, len(text))
         if not _has_words(text[:at]):
-            return "", whole
+            return 0, "", text
     if not _has_words(text[at:]):
-        return whole, ""
-    before, after = _cut(text, at)
+        return len(text), text, ""
+    place, before, after = _cut(text, at)
     if not _has_words(before):
-        return "", whole
+        return 0, "", text
     if not _has_words(after):
-        return whole, ""
-    return _with_definitions(text, before.rstrip(), after.strip("\n").rstrip())
+        return len(text), text, ""
+    return place, before, after
 
 
 def _has_words(text):
@@ -225,7 +254,7 @@ def _cut(text, at):
     tail = _moved_left(text, lines[last + 1:], head.column)
     if tail and tail[0].strip(" >"):
         rest.append(quote.rstrip() if lines[last + 1].quotes else "")
-    return text[:start] + begun, "\n".join(rest + tail)
+    return place, text[:start] + begun, "\n".join(rest + tail)
 
 
 # INTRODUCED HEURISTICS. So many places are tried in a paragraph before it
@@ -271,11 +300,12 @@ def _line_at(lines, at):
 
 
 def _between(text, lines, number):
-    """Cut before line *number*."""
+    """(place, before, after) of a cut before line *number*."""
     if number >= len(lines):
-        return text, ""
-    before = text[:lines[number].start]
-    return before, "\n".join(_moved_left(text, lines[number:], None))
+        return len(text), text, ""
+    place = lines[number].start
+    return place, text[:place], "\n".join(
+        _moved_left(text, lines[number:], None))
 
 
 def _moved_left(text, lines, shift):

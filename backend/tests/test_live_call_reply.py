@@ -342,8 +342,9 @@ class TestWhatTheModelReads:
                              if "the week was heavy" in m[0]))
         assert sent[0] == sent[1]
         before, after = sent[0].split(f"\n{HEARD_LINE}\n")
-        assert before.endswith("I hear that the week was heavy for you.")
-        assert after.startswith("You wrote on Monday")
+        # Between two words, in the middle of a sentence.
+        assert before.endswith("I hear that the week was heavy for you. You")
+        assert after.startswith("wrote on Monday")
         # Only what the model is sent has it.
         assert _fresh(reply.id).get_content() == LONG
 
@@ -607,7 +608,7 @@ class TestLookingSomethingUp:
         _db.session.commit()
         words, _ = _next_turn(alice, _fresh(last.id), "And another thing.")
         words_id, last_id, at = words.id, last.id, words.updated_at
-        tip = live_call.stop_reply(reply.id, alice.id, 5)
+        tip = live_call.stop_reply(reply.id, alice.id, 4)
         assert Node.query.filter(
             Node.id.in_([reply.id, last_id]),
             Node.llm_task_status == "processing").count() == 0
@@ -616,7 +617,7 @@ class TestLookingSomethingUp:
         assert _fresh(words_id).updated_at == at
         if steps == 2:
             assert _fresh(reply.id).continuation_node_id is None
-            assert _fresh(reply.id).heard_chars == 5
+            assert _fresh(reply.id).heard_chars == 4
         # The task that answers those words may have read this row: it is
         # marked, and goes with the daily clean-up, not under that task.
         assert _fresh(last_id).deleted_at is not None
@@ -656,7 +657,8 @@ class TestLookingSomethingUp:
         _Provider.reset([(["Yes."], _resp("Yes."))])
         _run(second, llm, alice, started=entry.created_at)
         read = json.dumps(_Provider.sent[-1]["messages"])
-        assert "Let me look." in read and "pending" not in read
+        assert json.dumps(f"Let\n{HEARD_LINE}\nme look.")[1:-1] in read
+        assert "pending" not in read
 
     def test_nothing_of_it_was_ever_written(self, call):
         alice, entry, reply = _turn()

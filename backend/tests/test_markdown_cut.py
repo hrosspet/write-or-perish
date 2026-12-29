@@ -6,7 +6,8 @@ import re
 import mistune
 import pytest
 
-from backend.utils.markdown_cut import cut_markdown
+from backend.utils.live_call_text import HEARD_LINE, with_heard_line
+from backend.utils.markdown_cut import cut_markdown, cut_place
 
 _parse = mistune.create_markdown(
     renderer=None, plugins=["strikethrough", "table", "task_lists"])
@@ -159,6 +160,35 @@ def test_no_word_is_lost_or_doubled_wherever_it_is_cut(name):
         # Both halves are Markdown of the same kinds, not marks in a text.
         assert (_kinds(said) | _kinds(rest)) - {"paragraph", "block_text"} \
             <= _kinds(text) | {"blank_line"}, (at, said, rest)
+
+
+def _words(text):
+    """Its letters and digits in their order, without a link's definition
+    (it stands in both halves)."""
+    text = re.sub(r"(?m)^\[ref\]: .*$", "", text)
+    return re.sub(r"[\W_]+", "", text)
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_the_model_reads_every_word_and_the_same_place(name):
+    """with_heard_line: the text as it is, the line where people see it."""
+    text = TEXTS[name]
+    for at in range(len(text) + 1):
+        place = cut_place(text, at)
+        said, rest = cut_markdown(text, at)
+        assert bool(said) == bool(place)
+        assert bool(rest) == bool(text[place:].strip())
+        if said and rest:
+            assert _shown(said) == _shown(cut_markdown(text, place)[0])
+            if "](" not in text and not re.search(r"\d\.", text):
+                # (An address and an item's number stand in both halves.)
+                assert _words(said) == _words(text[:place]), at
+                assert _words(rest) == _words(text[place:]), at
+        read = with_heard_line(text, at)
+        if rest:
+            assert read.count(HEARD_LINE) == 1
+            assert "".join(read.replace(HEARD_LINE, "").split()) \
+                == "".join(text.split()), at
 
 
 def _document(rnd):
