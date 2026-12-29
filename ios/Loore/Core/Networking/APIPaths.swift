@@ -31,6 +31,8 @@ enum APIPath {
     static let emailConfirm = "/api/dashboard/email/confirm"
     static let emailPending = "/api/dashboard/email/pending"
     static let disconnectX = "/api/dashboard/x"
+    /// The voices Loore can read in and the account's own; 404 while the server has no choice of voices.
+    static let voices = "/api/voices"
     static let termsAccept = "/api/terms/accept"
     /// First letters (#849): the dialog's Start of the free period.
     static let freePeriodStart = "/api/free-period/start"
