@@ -27,6 +27,8 @@ jest.mock('./server', () => ({
   discardRecording: jest.fn(),
 }));
 jest.mock('../api', () => ({ __esModule: true, default: {} }));
+let mockIsIOS = false;
+jest.mock('../utils/isIOS', () => ({ __esModule: true, get default() { return mockIsIOS; } }));
 
 const flush = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); }; // eslint-disable-line no-await-in-loop
 const refusal = (status, data) => Object.assign(new Error('no'), { response: { status, data } });
@@ -61,7 +63,7 @@ const frames = async (samples, ms) => {
   for (let t = 0; t < ms; t += 20) {
     jest.advanceTimersByTime(20);
     // Speech is not even: a steady sound is taken for a machine.
-    const level = samples === loud ? 0.5 + 0.5 * Math.abs(Math.sin(t / 90)) : 1;
+    const level = samples !== quiet ? 0.5 + 0.5 * Math.abs(Math.sin(t / 90)) : 1;
     microphone.onFrame(samples.map((s) => s * level));
     await flush(); // eslint-disable-line no-await-in-loop
   }
@@ -209,6 +211,28 @@ test('no words in the recording: said so, and the call goes on', async () => {
   await frames(quiet, 9000);
   expect(views[views.length - 1]).toMatchObject({ note: NOT_UNDERSTOOD_TEXT, node: 11 });
   expect(over).toEqual([]);
+});
+
+// What comes back of Loore's voice from an iPhone's loudspeaker is as loud as
+// this; on a computer nothing came back, so there it is somebody.
+test.each([[true, 0], [false, 1]])('a sound of -40 dB over Loore (on an iPhone: %s) makes it quieter %s times', async (isIPhone, times) => {
+  mockIsIOS = isIPhone;
+  session.leave();
+  await begin();
+  await flush();
+  await frames(quiet, 1000);
+  await say('I had a free evening.');
+  reply({ type: 'text', replyId: 12, text: 'And then?' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 9, text: 'And then?' });
+  voice.onSounding(12);
+  voice.isSounding = () => true;
+  await frames(quiet, 1000);
+  const before = heard.samples;
+  await frames(loud.map((x) => x / 20), 600);
+  expect(voice.quieter).toHaveBeenCalledTimes(times);
+  // It is sent for its words all the same.
+  expect(heard.samples - before).toBeGreaterThan(0.6 * RATE);
+  mockIsIOS = false;
 });
 
 const answered = async () => {
