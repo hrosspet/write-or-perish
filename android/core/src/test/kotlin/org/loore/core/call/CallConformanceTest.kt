@@ -285,6 +285,7 @@ class CallConformanceTest {
                 step is JsonObject -> {
                     step.double("dip")?.let { if (it != detector.dip) return differs(detector.dip) }
                     step.double("room")?.let { if (abs(it - (detector.room ?: 0.0)) > 1e-4) return differs(detector.room) }
+                    step.double("leak")?.let { if (abs(it - detector.leak) > 1e-4) return differs(detector.leak) }
                 }
                 step is JsonArray -> {
                     val got = detector.push(step[0].jsonPrimitive.double, step[1].jsonPrimitive.double)
@@ -304,7 +305,8 @@ class CallConformanceTest {
                     "loore" -> detector.loore(true)
                     "alone" -> detector.loore(false)
                     "less" -> detector.lessSensitive()
-                    "as" -> detector.asSensitive()
+                    "leaks" -> detector.leaks(true)
+                    "no leak" -> detector.leaks(false)
                     "reset" -> detector.reset()
                     else -> return differs("unknown")
                 }
@@ -341,7 +343,7 @@ class CallConformanceTest {
     @Test
     fun theVoice() {
         val json = recorded("voice")
-        val here = constants(CallVoice::class.java) - setOf("RATE", "FRAME_MS", "FRAME", "LOWEST")
+        val here = constants(CallVoice::class.java) - setOf("RATE", "FRAME_MS", "FRAME", "LOWEST", "NOTHING")
         nothingDiffers(compare(json.getValue("voice").jsonObject, here))
         nothingDiffers(json.getValue("detectors").jsonArray.mapNotNull { detector(it.jsonObject) })
         nothingDiffers(json.getValue("gates").jsonArray.mapNotNull { gate(it.jsonObject) })

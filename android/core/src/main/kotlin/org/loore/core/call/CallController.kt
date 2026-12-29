@@ -65,6 +65,8 @@ class CallController(
     private val isAllowed: () -> Boolean = { true },
     /** The times of a turn, for the server's measurements. */
     private val report: (replyId: Int, marks: Map<String, Double>) -> Unit = { _, _ -> },
+    /** For the recording's log: numbers only. */
+    private val note: (String) -> Unit = {},
 ) : VoiceLive {
     /** The network of one call: [CallNetwork], and what else is asked of it. */
     interface Net : CallNetwork {
@@ -249,6 +251,8 @@ class CallController(
             if (this.session === session) closeSound()
         }
         session.onSettled = last::settled
+        session.onNote = { note("call: $it") }
+        session.leaks(now.place.kind == CallPlace.Kind.SPEAKER)
         val heard = early.toList()
         early.clear()
         session.begin(heard)
@@ -516,7 +520,10 @@ class CallController(
     }
 
     private fun lookAtPlaces() {
+        val before = now.place.kind
         now = now.copy(place = phone.place, places = phone.places)
+        // Only a real change: what was learned of the leak is forgotten with it.
+        if (now.place.kind != before) session?.leaks(now.place.kind == CallPlace.Kind.SPEAKER)
     }
 
     // The network

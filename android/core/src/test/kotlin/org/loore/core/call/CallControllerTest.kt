@@ -190,8 +190,9 @@ class CallControllerTest {
     private val outcomes = ArrayList<CallOutcome>()
     private var along = Along()
     private var ordinary = Microphone()
+    private val notes = ArrayList<String>()
     private val call = CallController(
-        time, phone, makeNetwork = { Net(time).also { net = it } }, makeMicrophone = { ordinary },
+        time, phone, makeNetwork = { Net(time).also { net = it } }, makeMicrophone = { ordinary }, note = { notes += it },
     ).apply {
         willStart = { said += "other sound stops" }
         onFinished = { said += "all is sent" }
@@ -500,6 +501,26 @@ class CallControllerTest {
             call.reset()
         }
         assertTrue(call.press(7))
+    }
+
+    /**
+     * What leaks of Loore's voice into the microphone: known of the loudspeaker, nothing at
+     * the ear and on a headset, and begun anew only when the place really changes.
+     */
+    @Test
+    fun theLoudspeakerLeaks() {
+        fun leakAtTheEnd(during: () -> Unit = {}): String {
+            goLive()
+            during()
+            call.reset()
+            return Regex("leak (-?[0-9]+)").find(notes.last())!!.groupValues[1]
+        }
+        assertEquals("-35", leakAtTheEnd())
+        assertEquals("-100", leakAtTheEnd { call.choose(CallPlace.PHONE) })
+        phone.place = CallPlace.headset("Buds", 3)
+        assertEquals("-100", leakAtTheEnd())
+        assertEquals("-35", leakAtTheEnd { call.choose(CallPlace.SPEAKER) })
+        assertTrue(notes.last(), notes.last().startsWith("call: the levels at the end: sound -100, room "))
     }
 
     // Without the conversation

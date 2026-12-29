@@ -7,6 +7,7 @@ import org.loore.core.json.bool
 import org.loore.core.json.obj
 import org.loore.core.json.string
 import java.security.SecureRandom
+import kotlin.math.roundToInt
 
 /** Loore's voice in a call ([CallPlayer]; a simulated one in the tests). */
 interface CallVoicePlaying {
@@ -114,6 +115,9 @@ class CallSession(
 
     /** Everything that was said is saved, or given up. */
     var onSettled: (() -> Unit)? = null
+
+    /** For the recording's log: numbers only. */
+    var onNote: ((String) -> Unit)? = null
 
     /** The moment that is gone through ([begin]); null: now. */
     private var replayed: Double? = null
@@ -242,15 +246,25 @@ class CallSession(
             is CallCommand.Unfollow -> following.remove(command.replyId)?.stop()
             is CallCommand.Load -> player.load(command.replyId, command.index, command.url)
             is CallCommand.Begin -> player.begin(command.replyId)
-            CallCommand.Quieter -> player.quieter()
-            CallCommand.Hold -> player.hold()
+            CallCommand.Quieter -> {
+                noteLevels("Loore gets quieter")
+                player.quieter()
+            }
+            CallCommand.Hold -> {
+                noteLevels("Loore waits")
+                player.hold()
+            }
             CallCommand.Louder -> player.louder()
             CallCommand.Silence -> player.silence()
             is CallCommand.Stop -> server.stopReply(command.replyId, command.heard, command.ended)
             is CallCommand.Recording -> keepRecording(command.entryId, command.segments)
             is CallCommand.Passed -> passed(command)
-            CallCommand.LessSensitive -> detector.lessSensitive()
-            CallCommand.AsSensitive -> detector.asSensitive()
+            CallCommand.LessSensitive -> {
+                detector.lessSensitive()
+                noteLevels("that was nothing")
+            }
+            // The detector forgets the leak by itself.
+            CallCommand.AsSensitive -> Unit
             is CallCommand.Finish -> finish(command.finish)
             is CallCommand.Over -> handOver(command.how, command.parentId)
         }
@@ -395,6 +409,20 @@ class CallSession(
         wave.voice(on, if (change == null) 0.0 else (if (change.from > 0) change.from else change.since) + 40)
     }
 
+    private fun noteLevels(what: String) {
+        fun dB(x: Double?) = x?.roundToInt()?.toString() ?: "unknown"
+        onNote?.invoke(
+            "$what: sound ${dB(detector.loudest)}, room ${dB(detector.room)}, leak ${dB(detector.leak)}, " +
+                "needed ${dB(detector.needed)} dB",
+        )
+    }
+
+    /**
+     * Whether Loore's voice comes from the phone's own loudspeaker, which leaks into the
+     * microphone. At the beginning, and when the place changes.
+     */
+    fun leaks(on: Boolean) = detector.leaks(on)
+
     /**
      * What the microphone brought since the press on Record, before there was a recording
      * for the conversation to run along with.
@@ -534,6 +562,7 @@ class CallSession(
     /** Stop was answered, or the recording goes on without the call. */
     private fun handOver(how: CallOver, parentId: Int?) {
         isOver = true
+        noteLevels("the levels at the end")
         val node = engine.view().node
         close()
         fun over() {
@@ -551,6 +580,7 @@ class CallSession(
 
     private fun finish(how: CallFinish) {
         isOver = true
+        noteLevels("the levels at the end")
         val holdsWords = !how.text.isNullOrEmpty() || how.missing || how.unheard
         val seconds = transcriber.takeSeconds()
         val node = engine.view().node

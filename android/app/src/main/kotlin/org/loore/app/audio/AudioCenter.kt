@@ -139,6 +139,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             // A recording that a debug build reads from a file is today's.
             isAllowed = { app.capabilities.liveCall && debugAudioFile == null },
             report = ::reportCallTiming,
+            note = container.uploads.log::note,
         ).also {
             it.willStart = ::makeRoomForCall
             it.onFinished = ::callFinished

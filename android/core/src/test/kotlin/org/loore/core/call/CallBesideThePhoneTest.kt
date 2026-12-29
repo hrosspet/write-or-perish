@@ -560,6 +560,48 @@ class CallBesideThePhoneTest {
     // Over Loore's voice
 
     /**
+     * The web's test of the same: what comes back of Loore's voice from a loudspeaker is as
+     * loud as this. Where nothing leaks it is somebody. It is sent for its words all the same.
+     */
+    @Test
+    fun aSoundAsLoudAsTheLeakDoesNotMakeLooreQuieter() {
+        for ((leaks, times) in listOf(true to 0, false to 1)) {
+            val network = Network()
+            val player = Player()
+            val session = CallSession(
+                time, network, CallServer(network, time), CallControllerTest.Along(), CallRecordingQueue(network, time), player,
+                CallTiming(time) { _, _ -> }, CallLater(Result.success(CallStart("c", CallSecret("key", "ws://127.0.0.1/t", null)))),
+                onView = {}, onOver = {},
+            )
+            session.leaks(leaks)
+            fun hear(ms: Double, loud: Double) = repeat((ms / CallVoice.FRAME_MS).toInt()) { i ->
+                // Speech is not even: a steady sound is taken for a machine.
+                val size = loud * (0.5 + 0.5 * abs(sin(i * CallVoice.FRAME_MS / 90)))
+                session.frame(
+                    ShortArray(CallVoice.FRAME) { k ->
+                        val t = (i * CallVoice.FRAME + k).toDouble() / CallVoice.RATE
+                        ((1..8).sumOf { sin(2 * PI * 140 * it * t) / it } * size).toInt().toShort()
+                    },
+                )
+                time.pass(CallVoice.FRAME_MS)
+            }
+            hear(1000.0, 3.0)
+            hear(1500.0, 5000.0)
+            hear(1500.0, 3.0)
+            val news = network.news!!
+            news(CallStreamNews.Event("text", """{"text":"You could tell her on Sunday."}"""))
+            news(CallStreamNews.Event("part", """{"index":0,"url":"/a.mp3","seconds":9,"text":"You could tell her on Sunday."}"""))
+            hear(1000.0, 3.0)
+            assertTrue(player.isSounding)
+            val before = network.sent
+            hear(600.0, 400.0)
+            assertEquals("leaks: $leaks", times, player.done.count { it == "quieter" })
+            assertTrue("it is sent", (network.sent - before) * CallVoice.FRAME_MS >= 600)
+            session.drop()
+        }
+    }
+
+    /**
      * The web's test of the same: all of a whisper is sent, but Loore goes on at its
      * level until there is a word, and that stops it.
      */
