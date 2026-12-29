@@ -629,6 +629,8 @@ function VoiceSession({
       refreshApprovals(nodeId, { open: false });
       setGleanAnchor(getThreadParentIdRef.current?.() ?? nodeId);
       setLlmContent(content);
+      // The answer to Stop may have changed what a conversation proposed.
+      if (user?.live_call) held.look(nodeId);
       // ProposalInline handles its own parsing + apply-status derivation
       // from tool_calls_meta. We just feed it the raw content + meta.
       api.get(`/nodes/${nodeId}/llm-status`).then(res => {
@@ -1266,11 +1268,19 @@ function VoiceSession({
         >
           ✕
         </button>
+        <CallChanges held={held} onError={addToast} />
       </div>
     );
   }
 
   // --- PLAYBACK STATE ---
+
+  // The reply's own proposals are shown as after any recording; below them
+  // what the conversation proposed before and the reply didn't replace.
+  const proposedBefore = {
+    ...held,
+    proposals: held.proposals.filter((p) => p.node_id !== lastLlmNodeIdRef.current),
+  };
 
   return (
     <div style={{
@@ -1450,9 +1460,14 @@ function VoiceSession({
         content={llmContent}
         nodeId={lastLlmNodeIdRef.current}
         toolCallsMeta={toolCallsMeta}
-        onContentChange={setLlmContent}
+        onContentChange={(text) => {
+          setLlmContent(text);
+          held.edit(lastLlmNodeIdRef.current, text);
+        }}
+        onApplied={() => held.look()}
         onError={(msg, ms) => addToast(msg, ms)}
       />
+      <CallChanges held={proposedBefore} onError={addToast} />
 
       <div style={{ height: '32px' }} />
 
