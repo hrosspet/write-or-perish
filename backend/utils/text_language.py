@@ -576,9 +576,11 @@ _QUOTATION = re.compile(
     "|(?<!\\w)'(?=\\S)((?:[^'\n]|(?<=\\w)'(?=\\w))+)'(?!\\w)")
 # Stands for a quotation's words while the sentence around it is looked at.
 _QUOTED = "\ufffc"
-# The end of a sentence, or of what introduces a quotation.
-_SENTENCE_END = re.compile(
-    "[.!?…։۔।]+[^\\w\\s]*\\s+|:\\s+|[。！？｡]+[」』”’]*\\s*|\n")
+# Signs that stand together, with the space behind them, or a line's end.
+# Each run is matched whole and once, so a long one takes no time.
+_SIGNS = re.compile(r"([^\w\s]+)(?=(\s*))|\n")
+_ENDS_BEFORE_A_SPACE = re.compile("[.!?…։۔।]")
+_ENDS_ANYWHERE = re.compile("[。！？｡]+[」』”’]*")
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 
 
@@ -616,29 +618,50 @@ def _clearly(text, around):
     return found
 
 
-def _from_around(text, before, after, around):
+def _from_around(text, before, after, line, around):
     """The locale of a sentence that shows none, in a text in *around*.
-    *before*, *after*: the locales of the others in its line, None for one
-    that shows none either. Another one than *around* only between two
-    sentences in it or in a line that is all in it, and only when nothing
-    speaks for *around*."""
-    before, after = (list(filter(None, some)) for some in (before, after))
-    if before and after and before[-1] == after[0]:
-        other = after[0]
-    elif len(before + after) > 1 and len(set(before + after)) == 1:
-        other = (before + after)[0]
-    else:
+    *before*, *after*: the nearest ones shown around it; *line*: the one its
+    line is all in, shown twice or more. None: there is none. Another one
+    than *around* only between two sentences in it or in a line that is all
+    in it, and only when nothing speaks for *around*."""
+    other = before if before and before == after else line
+    if not other:
         return around
     leans = around and (_points_ahead(text, around, other) or 0) > 0
     return around if leans else other
 
 
+def _ends(line):
+    """Where each sentence of a line ends, its last signs and the space
+    after them included; and what introduces a quotation ("You wrote: ")."""
+    until = 0
+    for match in _SIGNS.finditer(line):
+        if match.end() <= until:
+            # A line's end that belongs to the sentence before it.
+            continue
+        signs, space = match.groups()
+        if signs is None:
+            until = match.end()
+            yield until
+            continue
+        last = _ENDS_BEFORE_A_SPACE.search(signs) if space else None
+        for mark in _ENDS_ANYWHERE.finditer(
+                signs, 0, last.start() if last else len(signs)):
+            until = match.start() + mark.end()
+            if until == match.end():
+                until += len(space)
+            yield until
+        if last or space and signs.endswith(":"):
+            until = match.end() + len(space)
+            yield until
+
+
 def _sentences(line):
     """(start, end) of each sentence of a line."""
     start = 0
-    for match in _SENTENCE_END.finditer(line):
-        yield start, match.end()
-        start = match.end()
+    for end in _ends(line):
+        yield start, end
+        start = end
     if start < len(line):
         yield start, len(line)
 
@@ -661,25 +684,44 @@ def language_around_quotations(text):
         _quotations(line)[1] for line in (text or "").split("\n")))
 
 
+def _before_each(shown):
+    """For each place in *shown* (locales, None where none is shown):
+    (the nearest one before it, the one all before it are in when that is
+    shown twice or more)."""
+    out, nearest, one, times = [], None, None, 0
+    for its in shown:
+        out.append((nearest, one if times > 1 else None))
+        if its:
+            times += 1
+            one = its if times == 1 or its == one else None
+            nearest = its
+    return out
+
+
 def _of_line(line, around):
-    """([the locale of each sign of *line*], [the locales its sentences show
-    clearly]). A quotation is looked at apart from its sentence, first as a
-    whole, then as a line of its own."""
+    """([the locale of each sign of *line*], [the locale each of its
+    sentences shows clearly, or None]). A quotation is looked at apart from
+    its sentence, first as a whole, then as a line of its own."""
     quotations, without = _quotations(line)
     sentences = list(_sentences(without))
     shown = [_clearly(without[start:end], around) for start, end in sentences]
+    before = _before_each(shown + [None])
+    after = _before_each(shown[::-1])[::-1]
     out = []
     for n, (start, end) in enumerate(sentences):
-        said = without[start:end]
-        # "You wrote:" is not in the language of what it introduces.
-        after = [] if said.rstrip().endswith(":") else shown[n + 1:]
-        out += [shown[n] or _from_around(said, shown[:n], after, around)
-                ] * (end - start)
+        said, its = without[start:end], shown[n]
+        if its is None and said.rstrip().endswith(":"):
+            # "You wrote:" is not in the language of what it introduces.
+            its = _from_around(said, None, None, before[n][1], around)
+        elif its is None:
+            its = _from_around(said, before[n][0], after[n][0],
+                               before[-1][1], around)
+        out += [its] * (end - start)
     for start, end in quotations:
         inside = line[start:end]
         whole = _clearly(_quotations(inside)[1], out[start])
         out[start:end] = _of_line(inside, whole or out[start])[0]
-    return out, list(filter(None, shown))
+    return out, shown
 
 
 def passages(text, locale):
@@ -688,18 +730,17 @@ def passages(text, locale):
     shows it; one that doesn't has the language around it."""
     lines = text.splitlines(keepends=True)
     read = [_of_line(line, locale) for line in lines]
-    # The nearest language shown before each line, and after it.
-    before, after = [[]], [[]]
-    for _out, shown in read:
-        before.append(shown[-1:] or before[-1])
-    for _out, shown in reversed(read):
-        after.append(shown[:1] or after[-1])
-    after = after[-2::-1]
+    # Of each line the first locale shown in it and the last.
+    ends = [[its for its in shown if its] or [None] for _out, shown in read]
+    before = _before_each([its[-1] for its in ends])
+    after = _before_each([its[0] for its in reversed(ends)])[::-1]
     pieces = []
     for n, line in enumerate(lines):
-        of_signs, shown = read[n]
-        if not shown:
-            around = _from_around(line, before[n], after[n], locale)
+        of_signs = read[n][0]
+        if ends[n] == [None]:
+            # A line that shows none, between two that show the same.
+            around = _from_around(line, before[n][0], after[n][0], None,
+                                  locale)
             if around != locale:
                 of_signs = _of_line(line, around)[0]
         start = 0
