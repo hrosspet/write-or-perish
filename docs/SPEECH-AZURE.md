@@ -46,12 +46,20 @@ The body's own language (`<speak xml:lang>`) is the text's too, and English when
 
 | Length of the text | Right | No answer | Wrong |
 |---|---|---|---|
-| 21 to 50 characters | 43.8 % | 55.9 % | 0.29 % |
-| 50 to 100 | 87.7 % | 12.2 % | 0.12 % |
-| 100 to 200 | 94.3 % | 5.5 % | 0.14 % |
-| over 200 | 97.8 % | 2.1 % | 0.12 % |
+| 21 to 50 characters | 42.6 % | 57.2 % | 0.23 % |
+| 50 to 100 | 87.2 % | 12.6 % | 0.26 % |
+| 100 to 200 | 94.2 % | 5.5 % | 0.26 % |
+| over 200 | 97.7 % | 2.2 % | 0.15 % |
 
-Short messages of two programs, in more languages, are harder: of those with 100 to 200 characters 90.0 % right, 8.9 % without an answer, 1.1 % wrong.
+Short messages of two programs, in more languages, are harder: of those with 100 to 200 characters 90.0 % right, 8.8 % without an answer, 1.2 % wrong.
+
+**Short replies** (2026-12-29): texts of one, two and three short sentences (3 to 8 words each), from the material described under "A sentence in another language". Without an answer the steps 2 to 5 above count.
+
+| Sentences | English | Czech | Slovak | German | Spanish |
+|---|---|---|---|---|---|
+| One: right / wrong | 63.1 / 0.03 % | 59.5 / 0.04 % | 52.1 / 0.05 % | 77.5 / 0.07 % | 47.8 / 0.09 % |
+| Two | 91.5 / 0.00 % | 89.2 / 0.01 % | 80.8 / 0.01 % | 97.6 / 0.00 % | 81.3 / 0.06 % |
+| Three | 97.7 / 0.02 % | 97.2 / 0.00 % | 91.9 / 0.00 % | 99.8 / 0.00 % | 93.6 / 0.00 % |
 
 Known gaps:
 
@@ -70,30 +78,43 @@ A Czech sentence read as English can't be understood, an English one read as Cze
 
 **One sentence, one language.** Microsoft reads all of one sentence in one language, whatever its `<lang>` elements say. With `<lang>` alone, "You wrote:" before the Czech quotation was read in Czech too (heard on 2026-12-29, and measured on the sound). So where a text has two languages, every sentence is an `<s>` of its own, and so are what introduces a quotation and the quotation with its marks. Read that way both texts were right, English with a Czech quotation and Czech with an English one.
 
-- Another language only when the sentence shows it clearly. An undecided one is read in the language of the text around it: also one between two sentences in the other language, or in a line that is all in it, when nothing in it speaks for the text's language.
+- Another language only when the sentence can't just as well be in the text's (`_stands_out`): at least two of its words speak for the other one, frequent words the text's language doesn't have or letters it doesn't write with, and four times as many as for the text's. A word with a capital letter inside a sentence may be a name ("Vision Pro") and doesn't count. An undecided sentence is read in the language of the text around it: also one between two sentences in the other language, or in a line that is all in it, when nothing in it speaks for the text's language.
 - What is quoted, by any pair of quotation marks, is looked at apart from its sentence, also in the middle of one; what stands before and behind it is then read as a sentence too.
 - Foreign words in a sentence that aren't quoted stay in the sentence's language. People say "fresh start" in Czech, and not as in English (Peter, 2026-12-29).
+- A full stop after a number, an initial or a title, or before a small letter ends no sentence: "Sejdeme se 3. ledna", "12. 5. 2026", "am 3. Mai" (`_goes_on`). A year before a capital letter does.
 - Where the requests name each sentence, two stay together when their border isn't sure: after a number, an initial or a title, before a small letter (`text_language.sentences`). A border at a wrong place would be heard.
-- A sentence in a relative of the text's language needs two points more than the text's own (`AHEAD_OF_RELATIVE`, `_RELATIVES`: Malay and Indonesian, Danish, Norwegian and Swedish, and others). Czech and Slovak don't need it, their letters tell them apart. In a Japanese text nothing is taken for Chinese.
+- A sentence in a relative of the text's language needs two points more than the text's own (`AHEAD_OF_RELATIVE`, `_RELATIVES`: Czech and Slovak, Malay and Indonesian, Danish, Norwegian and Swedish, and others). In a text in a third language it may be told as its relative's, when it could be both: a Slovak sentence in an English text as Czech. In a Japanese text nothing is taken for Chinese.
 - "Loore" is written for the language it stands in.
 - A text in one language is sent exactly as before: one `<lang>`, or none when no language is found.
 - In a text with two languages each sentence adds 37 characters to what is billed (0.0006 dollars with a standard voice). The time a reading may take and the size of a request go by the words alone.
 - A voice that says one language gets no marks; a language the voice can't say isn't named.
 
-**How well it is found** (2026-12-29, `backend/tests/fixtures/language_sentences.txt`: 240 invented sentences in Czech, Slovak, English and German, eight of each 60 Czech and Slovak ones written without their marks; each put into texts in the three other languages; half of them set the rules, this is the other half):
+**How well it is found** (2026-12-29). The first rules were measured with 240 sentences invented for it, and those showed no mistake. A review then found "Take a deep breath." read as Czech in an English text. The rules above came of it, and were measured on 540,000 short sentences (3 to 8 words) of the translated texts of macOS and other programs on one Mac. One half was used to change the rules and the word lists, the other was looked at once, at the end:
 
-| | Right | Read in the text's language | Wrong |
-|---|---|---|---|
-| A quotation in another language (360) | 81.7 % | 18.3 % | 0 |
-| The same sentence without quotation marks (360) | 81.7 % | 18.3 % | 0 |
-| The sentences around them (1,800) | 100 % | | 0 |
-| Texts of four sentences in one language (800) | 100 % | | 0 |
+| Read in another language by mistake, of 1,000 sentences in a text of their own language | Before (first half) | Now (unseen half) |
+|---|---|---|
+| English | 1.2 | 0.0 (0 of 13,725) |
+| Czech | 3.2 | 0.4 (6 of 16,505) |
+| Slovak | 3.2 | 0.3 (5 of 17,210) |
+| German | 1.7 | 0.1 (2 of 13,740) |
+| Spanish | 1.9 | 0.4 (4 of 9,365) |
+| The highest of 13 others | 9.1 (Croatian) | 0.4 (Portuguese) |
 
-Undecided are short ones ("Uklidit sklep, zavolat Heleně, koupit žárovky.") and those that are the same in Czech and Slovak. In macOS's translated texts, each in one language, 83 of 86,377 sentences got another one (0.1 %), some of them rightly; in the messages of two programs 272 of 70,705 (0.4 %).
+Most that are left are English sentences nobody had translated. The two columns aren't quite the same count: before the second, filling texts and most untranslated English were taken out. Of 9,724 English sentences of this repository's documents 3 were taken for another language, one of them rightly.
+
+| A quotation in another language, recognised | in English | in Czech | in Slovak | in German | in Spanish |
+|---|---|---|---|---|---|
+| English | | 53 % | 53 % | 57 % | 59 % |
+| Czech | 69 % | | 35 % | 70 % | 64 % |
+| Slovak | 52 % | 16 % | | 53 % | 51 % |
+| German | 75 % | 76 % | 75 % | | 74 % |
+| Spanish | 70 % | 62 % | 64 % | 70 % | |
+
+60 % over all (60,000 quotations). Another 3 % were read as the relative's: every fifth Slovak one, as Czech. The others are read in the language of the text around them, above all a Slovak one in a Czech text and the reverse. It is the harder material: names of programs and orders without a frequent word. Of the invented sentences 76 % were recognised and 4 % told as the relative's.
 
 Heard were two such texts, Czech and English, read by Seraphina. Not heard: the HD voices with more than one `<lang>`, other languages, a quotation in the middle of a sentence, and the pause between paragraphs in such a text.
 
-Not found: a title of one or two words.
+Not found: a title of one or two words, and other short passages without a frequent word. The model that writes the reply can mark those (`feat/voice-language-marks`).
 
 ## Each person's voice (A.259)
 
@@ -132,7 +153,7 @@ SSML has two notations for the same thing, not used here:
 2. **SSML** (`ssml`). The person's text is only ever text: `&`, `<` and `>` are escaped; characters XML can't hold, control characters and halves of characters are left out. The tests send tags, the end of the body, entities, comments and control characters, and read the result with an XML parser.
 3. **The request**, streamed, 24 kHz raw sound (`raw-24khz-16bit-mono-pcm`), over one connection for a job. It carries the text, its language and the voice: no name, no id, no address of a person.
 4. **Checks without a cost:** silence, a length far from what the text needs (0.4 to 3 times, plus 10 s; counted by script), a hole of 4 s or more.
-5. **The finish:** loudness, peaks, quiet before and after, the same kind of MP3 as the other engines. Tried on the files of 117 voices: as they come they differ by 12 dB, afterwards by less than 1.
+5. **The finish:** loudness, peaks, quiet before and after, the same kind of MP3 as the other engines, worked on in pieces of ten seconds (`PIECE_SECS`): a part of 266 s takes 39 MB of memory, as a whole it took up to 310. Tried on the files of 117 voices: as they come they differ by 12 dB, afterwards by less than 1.
 6. **Errors:**
 
 | Answer | What happens |

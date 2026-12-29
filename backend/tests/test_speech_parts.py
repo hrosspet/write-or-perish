@@ -7,6 +7,7 @@ test_azure_speech.py too.
 """
 import shutil
 import time
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -162,6 +163,36 @@ def test_a_loud_place_is_turned_down_not_cut_off():
     assert np.abs(y).max() <= sp.CEILING + 1e-3
     # Not flat at the top: fewer samples at the ceiling than a cut leaves.
     assert (np.abs(y) > sp.CEILING * 0.999).sum() < 40
+
+
+def test_a_long_part_is_finished_in_little_memory():
+    """The longest parts are above four minutes; several may be finished at
+    the same time. As a whole this one took 300 MB."""
+    quiet, loud = sound(100.0, -26.0), sound(2.0, -6.0)
+    pcm = quiet + loud + quiet + loud
+    tracemalloc.start()
+    try:
+        made = sp.finish(pcm)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 60e6
+    x = np.frombuffer(made, "<i2") / 32768
+    assert abs(len(made) - len(pcm)) < RATE
+    assert np.abs(x).max() <= sp.CEILING + 1e-3
+
+
+def test_where_two_pieces_meet_nothing_is_heard(monkeypatch):
+    """The same sound whatever the pieces' length."""
+    x = np.frombuffer(sound(7.3, -26.0), "<i2").astype(float) / 32768
+    peak = np.sin(2 * np.pi * 300 * np.arange(RATE // 5) / RATE) * 0.9
+    x[2 * RATE - 1000:2 * RATE - 1000 + len(peak)] += peak
+    pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
+    monkeypatch.setattr(sp, "PIECE_SECS", 100)
+    whole = sp.finish(pcm)
+    for seconds in (1, 2, 5):
+        monkeypatch.setattr(sp, "PIECE_SECS", seconds)
+        assert sp.finish(pcm) == whole
 
 
 def test_near_silence_is_not_blown_up():

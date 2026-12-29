@@ -1,6 +1,7 @@
 # Invented sentences as people and Loore write them, for the language of each
 # sentence (utils/text_language.passages, docs/SPEECH-AZURE.md). One a line.
-# The odd ones of each language set the rules, the even ones measured them.
+# The odd ones of each language set the first rules, the even ones measured
+# them; the rules of today were measured on texts of programs.
 [cs]
 Dneska jsem se vzbudila v pět a už neusnula.
 Nevím, jestli to má smysl.
