@@ -351,6 +351,8 @@ final class RecordingLeaveTests: XCTestCase {
 /// server and a test upload queue.
 @MainActor
 final class DictationLeaveTests: XCTestCase {
+    /// Sessions made so far: d1, d2, …
+    private var sessions = 0
     private var root: URL!
     private var app: AppState!
     private var uploader: ChunkUploader!
@@ -358,8 +360,6 @@ final class DictationLeaveTests: XCTestCase {
     private var stored: [StoredChunk] = []
     /// Seconds the session's init takes.
     private var initDelay: TimeInterval = 0
-    /// Sessions made so far: d1, d2, …
-    private var sessions = 0
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString)")
@@ -446,6 +446,33 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") })
     }
 
+    // The form is closed after Stop, and another recording begins while the last piece
+    // is still being sent: the audio session is that one's now, and stays on.
+    func testTheEndOfAStoppedDictationLeavesTheNextRecordingItsSound() async throws {
+        gate.open = false
+        let (first, _) = start()
+        var transcript: String?
+        first.callbacks.finished = { _, content in transcript = content }
+        await wait("recording") { first.state == .recording }
+        await wait("0.5 s recorded") { first.elapsed >= 0.5 }
+        first.stop()
+        XCTAssertNil(first.leave())
+
+        let (second, _) = start()
+        await wait("the next one records") { second.state == .recording && second.elapsed >= 0.5 }
+        gate.open = true
+        await wait("the first one's transcript") { transcript == "hello" }
+
+        XCTAssertEqual(app.audio.session.mode, .recording, "not switched off by the first one's end")
+        XCTAssertTrue(app.audio.activeDictation === second)
+        XCTAssertEqual(second.state, .recording)
+        let heard = second.elapsed
+        await wait("it goes on") { second.elapsed >= heard + 0.5 }
+
+        _ = await second.leave()?.value
+        XCTAssertEqual(app.audio.session.mode, .inactive, "its own end gives the session back")
+    }
+
     // The form closed while the session was being made: no recording starts,
     // and the session made for it is discarded.
     func testLeavingWhileStartingDiscardsTheNewSession() async throws {
@@ -481,33 +508,6 @@ final class DictationLeaveTests: XCTestCase {
         await wait("transcript") { transcript == "hello" }
         XCTAssertTrue(calls.contains("POST /api/drafts/streaming/d1/finalize"))
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") || $0.hasSuffix("/discard") })
-    }
-
-    // The form is closed after Stop, and another recording begins while the last piece
-    // is still being sent: the audio session is that one's now, and stays on.
-    func testTheEndOfAStoppedDictationLeavesTheNextRecordingItsSound() async throws {
-        gate.open = false
-        let (first, _) = start()
-        var transcript: String?
-        first.callbacks.finished = { _, content in transcript = content }
-        await wait("recording") { first.state == .recording }
-        await wait("0.5 s recorded") { first.elapsed >= 0.5 }
-        first.stop()
-        XCTAssertNil(first.leave())
-
-        let (second, _) = start()
-        await wait("the next one records") { second.state == .recording && second.elapsed >= 0.5 }
-        gate.open = true
-        await wait("the first one's transcript") { transcript == "hello" }
-
-        XCTAssertEqual(app.audio.session.mode, .recording, "not switched off by the first one's end")
-        XCTAssertTrue(app.audio.activeDictation === second)
-        XCTAssertEqual(second.state, .recording)
-        let heard = second.elapsed
-        await wait("it goes on") { second.elapsed >= heard + 0.5 }
-
-        _ = await second.leave()?.value
-        XCTAssertEqual(app.audio.session.mode, .inactive, "its own end gives the session back")
     }
 
     func testLeavingAnIdleFormDoesNothing() {

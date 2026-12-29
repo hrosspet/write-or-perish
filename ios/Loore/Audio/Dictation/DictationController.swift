@@ -284,8 +284,9 @@ final class DictationController {
         state = .finalizing
         tickTask?.cancel()
         endInterruption()
-        flowTask = Task { [weak self, sessionUse] in
+        flowTask = Task { [weak self] in
             guard let self else { return }
+            let sessionUse = self.sessionUse
             let outcome = await recorder.stop()
             // The form may be closed by now, and another recording have begun.
             app.audio.session.deactivate(ifStill: sessionUse)
