@@ -65,7 +65,7 @@ final class CallUITests: XCTestCase {
 
     private func launch(route: String = "/voice", liveCall: Bool = true) throws {
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
-                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "offers": false])
+                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "offers": false, "firstWord": 900])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -135,6 +135,7 @@ final class CallUITests: XCTestCase {
         snapshot("listening")
         var seen: [String] = []
         var last = ""
+        var isSlow = false
         // Every state, a moment after it came.
         try wait("the last question", 260) {
             let now = self.state
@@ -144,7 +145,14 @@ final class CallUITests: XCTestCase {
                 self.pass(now == "Thinking" ? 0.3 : 2.5)
                 if seen.count <= 14 { self.snapshot(now.lowercased()) }
             }
-            return (try self.happened("turn").last?["text"] as? String ?? "").contains("about the spring")
+            let said = try self.happened("turn").last?["text"] as? String ?? ""
+            // Stop has to come before Loore begins to answer the last question: over its voice
+            // Stop means silence.
+            if said.contains("nobody"), !isSlow {
+                isSlow = true
+                try self.server(["firstWord": 6000])
+            }
+            return said.contains("about the spring")
         }
         XCTAssertGreaterThan(try happened("stop").count, 0, "she spoke over Loore")
         XCTAssertGreaterThan(try happened("let go").count, 0, "what is answered leaves the recording")
