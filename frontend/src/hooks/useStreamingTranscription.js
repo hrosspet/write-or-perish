@@ -219,6 +219,12 @@ export function useStreamingTranscription(options = {}) {
   // names (`shift` from the listed chunk count); `settled` resolves false
   // when it was refused. Null for a session this tab started.
   const claimRef = useRef(null);
+  // A live conversation this recording runs along with (call/session.js,
+  // docs/LIVE-CALL.md): 'live' while it goes on: the sound is only stored;
+  // 'stopping' from Stop on: the server ends the session with its answer;
+  // 'alone' when the recording goes on without it. Null for an ordinary
+  // recording.
+  const liveRef = useRef(null);
   // "<session>:<code>" of the notices already shown that a recording's
   // audio is kept without its text (utils/recordingLimits): once each.
   const untranscribedNoticesRef = useRef(new Set());
@@ -253,6 +259,8 @@ export function useStreamingTranscription(options = {}) {
   const interruptionToastRef = useRef(null);
 
   const handleInterruption = useCallback(() => {
+    // The conversation asks for the microphone again itself, and says so.
+    if (liveRef.current === 'live') return;
     console.warn('[StreamingTranscription] Mic interruption detected — alerting user');
     playInterruptionAlert();
     if (interruptionToastRef.current) removeToast(interruptionToastRef.current);
@@ -281,6 +289,8 @@ export function useStreamingTranscription(options = {}) {
   // #388: the same when another tab or device continued the session
   // (TAKEN_OVER_MESSAGE): the server refuses what this tab still sends.
   const stopEndedSession = useCallback((endedSessionId, message = SESSION_ENDED_MESSAGE) => {
+    // Its own Stop ended it.
+    if (liveRef.current === 'stopping') return;
     if (!endedSessionId || endedSessionRef.current === endedSessionId) return;
     endedSessionRef.current = endedSessionId;
     console.warn(`[StreamingTranscription] Session ${endedSessionId} was ended or continued elsewhere — stopping the recorder`);
@@ -313,7 +323,7 @@ export function useStreamingTranscription(options = {}) {
    * error (e.g. chunk 0's init segment didn't parse) where retrying wouldn't
    * help — retries are skipped and the caller surfaces a distinct message.
    */
-  const uploadChunkWithRetry = useCallback(async (blob, chunkIndex, sessionId) => {
+  const uploadChunkWithRetry = useCallback(async (blob, chunkIndex, sessionId, storeOnly = false) => {
     const maxRetries = 4;
     const baseDelay = 2000; // 2 seconds
 
@@ -338,6 +348,7 @@ export function useStreamingTranscription(options = {}) {
         beaconForm.append('chunk_index', chunkIndex.toString());
         beaconForm.append('mime_type', blobType);
         beaconForm.append('device_key', RECORDING_DEVICE_KEY);
+        if (storeOnly) beaconForm.append('store_only', '1');
         const sent = navigator.sendBeacon(
           `${process.env.REACT_APP_BACKEND_URL || ''}/api/drafts/streaming/${sessionId}/audio-chunk`,
           beaconForm
@@ -355,6 +366,7 @@ export function useStreamingTranscription(options = {}) {
         formData.append('chunk_index', chunkIndex.toString());
         formData.append('mime_type', blobType);
         formData.append('device_key', RECORDING_DEVICE_KEY);
+        if (storeOnly) formData.append('store_only', '1');
 
         await api.post(`/drafts/streaming/${sessionId}/audio-chunk`, formData, {
           headers: { 'Content-Type': 'multipart/form-data' },
@@ -459,6 +471,7 @@ export function useStreamingTranscription(options = {}) {
     }
 
     const sessionId = sessionIdRef.current;
+    const storeOnly = liveRef.current === 'live' || liveRef.current === 'stopping';
     console.log(`[StreamingTranscription] Starting upload: chunk=${recorderIndex}, blobSize=${blob.size}, session=${sessionId}`);
 
     const uploadPromise = (async () => {
@@ -474,7 +487,7 @@ export function useStreamingTranscription(options = {}) {
       // keeps the audio for "Save audio").
       const limit = limitRef.current;
       if (limit && limit.sessionId === sessionId && chunkIndex >= limit.index) return;
-      const result = await uploadChunkWithRetry(blob, chunkIndex, sessionId);
+      const result = await uploadChunkWithRetry(blob, chunkIndex, sessionId, storeOnly);
 
       if (result.success) {
         setUploadedChunks(prev => prev + 1);
@@ -495,7 +508,9 @@ export function useStreamingTranscription(options = {}) {
         // retrying a parse-failed chunk will produce the same bytes and
         // the same 500, so it would just loop on every online event.
         if (!result.fatalError) {
-          failedChunksRef.current.push({ blob, chunkIndex, sessionId });
+          failedChunksRef.current.push({
+            blob, chunkIndex, sessionId, storeOnly,
+          });
         } else {
           // Stop the MediaRecorder so the mic turns off and no further
           // chunks are recorded into a doomed session. The user has already
@@ -544,6 +559,10 @@ export function useStreamingTranscription(options = {}) {
     resetRecording: resetMediaRecorder,
     getTotalChunks,
     getPartialBlob,
+    getStream,
+    flushRecording,
+    setMuted,
+    reacquire,
   } = useStreamingMediaRecorder({
     chunkIntervalMs,
     onChunkReady: uploadChunk,
@@ -562,10 +581,12 @@ export function useStreamingTranscription(options = {}) {
   // phone is on a call, or the screen is locked) — so when the page comes
   // back to the foreground with the interruption still unresolved, re-fire
   // the audible alert. The toast is already on screen at that point.
+  const interruptedRef = useRef(false);
+  interruptedRef.current = interrupted;
   useEffect(() => {
     if (!interrupted) return;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && liveRef.current !== 'live') {
         playInterruptionAlert();
       }
     };
@@ -711,12 +732,13 @@ export function useStreamingTranscription(options = {}) {
       try {
         const res = await api.get(`/drafts/streaming/${sessionIdRef.current}/status`);
         if (cancelled) return;
-        if (res.data.streaming_status === 'completed' && res.data.content) {
+        if (res.data.streaming_status === 'completed'
+            && (res.data.content || (liveRef.current && res.data.llm_node_id))) {
           console.log('[StreamingTranscription] Polling recovery: transcription already complete');
           done = true;
           disconnectSSE();
           setSessionState('complete');
-          setTranscript(res.data.content);
+          setTranscript(res.data.content || '');
           if (onCompleteRef.current) {
             onCompleteRef.current({
               draftId: draftIdRef.current,
@@ -772,8 +794,8 @@ export function useStreamingTranscription(options = {}) {
         const chunksToRetry = [...failedChunksRef.current];
         failedChunksRef.current = [];
 
-        for (const { blob, chunkIndex, sessionId } of chunksToRetry) {
-          const result = await uploadChunkWithRetry(blob, chunkIndex, sessionId);
+        for (const { blob, chunkIndex, sessionId, storeOnly } of chunksToRetry) {
+          const result = await uploadChunkWithRetry(blob, chunkIndex, sessionId, storeOnly);
           if (result.success) {
             setUploadedChunks(prev => prev + 1);
             totalChunksRef.current = Math.max(totalChunksRef.current, chunkIndex + 1);
@@ -793,7 +815,9 @@ export function useStreamingTranscription(options = {}) {
             // Still failing for a retryable reason — put it back for the
             // next online event. Fatal errors (e.g. webm_header_parse_failed)
             // are deterministic, so we drop them rather than loop.
-            failedChunksRef.current.push({ blob, chunkIndex, sessionId });
+            failedChunksRef.current.push({
+              blob, chunkIndex, sessionId, storeOnly,
+            });
           }
         }
 
@@ -954,8 +978,11 @@ export function useStreamingTranscription(options = {}) {
 
   // Start streaming transcription
   // overrideParentId: optional parent ID to use instead of the hook's parentId
-  const startStreaming = useCallback(async (overrideParentId) => {
+  // audio: what is asked of the microphone; live: a live conversation is to
+  // run along with it (see liveRef). Resolves to whether it records.
+  const startStreaming = useCallback(async (overrideParentId, { audio, live = false } = {}) => {
     let initSucceeded = false;
+    liveRef.current = live ? 'live' : null;
     finalizeRequestedRef.current = false;
     releasedSessionRef.current = null;
     claimRef.current = null;
@@ -966,16 +993,16 @@ export function useStreamingTranscription(options = {}) {
     try {
       await initSession(overrideParentId);
       initSucceeded = true;
-      await startMediaRecorder();
+      await startMediaRecorder(audio ? { audio } : undefined);
       setSessionState('recording');
-
+      return true;
     } catch (err) {
       console.error('Failed to start streaming:', err);
       // Refused by the spend cap, by AI usage, by the plan (#438), by a
       // waiting change or for the thread's length: initSession already
       // returned to idle and told the parent. The mic was never requested.
       if (err?.spendCapped || err?.aiUsageRefused || err?.subscriptionRequired
-          || err?.approvalPending || err?.threadTooLong) return;
+          || err?.approvalPending || err?.threadTooLong) return false;
       // Always land in a terminal state. The error path here means recording
       // never started, so the session must not be left in 'recording' or
       // 'initializing' (which would strand the parent UI). 'error' is set
@@ -1012,6 +1039,7 @@ export function useStreamingTranscription(options = {}) {
         try { err.startup = true; } catch (_) { /* DOMException may be sealed */ }
         onError(err);
       }
+      return false;
     }
   }, [initSession, startMediaRecorder, onError, resetSSE]);
 
@@ -1029,6 +1057,7 @@ export function useStreamingTranscription(options = {}) {
   //   wait for the claim's answer and are numbered from the index it names.
   const resumeStreaming = useCallback(async (existingSessionId, existingDraftId, existingChunkCount, existingMimeType) => {
     let initSucceeded = false;
+    liveRef.current = null;
     finalizeRequestedRef.current = false;
     releasedSessionRef.current = null;
     // This page may have been the device that lost the session before.
@@ -1162,6 +1191,9 @@ export function useStreamingTranscription(options = {}) {
         stopEndedSession(sessionIdRef.current, TAKEN_OVER_MESSAGE);
         return;
       }
+      // Stop of a live conversation was answered after all, though its
+      // answer never came here: the status check below brings it.
+      if (liveRef.current && err.response?.status === 400) return;
       console.error(`[StreamingTranscription] Finalize FAILED:`, err);
       playErrorSound();
       setErrorMessage(err.message);
@@ -1218,8 +1250,48 @@ export function useStreamingTranscription(options = {}) {
     failedChunksRef.current = [];
     limitRef.current = null;
     claimRef.current = null;
+    liveRef.current = null;
     setClaimPending(false);
   }, [disconnectSSE, resetMediaRecorder, resetSSE, releaseIfAbandoned]);
+
+  // What a live conversation does with the recording that runs along
+  // (call/session.js). Always the same object.
+  const along = useRef({}).current;
+  Object.assign(along, {
+    session: () => sessionIdRef.current,
+    stream: getStream,
+    // The number of the chunk that begins now.
+    next: flushRecording,
+    mute: setMuted,
+    // The microphone was lost: another one, or the error that says why not.
+    again: async () => {
+      await reacquire();
+      return getStream();
+    },
+    // Stop: nothing more is recorded; what there is goes out.
+    stop: () => {
+      liveRef.current = 'stopping';
+      return stopMediaRecorder();
+    },
+    // Everything recorded so far is on the server, or was given up.
+    saved: async () => {
+      await flushRecording();
+      await Promise.allSettled([...pendingUploadsRef.current]);
+    },
+    // The recording goes on without the conversation, as any does. Not when
+    // Stop was pressed: then it is only finalized.
+    goOn: ({ stopped = false } = {}) => {
+      if (!liveRef.current) return;
+      liveRef.current = 'alone';
+      if (interruptedRef.current && !stopped) handleInterruption();
+    },
+    // The conversation has ended in the thread: nothing is finalized, and
+    // no page is to offer to go on with it.
+    over: () => {
+      endedSessionRef.current = sessionIdRef.current;
+      cancelStreaming();
+    },
+  });
 
   return {
     // State
@@ -1254,5 +1326,6 @@ export function useStreamingTranscription(options = {}) {
     saveAsNode,
     cancelStreaming,
     getPartialBlob,
+    along,
   };
 }

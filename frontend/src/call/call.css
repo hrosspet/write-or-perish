@@ -1,10 +1,11 @@
-/* A live call (pages/CallPage.js), in the look of the Voice page: above the
-   sound what is said, below it what the call does and the round buttons. The
-   words above the sound have their room whether they are there or not, and
-   grow upwards in it, so that neither the sound nor the buttons move: not
-   while somebody speaks, and not when the call begins. */
+/* The Voice page while a live conversation is held (call/CallScreen.js), in
+   the page's own look: above the sound what is said, below it what happens
+   and the buttons. The words above the sound have their room whether they are
+   there or not, and grow upwards in it, so that neither the sound nor the
+   buttons move while somebody speaks. */
 .call {
   --call-link: var(--accent);
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -102,22 +103,6 @@
 }
 .call-text p { margin: 0; }
 .call-text p + p { margin-top: 0.3rem; }
-.call-text .call-unsaved {
-  margin: 14px auto 0;
-  padding: 14px 18px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-family: var(--serif);
-  font-size: 1.2rem;
-  font-weight: 400;
-  line-height: 1.45;
-  text-align: left;
-  text-wrap: wrap;
-  overflow-wrap: anywhere;
-  color: var(--text-primary);
-  user-select: all;
-}
-
 /* The sound, no wider than the page's other parts. Old sound goes at the left. */
 .call-sound {
   display: flex;
@@ -160,57 +145,61 @@
   letter-spacing: 0.1em;
   color: var(--text-secondary);
 }
-.call-starting {
+.call-time {
+  display: block;
   font-size: 0.95rem;
-  letter-spacing: normal;
-  text-wrap: balance;
+  color: var(--text-muted);
 }
 
-/* The buttons. */
+/* Stop is in the middle, where Record was; Mute stands beside it. */
 .call-foot {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: center;
-  gap: 16px 24px;
 }
-.call-round,
-.call-round:hover,
-.call-round:active,
-.call-round:disabled:hover {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  min-width: 88px;
-  /* A ring with a name under it. One without keeps the same room, so that
-     nothing moves when a call begins. */
-  min-height: calc(82px + 1.19rem);
-  padding: 0;
-  border: none;
-  background: none;
-  font-weight: 300;
-  color: var(--text-secondary);
-}
-.call-ring {
+.call-ring,
+.call-ring:hover {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 72px;
   height: 72px;
+  padding: 0;
   border: 2px solid var(--accent);
   border-radius: 50%;
-  font-size: 22px;
+  background: transparent;
   color: var(--accent);
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+  transition: background-color 0.2s ease, opacity 0.2s ease;
 }
-.call-round[data-quiet="true"] .call-ring { border-color: var(--border-hover); }
-.call-round:not(:disabled):hover .call-ring { background: var(--accent-subtle); }
-.call-round:not(:disabled):active .call-ring { background: var(--accent-glow); }
-.call-name {
-  font-size: 0.85rem;
-  line-height: 1.4;
+.call-ring:hover { background: var(--accent-subtle); }
+.call-ring[aria-busy="true"] { opacity: 0.5; }
+.call-spinner { animation: call-spin 1s linear infinite; }
+@keyframes call-spin {
+  to { transform: rotate(360deg); }
 }
+.call-mute {
+  position: absolute;
+  top: 14px;
+  left: calc(100% + 24px);
+}
+.call-mute button,
+.call-mute button:hover,
+.call-mute button:disabled:hover {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border-hover);
+  border-radius: 50%;
+  background: none;
+  font-size: 16px;
+  color: var(--text-secondary);
+}
+.call-mute button:not(:disabled):hover { color: var(--text-primary); background: var(--accent-subtle); }
+.call-mute button[data-on="true"] { border-color: var(--accent); color: var(--accent); }
+.call-mute button:disabled { opacity: 0.5; }
 .call-button,
 .call-button:link,
 .call-button:visited {
@@ -228,25 +217,9 @@
   color: var(--call-link);
 }
 .call-button:hover { background: var(--accent-subtle); }
-.call-link,
-.call-link:link,
-.call-link:visited,
-button.call-link:hover {
-  display: inline-block;
-  padding: 8px 0 2px;
-  border: none;
-  border-bottom: 1px solid var(--border-hover);
-  border-radius: 0;
-  background: none;
-  font-family: var(--sans);
-  font-size: 0.9rem;
-  font-weight: 300;
-  color: var(--call-link);
-}
-.call-round:focus-visible { outline: none; }
-.call-round:focus-visible .call-ring,
-.call-button:focus-visible,
-.call-link:focus-visible {
+.call-ring:focus-visible,
+.call-mute button:focus-visible,
+.call-button:focus-visible {
   outline: 2px solid var(--accent-hover);
   outline-offset: 4px;
 }
@@ -264,7 +237,6 @@ button.call-link:hover {
   .call-room { gap: 10px; min-height: 13.75rem; padding: 8px 0 16px; }
   .call-text { font-size: 0.9rem; line-height: 1.4; }
   .call-state { min-height: 2.75rem; }
-  .call-starting { font-size: 0.85rem; }
   .call-sound { height: 124px; }
 }
 /* A phone on its side: the words left, the sound and the buttons right. */
@@ -293,28 +265,4 @@ button.call-link:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .call-said[data-who="loore"] { animation: none; transition: none; }
-}
-
-/* "Start a call" on the Voice page: a handset, quieter than the Record ring. */
-.start-a-call,
-.start-a-call:hover,
-.start-a-call:disabled:hover {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  margin-top: 20px;
-  padding: 0;
-  border: 1px solid var(--border-hover);
-  border-radius: 50%;
-  background: none;
-  font-size: 18px;
-  color: var(--text-secondary);
-}
-.start-a-call:not(:disabled):hover { color: var(--text-primary); background: var(--accent-subtle); }
-.start-a-call:disabled { opacity: 0.5; }
-.start-a-call:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }

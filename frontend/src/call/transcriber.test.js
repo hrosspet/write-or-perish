@@ -56,13 +56,15 @@ let log;
 let getSecret;
 let transcriber;
 
-function start(options = {}) {
+async function start(options = {}) {
   words = [];
   log = [];
   let n = 0;
-  getSecret = jest.fn(() => { n += 1; return Promise.resolve(secret(`fresh${n}`)); });
+  getSecret = jest.fn(() => {
+    n += 1;
+    return Promise.resolve(secret(n > 1 ? `fresh${n - 1}` : 'first'));
+  });
   transcriber = createTranscriber({
-    secret: secret('first'),
     getSecret,
     onWords: (w) => words.push(w),
     onOffline: () => log.push('offline'),
@@ -70,6 +72,7 @@ function start(options = {}) {
     Socket: FakeSocket,
     ...options,
   });
+  await flush();
 }
 
 beforeEach(() => {
@@ -83,22 +86,22 @@ afterEach(() => {
 
 const latest = () => FakeSocket.all[FakeSocket.all.length - 1];
 
-test('opens with the secret as a protocol, never in the address', () => {
-  start();
+test('opens with the secret as a protocol, never in the address', async () => {
+  await start();
   expect(latest().url).toBe('wss://x/v1');
   expect(latest().protocols).toEqual(['realtime', 'openai-insecure-api-key.first']);
-  expect(getSecret).not.toHaveBeenCalled();
+  expect(getSecret).toHaveBeenCalledTimes(1);
 });
 
 test('a secret is used again for a new connection until it is old: there are few of them', async () => {
-  start();
+  await start();
   latest().open();
   jest.advanceTimersByTime(SECRET_LASTS_MS - 1000);
   latest().break();
   jest.advanceTimersByTime(0);
   await flush();
   expect(FakeSocket.all).toHaveLength(2);
-  expect(getSecret).not.toHaveBeenCalled();
+  expect(getSecret).toHaveBeenCalledTimes(1);
   latest().open();
   jest.advanceTimersByTime(2000);
   latest().break();
@@ -109,7 +112,7 @@ test('a secret is used again for a new connection until it is old: there are few
 });
 
 test('a secret with which no connection opens is replaced', async () => {
-  start();
+  await start();
   for (let i = 0; i < SECRET_TRIES; i += 1) {
     expect(latest().protocols[1]).toBe('openai-insecure-api-key.first');
     latest().break();
@@ -117,11 +120,11 @@ test('a secret with which no connection opens is replaced', async () => {
     await flush(); // eslint-disable-line no-await-in-loop
   }
   expect(latest().protocols[1]).toBe('openai-insecure-api-key.fresh1');
-  expect(getSecret).toHaveBeenCalledTimes(1);
+  expect(getSecret).toHaveBeenCalledTimes(2);
 });
 
-test('sound before the connection is open is sent once it is', () => {
-  start();
+test('sound before the connection is open is sent once it is', async () => {
+  await start();
   transcriber.append(seconds(0.5));
   transcriber.append(seconds(0.5));
   transcriber.commit(1);
@@ -131,8 +134,8 @@ test('sound before the connection is open is sent once it is', () => {
   expect(latest().samples).toBe(RATE);
 });
 
-test('words come by segment, also when two are on their way', () => {
-  start();
+test('words come by segment, also when two are on their way', async () => {
+  await start();
   const socket = latest();
   socket.open();
   transcriber.append(seconds(1));
@@ -153,7 +156,7 @@ test('words come by segment, also when two are on their way', () => {
 });
 
 test('a sound sent again goes before the segment\'s own, and with it over a new connection', async () => {
-  start();
+  await start();
   latest().open();
   transcriber.append(seconds(1));
   transcriber.commit(1);
@@ -176,8 +179,8 @@ test('a sound sent again goes before the segment\'s own, and with it over a new 
   expect(latest().samples).toBe(3.1 * RATE);
 });
 
-test('a segment without sound is answered here; one too short is filled up', () => {
-  start();
+test('a segment without sound is answered here; one too short is filled up', async () => {
+  await start();
   latest().open();
   transcriber.commit(1);
   expect(words).toEqual([{ segment: 1, text: '', final: true, lost: false }]);
@@ -190,7 +193,7 @@ test('a segment without sound is answered here; one too short is filled up', () 
 });
 
 test('broken in the middle: the sound goes again over a new connection, the words stay', async () => {
-  start();
+  await start();
   const first = latest();
   first.open();
   transcriber.append(seconds(1));
@@ -226,7 +229,7 @@ test('broken in the middle: the sound goes again over a new connection, the word
 });
 
 test('it is tried again and again, with longer waits', async () => {
-  start();
+  await start();
   getSecret.mockRejectedValue(new Error('offline'));
   jest.advanceTimersByTime(OPEN_TIMEOUT_MS + SECRET_LASTS_MS);
   await flush();
@@ -245,7 +248,7 @@ test('it is tried again and again, with longer waits', async () => {
 });
 
 test('a connection that opens and is refused was never one: no sound is sent to it', async () => {
-  start();
+  await start();
   transcriber.append(seconds(1));
   latest().readyState = 1;
   latest().say({ type: 'error', error: { code: 'insufficient_quota' } });
@@ -265,7 +268,7 @@ test('a connection that opens and is refused was never one: no sound is sent to 
 });
 
 test('a connection that never opens is given up', async () => {
-  start();
+  await start();
   const first = latest();
   jest.advanceTimersByTime(OPEN_TIMEOUT_MS + 1);
   await flush();
@@ -274,7 +277,7 @@ test('a connection that never opens is given up', async () => {
 });
 
 test('no answer for too long: the connection counts as broken', async () => {
-  start();
+  await start();
   const first = latest();
   first.open();
   transcriber.append(seconds(1));
@@ -291,7 +294,7 @@ test('no answer for too long: the connection counts as broken', async () => {
 });
 
 test('taken twice and never answered: the words have to come from the recording', async () => {
-  start();
+  await start();
   latest().open();
   transcriber.append(seconds(1));
   transcriber.commit(1);
@@ -311,7 +314,7 @@ test('taken twice and never answered: the words have to come from the recording'
 });
 
 test('before the session’s hour is over a new one is opened, in silence', async () => {
-  start();
+  await start();
   const first = latest();
   first.open();
   transcriber.append(seconds(1));
@@ -330,8 +333,8 @@ test('before the session’s hour is over a new one is opened, in silence', asyn
   expect(log).toEqual([]);
 });
 
-test('the service gives up on a segment: its words so far, marked', () => {
-  start();
+test('the service gives up on a segment: its words so far, marked', async () => {
+  await start();
   latest().open();
   transcriber.append(seconds(1));
   transcriber.commit(1);
@@ -341,7 +344,7 @@ test('the service gives up on a segment: its words so far, marked', () => {
 });
 
 test('closed: nothing more is opened or said', async () => {
-  start();
+  await start();
   const socket = latest();
   socket.open();
   transcriber.append(seconds(1));
