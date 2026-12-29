@@ -10,7 +10,8 @@ import kotlin.math.sqrt
 /**
  * Whether the person is speaking, from the microphone's sound alone: the
  * web's `call/voice.js`. The level of each 20 ms frame (in the band of a
- * voice) is compared with the room's own level, which is learned while Loore is silent.
+ * voice) is compared with the room's own level, which is learned while Loore is silent;
+ * while Loore speaks it can only be lower than that.
  */
 object CallVoice {
     const val RATE = 24_000
@@ -34,7 +35,8 @@ object CallVoice {
      * on an iPhone 11, 29 December 2026; not on an Android phone yet): the microphone is
      * turned far below the quiet room meanwhile (from -75 to -96 dB), and what leaks of the
      * voice comes in bursts between (-40 to -55 over a second; the person's voice -22 to
-     * -33). So the room is not learned then, nor until the microphone is itself again,
+     * -33). So what is learned of the room stays as it is then, and until the microphone is
+     * itself again,
      */
     const val RECOVER_MS = 500.0
 
@@ -269,10 +271,23 @@ class CallVoiceDetector {
         }
     }
 
+    /**
+     * What a voice has to stand out from now. While Loore speaks the learned room can't come
+     * down, though a fan may have stopped or the microphone may be turned down: the quietest
+     * of the last seconds counts then, or words would not be sent before Loore has finished.
+     * (That a leak stands out from it, too, is what the leak is learned for.)
+     */
+    private val floor: Double
+        get() {
+            val room = room ?: return CallVoice.NOTHING
+            if (sinceLoore > CallVoice.frames(CallVoice.RECOVER_MS)) return room
+            return minOf(room, (recent.minOrNull() ?: room) + CallVoice.LOWEST)
+        }
+
     /** Over Loore's voice, a voice that is sure is this loud. */
     val needed: Double
         get() = if (isLoore) {
-            maxOf((room ?: CallVoice.NOTHING) + CallVoice.ABOVE_ROOM + CallVoice.OVER_LOORE, leak + CallVoice.OVER_LEAK)
+            maxOf(floor + CallVoice.ABOVE_ROOM + CallVoice.OVER_LOORE, leak + CallVoice.OVER_LEAK)
         } else {
             CallVoice.NOTHING
         }
@@ -339,11 +354,12 @@ class CallVoiceDetector {
         recent.push(smooth, CallVoice.frames(CallVoice.WINDOW_MS))
         val room = learn(smooth)
         this.room = room
+        val floor = floor
         // What is sent for its words does not depend on the leak: a soft word over Loore's
         // voice still counts by what it says.
         val more = if (isLoore) CallVoice.OVER_LOORE else 0.0
         takeTone(
-            level, tone >= CallVoice.TONE && smooth > room + CallVoice.STILL_ABOVE + more, isStrong = smooth >= needed,
+            level, tone >= CallVoice.TONE && smooth > floor + CallVoice.STILL_ABOVE + more, isStrong = smooth >= needed,
         )
         val hasSureTone = countTones(2) >= CallVoice.SURE_FRAMES && isLouderThanLeak
         learnLeak(smooth)
@@ -352,7 +368,7 @@ class CallVoiceDetector {
         if (!voice) {
             val least = recent.takeLast(CallVoice.frames(CallVoice.RISE_MS)).min()
             val risen = smooth - least >= CallVoice.RISE
-            fun isOver(x: Double) = x > room + CallVoice.ABOVE_ROOM + more && x > CallVoice.FAINTEST
+            fun isOver(x: Double) = x > floor + CallVoice.ABOVE_ROOM + more && x > CallVoice.FAINTEST
             val loud = isOver(smooth)
             above.push(loud && (risen || above.any { it }), 5)
             val isLoud = above.count { it } >= CallVoice.BEGIN_FRAMES
@@ -384,8 +400,10 @@ class CallVoiceDetector {
             return Change(false, CallVoice.STEADY_MS)
         }
         // One that is sure ends with what is above the leak, or the leak would keep it on.
-        val least = if (isSure && isLoore) leak + CallVoice.STILL_OVER_LEAK else CallVoice.NOTHING
-        quiet = if (smooth < maxOf(room + CallVoice.STILL_ABOVE + more, least)) quiet + 1 else 0
+        val lasts = maxOf(
+            floor + CallVoice.STILL_ABOVE + more, if (isSure && isLoore) leak + CallVoice.STILL_OVER_LEAK else CallVoice.NOTHING,
+        )
+        quiet = if (smooth < lasts) quiet + 1 else 0
         toneless = if (tone >= CallVoice.TONE || whispers) 0 else toneless + 1
         val isOver = quiet >= CallVoice.frames(CallVoice.END_MS)
         if (!isOver && toneless < CallVoice.frames(CallVoice.TONELESS_MS)) return null
