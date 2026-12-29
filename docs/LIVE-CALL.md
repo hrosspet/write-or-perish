@@ -2,7 +2,9 @@
 
 Behind `LIVE_CALL_V1` (off). Web first. Issue #153.
 
-Voice today works in turns: record, press, wait 10 to 22 seconds, listen, press again. In a call the person only speaks. Loore notices a pause, answers aloud, stops when they speak again, and listens on.
+Voice without it works in turns: record, press, wait 10 to 22 seconds, listen, press again. In a call the person only speaks. Loore notices a pause, answers aloud, stops when they speak again, and listens on.
+
+There is one way to speak (Peter, 29 December 2026): the Voice page's Record begins the live conversation, and Stop ends it. No second button, no page of its own. Stop also means "answer now", as it always did. Without live calls (`user.live_call` false) the Voice page is unchanged, in its markup and its requests (`frontend/src/pages/VoicePage.withoutLive.test.js`).
 
 The person's own chat model answers, through the same path as every other reply: same thread, same context, same consent, spending and saving. Nothing here is a second way of talking to a model. OpenAI writes down the speech and reads the reply aloud, as in Voice today.
 
@@ -53,28 +55,80 @@ The words are those the transcription wrote on the day of the recording, when ev
 4. **Loore knows what was heard.** An interrupted reply is kept whole in the thread; the model is shown where the person began to speak and that they did not hear the rest.
 5. **Three dropped replies in one entry at most.** After that a pause of 2.5 s is needed. Dropped replies cost the person money.
 6. **Silence is fine.** Loore never asks "are you still there". After 3 minutes without a word the call ends by itself, quietly, and says so on the page.
-7. **Nothing spoken is lost.** Every entry is in the thread before its reply starts. Words not yet sent when the page closes are saved as an entry without a reply. If the live transcription breaks, the entry's recording is transcribed the usual way.
+7. **Nothing spoken is lost.** The usual recording runs along with every call (see "The recording that runs along"). Every entry is in the thread before its reply starts. If the live transcription breaks, the entry's recording is transcribed the usual way. If live breaks altogether, the recording goes on without it.
+
+## Stop
+
+What Stop does depends on what is unanswered:
+
+- **Something was said that Loore has not begun to answer aloud**, also in the middle of a sentence: the page waits up to 2 s for the last words and sends one final turn. Its answer is the usual Voice reply: usual effort, every tool, proposals. The page follows it as the reply after a recording ("Thinking", playback, proposals), and then shows Record again, which is live again. The final turn takes the place of a reply that was still being made and was not heard, so there are never two replies to the same words.
+- **Loore is speaking, or nothing new was said:** the voice stops, nothing is sent, and the page shows Record.
+- **Loore promised a change** (see below) and nothing new was said: Stop asks for the reply that prepares it, under the answer with the promise.
+
+After the final turn the call takes no other turn. The same request sent again gets the same answer.
+
+If the final turn gets no answer for 8 s, Stop is the recording's: it is finalized as any recording, which has its own ways without a network. The server then puts what the recording holds into the entry that is already there, or finds that nothing is new in it; it makes no second entry and no second reply for the same words.
+
+**A change they ask for.** During the call the model has reading tools only. Asked for a change it says that it will prepare it when they press Stop, and begins that answer with the mark `[at stop]`, which is neither shown nor spoken. The page keeps the promise until Stop.
+
+**"Just listen."** They can ask Loore, in their own words, only to listen. The model decides it from the meaning; there is no word list. The call's note (`backend/prompts/live_call_note.txt`) describes the intent and what it is not ("she never just listens to me"), and the model answers `[silent until stop]`. Nothing is said then, the page's state is "Listening until you press Stop", the call ends and the recording goes on alone: no pause is a question any more, nothing goes to the chat model, and the end after 3 minutes without a word does not apply. Only Stop ends it, and the usual reply answers all of it. Mute stays.
+
+## When live can't start, or breaks
+
+The press on Record always starts the usual recording. The call listens to the same microphone. So where live can't go on, the recording does, with the state "Recording" and without an error: no sound access for live in this browser, no answer to the start within 5 s, no transcription secret, too many starts, the transcription gone for 20 s, the live time of the first reflection used up. The page says "Loore answers when you press Stop."; Loore finishes what it is saying first.
+
+What refuses a recording refuses this one too, with today's screens and the refusals read aloud: AI usage None, spending, a waiting approval, a thread that is too long.
+
+When the page is hidden and the microphone stops (a locked iPhone), live gives way to the recording as well. Not tried on a real iPhone yet.
+
+## The recording that runs along
+
+`backend/utils/call_recording.py`, `frontend/src/hooks/useStreamingTranscription.js` (its `along`).
+
+- While live goes on, the recording's chunks (every 15 s) carry `store_only=1`: they are kept and not transcribed a second time.
+- When an entry is answered and its own recording has arrived, `POST /recording` lets go of what the running recording holds of it: the sound is deleted, the chunk rows stay as numbers.
+- **A cut starts the recorder again.** To let go of the answered part, the running recording is cut at that place. A piece that a running MediaRecorder gives out begins in the middle of a WebM cluster and can't be read on its own up to the next cluster, which was up to 15 s of lost words in the first walk. So a second recorder starts on the same stream, then the first one stops; the new one brings its own stream header, which the server knows (#124). In Chrome a cut takes about 1 ms, and four cuts in the middle of a sentence lost no word. Where a second recorder can't start, there is no cut, and more is kept than needed. The phone apps need the same: every piece after a cut must be readable by itself.
+- When the page closes or crashes, at most the last 15 s are missing, as with any recording. What was answered is in the thread; what was not is offered as the unfinished recording when the page opens again ("Continue recording", "Discard"). `POST /end` names the recording, so a page that closes in order offers it at once, a killed one after the usual 45 s without a sign of life.
+- After Stop's answer the recording is kept until the entry has its own sound: the page sends that; if it is gone, `keep_call_recording` takes the running recording's after 5 minutes.
+- `GET /drafts/streaming/<session>/status` answers 404 when the recording is over and its row is gone. It names the entry and the reply then (`user_node_id`, `llm_node_id`), so that a page which was offline while its reply was made goes on instead of waiting. This holds for recordings without a call too.
+
+One recording belongs to one call: it is linked at its start (within 60 s of the call's), and not again.
+
+## The first reflection
+
+The first reflection is live too, before the free period starts and after it (Peter: "It should be ideally a representative sample"). Loore's first message is read aloud, then Record is live. `backend/utils/reflection_live.py`; the gate is `free_period.refuse_before_start`.
+
+- Only inside that thread. The call is signed for it at the start; every request must name a node in it, and passes the checks a recording passes there.
+- **No tools**, as in its text replies: a thread that starts with the prompt without tools gets none live either. The note doesn't speak of looking things up or of preparing a change, `[at stop]` isn't offered, and Stop's answer is that thread's usual reply with its caps.
+- Its limits before the start stay: 5 turns, 2 hours of sound. Everything from Record to Stop is **one** turn, however many entries it becomes, also when the page is closed without Stop. The entries carry the call's mark (`Node.started_from`), so the server counts, not the page.
+- New: at most 20 minutes of live talk altogether (`FIRST_REFLECTION_LIVE_MINUTES`). Then Record records as usual within the turns that are left.
+- A limit reached in the middle of a conversation is told with the turn that reaches it (`then`): `record` = after this answer the page only records, and Loore says so in one sentence; `close` = this is the last answer, with the closing words of today's limit. No answer is cut.
+- Two windows at once count twice. 3 minutes after the time is used up no live turn is taken any more, whatever the page does. The entry the time ended with can be gone on with 8 times. At most 400 live answers in all, those included that were dropped after the model had begun. In the simulation a lively conversation of 20 minutes (70 to 79 turns, 104 to 120 answers) stays far below these (`frontend/src/call/simulation.limits.test.js`).
 
 ## Server
 
 `backend/routes/call.py`, prefix `/api/call`; helpers in `backend/utils/live_call.py`. Gate as for other new features: `LIVE_CALL_V1`, then admins, `LIVE_CALL_USER_IDS`, `LIVE_CALL_FOR_ALL`. Off or not allowed: 404. The user payload carries `live_call: true` for those who have it.
 
-- `POST /start` `{node_id?}`: a new thread, or go on under a node of one's own thread. Runs the same refusals as the start of a recording (AI usage None, spending, waiting approval, too long, counts; same codes and texts). Warms the reply's prompt cache (Anthropic models only, as for a recording). Answers `{call_id, parent_id, transcription: {value, expires_at, url, model}}`. No node is made yet. Nothing about the call needs a table; `call_id` is a signed token holding the user and the start time, good for 12 hours.
+- `POST /start` `{node_id?, have_secret?}`: a new thread, or go on under a node of one's own thread. Runs the same refusals as the start of a recording (AI usage None, spending, waiting approval, too long, counts; same codes and texts). Warms the reply's prompt cache (Anthropic models only, as for a recording). Answers `{call_id, parent_id, transcription: {value, expires_at, url, model}}`. `have_secret`: the page still has a secret that is good; `transcription` is null then and none is counted. No node is made yet. Nothing about the call needs a table; `call_id` is a signed token holding the user and the start time, good for 12 hours.
 - `POST /secret` `{call_id}`: a fresh transcription secret, `{value, expires_at, url, model}` (a session lasts 60 minutes at most; a secret opens a connection for 5 minutes). Here and at the start the languages of the browser (`Accept-Language`, at most four) go to the transcription as a hint (`live_call.hint_languages`): without one the first half second of a Czech sentence came back in Korean letters. Another language is understood all the same. 429 `too_many_secrets` past the limits under "Cost".
-- `POST /turn` `{call_id, key, text, parent_id, replaces?, silent?, seconds, recording?}`: makes the entry and its reply, and starts it. `replaces` is the entry the person went on with: its reply is stopped and removed and its text replaced; only the newest entry of the call, without anything under it but that reply. If the entry can't be gone on with (it was answered or written under in another window), the whole text becomes a new entry beside it, so go on with the `entry_id` of the answer. When the person has edited the entry in another window since, their text stays, and only what they said after it follows (`live_call.words_now`; what was said is kept as an earlier version of the entry). `silent`: they have said nothing for 8 s, answer now. `key` makes a repeated request answer with the first one's result, also when the server died in between: one entry, one reply. `seconds`: the sound sent since the last request that reported seconds. `parent_id` may be any node the server named: the first step of a reply stands for its last one, and a node that is gone for the nearest one above it that is still there. A step that failed before it had a word is passed over, so the model never reads its placeholder as its own words. Answers `{entry_id, reply_id}`.
+- `POST /turn` `{call_id, key, text, parent_id, replaces?, silent?, seconds, recording?, session?, entry?, final?, after?, promised?}`: makes the entry and its reply, and starts it. `replaces` is the entry the person went on with: its reply is stopped and removed and its text replaced; only the newest entry of the call, without anything under it but that reply. If the entry can't be gone on with (it was answered or written under in another window), the whole text becomes a new entry beside it, so go on with the `entry_id` of the answer. When the person has edited the entry in another window since, their text stays, and only what they said after it follows (`live_call.words_now`; what was said is kept as an earlier version of the entry). `silent`: they have said nothing for 8 s, answer now. `key` makes a repeated request answer with the first one's result, also when the server died in between: one entry, one reply. `seconds`: the sound sent since the last request that reported seconds. `parent_id` may be any node the server named: the first step of a reply stands for its last one, and a node that is gone for the nearest one above it that is still there. A step that failed before it had a word is passed over, so the model never reads its placeholder as its own words. Answers `{entry_id, reply_id}`.
+  - `final: true`: Stop. This one request saves what was said and starts the usual Voice reply to all of it, with its speech. `after`: the `key` of a turn whose answer the page has not seen; the final turn goes on with that turn's entry. `promised: true`: Loore promised a change; `text` may be empty then. One final turn a call: the same request again gets the same answer, anything else 404 `call_over`.
+  - `session`: the recording that runs along; it belongs to this entry from now on, and is over with `final`. `entry: "glean"`: a new thread is started from the Glean card.
+  - The answer may carry `then` (`record`, `close`), see "The first reflection". 409 `live_over`: live turns are over for this call, a final one is still taken.
   - A refusal (402, 403, 409, 429, with the usual `error` and `code`) keeps what was said: it carries `entry_id` too, and `reply_id: null`.
   - `recording: true`: the live words were not usable and the entry's recording follows. The entry is made with the words there are (`text` may be empty), without a reply: `reply_id` is null. The reply starts with the recording's words, see below. Only such an entry's recording is transcribed, once for each turn that said so. Together with `replaces` (they went on, and the live words are still missing) what the entry says stays, whether `text` repeats it or not, and the entry's recording is sent again from its beginning.
 - `GET /reply/<reply_id>` server-sent events. One stream covers the whole answer, also when Loore looks something up in between:
   - `text` `{text}`: the reply so far, always the whole text.
   - `part` `{index, url, seconds, text}`: as soon as a part of the speech is ready; `text` is what is said in it.
-  - `listening` `{}`: not finished yet, nothing is said; the reply is gone.
-  - `done` `{text, parent_id, speech}`: after the last part. `parent_id`: where the next entry goes (the `reply_id` works too). `speech: false`: the sound is missing or not complete, the text is whole.
+  - `listening` `{until_stop?}`: not finished yet, nothing is said; the reply is gone. `until_stop: true`: they asked Loore only to listen.
+  - `done` `{text, parent_id, speech, at_stop?}`: after the last part. `at_stop: true` (here and in `text`): the answer promises a change at Stop. `parent_id`: where the next entry goes (the `reply_id` works too). `speech: false`: the sound is missing or not complete, the text is whole.
   - `failed` `{error, parent_id}`. `parent_id`: the reply's last step with words, or the entry when it has none; `reply_id` works too.
 
   The browser connects again by itself after a break and gets only the parts it does not have (`Last-Event-ID`, or `?after=<index>`). A part reaches the browser within 0.2 s after it is ready: the task wakes the stream through Redis with a message without content; the text and the part are read from the database.
 - `POST /stop` `{reply_id, heard}`: the person spoke over it. Stops the model and the speech, keeps the text written so far, stores the position heard (characters of the reply as `text` sent it). Answers `{parent_id}`: where the next entry goes. A reply without a word yet is removed. A stop that comes after the next turn (sent once more) moves that turn's entry to where the stop would have sent it.
 - `POST /entry/<entry_id>/audio` (multipart: `audio_file`, `call_id`): the entry's recording, attached as for a voice entry; `{entry_id}`. `?transcribe=1`: the live words were not usable, transcribe this recording and use its text. The answer waits for the words (up to 50 s) and starts the reply: `{entry_id, reply_id, text}`; `text` is all the entry says. The words are joined with what the entry already says (`live_call_text.joined_words`): a transcript of the whole takes the place of its first part, with what only the first transcript had put back; words of other speech follow. Nothing said before disappears: where the two differ by more than a word or two that sound alike, both stay, each as a whole sentence, so something may be there twice. Form fields: `silent=1`; `reply=0` for no reply (after the end of the call). 202 with `reply_id: null` when it takes longer (the words still reach the entry; send the same request again), also when the entry's earlier recording is still being transcribed: the longer one is stored and transcribed when the request comes again. 422 `no_words` when there were none, or the transcription failed. 413 `text_too_long` for a turn or an end with more than 100,000 characters. 409 `recording_not_expected` for an entry whose turn did not say `recording`, or when the recordings of a call's entries together (each at its longest) would be longer than the call has lasted. The recording is kept in each case. An account that reached its limit meanwhile gets its words, as at the end of a recording, and no reply (402); a recording that comes again, longer, is not transcribed for it.
-- `POST /end` `{call_id, text?, parent_id?, seconds?, key?, recording?}`: also as a beacon (any content type); saves words not yet sent as an entry without a reply. `{entry_id}`, null when there was nothing to save.
+- `POST /recording` `{call_id, session, before, entry_id, parent_id}`: what the running recording holds from before chunk `before` is answered; it is let go of there, and what follows belongs under `parent_id`. Answers `{parent_id}`.
+- `POST /end` `{call_id, text?, parent_id?, seconds?, key?, recording?, session?}`: the call ends without an answer; also as a beacon (any content type). `{entry_id}`, null when there was nothing to save. With `session` and words not yet sent, no entry is written while the recording holds them: it is offered as unfinished. Without its sound the words become an entry without a reply.
 - `GET /timing`: the last calls' turns with the seconds of each stage (`backend/utils/voice_timing.py`).
 
 When Redis can't be reached, `/turn` and `/end` still save the words. The reply then fails, as it can't be queued.
@@ -93,15 +147,16 @@ Cost: transcription is charged by the seconds of sound sent (`gpt-live-transcrib
 
 - every secret is charged 30 seconds when it is given; the seconds reported later count towards them;
 - a turn is charged at least the time its new characters take to say, at 25 characters a second, and at most 3600 seconds;
-- at most 8 secrets in an hour for one account;
-- after 4 secrets in an hour whose call never reported any use (seconds of sound, an entry with words, or a recording), no further one until there is room again; the refusal says in how many minutes (`retry_after`, in seconds).
+- at most 40 secrets in an hour for one account (8 while a call had a page of its own; every press on Record needs one now, and the page uses one again for 3 minutes);
+- after 12 secrets in an hour whose call never reported any use (seconds of sound, an entry with words, or a recording), no further one until there is room again; the refusal says in how many minutes (`retry_after`, in seconds).
 
 What is left is an account whose page reports too little: accounts are approved one by one, and the number of secrets is limited, so that is accepted.
 
 ## Page
 
-`/call` and `/call?node=<id>`. Entry: a quiet telephone button on the Voice page, named "Start a call" in its tooltip.
+The Voice page. `/call` and `/call?node=<id>` lead there.
 
+- `frontend/src/hooks/useLiveCall.js` starts the call in the press on Record and says what it shows; `useVoiceSession.js` adopts Stop's answer as the reply after a recording; `frontend/src/call/CallScreen.js` is the Voice page while it is live; `session.js` puts the parts together.
 - `frontend/src/call/engine.js`: the rules above as a pure state machine: events in (sound, silence, words, reply parts, played), commands out (send turn, drop, duck, stop, play). No browser objects, so every rule has a test.
 - `frontend/src/call/microphone.js` with a worklet in `public/`: echo cancellation, noise suppression and gain control on; 24 kHz mono 16-bit. `voice.js` finds the voice from the energy against the room's own level, and from its tone: whether a frame of 20 ms repeats itself at the pitch of a voice (45 to 400 Hz).
   - *While Loore is silent* a voice has a tone in 3 of the last 12 frames, not more than 15 dB below the loudest of them, because what rings after a knock fades and the tone of a voice is its loudest part. Without a tone it is one when 42 of the last 60 frames are loud: a whisper, but also fast typing close to the microphone.
@@ -109,10 +164,15 @@ What is left is an account whose page reports too little: accounts are approved 
   - Sound is sent from 0.4 s before the first sound of a voice until 0.5 s after its last one. A voice is known a while after it began, a whisper almost a second; so the last 4.4 s are kept, and a whisper's first words are sent too.
 - `frontend/src/call/transcriber.js`: WebSocket to OpenAI with the short-lived secret, protocols `realtime` and `openai-insecure-api-key.<secret>`, `?intent=transcription`; commits at a pause of 0.3 s; words by `item_id`; when the person goes on in the same entry, up to 4 s of the sound before the pause are sent again with the new sound as one item, whose text replaces both, so that a breath doesn't cut a sentence in two (the seconds sent again are counted; in the simulated calls it doubled the sound sent and brought sentences in pieces from 36 % down to 6 %); reconnects with a fresh secret.
 - `frontend/src/call/player.js`: plays the parts without a gap, volume down within 50 ms, waits and goes on, knows how many characters were heard.
-- `frontend/src/hooks/useCall.js`, `frontend/src/pages/CallPage.js`.
 
-What the person sees: the Voice page, with the sound itself where its pulse and its bars are drawn. One line as wide as the page's other parts (440 px at most), theirs in the accent colour, Loore's in the text colour, flat in silence. It is written at a dot on its right end and moves to the left, where it fades. The dot has the colour of whose turn it is, breathes while Loore thinks, and is hollow when it is nobody's (muted, reconnecting, no microphone). When the call begins, the drawn pulse moves out to the left and the line follows it (`frontend/src/call/CallLine.js`). Above the line the words, as they are understood (about six lines, the newest), or the sentence Loore is saying, always whole, as is an answer whose voice is missing. They have their room from the start and grow upwards in it, so the line and the buttons stay where they are, also when the call begins; only a text longer than that room makes the page longer. Below it the state in a word, never only by colour ("Listening", "Thinking", "Speaking", "Muted", "Reconnecting", "No microphone"), and the round buttons "Mute" and "End", icons whose names are tooltips (on the phones, read aloud by the screen reader). On a phone on its side the words stand to the left of the line. Afterwards the thread opens. Reduced motion: the line stands still and gets thicker with the voice. The screen stays awake where the browser allows it.
+What the person sees: the Voice page, with the sound itself where its pulse and its bars are drawn. One line as wide as the page's other parts (440 px at most), theirs in the accent colour, Loore's in the text colour, flat in silence. It is written at a dot on its right end and moves to the left, where it fades. The dot has the colour of whose turn it is, breathes while Loore thinks, and is hollow when it is nobody's (muted, reconnecting, no microphone). When the call begins, the drawn pulse moves out to the left and the line follows it (`frontend/src/call/CallLine.js`). Above the line the words, as they are understood (about six lines, the newest), or the sentence Loore is saying, always whole, as is an answer whose voice is missing. They have their room from the start and grow upwards in it, so the line and the buttons stay where they are; only a text longer than that room makes the page longer. Below it the state in a word, never only by colour ("Starting", "Listening", "Thinking", "Speaking", "Muted", "Reconnecting", "No microphone", "Listening until you press Stop", "Recording", "Stopping"), Stop where Record was, and beside it, quieter, Mute. The second click of a double click on Record is no Stop. Reduced motion: the line stands still and gets thicker with the voice. The screen stays awake where the browser allows it.
+
+## How it is tested
+
+- `engine.test.js` and the conformance files (`frontend/src/call/conformance/`): the rules, for the phone apps too. `RECORD_CALL=1` writes them again.
+- `simulation.js` runs whole calls with invented speech, lost connections, slow servers and Stop at any moment, and checks that every word is in the thread once and answered once. Of the seeds tried on 29 December 2026: 0 of 200 wrong, 1 of 250, and with the page left in the middle 2 of 200 (a last word missing, or something there twice, when several things break at the same moment).
+- Walked through in Chrome with a fake microphone and mocked providers. Not tried: Safari, a real iPhone (lock, Bluetooth), real people. The wording of the "just listen" note has not been tried with a model yet.
 
 ## Not in the first version
 
-Phone apps; a call with a locked phone; changing lists or settings during a call; choosing the voice.
+Phone apps; a call with a locked phone; changing lists or settings during a call (they are prepared at Stop); choosing the voice.

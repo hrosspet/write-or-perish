@@ -485,6 +485,7 @@ def get_interrupted_drafts():
         # All of it was said in a live conversation and is answered there
         # (utils/call_recording): nothing was interrupted.
         if not call_recording.holds_sound(draft):
+            call_recording.forget_if_old(draft)
             continue
 
         stored_count = NodeTranscriptChunk.query.filter_by(

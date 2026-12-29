@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -241,6 +241,20 @@ class TestWhereItIsWhenItIsOver:
         entry.deleted_at = datetime.utcnow()
         _db.session.commit()
         assert call_recording.saved_as(SESSION, alice.id) == {}
+
+    def test_a_closed_page_whose_words_are_all_answered(
+            self, st, alice):  # noqa: F811
+        draft, _ = _rest(alice, [], let_go=2)
+        kept = draft.id
+        call_recording.forget_if_old(draft)
+        assert _db.session.get(Draft, kept) is not None
+        Draft.query.filter_by(id=kept).update({
+            "updated_at": datetime.utcnow() - call_recording.FORGET_AFTER
+            - timedelta(seconds=1)}, synchronize_session=False)
+        _db.session.commit()
+        call_recording.forget_if_old(_db.session.get(Draft, kept))
+        assert _db.session.get(Draft, kept) is None
+        assert NodeTranscriptChunk.query.count() == 0
 
     def test_a_recording_without_a_call(self, st, alice):  # noqa: F811
         draft, _ = _rest(alice, ["words"])

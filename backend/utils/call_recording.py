@@ -21,7 +21,7 @@ import logging
 import os
 import pathlib
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 
@@ -41,7 +41,9 @@ LET_GO = "answered_live"
 # INTRODUCED HEURISTIC: how long after the reply to Stop the page has to
 # send the entry's own recording, before the running one is taken.
 KEEP_AFTER_SECONDS = 5 * 60
-
+# INTRODUCED HEURISTIC: how long a chunk of a page that is closed may still
+# arrive.
+FORGET_AFTER = timedelta(minutes=10)
 
 # INTRODUCED HEURISTIC: the chunks one recording may have in all when a
 # live conversation has let go of some: every pause cuts one, so there are
@@ -82,6 +84,14 @@ def holds_sound(draft):
     return db.session.query(NodeTranscriptChunk.id).filter(
         NodeTranscriptChunk.session_id == draft.session_id,
         not_let_go()).first() is not None
+
+
+def forget_if_old(draft):
+    """An interrupted recording that holds no sound, because all of it was
+    answered or is in the thread: its row goes. Not at once, a last chunk
+    may be on its way."""
+    if datetime.utcnow() - draft.updated_at > FORGET_AFTER:
+        drop(draft)
 
 
 def session_folder(draft):
