@@ -961,18 +961,20 @@ def gated_voice_tools(config):
     return [t for t in VOICE_TOOLS if t.get("name") not in dropped]
 
 
-def tools_for_prompt(tools, node_chain):
-    """*tools* as the session in *node_chain* gets them: without
-    read_recent where its prompt carries the recent entries themselves
-    ({user_recent_raw}: a thread that began without a memory, a prompt a
-    person edited, a thread from before the tool). The tool's description
-    says that they are not in the context.
+def tools_for_prompt(tools, node_chain, user_id):
+    """*tools* as a reply to *user_id* in the session of *node_chain* gets
+    them: without read_recent where its prompt carries their recent
+    entries itself ({user_recent_raw}: a thread that began without a
+    memory, a prompt a person edited, a thread from before the tool). The
+    tool's description says that they are not in the context. Nor are they
+    in somebody else's prompt, whose placeholders stay empty for them.
 
     The prompt keeps its window, or its lack of one, for the thread's life
     (utils/recent_entries), so the list doesn't change on the way. Only
     session prompts count, not a message that names the placeholder: the
     pre-warm sees the prompt alone, and its list must be the reply's."""
     if any(node.get_prompt_key() in AGENTIC_PROMPT_KEYS
+           and node_is_users(node, user_id)
            and USER_RECENT_RAW_PLACEHOLDER in (node.get_content() or "")
            for node in node_chain):
         return [t for t in tools if t.get("name") != "read_recent"]
@@ -4512,7 +4514,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
                 # replies are sent.
                 tools=(tools_for_prompt(gated_voice_tools(flask_app.config),
-                                        [system_node])
+                                        [system_node], user_id)
                        if chain_has_agentic_prompt([system_node]) else None),
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
@@ -5339,7 +5341,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # tool prefix matches (#187).
             agentic_tools = (
                 tools_for_prompt(gated_voice_tools(flask_app.config),
-                                 [n for n in node_chain if _alive(n)])
+                                 [n for n in node_chain if _alive(n)],
+                                 user_id)
                 if is_agentic and not in_others_thread else None)
             # The history holds text the requester did not write (another
             # person's node or quote, a saved reference, a Glean reply's

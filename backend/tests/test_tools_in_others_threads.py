@@ -132,7 +132,8 @@ def _gated_names():
 
 
 def test_my_own_public_thread_keeps_every_tool(app, thread):  # noqa: F811
-    """bob's own public Text-mode thread, with alice's reply in it."""
+    """bob's own public Text-mode thread, with alice's reply in it. All
+    but read_recent: his prompt there names {user_recent_raw}."""
     alice, bob, system, entry, bobs_private, bobs_reply = thread
     own_system = _system_node(bob, PROMPT)
     own_entry = _node(bob, own_system, "bob writes in public")
@@ -143,13 +144,16 @@ def test_my_own_public_thread_keeps_every_tool(app, thread):  # noqa: F811
     reply = _ask(mine, bob, [_read_full(bobs_private.id), _resp("Done.")])
 
     assert reply.llm_task_status == "completed"
-    assert _offered() == _gated_names()
+    assert "{user_recent_raw}" in PROMPT
+    assert _offered() == [n for n in _gated_names() if n != "read_recent"]
     assert "BOBS PRIVATE DIARY" in _all_sent()
     assert len(_ScriptedProvider.calls) == 2
 
 
 def test_a_private_reply_in_someone_elses_thread_keeps_every_tool(app, thread):  # noqa: F811,E501
-    """Only bob can read his private reply: his own data stays his."""
+    """Only bob can read his private reply: his own data stays his.
+    alice's prompt names {user_recent_raw}, which stays empty for bob, so
+    his recent entries are not in the context and he has read_recent."""
     alice, bob, system, entry, bobs_private, bobs_reply = thread
 
     reply = _ask(bobs_reply, bob, [_resp("An answer.")], privacy="private")
