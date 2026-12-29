@@ -241,7 +241,7 @@ private fun WaitingRecording(waiting: UnopenedRecordings.Waiting, model: VoiceSc
             textAlign = TextAlign.Center,
         )
         Text(
-            "${LooreDateFormat.dateTime(waiting.saidAt)} · ${AudioTimeFormat.clock(waiting.seconds)}",
+            "${LooreDateFormat.dateTime(waiting.saidAt)} · ${AudioTimeFormat.recording(waiting.seconds)}",
             style = LooreType.sans(13.6f, FontWeight.Light),
             color = c.textMuted,
             textAlign = TextAlign.Center,

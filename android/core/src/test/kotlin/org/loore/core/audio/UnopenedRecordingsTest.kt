@@ -21,6 +21,7 @@ import org.loore.core.voice.FakeVoiceBackend
 import org.loore.core.voice.StreamingInitResponse
 import org.loore.core.voice.VoiceBackend
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneOffset
@@ -85,7 +86,7 @@ class UnopenedRecordingsTest {
     ): Pair<ChunkUploader, UnopenedRecordings> {
         val uploader = ChunkUploader(File(folder, "queue"), "KEY", scope)
         uploader.transport = { r ->
-            if (!isOnline) throw ApiError.Transport(ApiError.TransportKind.OFFLINE, "offline")
+            if (!isOnline) throw IOException("offline")
             val text = r.readBody().toString(Charsets.ISO_8859_1)
             val start = text.indexOf("\r\n\r\n") + 4
             sent += r.url to (text.substring(start + 4, start + 8) == "ftyp")
@@ -234,6 +235,7 @@ class UnopenedRecordingsTest {
         after.sendAll()
         advanceUntilIdle()
         assertEquals("after a new start, too", both.map { it.copy(refusal = "The limit.") }, after.waiting.value)
+        assertEquals("the reason is said once for both", listOf("The limit."), refused)
 
         after.discard(both[0].name)
         assertEquals(1, waiting)

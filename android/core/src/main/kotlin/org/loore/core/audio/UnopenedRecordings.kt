@@ -78,7 +78,7 @@ class UnopenedRecordings(
     /** Those the full storage did not take: they are kept as long as the app runs. */
     private val unwritten = mutableMapOf<String, Recording>()
 
-    /** Those whose refusal was said since the app's start. */
+    /** The reasons that were said since the app's start: one is said once, however many recordings it is about. */
     private val refusalsSaid = mutableSetOf<String>()
 
     /** Those that are tried now, by their folder's name. */
@@ -237,7 +237,7 @@ class UnopenedRecordings(
             notes.note("unopened recording: refused (${refusal.status} ${refusal.code ?: ""})")
             val words = refusal.userMessage(REFUSED_MESSAGE)
             waits(name, recording, words)
-            if (refusalsSaid.add(name)) onRefused(words)
+            if (refusalsSaid.add(words)) onRefused(words)
             return true
         }
         val sid = answer.getOrThrow().sessionId
