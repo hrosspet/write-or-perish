@@ -43,8 +43,8 @@ class AccountVoiceTest {
     }
 
     private fun voices(current: String?) = """{"current":${current?.let { "\"$it\"" }},"default":"seraphina","voices":[
-        {"id":"ada","name":"Ada","sex":"woman","home":"British English","kind":"standard","sample":"/a.mp3","volume":1,"seconds":9.5},
-        {"id":"seraphina","name":"Seraphina","sex":"woman","home":"German","kind":"standard","sample":"/s.mp3","volume":0.8,"seconds":10}]}"""
+        {"id":"ada","name":"Ada","sex":"woman","home":"British English","kind":"standard","sample":"/api/voices/ada.mp3?v=abc","volume":1,"seconds":9.5},
+        {"id":"seraphina","name":"Seraphina","sex":"woman","home":"German","kind":"standard","sample":null,"volume":1,"seconds":null}]}"""
 
     @Test
     fun theRowNamesTheChosenVoiceAndTheDefaultWithoutAChoice() = runBlocking {

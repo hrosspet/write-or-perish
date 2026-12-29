@@ -24,21 +24,30 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import api from '../api';
 import VoiceChoicePage from './VoiceChoicePage';
 
+// GET /api/voices as backend/routes/voices.py answers it.
 const voice = (id, name, sex, home, kind = 'standard') => ({
-  id, name, sex, home, kind, sample: `/voices/${id}.mp3`, volume: 0.8, seconds: 9.6, price: '$16',
+  id, name, sex, home, kind, sample: `/api/voices/${id}.mp3?v=abc`, volume: 0.8, seconds: 9.6,
 });
+const ADA = 'en-GB-AdaMultilingualNeural';
+const OLLIE = 'en-GB-OllieMultilingualNeural';
+const SERAPHINA = 'de-DE-SeraphinaMultilingualNeural';
+const AVA_HD = 'en-US-Ava-DragonHDLatestNeural';
+const AVA_HD_2 = 'en-US-Ava-DragonHDOmniLatestNeural';
 const OFFER = {
   current: null,
-  default: 'seraphina',
-  text: 'That walk by the river.',
+  default: SERAPHINA,
+  text: 'That walk by the river after the rain.',
   voices: [
-    voice('ada-hd', 'Ada HD', 'woman', 'British English', 'hd'),
-    voice('ada', 'Ada', 'woman', 'British English'),
-    voice('ollie', 'Ollie', 'man', 'British English'),
-    voice('fable', 'Fable', null, 'US English'),
-    voice('seraphina', 'Seraphina', 'woman', 'German'),
+    voice(AVA_HD, 'Ava HD', 'woman', 'US English', 'hd'),
+    voice(AVA_HD_2, 'Ava HD 2', 'woman', 'US English', 'hd'),
+    voice(ADA, 'Ada', 'woman', 'British English'),
+    voice(OLLIE, 'Ollie', 'man', 'British English'),
+    voice('en-US-FableTurboMultilingualNeural', 'Fable', null, 'US English'),
+    voice(SERAPHINA, 'Seraphina', 'woman', 'German'),
   ],
 };
+const without = (id) => OFFER.voices.map((v) => (v.id === id ? { ...v, sample: null, volume: 1, seconds: null } : v));
+const file = (id) => `/api/voices/${id}.mp3?v=abc`;
 
 let play;
 let pause;
@@ -82,7 +91,7 @@ const sound = () => document.querySelector('audio');
 test('a card names the voice, plays its sample as loud as the others, and saves nothing', async () => {
   await open();
   await press(card('Ada'));
-  expect(sound()).toHaveAttribute('src', '/voices/ada.mp3');
+  expect(sound()).toHaveAttribute('src', file(ADA));
   expect(sound().volume).toBe(0.8);
   expect(play).toHaveBeenCalledTimes(1);
   expect(mockPauseReading).toHaveBeenCalled(); // what Loore was reading stops
@@ -95,10 +104,11 @@ test('a card names the voice, plays its sample as loud as the others, and saves 
   expect(api.put).not.toHaveBeenCalled();
 });
 
-test('no prices, seconds, or names of files on the page', async () => {
+test('the words of the samples are there; no prices, seconds, or technical names', async () => {
   await open();
+  expect(screen.getByText('“That walk by the river after the rain.”')).toBeInTheDocument();
   await press(card('Ada'));
-  expect(document.body).not.toHaveTextContent(/\$|\bsec|9\.6|mp3|seraphina|ada-hd/);
+  expect(document.body).not.toHaveTextContent(/\$|\bsec|9\.6|mp3|Neural|Dragon|Multilingual/);
 });
 
 test('without a choice the default is in use, and marked as the default', async () => {
@@ -110,12 +120,12 @@ test('without a choice the default is in use, and marked as the default', async 
 });
 
 test('"Use this voice" makes it the one in use, and the way back to the default sends no name', async () => {
-  const user = { username: 'ana', speech_voice: 'ada' };
+  const user = { username: 'ana', speech_voice: ADA };
   api.put.mockResolvedValue({ data: { user } });
   await open();
   await press(card('Ada'));
   await press(player().getByRole('button', { name: 'Use this voice' }));
-  expect(api.put).toHaveBeenLastCalledWith('/dashboard/user', { speech_voice: 'ada' });
+  expect(api.put).toHaveBeenLastCalledWith('/dashboard/user', { speech_voice: ADA });
   expect(mockSetUser).toHaveBeenCalledWith(user);
   expect(screen.getByText("From now on, Loore reads to you in Ada's voice.")).toBeInTheDocument();
   expect(inUse()).toHaveTextContent('Ada');
@@ -133,7 +143,7 @@ test('"Use this voice" makes it the one in use, and the way back to the default 
 test('a choice that was not saved goes back, with a sentence', async () => {
   let refuse;
   api.put.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
-  await open({ current: 'ollie' });
+  await open({ current: OLLIE });
   await press(card('Ada'));
   await press(screen.getByRole('button', { name: 'Use Ada' }));
   expect(inUse()).toHaveTextContent('Ada');
@@ -149,7 +159,7 @@ test('a choice that was not saved goes back, with a sentence', async () => {
 
 test('a chosen voice that is no longer offered: the page says so, and the default can be kept', async () => {
   api.put.mockResolvedValue({ data: {} });
-  await open({ current: 'taken-away' });
+  await open({ current: 'de-DE-GoneMultilingualNeural' });
   expect(screen.getByRole('note')).toHaveTextContent('The voice you chose is no longer offered. Loore reads in the default voice, Seraphina, until you choose another.');
   expect(inUse()).toHaveTextContent('Seraphina');
   await press(screen.getByRole('button', { name: 'Keep Seraphina' }));
@@ -167,48 +177,66 @@ test('a sample that cannot be played is said, and the others still play', async 
   expect(card('Ollie')).toHaveAccessibleName(/^Pause/);
 });
 
+test('a voice without a sample yet can be used, and says that it cannot be played', async () => {
+  await open({ current: ADA, voices: without(ADA) });
+  await press(card('Ollie'));
+  await press(card('Ada'));
+  expect(pause).toHaveBeenCalled();
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('alert')).toHaveTextContent("Ada can't be played right now.");
+  expect(player().getByRole('button', { name: 'In use' })).toBeInTheDocument();
+});
+
+test('playing all passes by a voice without a sample', async () => {
+  await open({ voices: without(SERAPHINA) });
+  await press(card('Fable'));
+  await press(player().getByRole('button', { name: /^Play all/ }));
+  await act(async () => { fireEvent.ended(sound()); });
+  expect(sound()).toHaveAttribute('src', file(AVA_HD));
+});
+
 test('women, men, all; the steady voices stand before the HD voices', async () => {
   await open();
-  expect(names()).toEqual(['Ada', 'Ollie', 'Fable', 'Seraphina', 'Ada HD']);
+  expect(names()).toEqual(['Ada', 'Ollie', 'Fable', 'Seraphina', 'Ava HD', 'Ava HD 2']);
   await press(screen.getByRole('button', { name: 'Men' }));
   expect(names()).toEqual(['Ollie']);
   expect(screen.queryByRole('heading', { name: 'HD voices' })).toBeNull();
   // The voice in use is still there to be heard, and is found again.
   await press(inUse());
-  expect(names()).toHaveLength(5);
+  expect(names()).toHaveLength(6);
   expect(card('Seraphina')).toHaveAccessibleName(/^Pause/);
   await press(screen.getByRole('button', { name: 'Women' }));
-  expect(names()).toEqual(['Ada', 'Seraphina', 'Ada HD']);
+  expect(names()).toEqual(['Ada', 'Seraphina', 'Ava HD', 'Ava HD 2']);
 });
 
 test('the voice in use is heard beside a candidate, which keeps its place', async () => {
   await open();
   await press(card('Ada'));
   await press(inUse());
-  expect(sound()).toHaveAttribute('src', '/voices/seraphina.mp3');
+  expect(sound()).toHaveAttribute('src', file(SERAPHINA));
   expect(player().getByText('The voice in use')).toBeInTheDocument();
   expect(player().getByRole('button', { name: 'Use Ada' })).toBeEnabled();
   await press(player().getByRole('button', { name: 'Back to Ada' }));
-  expect(sound()).toHaveAttribute('src', '/voices/ada.mp3');
+  expect(sound()).toHaveAttribute('src', file(ADA));
 });
 
 test('the keys: space, the arrows, C, Enter and U; none while a dialog is open', async () => {
   api.put.mockResolvedValue({ data: {} });
   await open();
   await key(' ');
-  expect(sound()).toHaveAttribute('src', '/voices/ada.mp3');
+  expect(sound()).toHaveAttribute('src', file(ADA));
   await key('ArrowRight');
-  expect(sound()).toHaveAttribute('src', '/voices/ollie.mp3');
+  expect(sound()).toHaveAttribute('src', file(OLLIE));
   await key('c');
-  expect(sound()).toHaveAttribute('src', '/voices/seraphina.mp3');
+  expect(sound()).toHaveAttribute('src', file(SERAPHINA));
   await key('Enter');
-  expect(sound()).toHaveAttribute('src', '/voices/ollie.mp3');
+  expect(sound()).toHaveAttribute('src', file(OLLIE));
   await key('ArrowLeft');
   await key('ArrowLeft');
   expect(screen.getByText('This is the first voice.')).toBeInTheDocument();
   expect(api.put).not.toHaveBeenCalled();
   await key('u');
-  expect(api.put).toHaveBeenCalledWith('/dashboard/user', { speech_voice: 'ada' });
+  expect(api.put).toHaveBeenCalledWith('/dashboard/user', { speech_voice: ADA });
 });
 
 test('with a dialog open the page takes no keys', async () => {
@@ -241,7 +269,9 @@ test('"Play all from here" goes on by itself and ends with the last voice', asyn
   await press(card('Seraphina'));
   await press(player().getByRole('button', { name: /^Play all/ }));
   await act(async () => { fireEvent.ended(sound()); });
-  expect(sound()).toHaveAttribute('src', '/voices/ada-hd.mp3');
+  expect(sound()).toHaveAttribute('src', file(AVA_HD));
+  await act(async () => { fireEvent.ended(sound()); });
+  expect(sound()).toHaveAttribute('src', file(AVA_HD_2));
   await act(async () => { fireEvent.ended(sound()); });
   expect(screen.getByText('That was the last voice.')).toBeInTheDocument();
   expect(player().getByRole('button', { name: /^Play all/ })).toHaveAttribute('aria-pressed', 'false');
@@ -263,5 +293,5 @@ test('voices that did not load can be asked for again', async () => {
   await act(async () => {});
   expect(screen.getByRole('alert')).toHaveTextContent("The voices didn't load.");
   await press(screen.getByRole('button', { name: 'Try again' }));
-  expect(names()).toHaveLength(5);
+  expect(names()).toHaveLength(6);
 });

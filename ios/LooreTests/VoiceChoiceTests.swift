@@ -10,8 +10,8 @@ final class VoiceChoiceTests: StubbedAppTestCase {
     private static func offer(current: String?) -> String {
         """
         {"current":\(current.map { "\"\($0)\"" } ?? "null"),"default":"seraphina","voices":[
-          {"id":"seraphina","name":"Seraphina","sex":"woman","home":"German","kind":"normal","sample":"/s.mp3","volume":1},
-          {"id":"ada","name":"Ada","sex":"woman","home":"British English","kind":"normal","sample":"/a.mp3","volume":1}]}
+          {"id":"seraphina","name":"Seraphina","sex":"woman","home":"German","kind":"standard","sample":null,"volume":1},
+          {"id":"ada","name":"Ada","sex":"woman","home":"British English","kind":"standard","sample":"/api/voices/ada.mp3?v=abc","volume":1}]}
         """
     }
 

@@ -23,7 +23,7 @@ import './VoiceChoicePage.css';
 const SEXES = [['', 'All'], ['woman', 'Women'], ['man', 'Men']];
 
 // What the two kinds of voices do. The makers' other names for them mean
-// nothing to a listener. A kind this page does not know stands with the first.
+// nothing to a listener. A voice's name says HD too (backend speech_voices.json).
 const isHd = (voice) => voice.kind === 'hd';
 const GROUPS = [
   { key: 'steady', title: 'Steady voices', about: 'They read the same words the same way every time.', holds: (v) => !isHd(v) },
@@ -102,6 +102,11 @@ export default function VoiceChoicePage() {
       card?.scrollIntoView?.({ block: 'nearest' });
       if (inList) card?.querySelector('button')?.focus({ preventScroll: true });
     }
+    if (!voice.sample) {
+      el.pause();
+      cannotPlay(voice);
+      return;
+    }
     el.src = sampleUrl(voice);
     el.volume = Math.min(1, Math.max(0, voice.volume ?? 1));
     const started = el.play();
@@ -123,7 +128,8 @@ export default function VoiceChoicePage() {
       if (at < 0) at = shown.length;
       if (by > 0) at -= 1;
     }
-    const next = shown[at + by];
+    // Playing one after the other, a voice without a sample is passed by.
+    const next = onItsOwn ? shown.slice(at + 1).find((v) => v.sample) : shown[at + by];
     if (next) {
       play(next);
     } else {
@@ -136,7 +142,7 @@ export default function VoiceChoicePage() {
     const el = audioRef.current;
     if (!now) step(1);
     else if (playing) el.pause();
-    else if (el.ended || el.error) play(now, comparing);
+    else if (el.ended || el.error || !now.sample) play(now, comparing);
     else {
       pauseReading?.();
       el.play()?.catch((e) => { if (e?.name !== 'AbortError') cannotPlay(now); });

@@ -3,9 +3,12 @@ import api from '../api';
 // The voices Loore can read in, and the one this account hears
 // (GET /api/voices, PUT /api/dashboard/user {speech_voice}).
 //
-// An offer: { current, default, voices: [{ id, name, sex, home, kind,
-// sample, volume }], text? }. `current` is null for an account that never
-// chose (it follows the default, also when the default changes later).
+// An offer: { current, default, text, voices: [{ id, name, sex, home, kind,
+// sample, volume }] }. `current` is null for an account that never chose (it
+// follows the default, also when the default changes later); it can be an id
+// that is not among the voices any more. `kind` is "standard" or "hd".
+// `sample` is null while there is none, which only the default and the
+// account's own voice can be; `sex` is null where the maker does not say.
 
 export const VOICE_CHOICE_PATH = '/account/voice';
 
@@ -39,5 +42,4 @@ export const choiceIsGone = (offer) => !!offer?.current && !find(offer, offer.cu
 /** "woman, British English"; the home alone when the maker does not say which. */
 export const aboutVoice = (voice) => [voice.sex, voice.home].filter(Boolean).join(', ');
 
-export const sampleUrl = (voice) => (
-  /^https?:/.test(voice.sample) ? voice.sample : `${backendUrl}${voice.sample}`);
+export const sampleUrl = (voice) => `${backendUrl}${voice.sample}`;

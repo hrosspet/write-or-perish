@@ -11,7 +11,7 @@ import VoiceRow from './VoiceRow';
 const OFFER = {
   current: 'ada',
   default: 'seraphina',
-  voices: [{ id: 'seraphina', name: 'Seraphina' }, { id: 'ada', name: 'Ada' }],
+  voices: [{ id: 'seraphina', name: 'Seraphina' }, { id: 'ada', name: 'Ada' }, { id: 'ava-hd-2', name: 'Ava HD 2' }],
 };
 
 const show = async () => {
@@ -28,6 +28,7 @@ const show = async () => {
 
 test.each([
   ['the chosen voice', 'ada', 'Ada'],
+  ['a voice whose name others have too', 'ava-hd-2', 'Ava HD 2'],
   ['the default without a choice', null, 'Seraphina'],
   ['the default once the chosen voice is no longer offered', 'taken-away', 'Seraphina'],
 ])('the row names %s and opens the voices', async (_, current, name) => {

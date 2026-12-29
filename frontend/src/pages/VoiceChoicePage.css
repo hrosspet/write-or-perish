@@ -3,6 +3,7 @@
    things only: a card filled with it is the voice that speaks, a card
    outlined in it is the voice in use. Everything else stays quiet. */
 .voice-choice {
+  font-variant-numeric: lining-nums; /* "Ava HD 2" */
   --voice-lit: var(--accent);
   --voice-on-lit: var(--bg-deep);
   --voice-on-lit-soft: #33261a;
@@ -398,7 +399,10 @@
     --voice-foot: 128px;
     padding-top: 14px;
   }
-  .voice-choice-text { display: none; }
+  .voice-choice-text { margin-top: 10px; font-size: 0.95rem; line-height: 1.45; }
+  .voice-choice-text figcaption,
+  .voice-choice-text blockquote { display: inline; font-size: inherit; line-height: inherit; }
+  .voice-choice-text figcaption { margin-right: 0.3em; }
   /* The voice in use stays at the top; which voices are shown scrolls away. */
   .voice-choice-top { display: contents; }
   .voice-choice-sexes { width: max-content; margin-top: 4px; }
