@@ -568,7 +568,8 @@ def recording():
     draft = (call_recording.own_recording(session, current_user.id)
              if session else None)
     if (draft is None or isinstance(before, bool)
-            or not isinstance(before, int) or before < 0):
+            or not isinstance(before, int)
+            or not 0 <= before <= call_recording.MAX_CHUNKS):
         return _say(NOT_FOUND)
     place = (alive_place(parent_id, current_user.id)[0]
              if parent_id is not None else None)

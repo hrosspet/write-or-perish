@@ -23,20 +23,44 @@ import pathlib
 import shutil
 from datetime import datetime
 
+from sqlalchemy.exc import IntegrityError
+
 from backend.extensions import db
 from backend.models import Draft, NodeTranscriptChunk
-from backend.utils import audio_storage
+from backend.utils import audio_storage, recording_limits
 from backend.utils.audio_storage import is_storage_id, storage_path
 
 logger = logging.getLogger(__name__)
 
-# NodeTranscriptChunk.error of a chunk that was let go of (its status is
-# "completed", so that a finalize does not wait for it).
+# NodeTranscriptChunk.error of a chunk that was let go of. Its status is
+# "completed", so that a finalize does not wait for it; "failed" while it
+# has not arrived yet (its upload is tried again): what it holds was
+# answered all the same (routes/drafts keeps only its stream header).
 LET_GO = "answered_live"
 
 # INTRODUCED HEURISTIC: how long after the reply to Stop the page has to
 # send the entry's own recording, before the running one is taken.
 KEEP_AFTER_SECONDS = 5 * 60
+
+
+# INTRODUCED HEURISTIC: the chunks one recording may have in all when a
+# live conversation has let go of some: every pause cuts one, so there are
+# more and shorter ones than in a plain recording. Those that hold sound
+# are bounded as ever (recording_limits.MAX_STREAMING_CHUNKS).
+MAX_CHUNKS = 4 * recording_limits.MAX_STREAMING_CHUNKS
+
+
+def has_room(session_id, chunks):
+    """Whether the recording may have *chunks* chunks in all, without
+    those that were let go of."""
+    most = recording_limits.MAX_STREAMING_CHUNKS
+    if chunks <= most:
+        return True
+    if chunks > MAX_CHUNKS:
+        return False
+    gone = NodeTranscriptChunk.query.filter_by(
+        session_id=session_id, error=LET_GO).count()
+    return chunks - gone <= most
 
 
 def not_let_go():
@@ -67,14 +91,30 @@ def session_folder(draft):
 
 def let_go(draft, before, parent_id=None):
     """The entries said before chunk *before* are answered and have their
-    own recording: the running one keeps nothing of them. What comes after
-    belongs under *parent_id* (the answer), and began now: its entry is
-    dated by it. Commits, then deletes the files."""
-    chunks = NodeTranscriptChunk.query.filter(
+    own recording: the running one keeps nothing of them, nor of a chunk
+    that arrives late. What comes after belongs under *parent_id* (the
+    answer), and began now: its entry is dated by it. Commits, then
+    deletes the files."""
+    for last in (False, True):
+        try:
+            return _let_go(draft, before, parent_id)
+        except IntegrityError:
+            # One of the missing chunks arrived at that moment.
+            db.session.rollback()
+            if last:
+                raise
+
+
+def _let_go(draft, before, parent_id):
+    known = NodeTranscriptChunk.query.filter(
         NodeTranscriptChunk.session_id == draft.session_id,
-        NodeTranscriptChunk.chunk_index < before,
-        NodeTranscriptChunk.status.in_(("stored", "failed")),
-        not_let_go()).all()
+        NodeTranscriptChunk.chunk_index < before).all()
+    for index in set(range(before)) - {c.chunk_index for c in known}:
+        db.session.add(NodeTranscriptChunk(
+            session_id=draft.session_id, chunk_index=index,
+            status="failed", error=LET_GO))
+    chunks = [c for c in known if c.status in ("stored", "failed")
+              and c.error != LET_GO]
     for chunk in chunks:
         chunk.status = "completed"
         chunk.error = LET_GO

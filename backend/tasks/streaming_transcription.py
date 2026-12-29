@@ -1745,6 +1745,10 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         chunks = NodeTranscriptChunk.query.filter_by(session_id=session_id).order_by(
             NodeTranscriptChunk.chunk_index
         ).all()
+        for chunk in chunks:
+            if chunk.error == LET_GO:
+                chunk.status = 'completed'
+        db.session.commit()
         chunks = [c for c in chunks if c.error != LET_GO]
 
         completed_chunks = [c for c in chunks if c.status == 'completed']
