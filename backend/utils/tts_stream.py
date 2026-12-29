@@ -155,11 +155,6 @@ class NodeSpeech:
         with self._turn.cv:
             return self.text
 
-    def written(self):
-        """What there is of the reply, as it is spoken."""
-        with self._turn.cv:
-            return self.text
-
     # ── called by the LLM thread ────────────────────────────────────────
     def _add(self, events):
         self.text += "".join(
