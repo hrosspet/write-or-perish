@@ -15,6 +15,7 @@ import org.loore.core.model.CurrentUser
 import org.loore.core.model.GleanSourceChoice
 import org.loore.core.model.GleanSources
 import org.loore.core.model.PrefillConsent
+import org.loore.core.model.VoiceChoice
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
@@ -81,6 +82,8 @@ class AccountModel(private val app: AppState) {
         val signOutEverywhereError: String? = null,
         /** Set when a Background tasks change did not save: a no that did not reach the server must not look given. */
         val backgroundTasksError: String? = null,
+        /** "Loore's voice": the name of the voice in use; null while the server offers no choice, or has not said. */
+        val voiceName: String? = null,
     )
 
     private val _state = MutableStateFlow(State(username = app.user.value?.username.orEmpty()))
@@ -117,6 +120,20 @@ class AccountModel(private val app: AppState) {
             Message(Kind.ERROR, e.userMessage("Failed to save."))
         }
         _state.update { it.copy(savingFields = it.savingFields - field, fieldError = error) }
+    }
+
+    /**
+     * The row "Loore's voice" (`GET /api/voices`). A server that offers no
+     * choice has no row; after any other failure what is shown stays.
+     */
+    suspend fun loadVoice() {
+        val name = try {
+            app.api.get(ApiPath.VOICES, read = VoiceChoice::from).inUse?.name
+        } catch (e: ApiError) {
+            if (!e.isNotFound) return
+            null
+        }
+        _state.update { it.copy(voiceName = name) }
     }
 
     val emailText: String get() = user?.email ?: "Add an email to sign in with"

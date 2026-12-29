@@ -3,7 +3,7 @@ import Observation
 import UIKit
 
 /// A page shown in a sheet: a public web page (Safari view) or an authenticated
-/// web view carrying the app's cookies (Admin, Connect X).
+/// web view carrying the app's cookies (Admin, Loore's voice, Connect X).
 struct WebPresentation: Identifiable, Hashable {
     enum Kind: Hashable { case safari, authenticated }
 
@@ -210,6 +210,11 @@ final class Router {
             selectedTab = .more
             presentedWeb = WebPresentation(url: environment.frontendURL(path: "/admin"),
                                            kind: .authenticated, title: "Admin")
+            return
+        case .voiceChoice:
+            // Over the screen it was opened from: Done returns there.
+            presentedWeb = WebPresentation(url: environment.frontendURL(path: "/account/voice"),
+                                           kind: .authenticated, title: VoiceChoice.title)
             return
         case .waitlist:
             return

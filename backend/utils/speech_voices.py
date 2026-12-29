@@ -5,7 +5,8 @@ could just set a default and let users choose").
 Microsoft's released voices that read every language Loore's text may be in
 (all 90 of azure_speech.LOCALES). Voices of one language aren't on it, nor
 the two old multilingual ones that say 42. For each: ``id`` (what the
-account stores), ``voice`` (Microsoft's name), the ``name`` people see,
+account stores), ``voice`` (Microsoft's name), the ``name`` people see (each
+only once: "Ava", "Ava HD" and "Ava HD 2" are three voices),
 ``sex`` ("woman", "man", or null where Microsoft doesn't say), ``home`` and
 ``kind`` ("standard", or "hd": it reads a text a little differently each
 time and costs more). A voice Microsoft withdraws is taken off the list.

@@ -44,6 +44,8 @@ import ClipperConnectPage from "./pages/ClipperConnectPage";
 import ReferencesPage from "./pages/ReferencesPage";
 import ReferenceDetailPage from "./pages/ReferenceDetailPage";
 import AccountPage from "./pages/AccountPage";
+import VoiceChoicePage from "./pages/VoiceChoicePage";
+import { VOICE_CHOICE_PATH } from "./utils/voices";
 import ConfirmEmailPage from "./pages/ConfirmEmailPage";
 import ConfirmAccountDeletionPage from "./pages/ConfirmAccountDeletionPage";
 import AccountDeletedPage from "./pages/AccountDeletedPage";
@@ -543,6 +545,9 @@ function App() {
             {freePeriod.notStarted
               ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
           </ProtectedRoute>} />
+          {/* Loore's voice, from the Account page and the phone apps. Without
+              a choice on the server it goes to the Account page. */}
+          <Route path={VOICE_CHOICE_PATH} element={<ProtectedRoute><VoiceChoicePage /></ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays
               on it; the bare /admin shows the default tab (AdminPanel). */}

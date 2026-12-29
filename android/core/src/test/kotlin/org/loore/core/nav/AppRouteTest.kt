@@ -30,6 +30,7 @@ class AppRouteTest {
     @Test
     fun webPaths() {
         assertEquals(AppRoute.Account("model"), AppRoute.parse("/account#model", env))
+        assertEquals(AppRoute.VoiceChoice, AppRoute.parse("/account/voice", env))
         // The X Bookmarks card moved to References (#870), as on the web.
         assertEquals(AppRoute.References("x-bookmarks"), AppRoute.parse("/import#x-bookmarks", env))
         assertEquals(AppRoute.References("x-bookmarks"), AppRoute.parse("/import?x_connect=ok", env))
@@ -169,6 +170,16 @@ class AppRouteTest {
 
         router.open(AppRoute.Admin, env, false)
         assertEquals(WebPresentation.Kind.AUTHENTICATED, router.presentedWeb.value?.kind)
+
+        // "Loore's voice" needs the sign-in too, and opens over the screen it was opened from.
+        router.presentedWeb.value = null
+        val tab = router.selectedTab.value
+        router.open(AppRoute.VoiceChoice, env, false)
+        assertEquals(
+            WebPresentation("https://loore.org/account/voice", WebPresentation.Kind.AUTHENTICATED, "Loore's voice"),
+            router.presentedWeb.value,
+        )
+        assertEquals(tab, router.selectedTab.value)
     }
 
     @Test

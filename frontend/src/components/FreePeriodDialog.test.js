@@ -142,7 +142,7 @@ test('the light theme lightens the veil', () => {
 
 test('which pages open before the start, and where "Not now" leads', () => {
   for (const open of ['/invitation/abc', '/node/12', '/account', '/account#subscription',
-    '/voice', '/why-loore', '/confirm-account-deletion']) {
+    '/account/voice', '/voice', '/why-loore', '/confirm-account-deletion']) {
     const [path, ] = open.split('#');
     const search = path === '/voice' ? '?parent=12' : '';
     expect(opensBeforeStart(path, search)).toBe(true);

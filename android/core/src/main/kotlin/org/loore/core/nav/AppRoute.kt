@@ -44,6 +44,8 @@ sealed interface AppRoute {
     data class ConfirmEmail(val token: String?) : AppRoute
     data class ConfirmAccountDeletion(val token: String?) : AppRoute
     data object Waitlist : AppRoute
+    /** "Loore's voice" (`/account/voice`): a web page with the app's sign-in, like Admin. */
+    data object VoiceChoice : AppRoute
     /**
      * Marketing and public pages shown as web pages (`/@user`, `/vision`, …).
      * [path] may end in the web hash of a part of the page.
@@ -63,7 +65,7 @@ sealed interface AppRoute {
             Commons -> AppTab.COMMONS
             is Account, is ImportData, is References, is Reference, Prompts, is Prompt, Admin, is ConfirmEmail,
             is ConfirmAccountDeletion -> AppTab.MORE
-            is Thread, Waitlist, is WebPage, is BrowserPage, is External -> null
+            is Thread, Waitlist, VoiceChoice, is WebPage, is BrowserPage, is External -> null
         }
 
     /** Opens outside the app: the sheet or screen the link was tapped in stays as it is (the changelog). */
@@ -114,6 +116,7 @@ sealed interface AppRoute {
             is ConfirmEmail -> "Confirm email"
             is ConfirmAccountDeletion -> "Delete account"
             Waitlist -> "Waitlist"
+            VoiceChoice -> org.loore.core.model.VoiceChoice.TITLE
             is WebPage, is BrowserPage -> "Loore"
             is External -> "Link"
         }
@@ -139,6 +142,7 @@ sealed interface AppRoute {
             Share -> "/share"
             Commons -> "/commons"
             Welcome -> "/welcome"
+            VoiceChoice -> "/account/voice"
             else -> null
         }
 
@@ -205,6 +209,7 @@ sealed interface AppRoute {
                 first == "prompts" && parts.size == 1 -> Prompts
                 first == "prompts" && parts.size == 2 -> Prompt(parts[1])
                 first == "account" && parts.size == 1 -> Account(anchor)
+                first == "account" && parts.size == 2 && parts[1] == "voice" -> VoiceChoice
                 // The X Bookmarks card moved to References (#870): old notices link to /import#x-bookmarks,
                 // and an X connect started before that comes back to /import?x_connect=… (web `ImportPage`).
                 first == "import" && parts.size == 1 && (anchor == "x-bookmarks" || query("x_connect") != null) -> References("x-bookmarks")

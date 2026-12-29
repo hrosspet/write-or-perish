@@ -39,6 +39,8 @@ object ApiPath {
     const val EMAIL_CONFIRM = "/api/dashboard/email/confirm"
     const val EMAIL_PENDING = "/api/dashboard/email/pending"
     const val DISCONNECT_X = "/api/dashboard/x"
+    /** The voices Loore can read in and the account's own; 404 while the server has no choice of voices. */
+    const val VOICES = "/api/voices"
     const val TERMS_ACCEPT = "/api/terms/accept"
     const val HEALTH = "/api/health"
 
