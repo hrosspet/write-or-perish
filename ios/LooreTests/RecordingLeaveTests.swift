@@ -621,6 +621,12 @@ final class UnopenedRecordingsTests: XCTestCase {
         }
     }
 
+    @discardableResult
+    private func keep(_ store: UnopenedRecordings, _ sound: [AVAudioPCMBuffer], parentId: Int? = nil,
+                      at: Date = Date()) -> Bool {
+        store.keep(sound, of: RecordPress(parentId: parentId, aiUsage: "chat", account: store.account, at: at))
+    }
+
     private var waiting: Int { (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("uploads").path))?.count ?? 0 }
 
     private func wait(_ what: String, _ condition: () -> Bool) async {
@@ -633,7 +639,7 @@ final class UnopenedRecordingsTests: XCTestCase {
         let offline = APIError.transport(code: NSURLErrorNotConnectedToInternet, description: "")
         server.refusals = [offline, APIError.server(status: 502, body: nil)]
         let store = store()
-        store.keep(try sound(20), parentId: 7, aiUsage: "chat")
+        keep(store, try sound(20), parentId: 7)
         await wait("offered") { offered == 1 }
         XCTAssertEqual(server.parents, [7, 7, 7])
         XCTAssertEqual(waits, [2, 6])
@@ -647,7 +653,7 @@ final class UnopenedRecordingsTests: XCTestCase {
     func testItOutlivesTheApp() async throws {
         server.refusals = (0..<5).map { _ in APIError.transport(code: NSURLErrorTimedOut, description: "") }
         let store = store()
-        store.keep(try sound(4), parentId: 7, aiUsage: "chat")
+        keep(store, try sound(4), parentId: 7)
         await wait("all tries") { waits == UnopenedRecordings.retry && store.sending == nil }
         XCTAssertEqual(stored.count, 0)
         XCTAssertTrue(uploader.holdsUnsentAudio(account: 1), "Log out says that something isn't sent")
@@ -665,12 +671,151 @@ final class UnopenedRecordingsTests: XCTestCase {
         XCTAssertEqual(waiting, 0)
     }
 
-    func testARefusalIsSaid() async throws {
+    /// The usage limit, a change that waits, too many open recordings: that passes. What was
+    /// said stays, is seen, and is tried again.
+    func testARefusalKeepsIt() async throws {
+        let why = SpendCap.toastMessage(.record)
+        server.refusals = [APIError.spendCap(message: ""), APIError.spendCap(message: "")]
+        let store = store()
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(store.waiting, [], "not before a try has failed")
+        await wait("refused") { store.sending == nil && server.parents.count == 1 }
+        XCTAssertEqual(waits, [], "not again in this round")
+        XCTAssertEqual(refused, [why])
+        XCTAssertEqual(waiting, 1)
+        let kept = try XCTUnwrap(store.waiting.first)
+        XCTAssertEqual(kept.why, why)
+        XCTAssertEqual(kept.seconds ?? 0, 4, accuracy: 0.1)
+        XCTAssertEqual(kept.pressedAt, Date(timeIntervalSince1970: 0))
+        XCTAssertTrue(kept.line.hasSuffix(" · 00:04"), kept.line)
+
+        // Voice is opened: refused once more, and said once.
+        store.send()
+        await wait("refused again") { store.sending == nil && server.parents.count == 2 }
+        XCTAssertEqual(refused, [why])
+        XCTAssertEqual(store.waiting.count, 1)
+
+        // The next start of the app, by somebody else first.
+        let next = makeUploader(root: root, gate: gate) { [unowned self] in self.stored.append($0) }
+        next.resumePending(account: 2)
+        let again = self.store(next)
+        again.send()
+        XCTAssertEqual(again.waiting, [])
+        XCTAssertNil(again.sending)
+        next.resumePending(account: 1)
+        again.send()
+        XCTAssertEqual(again.waiting, [kept], "seen at once")
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(again.waiting, [])
+        XCTAssertEqual(stored.map(\.index), [0])
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// The sign-in ends while one is tried, and somebody else signs in.
+    func testItIsSeenByItsAccountOnly() async throws {
+        let ended: [Error] = [APIError.unauthorized(), APIError.spendCap(message: "")]
+        for (i, answer) in ended.enumerated() {
+            server.refusals = [APIError.server(status: 502, body: nil), answer]
+            uploader.resumePending(account: 1)
+            let store = store()
+            var seen: UnopenedRecordings.Waiting?
+            server.meanwhile = { [unowned self] in
+                guard self.server.refusals.count == 1 else { return } // the second try
+                seen = store.waiting.first
+                self.uploader.hold()
+                store.look()
+            }
+            keep(store, try sound(4))
+            await wait("that round has ended") { server.refusals.isEmpty && store.sending == nil }
+            server.meanwhile = nil
+            let kept = try XCTUnwrap(seen)
+            XCTAssertEqual(store.waiting, [])
+            XCTAssertEqual(refused, [], "nothing is said of it any more")
+
+            uploader.resumePending(account: 2)
+            store.send()
+            XCTAssertEqual(store.waiting, [])
+            store.discard(kept.id)
+            XCTAssertEqual(waiting, 1, "another account can't discard it")
+
+            uploader.resumePending(account: 1)
+            store.look()
+            XCTAssertEqual(store.waiting.map(\.id), [kept.id])
+            store.discard(kept.id)
+            XCTAssertEqual(waiting, 0)
+            XCTAssertEqual(offered, 0, "round \(i)")
+        }
+    }
+
+    /// The server's answer comes when somebody else is signed in: nothing of it is theirs.
+    func testAnAnswerThatComesToAnotherAccount() async throws {
+        let answers: [Error?] = [APIError.server(status: 403, body: nil), APIError.server(status: 404, body: nil),
+                                 APIError.transport(code: NSURLErrorTimedOut, description: ""), nil]
+        for answer in answers {
+            server.refusals = [answer].compactMap { $0 }
+            server.parents = []
+            uploader.resumePending(account: 1)
+            let store = store()
+            server.meanwhile = { [unowned self] in
+                self.uploader.hold()
+                store.look()
+                self.uploader.resumePending(account: 2)
+            }
+            keep(store, try sound(4), parentId: 7)
+            await wait("the answer") { server.parents.count == 1 && store.sending == nil }
+            server.meanwhile = nil
+            XCTAssertEqual(server.parents.count, 1, "not asked again with the other sign-in")
+            XCTAssertEqual(store.waiting, [])
+            XCTAssertEqual(refused, [])
+            XCTAssertEqual(stored.count, 0)
+            XCTAssertEqual(waiting, 1)
+            uploader.reset(account: 2)
+            XCTAssertEqual(waiting, 1, "their own sign-out leaves it")
+            uploader.reset(account: 1)
+            XCTAssertEqual(waiting, 0)
+        }
+        XCTAssertEqual(offered, 0)
+    }
+
+    /// One that is refused doesn't keep another one from being tried.
+    func testEachIsTriedForItself() async throws {
+        let offline = APIError.transport(code: NSURLErrorNotConnectedToInternet, description: "")
+        server.refusals = [offline]
+        let store = store()
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 2))
+        await wait("the first try") { waits == [2] }
+        await wait("offered") { offered == 1 }
+
+        server.refusals = (0..<20).map { _ in offline }
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 2))
+        keep(store, try sound(4), at: Date(timeIntervalSince1970: 1))
+        await wait("all tries") { store.sending == nil && store.waiting.count == 2 }
+        XCTAssertEqual(store.waiting.map(\.pressedAt?.timeIntervalSince1970), [1, 2], "the oldest first")
+        XCTAssertEqual(store.waiting[0].why, "It is sent when Loore can be reached.")
+        XCTAssertEqual(refused, [])
+
+        server.refusals = [APIError.server(status: 409, body: nil), offline]
+        let before = server.parents.count
+        store.send()
+        await wait("the other is on the server") { store.sending == nil && offered == 2 }
+        XCTAssertEqual(server.parents.count, before + 3)
+        XCTAssertEqual(store.waiting.count, 1)
+        XCTAssertNotNil(store.waiting[0].refusal)
+        store.discard(store.waiting[0].id)
+        XCTAssertEqual(store.waiting, [])
+        XCTAssertEqual(waiting, 0)
+    }
+
+    /// Discarded while the server opens it.
+    func testDiscardedMeanwhile() async throws {
         server.refusals = [APIError.spendCap(message: "")]
         let store = store()
-        store.keep(try sound(4), parentId: nil, aiUsage: "chat")
-        await wait("refused") { refused.count == 1 }
-        XCTAssertFalse(refused[0].isEmpty)
+        keep(store, try sound(4))
+        await wait("refused") { store.waiting.count == 1 && store.sending == nil }
+        server.meanwhile = { [unowned store] in store.discard(store.waiting[0].id) }
+        store.send()
+        await wait("the session is given back") { server.discarded == ["s2"] }
+        XCTAssertEqual(stored.count, 0)
         XCTAssertEqual(waiting, 0)
         XCTAssertEqual(offered, 0)
     }
@@ -679,13 +824,13 @@ final class UnopenedRecordingsTests: XCTestCase {
     func testWithoutItsThreadItIsKeptAllTheSame() async throws {
         server.refusals = [APIError.server(status: 404, body: nil)]
         let store = store()
-        store.keep(try sound(4), parentId: 7, aiUsage: "chat")
+        keep(store, try sound(4), parentId: 7)
         await wait("offered") { offered == 1 }
         XCTAssertEqual(server.parents, [7, nil])
     }
 
     func testARecordTappedByAccidentIsNotKept() throws {
-        store().keep(try sound(1.5), parentId: nil, aiUsage: "chat")
+        XCTAssertFalse(keep(store(), try sound(1.5)))
         XCTAssertEqual(waiting, 0)
     }
 
@@ -693,7 +838,7 @@ final class UnopenedRecordingsTests: XCTestCase {
     /// opens it.
     func testLoggingOutDeletesIt() async throws {
         let store = store()
-        store.keep(try sound(4), parentId: nil, aiUsage: "chat")
+        keep(store, try sound(4))
         uploader.reset(account: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(waiting, 0)
@@ -701,7 +846,7 @@ final class UnopenedRecordingsTests: XCTestCase {
 
         uploader.resumePending(account: 1)
         server.meanwhile = { [unowned self] in self.uploader.reset(account: 1) }
-        store.keep(try sound(4), parentId: nil, aiUsage: "chat")
+        keep(store, try sound(4))
         await wait("the session is given back") { server.discarded == ["s1"] }
         XCTAssertEqual(stored.count, 0)
         XCTAssertEqual(waiting, 0)
@@ -710,7 +855,7 @@ final class UnopenedRecordingsTests: XCTestCase {
     /// The server ended the sign-in: it waits for the same account.
     func testASignInThatHasEndedKeepsIt() async throws {
         let store = store()
-        store.keep(try sound(4), parentId: nil, aiUsage: "chat")
+        keep(store, try sound(4))
         uploader.hold()
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(server.parents.count, 0)

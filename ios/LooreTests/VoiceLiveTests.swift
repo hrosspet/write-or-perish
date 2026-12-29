@@ -59,8 +59,9 @@ final class VoiceLiveTests: XCTestCase {
     private final class Kept: KeepsUnopened {
         var log: [String] = []
         var isLongEnough = true
-        func keep(_ sound: [AVAudioPCMBuffer], parentId: Int?, aiUsage: String) -> Bool {
-            if isLongEnough { log.append("\(sound.count) under \(parentId ?? 0) \(aiUsage)") }
+        var account: Int? = 5
+        func keep(_ sound: [AVAudioPCMBuffer], of press: RecordPress) -> Bool {
+            if isLongEnough { log.append("\(sound.count) under \(press.parentId ?? 0) \(press.aiUsage)") }
             return isLongEnough
         }
     }

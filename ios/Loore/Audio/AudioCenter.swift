@@ -411,6 +411,7 @@ final class AudioCenter {
             uploader.accountDeleted(deleted)
         case .delete(let account): uploader.reset(account: account)
         }
+        unopened.look()
         PrivateFiles.sweepTemporary()
         RecordingLog.shared.deleteAll()
         listenTask?.cancel()

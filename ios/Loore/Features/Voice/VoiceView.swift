@@ -134,7 +134,10 @@ struct VoiceView: View {
         } else {
             switch voice.phase {
             case .ready:
-                if let block = aiBlock { aiBlockView(block) } else { recordingPhase }
+                VStack(spacing: 0) {
+                    if let block = aiBlock { aiBlockView(block) } else { recordingPhase }
+                    if !app.audio.unopened.waiting.isEmpty { keptOnThisPhone }
+                }
             case .recording: recordingPhase
             case .processing: processingPhase
             case .playback: playbackPhase
@@ -222,6 +225,38 @@ struct VoiceView: View {
             .accessibilityLabel("Stop and send")
             .accessibilityIdentifier("voice.stop")
         }
+    }
+
+    /// What was said into recordings the server hasn't opened yet. Opening Voice tries
+    /// again, so there is no button for that.
+    private var keptOnThisPhone: some View {
+        VStack(spacing: 24) {
+            Text(UnopenedRecordings.heading)
+                .font(LooreFont.serif(16, .light, italic: true, relativeTo: .title3))
+                .foregroundStyle(LooreColor.textSecondary)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(app.audio.unopened.waiting) { kept in
+                VStack(spacing: 6) {
+                    Text(kept.line)
+                        .monospacedDigit()
+                        .foregroundStyle(LooreColor.textSecondary)
+                    Text(kept.why)
+                        .foregroundStyle(LooreColor.textMuted)
+                        .lineSpacing(4)
+                    Button("Discard") { app.audio.unopened.discard(kept.id) }
+                        .buttonStyle(RecoveryButtonStyle(accent: false))
+                        .padding(.top, 10)
+                        .accessibilityLabel("Discard what you said, \(kept.line)")
+                        .accessibilityIdentifier("voice.kept.discard")
+                }
+                .font(LooreFont.sans(13.6, .light))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("voice.kept")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 320)
+        .padding(.top, 48)
     }
 
     private var processingPhase: some View {

@@ -130,6 +130,12 @@ final class ChunkUploader: NSObject {
     struct Unopened: Codable, Equatable {
         var parentId: Int?
         var aiUsage: String
+        /// When Record was pressed, and how much was said.
+        var pressedAt: Date?
+        var seconds: Double?
+        /// A try to open one has failed; the server's words when it was refused.
+        var hasFailed: Bool?
+        var refusal: String?
     }
 
     /// What `settle` reports before finalize.
@@ -352,10 +358,11 @@ final class ChunkUploader: NSObject {
     }
 
     /// A recording the server hasn't opened yet: its chunks are kept like all others, under
-    /// the account signed in now, and wait. The name it has until then.
-    func openLater(_ unopened: Unopened) -> String {
+    /// the account that pressed Record, and wait. The name it has until then.
+    func openLater(_ unopened: Unopened, account: Int?) -> String {
         let name = "unopened-\(UUID().uuidString)"
         open(sessionId: name, uploadURL: URL(string: "about:blank")!)
+        manifests[name]?.account = account
         manifests[name]?.unopened = unopened
         persist(name)
         return name
@@ -369,8 +376,18 @@ final class ChunkUploader: NSObject {
             .sorted { $0.0 < $1.0 }
     }
 
+    /// The server has opened no session for it. It stays. False when it isn't the signed-in
+    /// account's (any more): nothing is to be said of it then.
+    func notOpened(_ name: String, refusal: String?) -> Bool {
+        guard unopened().contains(where: { $0.name == name }) else { return false }
+        manifests[name]?.unopened?.hasFailed = true
+        manifests[name]?.unopened?.refusal = refusal
+        persist(name)
+        return true
+    }
+
     /// The server has opened a session for it: it is one like all others now. False when it
-    /// isn't there any more (signed out).
+    /// isn't there any more (signed out, discarded).
     func opened(_ name: String, as sessionId: String, uploadURL: URL) -> Bool {
         guard !isHeld, var manifest = manifests[name], manifest.unopened != nil, manifest.account == account,
               (try? fileManager.moveItem(at: directory(for: name), to: directory(for: sessionId))) != nil

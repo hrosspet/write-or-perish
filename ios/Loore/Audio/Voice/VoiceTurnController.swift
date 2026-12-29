@@ -230,7 +230,7 @@ final class VoiceTurnController {
     /// What was said into a recording that isn't open yet, when the screen is left or the
     /// server can't be reached.
     @ObservationIgnored var unopened: KeepsUnopened?
-    @ObservationIgnored private var early: (sound: EarlySound, parentId: Int?, aiUsage: String)?
+    @ObservationIgnored private var early: (sound: EarlySound, press: RecordPress)?
     var isActive: Bool { state != .idle && state != .done }
 
     // MARK: Configuration
@@ -479,7 +479,9 @@ final class VoiceTurnController {
         if draft != nil { live?.reset() }
         let microphone = draft == nil ? live?.press(nodeId: nodeId) : nil
         // As they are now: a sign-out clears the account first.
-        early = (microphone as? EarlySound).map { ($0, nodeId, aiUsage()) }
+        early = (microphone as? EarlySound).map {
+            ($0, RecordPress(parentId: nodeId, aiUsage: aiUsage(), account: unopened?.account))
+        }
         if microphone == nil {
             do {
                 try audio.activateForRecording()
@@ -626,7 +628,7 @@ final class VoiceTurnController {
     private func keepEarlySound() -> Bool {
         defer { early = nil }
         guard state == .starting, let early, let unopened else { return false }
-        return unopened.keep(early.sound.takeKept(), parentId: early.parentId, aiUsage: early.aiUsage)
+        return unopened.keep(early.sound.takeKept(), of: early.press)
     }
 
     private func failStart(_ message: String) {
