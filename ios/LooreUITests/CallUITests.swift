@@ -65,7 +65,7 @@ final class CallUITests: XCTestCase {
 
     private func launch(route: String = "/voice", liveCall: Bool = true) throws {
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
-                    "aiUsage": "chat", "liveCall": liveCall])
+                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -255,6 +255,33 @@ final class CallUITests: XCTestCase {
         pass(2)
         try stopAndHearTheReply()
         XCTAssertEqual(try happened("finalize").count, 2)
+    }
+
+    /// The server takes long to open the recording: what is said from the press on is heard
+    /// all the same, and Stop counts, too.
+    func testASlowServerCostsNoWord() throws {
+        try launch()
+        try server(["openAfter": 6000])
+        try record()
+        pass(4)
+        XCTAssertEqual(state, "Starting")
+        snapshot("slow-starting")
+        try wait("the words from before") { self.element("call.words").label.contains("sister") }
+        snapshot("slow-words")
+        try wait("Loore answers them", 60) { self.state == "Speaking" }
+        XCTAssertTrue((try happened("turn").first?["text"] as? String ?? "").hasPrefix("Hi."), "from the first word on")
+        try stopAndHearTheReply()
+
+        let before = try happened("turn").count + happened("finalize").count
+        element("voice.continue").tap()
+        pass(4)
+        XCTAssertEqual(state, "Starting")
+        element("voice.stop").tap()
+        pass(0.3)
+        snapshot("slow-stop")
+        try wait("the usual reply", 40) { self.element("voice.continue").exists }
+        snapshot("slow-reply")
+        XCTAssertGreaterThan(try happened("turn").count + happened("finalize").count, before, "what was said has its answer")
     }
 
     /// "Just listen": from then on Loore only listens (a folder whose answer to the words

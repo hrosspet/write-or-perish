@@ -44,6 +44,7 @@ const mode = {
   aiUsage: 'chat',
   liveCall: true,
   firstWord: 900, // ms until a reply begins
+  openAfter: 0, // ms until a recording is open
 };
 const events = [];
 const unsent = []; // words that were understood, and are in no entry
@@ -449,6 +450,7 @@ const server = http.createServer((req, res) => {
     }
     const [status, answer] = route(req.method, url, body, req.headers);
     if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });
+    if (url.pathname === '/api/drafts/streaming/init') return setTimeout(say, mode.openAfter, status, answer);
     return say(status, answer);
   });
 });
