@@ -1178,8 +1178,8 @@ class CallEngine(
         heldSince = minOf(heldSince, since)
     }
 
-    /** The clock is right again. That sound goes out only now: its words may take as long as ever. */
-    fun caughtUp() {
+    /** That sound goes out only when all is gone through: until then no words are late. */
+    fun notSentYet() {
         now = clock()
         for (s in loose) if (!s.final && s.committedAt != null) s.committedAt = now
     }

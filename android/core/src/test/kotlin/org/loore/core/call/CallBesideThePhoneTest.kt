@@ -346,6 +346,18 @@ class CallBesideThePhoneTest {
         assertEquals("the pause was long enough already", 1, networks[0].timesArrived(SAID))
     }
 
+    /** It takes long, and most of that is silence: the words are not late, they were not sent yet. */
+    @Test
+    fun aLongSilenceBeforeItWasOpen() {
+        assertTrue(call.press(7))
+        hear(voice = true, 1500.0)
+        hear(voice = false, 6000.0)
+        open(7)
+        time.pass(700.0)
+        hear(voice = false, 2000.0)
+        assertEquals(listOf(SAID), networks[0].arrived.filter { it.first == CallPath.TURN }.map { it.second })
+    }
+
     /** The sound from before is cut into the same segments as if it had come live: not at every short pause. */
     @Test
     fun aShortPauseBeforeItWasOpenIsNoEndOfASentence() {

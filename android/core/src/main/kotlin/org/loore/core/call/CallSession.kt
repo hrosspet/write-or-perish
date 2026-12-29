@@ -401,18 +401,20 @@ class CallSession(
      */
     fun begin(early: List<CallHeard>) {
         var last = early.firstOrNull()?.at ?: return
-        engine.heard(since = last - CallVoice.FRAME_MS)
+        // A voice may have begun a little before the first frame's time.
+        engine.heard(since = last - GAP_MS)
         // With the clock of then: a short pause in a sentence stays a short one.
         for (heard in early) {
             if (heard.at - last > GAP_MS) nothingMoreHeard()
             last = heard.at
             replayed = last
             frame(heard.samples, ago = maxOf(0.0, time.now - last))
+            engine.notSentYet()
         }
         // Stopped, muted or taken by another app before it was open.
         if (time.now - last > GAP_MS) nothingMoreHeard()
         replayed = null
-        engine.caughtUp()
+        engine.notSentYet()
     }
 
     private fun nothingMoreHeard() {
