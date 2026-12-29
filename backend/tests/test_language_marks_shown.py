@@ -6,6 +6,7 @@ Real app (create_app(), in-memory sqlite), through the HTTP routes.
 """
 import json
 import re
+import time
 
 import pytest
 
@@ -172,6 +173,28 @@ def test_the_length_that_counts_is_the_one_people_see(texts, monkeypatch):
                 ai_usage="none").status_code == 200
     assert _put(app, private, content=RAW + "more",
                 base_content=RAW).status_code == 422
+
+
+def test_marks_do_not_make_an_entry_endless(texts):
+    from backend.utils.node_split import MARKED_CHAR_CAP
+    app, _public, private, _reply = texts
+    much = "<lang cs>a</lang>" * (MARKED_CHAR_CAP // 17 + 1)
+    for text in (much, "<lang cs></lang>" * 13_000, "a" * 1_900_000):
+        started = time.perf_counter()
+        for base in ({}, {"base_content": RAW}, {"base_content": SHOWN}):
+            assert _put(app, private, content=text,
+                        **base).status_code == 422
+        assert time.perf_counter() - started < 3.0
+    # Neither with the marks that stay from before.
+    assert _stored(private) == RAW
+    # A new entry gets shorter parts, and none for marks around nothing.
+    client = _client(app, "author")
+    made = client.post("/api/nodes/", json={"content": much}).get_json()
+    assert made["split_into"] == 1 and _stored(made["id"]) == (
+        "<lang cs>" + "a" * (MARKED_CHAR_CAP // 17 + 1) + "</lang>")
+    made = client.post("/api/nodes/", json={
+        "content": "a<lang cs></lang>" * 7000}).get_json()
+    assert _stored(made["id"]) == "a" * 7000
 
 
 def test_an_edit_draft_belongs_to_either_text(texts):

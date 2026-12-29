@@ -139,25 +139,40 @@ Whoever writes a text knows which language its words are in, also those of a sho
 
 **To the voice** the marks go through the steps of reading aloud, which cut the text and take out its formatting: each word of a marked passage carries its language in signs that no text has (Unicode noncharacters; a request leaves out any that were forgotten). `azure_speech._heeded` decides what the voice is told: every mark, also around one word, each read as a sentence of its own (Peter, 2026-12-29). A mark wins over what the server finds. In a language that the voice can't say, it is as if there were none.
 
-**What counts characters** counts them in the shown text: the 100,000 an entry may have and where a longer one is split (a mark across the cut is closed and opened again), previews, the marked words of a search, the number of a `:::share` block, the length at which a first reflection's reply is ended. Quotes name an entry, not a place in it. Only `Node.token_count` includes the marks.
+**What counts characters** counts them in the shown text: the 100,000 an entry may have and where a longer one is split (a mark across the cut is closed and opened again), previews, the marked words of a search, the number of a `:::share` block, the length at which a first reflection's reply is ended, and the place where a live answer was interrupted (`Node.heard_chars`; `language_marks.raw_place` finds it in the stored text, never inside a mark). Quotes name an entry, not a place in it. `Node.token_count` includes the marks, because the model reads them. Before the free period starts, the length of an entry does too, and a prompt's placeholders are looked for in the text with marks and without.
+
+**How long it can get.** With its marks an entry has at most 200,000 characters (`node_split.MARKED_CHAR_CAP`). An edit above that is refused before anything reads its marks; a new entry is split into shorter parts, and marks around nothing go.
 
 INTRODUCED HEURISTICS:
 
-- In a model's answer a mark is anything like `<lang ...>` or `</lang>` with up to 60 signs in it, on one line, outside code.
+- In a model's answer a mark is anything like `<lang ...>` or `</lang>` with up to 60 signs in it, on one line, outside code. One that is never finished stays visible in the middle of a reply; at its end it goes, and the words after it stay.
+- With 200,000 characters there is room for a mark around every third word of the longest entry. In a text over 1,000,000 characters (`MOST_CHARS`), a paste that is about to be split, no mark is read; in its parts they count again, but for one that goes across a cut.
+- Marks more than 20 deep in each other (`DEEPEST`) are dropped. A line with more than 200 spaces or backticks before its first word begins no block of code.
 - While a reply is read as it is written, a mark that isn't closed yet counts up to the next empty line. If the model forgets to close one, the rest of the reply isn't read in that language.
 - Headings, code and the addresses of links carry no marks to the voice.
 - `carried` takes a changed text for one change, from its first different sign to its last. Marks between two changes made at once are lost.
 
 Not asked for: Glean's replies, whose text the server puts together from a list, and the first message of an invitation's conversation. There the server's look at each sentence stays.
 
-**Live conversation** (`feat/one-voice`) needs four things of its own when both are together:
+**Live conversation** (`feat/one-voice`) needs five things of its own when both are together:
 
 1. `TTSChunk.spoken_text`, which the page shows, must be `language_marks.untagged(chunk.text)`.
 2. Its listener must pass the model's text on through `ReplyStream`, so that the marks are out before the page, the count of what was heard and the search for "[listening]" see it.
 3. A reply that was stopped is stored again, shorter (`live_call`): counted in the shown text, stored as `language_marks.carried(node.get_raw_content(), shorter)`.
 4. The instruction belongs into the notes of its replies too, also after the last tool round.
+5. `Node.heard_chars` counts the shown text, but the model's history has the marks now, and the two branches merge there without a conflict: `with_heard_line` must cut at `raw_place(content, cut_place(visible(content), heard))`, `moved_place` compare the shown texts, and the download cut an interrupted answer in its shown text.
 
-Not tried: how often a model marks what it should, and marks where it shouldn't. That needs replies written by the real models with this note.
+**How the models mark** (2026-12-29): Opus 5.6 and Haiku 5.5 played 16 invented voice conversations with the whole system prompt and this note, as agents, not through Loore. Nobody told them what was looked at. In ten a quotation, a title or a sentence in another language was to be expected, in six none: everyday loanwords in Czech and English, names and places, one language throughout.
+
+| | Opus | Haiku |
+|---|---|---|
+| Marked, and rightly | 22 | 18 |
+| Should be marked and isn't | 0 | 1 ("going forward", quoted in a Czech sentence) |
+| Marked without need | 0 | 1 (a whole Czech reply as Czech; it is read the same) |
+| Loanwords or names marked | 0 | 0 |
+| Broken marks, or talk about them | 0 | 0 |
+
+Too few to give a rate. Not tried: long conversations, other models, the real service with these replies.
 
 ## The name
 

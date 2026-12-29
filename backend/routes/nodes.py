@@ -946,7 +946,6 @@ def update_node(node_id):
         node = Node.query.filter_by(id=node.id).populate_existing() \
             .with_for_update().one()
     stored = node.get_raw_content()
-    edits_marks = base_content is not None and base_content == stored
     if base_content is not None:
         if base_content not in (stored, language_marks.visible(stored)) and (
                 new_content != base_content
@@ -958,18 +957,22 @@ def update_node(node_id):
             return content_changed_response()
         if new_content == base_content:
             new_content = stored if stored is not None else new_content
-    if not edits_marks:
-        new_content = language_marks.carried(stored, new_content)
 
     # Edits don't auto-split (re-parenting children mid-edit would be
     # surprising); above-cap content is rejected and the UI guides the
     # user to split into separate entries instead.
-    from backend.utils.node_split import NODE_CHAR_CAP
-    if len(language_marks.visible(new_content)) > NODE_CHAR_CAP:
+    from backend.utils.node_split import (
+        MARKED_CHAR_CAP, NODE_CHAR_CAP, too_long)
+    refused = too_long(new_content)
+    if not refused:
+        new_content = language_marks.edited(stored, new_content, base_content)
+        refused = too_long(new_content)
+    if refused:
         return jsonify({
             "error": (
                 f"Content exceeds the {NODE_CHAR_CAP:,}-character "
-                f"per-entry limit. Please split it into multiple entries."
+                f"per-entry limit ({MARKED_CHAR_CAP:,} with its language "
+                f"marks). Please split it into multiple entries."
             ),
             "char_cap": NODE_CHAR_CAP,
         }), 422

@@ -124,6 +124,12 @@ def test_a_reply_that_breaks_off_shows_no_half_mark():
      "a b  c"),
     ("The <lang qx>carpe</lang> <lang cs>…</lang>", "The carpe …"),
     ("| <lang cs>a</lang> |", "| <lang cs>a</lang> |"),
+    # The ">" forgotten at the reply's end: no word goes with the mark.
+    ("You wrote: <lang cs Někde u starého mostu.",
+     "You wrote: Někde u starého mostu."),
+    ("You wrote: <lang=\"pt-BR\" Foi", "You wrote: Foi"),
+    ("You wrote: <lang Někde u mostu.", "You wrote: Někde u mostu."),
+    ("The river. <lang cs", "The river. "),
 ])
 def test_a_models_wrong_marks_go_and_the_words_stay(written, stored):
     for pieces in ([written], list(written)):
@@ -188,6 +194,57 @@ def test_what_a_mark_gives_a_tool_has_none():
     assert lm.of_answer({"content": "We sat </la", "truncated": True})[
         "content"] == "We sat "
     assert lm.of_answer({"content": None}) == {"content": None}
+
+
+def test_marks_deep_in_each_other():
+    """More than a few are no writing; the words stay all the same."""
+    reply = "<lang cs>řeka " * 50 + "</lang>" * 50 + " <lang de>Fluss</lang>"
+    shown, spoken, stored = _streamed(list(reply))
+    assert "".join(shown) == "řeka " * 50 + " Fluss"
+    assert _said(stored) == [("řeka " * 50, "cs"), ("Fluss", "de")]
+
+
+@pytest.mark.parametrize("long", range(198, 203))
+def test_a_long_run_of_one_sign_is_the_same_in_pieces(long):
+    for sign, rest in (("`", "a"), ("~", "a"), (" ", "```\n"),
+                       ("> ", "~~~\n"), ("- ", "```\n"), ("`", "\n")):
+        text = sign * long + rest + "<lang cs>řeka</lang>`x` " + sign * long
+        for size in (1, 7, long):
+            pieces = [text[at:at + size] for at in range(0, len(text), size)]
+            shown, _spoken, stored = _streamed(pieces)
+            assert ("".join(shown), stored) == (
+                "".join(_streamed([text])[0]), lm.written(text))
+
+
+def _growing_runs(length):
+    out = []
+    while sum(map(len, out)) < length:
+        out.append("`" * (len(out) + 1) + "a")
+    return "".join(out)
+
+
+@pytest.mark.parametrize("text", [
+    "a `" + "b" * 100_000, "a `" + "`` " * 33_000, "```" + "b" * 100_000,
+    " " * 50_000 + "`" * 50_000, "a ` " + "`" * 100_000,
+    "a `" + "<lang cs>a</lang> " * 5500, _growing_runs(100_000),
+    "<lang cs>a" * 10_000, "<" * 100_000, "\\` " * 33_000, "- " * 50_000],
+    ids=range(11))
+def test_one_long_line_streams_in_no_time(text):
+    started = time.perf_counter()
+    shown, _spoken, stored = _streamed(
+        [text[at:at + 4] for at in range(0, len(text), 4)])
+    assert time.perf_counter() - started < 3.0
+    assert stored == lm.written(text)
+
+
+def test_a_change_in_a_long_word_takes_no_time():
+    raw = "<lang cs>a b</lang> " + "a" * 199_000
+    started = time.perf_counter()
+    text = lm.visible(raw).replace("a b", "a c")
+    assert lm.visible(lm.carried(raw, text)) == text
+    text = "xy" + lm.visible(raw)[1:]
+    assert lm.visible(lm.carried(raw, text)) == text
+    assert time.perf_counter() - started < 2.0
 
 
 def test_a_long_text_takes_no_time():
@@ -256,7 +313,8 @@ def test_nothing_is_carried_where_there_is_nothing():
 
 def test_a_long_text_is_cut_without_breaking_a_mark():
     from backend.utils.node_split import split_text_at_cap
-    line = "<lang cs>řeka teče</lang> and <lang de>der Fluss</lang>\n"
+    line = ("<lang cs>řeka teče</lang> flows on and on and on, and so does "
+            "<lang de>der Fluss</lang>\n")
     text = line * 40 + "<lang cs>" + "Dál.\n" * 200 + "</lang>end"
     parts = split_text_at_cap(text, cap=300)
     seen = split_text_at_cap(lm.visible(text), cap=300)
@@ -265,7 +323,70 @@ def test_a_long_text_is_cut_without_breaking_a_mark():
         ("řeka teče", "cs"), ("der Fluss", "de")] * 40
     assert all(part.endswith("</lang>") for part in parts[-4:-1])
     # Longer than the cap only with its marks: it stays whole.
-    assert split_text_at_cap(line, cap=30) == [line]
+    assert split_text_at_cap(line, cap=len(lm.visible(line))) == [line]
+
+
+def test_the_marks_have_room_but_not_without_end():
+    from backend.utils.node_split import split_text_at_cap, too_long
+    # One around nearly every word: shorter parts, and none is lost.
+    text = "<lang cs>pes</lang> <lang de>der Hund</lang>\n" * 60
+    parts = split_text_at_cap(text, cap=300)
+    assert "".join(parts) == text and len(parts) > 3
+    assert all(len(part) <= 600 for part in parts)
+    # Around nothing: they go.
+    assert split_text_at_cap("a <lang cs></lang>" * 90 + "b", cap=300) == [
+        "a " * 90 + "b"]
+    assert not too_long("<lang cs>pes</lang> " * 10_000)
+    assert too_long("<lang cs>pes</lang> " * 10_001)
+    assert too_long("<lang cs></lang>" * 12_501)
+    assert too_long("a" * 100_001) and not too_long("a" * 100_000)
+
+
+def test_a_paste_of_any_length_is_read_quickly():
+    from backend.utils.node_split import split_text_at_cap
+    line = "<lang cs>řeka</lang> and `code`\n"
+    for text in (line * 520_000, "`" * 16_000_000, "a" * 16_000_000):
+        started = time.perf_counter()
+        parts = split_text_at_cap(text)
+        assert time.perf_counter() - started < 3.0
+        assert "".join(parts) == text
+    # Over a million characters: in the parts the marks count again.
+    assert lm.visible(line * 520_000) == line * 520_000
+    assert _said(split_text_at_cap(line * 520_000)[0])[0] == ("řeka", "cs")
+
+
+# ── A place in the text people see ──────────────────────────────────────
+
+@pytest.mark.parametrize("before, after", [
+    ("", "<lang cs>Řeka teče</lang>, <lang de>der Fluss</lang> <lang>x"),
+    # Between a passage and its marks: outside of them.
+    ("<lang cs>Řeka teče</lang>", ", <lang de>der Fluss</lang> <lang>x"),
+    ("<lang cs>Řeka teče</lang>, ", "<lang de>der Fluss</lang> <lang>x"),
+    # Inside a passage, behind the last mark, inside what is no mark.
+    ("<lang cs>Řeka", " teče</lang>, <lang de>der Fluss</lang> <lang>x"),
+    ("<lang cs>Řeka teče</lang>, <lang de>der Fluss</lang> ", "<lang>x"),
+    ("<lang cs>Řeka teče</lang>, <lang de>der Fluss</lang> <la", "ng>x"),
+    ("<lang cs>Řeka teče</lang>, <lang de>der Fluss</lang> <lang>x", ""),
+    # Two next to each other, one in the other, one around nothing.
+    ("<lang cs>a</lang>", "<lang de>b</lang>"),
+    ("<lang cs>a<lang de>b</lang></lang>", " c"),
+    ("<lang cs>a", "<lang de>b</lang></lang> c"),
+    ("a ", "<lang cs></lang>b"),
+])
+def test_a_place_in_the_shown_text_is_found_in_the_stored_one(before, after):
+    place = len(re.sub("</?lang( [^>]*)?>", "", before)) if (
+        "<lang>" not in before) else len(lm.visible(before + after))
+    assert lm.raw_place(before + after, place) == len(before)
+
+
+def test_every_place_of_a_reply():
+    seen = lm.visible(REPLY)
+    for place in range(-1, len(seen) + 5):
+        at = lm.raw_place(REPLY, place)
+        assert lm.visible(REPLY[:at] + "Q" + REPLY[at:]) == (
+            seen[:max(place, 0)] + "Q" + seen[max(place, 0):])
+        assert not any(mark.start() < at < mark.end() for mark in
+                       re.finditer("</?lang[^>]*>", REPLY, re.IGNORECASE))
 
 
 # ── Through the steps of reading aloud ──────────────────────────────────
@@ -279,6 +400,12 @@ def test_the_voice_is_told_each_passage():
         ("hello world", "en"), ("řeka's", "cs-CZ"),
         ("Bolo to dávno.**", "sk"),
         ("Kniha o řece](https://loore.org/k)", "cs")]
+
+
+def test_marks_around_nothing_are_not_read():
+    """Somebody took out the words between them."""
+    assert lm.tagged("I read it. <lang cs></lang> Then I went home.") == (
+        "I read it.  Then I went home.")
 
 
 def test_a_mark_that_is_not_closed_ends_with_its_paragraph():

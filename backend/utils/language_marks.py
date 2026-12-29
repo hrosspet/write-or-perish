@@ -34,6 +34,9 @@ passages again right before the request, and azure_speech decides what the
 voice is told. Words, not passages, carry them, so that a text may be cut
 anywhere.
 """
+import bisect
+import functools
+import itertools
 import os
 import re
 
@@ -76,6 +79,10 @@ _MARK = re.compile(r"<[ \t]?(/?)[ \t]?lang(?![A-Za-z])([^<>\n`]{0,60})>",
 _BEGINNING = re.compile(
     r"<[ \t]?/?[ \t]?(?:l(?:a(?:n(?:g(?:[^A-Za-z<>\n`][^<>\n`]{0,59})?)?)?)?)?",
     re.IGNORECASE)
+# One that never got its ">", up to the words behind it.
+_WITHOUT_ITS_END = re.compile(
+    r"<[ \t]?/?[ \t]?lang[ \t]*(?:[=:]?[ \t]*[\"']?"
+    r"[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*(?!\w)[\"']?[ \t]*)?", re.IGNORECASE)
 # The only two forms that count in a stored text.
 _RIGHT = re.compile(
     r"</lang>|<lang +[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*>", re.IGNORECASE)
@@ -86,6 +93,7 @@ _CODE = re.compile(
 _SCRIPT = {"hant": "TW", "hans": "CN"}
 
 
+@functools.lru_cache(maxsize=256)
 def _code(attributes):
     """The language in what stands after "lang", or None: "cs", "pt-BR"."""
     match = _CODE.search(attributes)
@@ -98,15 +106,18 @@ def _code(attributes):
     return f"{language}-{region}"
 
 
-# A line that begins a block of code, and what can still become one.
-_BEFORE_FENCE = r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?"
-_FENCE = re.compile(_BEFORE_FENCE + r"(`{3,}|~{3,})")
+# A line that begins a block of code, and what can still become one: with at
+# most 200 signs of each kind, so that a growing line is decided soon.
+_BEFORE_FENCE = r"[ \t>]{0,200}(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,200})?"
+_FENCE = re.compile(_BEFORE_FENCE + r"(`{3,200}(?!`)|~{3,200}(?!~))")
 _FENCE_BEGINS = re.compile(
-    r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)]?)(?:[ \t]+|$))?(?:`*|~*)")
+    r"[ \t>]{0,200}(?:(?:[-*+]|\d{1,9}[.)]?)(?:[ \t]{1,200}|$))?"
+    r"(?:`{0,200}|~{0,200})")
 _FENCE_ENDS = re.compile(r"[ \t>]*(`{3,}|~{3,})[ \t]*")
 _MARK_OR_BACKTICKS = re.compile(_MARK.pattern + r"|(?<![\\`])`+",
                                 re.IGNORECASE)
 _ESCAPED = re.compile(r"(?:\\`*)?\Z")
+_BACKTICKS = re.compile("`+")
 _WORD = re.compile(r"\w*")
 _LINE = re.compile(r"[^\n]*\n|[^\n]+")
 
@@ -123,6 +134,11 @@ class _Scanner:
         self._given = 0         # how much of it went out all the same
         self._begins = True     # whether it is the line's beginning
         self._fence = None      # the signs that opened a block of code
+        # While the line begins with backticks that may begin code: how many
+        # they are (0: that isn't certain yet), where the last ones begin if
+        # more of them may come, and how far the line has been looked at.
+        self._waits = False
+        self._ticks, self._last_ticks, self._looked = 0, None, 0
 
     def feed(self, text):
         out = []
@@ -155,6 +171,9 @@ class _Scanner:
         certain)."""
         line = self._line
         everything = [(0, len(line), None)]
+        if self._waits and not whole and not self._code_ends():
+            return [(0, self._first_mark(self._given), None)], 0
+        self._waits = False
         if self._fence is not None:
             ends = whole and _FENCE_ENDS.fullmatch(line.rstrip("\n"))
             if ends and ends.group(1).startswith(self._fence):
@@ -162,25 +181,32 @@ class _Scanner:
             return everything, 0
         if self._begins:
             fence = _FENCE.match(line)
-            if fence and "`" in fence.group(1) and "`" in line[fence.end():]:
+            if (fence and "`" in fence.group(1)
+                    and line.find("`", fence.end()) >= 0):
                 fence = None    # ```code``` in a line
             if fence and whole:
                 self._fence = fence.group(1)
                 return everything, 0
             if not whole and (fence or _FENCE_BEGINS.fullmatch(line)):
-                return [(0, self._first_mark(0), None)], 0
+                return [(0, self._first_mark(self._given), None)], 0
         return self._read_words(whole)
 
     def _read_words(self, whole):
-        line, parts, at = self._line, [], 0
+        line, parts, at, runs = self._line, [], 0, {}
         while found := _MARK_OR_BACKTICKS.search(line, at):
             if found.group().startswith("<"):
                 parts += [(at, found.start(), None),
                           (found.start(), found.end(), found)]
                 at = found.end()
                 continue
-            until = self._end_of_code(found, whole)
+            if not runs:
+                for ticks in _BACKTICKS.finditer(line, found.start()):
+                    runs.setdefault(len(ticks.group()), []).append(
+                        ticks.start())
+            until = self._end_of_code(found, runs, whole)
             if until is None:
+                self._waits = True
+                self._ticks, self._last_ticks, self._looked = 0, 0, 1
                 parts.append((at, self._first_mark(found.start()), None))
                 return parts, found.start()
             parts.append((at, until, None))
@@ -191,17 +217,39 @@ class _Scanner:
         return parts, end if whole else end - len(
             _ESCAPED.search(line[at:end]).group())
 
-    def _end_of_code(self, ticks, whole):
+    def _end_of_code(self, ticks, runs, whole):
         """Where the code ends that these backticks begin, or where they do
-        if they begin none; None: that isn't certain yet."""
-        line, number = self._line, len(ticks.group())
-        if ticks.end() < len(line):
-            for closing in re.finditer("`+", line[ticks.end():]):
-                end = ticks.end() + closing.end()
-                if len(closing.group()) == number and (
-                        whole or end < len(line)):
-                    return end
+        if they begin none; None: that isn't certain yet. *runs*: where the
+        line has as many backticks in a row, by their number."""
+        number = len(ticks.group())
+        same = runs[number]
+        after = bisect.bisect_right(same, ticks.start())
+        if after < len(same) and (
+                whole or same[after] + number < len(self._line)):
+            return same[after] + number
         return ticks.end() if whole else None
+
+    def _code_ends(self):
+        """Whether what arrived since the last time ends the code that the
+        line's first backticks may have begun."""
+        line = self._line
+        while self._looked < len(line):
+            if self._last_ticks is None:
+                self._last_ticks = line.find("`", self._looked)
+                if self._last_ticks < 0:
+                    self._last_ticks, self._looked = None, len(line)
+                    break
+                self._looked = self._last_ticks
+            more = _BACKTICKS.match(line, self._looked)
+            if more:
+                self._looked = more.end()
+                continue
+            number = self._looked - self._last_ticks
+            self._last_ticks = None
+            if number == self._ticks:
+                return True
+            self._ticks = self._ticks or number
+        return False
 
     def _first_mark(self, at):
         """Where the first mark after *at* begins, or what may become one."""
@@ -225,10 +273,17 @@ def _joined(pieces):
     return [("".join(parts), code) for parts, code in out]
 
 
-def _pieces(text):
-    """[(piece, its code or None)] of a stored text; joined, the pieces are
-    the text people see."""
-    if "</" not in text or not _CLOSING.search(text):
+# In a longer text nothing counts as a mark: reading 1,000,000 characters takes
+# up to half a second. An entry holds 200,000 (node_split.MARKED_CHAR_CAP); a
+# longer paste is cut into such parts, and in those the marks count again.
+MOST_CHARS = 1_000_000
+
+
+def _parts(text):
+    """[(written, the code of the mark that begins here, None for words, ""
+    for a mark that ends)] of a stored text."""
+    if ("</" not in text or len(text) > MOST_CHARS
+            or not _CLOSING.search(text)):
         return [(text, None)]
     scanner = _Scanner()
     parts = scanner.feed(text) + scanner.close()
@@ -244,14 +299,21 @@ def _pieces(text):
             if code is not None:
                 begins[opened] = code
                 ends.add(n)
+    return [(written, begins.get(n, "" if n in ends else None))
+            for n, (written, _mark) in enumerate(parts)]
+
+
+def _pieces(text):
+    """[(piece, its code or None)] of a stored text; joined, the pieces are
+    the text people see."""
     out, inside = [], [None]
-    for n, (written, _mark) in enumerate(parts):
-        if n in begins:
-            inside.append(begins[n])
-        elif n in ends:
-            inside.pop()
-        else:
+    for written, code in _parts(text):
+        if code is None:
             out.append((written, inside[-1]))
+        elif code:
+            inside.append(code)
+        else:
+            inside.pop()
     return _joined(out)
 
 
@@ -260,6 +322,26 @@ def visible(text):
     if not text or "</" not in text:
         return text
     return "".join(piece for piece, _code in _pieces(text))
+
+
+def raw_place(raw, place):
+    """The place in the stored text *raw* of a *place* in the text people
+    see. It is never inside a mark, and between a passage and its marks it
+    is outside of them."""
+    if place <= 0:
+        return 0
+    at = 0
+    for written, code in _parts(raw):
+        if code is None:
+            if place <= 0:
+                break
+            if place < len(written):
+                return at + place
+            place -= len(written)
+        elif code and place <= 0:
+            break
+        at += len(written)
+    return at
 
 
 def _written(pieces):
@@ -300,7 +382,8 @@ def carried(raw, text):
     begun = start
     if start and text[start - 1].isalnum():
         begun = _WORD.match(text, start, len(text) - end).end()
-    while end and text[-end].isalnum() and text[:-end][-1:].isalnum():
+    while (0 < end < len(text) and text[len(text) - end].isalnum()
+           and text[len(text) - end - 1].isalnum()):
         end -= 1
     first = _cut(pieces, 0, start)
     new = _written(first + [
@@ -310,15 +393,57 @@ def carried(raw, text):
     return new if visible(new) == text else text
 
 
-def shared_out(raw, parts):
-    """The stored text of each of *parts*, into which the text people see of
-    *raw* was cut."""
-    pieces, out, at = _pieces(raw), [], 0
-    for part in parts:
-        text = _written(_cut(pieces, at, at + len(part)))
-        out.append(text if visible(text) == part else part)
-        at += len(part)
-    return out
+def edited(raw, text, base=None):
+    """What is stored when a person saves *text* over the stored *raw*.
+    *base*: the text their form was opened on. When that is the one with
+    marks, the marks are theirs to change; otherwise the form doesn't show
+    any, and those outside the change stay."""
+    return text if base is not None and base == raw else carried(raw, text)
+
+
+def in_parts(raw, cap, most):
+    """The stored text *raw* cut into parts of which people see at most
+    *cap* characters, and which are at most *most* long with their marks;
+    each after the last newline there is room for. Marks around nothing are
+    gone, and passages next to each other in the same language are one."""
+    pieces = _pieces(raw)
+    seen = "".join(piece for piece, _code in pieces)
+    parts, start, n, within = [], 0, 0, 0
+    while start < len(seen):
+        end = start + _reach(pieces, n, within, cap, most)
+        if end < len(seen):
+            newline = seen.rfind("\n", start, end)
+            if newline >= 0:
+                end = newline + 1
+        part, left = [], end - start
+        while left:
+            piece, code = pieces[n]
+            words = piece[within:within + left]
+            part.append((words, code))
+            left -= len(words)
+            within += len(words)
+            if within == len(piece):
+                n, within = n + 1, 0
+        text, shown = _written(part), seen[start:end]
+        parts.append(text if text == shown or visible(text) == shown
+                     else shown)
+        start = end
+    return parts or [seen]
+
+
+def _reach(pieces, n, within, cap, most):
+    """How many characters from the place *within* the piece *n* on there is
+    room for."""
+    reach = 0
+    for piece, code in itertools.islice(pieces, n, None):
+        marks = 0 if code is None else len(f"<lang {code}></lang>")
+        more = min(len(piece) - within, cap - reach, most - marks)
+        if more <= 0:
+            break
+        reach += more
+        most -= marks + more
+        within = 0
+    return max(reach, 1)
 
 
 # ── What a model writes ─────────────────────────────────────────────────
@@ -331,6 +456,11 @@ class _Open:
         self.code, self.closed, self.heard = code, False, True
 
 
+# So many marks inside each other count; a model that never closes its marks
+# would otherwise have each word looked up in all of them.
+DEEPEST = 20
+
+
 class MarkReader:
     """Takes the marks out of a reply that arrives in pieces. ``feed`` and
     ``close`` return (the text without marks, the same for the voice:
@@ -339,6 +469,7 @@ class MarkReader:
     def __init__(self):
         self._scanner = _Scanner()
         self._open = []
+        self._deeper = 0        # how many more are open: they don't count
         self._read = []         # [(words, the marks open around them)]
         self._tagger = _Tagger()
         self._blank = False     # the line that is being read, so far
@@ -348,14 +479,20 @@ class MarkReader:
 
     def close(self, cut=False):
         """The text is complete, or was *cut* off. The beginning of a mark
-        that stands at its end goes too."""
+        that stands at its end goes too, but no words after it: the model
+        may have forgotten the ">"."""
         rest = self._scanner.close()
         if rest and rest[-1][1] is None:
             words = rest[-1][0]
             begins = words.rfind("<")
             if begins >= 0 and _BEGINNING.fullmatch(words, begins) and (
                     cut or words[begins:].strip("< \t")):
-                rest[-1] = words[:begins], None
+                mark = _WITHOUT_ITS_END.match(words, begins)
+                if mark is None or cut and len(words[begins:].split()) < 3:
+                    behind = ""     # perhaps half a language
+                else:
+                    behind = words[mark.end():]
+                rest[-1] = words[:begins] + behind, None
         plain, spoken = self._take(rest)
         return plain, spoken + self._tagger.close()
 
@@ -376,7 +513,12 @@ class MarkReader:
                 spoken.append(self._heard(words))
                 self._read.append((words, tuple(self._open)))
             elif not mark.group(1):
-                self._open.append(_Open(_code(mark.group(2))))
+                if len(self._open) < DEEPEST:
+                    self._open.append(_Open(_code(mark.group(2))))
+                else:
+                    self._deeper += 1
+            elif self._deeper:
+                self._deeper -= 1
             elif self._open:
                 self._open.pop().closed = True
         return "".join(plain), "".join(spoken)
@@ -489,7 +631,7 @@ class _Tagger:
     through at once."""
 
     def __init__(self):
-        self._word = ""         # what went out of the word so far
+        self._word = []         # what went out of the word so far
         self._held = []         # [(sign, code)] from its first marked one
         self._line_start = True
         self._line_alone = False    # a heading or a fence: no tags
@@ -507,7 +649,7 @@ class _Tagger:
                 if sign in _ENDS_WITHOUT_A_SPACE:
                     out.append(self._end_of_word())
             else:
-                self._word += sign
+                self._word.append(sign)
                 out.append(sign)
         return "".join(out)
 
@@ -515,8 +657,8 @@ class _Tagger:
         return self._end_of_word()
 
     def _end_of_word(self):
-        before, held = self._word, self._held
-        self._word, self._held = "", []
+        before, held = "".join(self._word), self._held
+        self._word, self._held = [], []
         word = before + "".join(sign for sign, _code in held)
         if not word:
             return ""
@@ -550,10 +692,11 @@ class _Tagger:
 
 
 def tagged(text):
-    """A stored entry for the voice; without marks *text* itself."""
+    """A stored entry for the voice."""
     pieces = _pieces(text)
     if all(code is None for _piece, code in pieces):
-        return text
+        # Not *text*: it may have marks around nothing.
+        return "".join(piece for piece, _code in pieces)
     tagger = _Tagger()
     return "".join(tagger.feed(piece, code)
                    for piece, code in pieces) + tagger.close()
