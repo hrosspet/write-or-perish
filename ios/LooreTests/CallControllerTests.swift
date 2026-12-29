@@ -716,6 +716,42 @@ final class CallControllerTests: XCTestCase {
                       "the pause was long enough already: Loore answers")
     }
 
+    /// The sound from before is cut into the same segments as if it had come live: not at
+    /// every short pause.
+    func testAShortPauseBeforeTheOpeningIsNoEndOfASentence() throws {
+        func speak() throws {
+            for pause in [240.0, 240, 700, 240, 1500] {
+                try hear(voice: true, 500)
+                try hear(voice: false, pause)
+            }
+        }
+        try start(in: 7)
+        try speak()
+        time.pass(1000)
+        call.reset()
+        time.pass(1000)
+
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        try speak()
+        along = Along("recording", microphone)
+        call.open(along: along, nodeId: 7, entry: nil)
+        time.pass(1000)
+        XCTAssertGreaterThan(networks[0].items, 0)
+        XCTAssertEqual(networks[1].items, networks[0].items)
+    }
+
+    /// A long silence before the opening: its words are not late, they are only sent now.
+    func testALongSilenceBeforeTheOpening() throws {
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        try hear(voice: true, 1500)
+        try hear(voice: false, 6000)
+        along = Along("recording", microphone)
+        call.open(along: along, nodeId: 7, entry: nil)
+        time.pass(2000)
+        XCTAssertEqual(networks[0].arrived.filter { $0.path == CallPath.turn }.map(\.text),
+                       ["I called my sister this morning."], "one turn, with its words")
+    }
+
     /// Something said before the recording was open got no words: Stop notices it as it
     /// does later, and the recording answers instead of the words that came after it.
     func testWordsFromBeforeTheOpeningAreMissedAtStop() {

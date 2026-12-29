@@ -71,7 +71,7 @@ final class CallController: VoiceLive {
     /// the app begin with the ordinary microphone, so that no first words are lost.
     @ObservationIgnored private var gaveUp = 0
     /// What the microphone brought between the press on Record and `open`.
-    @ObservationIgnored private var early: [[Int16]] = []
+    @ObservationIgnored private var early: [CallHeard] = []
     /// Stop came before `open`: the microphone is off since then.
     @ObservationIgnored private var hasStoppedEarly = false
     @ObservationIgnored private let timeToOpen = CallBackgroundTime()
@@ -162,7 +162,7 @@ final class CallController: VoiceLive {
             }
             sound.onFrame = { [weak self] in
                 guard let self, Double(self.early.count) * CallVoice.frameMs < CallOutlet.longestKept * 1000 else { return }
-                self.early.append($0)
+                self.early.append(CallHeard(at: self.time.now, samples: $0))
             }
             if let chosen, debugFolder == nil, audio.callPlaces().contains(chosen) { audio.apply(chosen) }
             lookAtPlaces()

@@ -65,6 +65,12 @@ struct CallOutcome: Equatable {
     var node: Int?
 }
 
+/// 20 ms of the microphone's sound, and when it came.
+struct CallHeard {
+    var at: Double
+    var samples: [Int16]
+}
+
 /// One live call: puts the microphone, the transcription, the rules
 /// (`CallEngine`), Loore's voice and the server together (the web's
 /// `call/session.js`). The usual recording runs along (`CallAlong`). It knows
@@ -75,6 +81,9 @@ struct CallOutcome: Equatable {
 final class CallSession {
     // INTRODUCED HEURISTICS (the web's).
     static let tickFrames = 5 // a tick with every fifth frame: ten a second
+    // INTRODUCED HEURISTIC (ms, only on the phones): so long without a frame before the
+    // recording was open, and the microphone was off.
+    static let gap = 500.0
     static let tickMs = 250.0 // and without frames (no microphone), from a timer
     static let endRetry = [1000.0, 3000, 8000, 20000]
     /// So long the end waits for the recording's last sound to arrive, and for the
@@ -122,6 +131,7 @@ final class CallSession {
     private var isDeaf = false // the call ends: nothing more is heard
     private var isDropped = false // signed out: what still comes changes nothing
     private var isMuted = false
+    private var replayed: Double? // the moment that is gone through (`begin`); nil: now
     private var segment = 1 // the one sound goes to now
     private var frames = 0
     private var shown: CallPicture?
@@ -172,7 +182,7 @@ final class CallSession {
         wave = CallWave(time: time)
         wave.latest = { [weak player] in player?.latest($0) ?? [] }
 
-        engine = CallEngine(clock: { MainActor.assumeIsolated { time.now } },
+        engine = CallEngine(clock: { [weak self] in MainActor.assumeIsolated { self?.replayed ?? time.now } },
                             position: { [weak player] in MainActor.assumeIsolated { player?.position() } },
                             keyPrefix: self.callKey, parentId: nodeId)
         player.onSounding = { [weak self] replyId in
@@ -404,17 +414,31 @@ final class CallSession {
     // MARK: The microphone
 
     /// What the microphone brought since the press on Record, before there was a
-    /// recording for a conversation to run along with.
-    func begin(with early: [[Int16]]) {
-        guard !early.isEmpty else { return }
-        engine.heard(since: time.now - Double(early.count) * CallVoice.frameMs)
-        for (i, samples) in early.enumerated() {
-            frame(samples, ago: Double(early.count - 1 - i) * CallVoice.frameMs)
+    /// recording for a conversation to run along with. With the clock of then: a short
+    /// pause in a sentence stays a short one, and a long one is over already.
+    func begin(with early: [CallHeard]) {
+        guard var last = early.first?.at else { return }
+        engine.heard(since: last - Self.gap)
+        for heard in early {
+            if heard.at - last > Self.gap { nothingMoreHeard() }
+            last = heard.at
+            replayed = last
+            frame(heard.samples)
+            engine.nothingIsLate()
         }
+        // Stop came before it was open, or a phone call.
+        if time.now - last > Self.gap { nothingMoreHeard() }
+        replayed = nil
+        engine.nothingIsLate()
     }
 
-    /// 20 ms of the microphone's sound (`CallVoice.frame` samples), heard `ago` ms ago.
-    func frame(_ samples: [Int16], ago: Double = 0) {
+    private func nothingMoreHeard() {
+        if detector.voice { dispatch(.silence(since: 0)) }
+        quietMicrophone()
+    }
+
+    /// 20 ms of the microphone's sound (`CallVoice.frame` samples).
+    func frame(_ samples: [Int16]) {
         if isOver || isDeaf { return }
         frames += 1
         if !isMuted {
@@ -423,8 +447,7 @@ final class CallSession {
             let change = detector.push(meter.level(samples), toneMeter.tone(samples))
             drawVoice(detector.voice && (detector.sure || !isLoore), change)
             if let change {
-                let since = change.since + ago
-                dispatch(change.voice ? .sound(since: since, sure: change.sure) : .silence(since: since))
+                dispatch(change.voice ? .sound(since: change.since, sure: change.sure) : .silence(since: change.since))
             }
             if isOver { return }
             for frame in gate.push(samples, detector.voice, since: change?.from ?? 0) {

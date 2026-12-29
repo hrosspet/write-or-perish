@@ -228,11 +228,19 @@ final class CallEngine {
         heldSince = now
     }
 
-    /// Only here, not in the web's: the phone's microphone is on before the recording is
-    /// open, and what was said since then counts as said in this conversation.
+    // Only on the phones, not in the web's: the microphone is on before the recording is
+    // open. What it heard is gone through with the clock of then.
+
+    /// What was said since then counts as said in this conversation.
     func heard(since: Double) {
         passedAt = min(passedAt, since)
         heldSince = min(heldSince, since)
+    }
+
+    /// That sound goes out only now: none of its words is late yet.
+    func nothingIsLate() {
+        now = clock()
+        for s in loose where !s.final && s.committedAt != nil { s.committedAt = now }
     }
 
     private func command(_ command: CallCommand) { out.append(command) }
