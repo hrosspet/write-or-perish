@@ -321,18 +321,18 @@ struct VoiceView: View {
                 app.audio.call.press()
                 app.open(.call(nodeId: voice.lastReplyNodeId ?? voice.threadParentId ?? routeThreadId))
             } label: {
-                Text("Start a call")
-                    .font(LooreFont.sans(14.4, .light))
+                Image(systemName: "phone")
+                    .font(.system(size: 18, weight: .light))
                     .foregroundStyle(LooreColor.textSecondary)
-                    .underline(color: LooreColor.borderHover)
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 12)
-                    .contentShape(Rectangle())
+                    .frame(width: 44, height: 44)
+                    .overlay(Circle().stroke(LooreColor.borderHover, lineWidth: 1))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(isOff)
             .opacity(isOff ? 0.5 : 1)
             .padding(.top, 20)
+            .accessibilityLabel("Start a call")
             .accessibilityIdentifier("voice.startCall")
         }
     }

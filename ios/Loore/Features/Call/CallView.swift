@@ -298,10 +298,12 @@ private struct CallStateText: View {
     }
 }
 
-/// The Voice screen's round button, with its name under it.
+/// The Voice screen's round button. Where `isNamed`, its name is under it;
+/// otherwise only VoiceOver says it.
 private struct CallRing<Icon: View>: View {
     var name: String
     var isQuiet = false
+    var isNamed = false
     var width: CGFloat = 96
     @ViewBuilder var icon: () -> Icon
 
@@ -312,12 +314,14 @@ private struct CallRing<Icon: View>: View {
                 .foregroundStyle(LooreColor.accent)
                 .frame(width: 72, height: 72)
                 .overlay(Circle().stroke(isQuiet ? LooreColor.borderHover : LooreColor.accent, lineWidth: 2))
-            Text(name)
-                .font(LooreFont.sans(13.6, .light))
-                .foregroundStyle(LooreColor.textSecondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2) // a headset's name
-                .minimumScaleFactor(0.8)
+            if isNamed {
+                Text(name)
+                    .font(LooreFont.sans(13.6, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
         }
         // Three stand side by side at every text size.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -363,7 +367,7 @@ private struct CallStartButtons: View {
                 : call.asksForMicrophone ? "Starting. Your iPhone asks for the microphone." : "Starting", isWord: false)
                 .accessibilityIdentifier("call.starting")
             Button { call.start() } label: {
-                CallRing(name: "Start the call", width: 200) {
+                CallRing(name: "Start the call", isNamed: true, width: 200) {
                     Circle().fill(LooreColor.accent).frame(width: 16, height: 16)
                 }
             }
@@ -400,7 +404,7 @@ private struct CallButtons: View {
             HStack(alignment: .top, spacing: 12) {
                 if call.isHeld {
                     Button { call.goOn() } label: {
-                        CallRing(name: "Continue") { Image(systemName: "mic.fill") }
+                        CallRing(name: "Continue", isNamed: true) { Image(systemName: "mic.fill") }
                     }
                     .accessibilityLabel("Continue")
                     .accessibilityIdentifier("call.continue")
@@ -422,6 +426,9 @@ private struct CallButtons: View {
                 .accessibilityIdentifier("call.end")
                 placeMenu
             }
+            // The room of a ring with its name under it, as before the call: on
+            // its side the screen's middle would move without it.
+            .frame(minHeight: 99, alignment: .top)
             .buttonStyle(CallRingStyle())
             .disabled(call.phase == .ending)
         }

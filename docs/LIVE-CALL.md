@@ -115,7 +115,7 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 
 ## iPhone
 
-`Loore/Audio/Call/` and `Loore/Features/Call/` in `ios/`. Entry: "Start a call" on the Voice screen, for accounts with `live_call`.
+`Loore/Audio/Call/` and `Loore/Features/Call/` in `ios/`. Entry: a telephone button on the Voice screen ("Start a call" to VoiceOver), for accounts with `live_call`.
 
 - The rules (`CallEngine`, `CallWords`, `CallVoice`, `CallWave`) are ported line by line from `engine.js`, `words.js`, `voice.js` and `wave.js`: same names, same numbers. `frontend/src/call/conformance/*.json`, recorded by the web's own tests, is replayed by `CallConformanceTests`: a change to the web's rules that isn't ported fails the app's tests, and a port that drifts fails the web's.
 - `CallSession`, `CallTranscriber`, `CallServer`, `CallRecordings` around them use one injected clock and callbacks (no `async`), so `CallSimulationTests` runs whole calls, with the network breaking, a phone call taking the microphone, and the screen going away mid-call, in simulated time.
