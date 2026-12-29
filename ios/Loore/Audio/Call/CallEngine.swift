@@ -61,6 +61,9 @@ final class CallEngine {
         var stopped = false
         var fixed: String?
         var resent = false
+        /// Begun before the server had answered the start: with its pauses it is longer than
+        /// its sound.
+        var kept = false
         var sure: Bool
         /// Where Loore's voice was when this was said; more: how much further it came.
         var place: (at: CallPosition?, more: Double)?
@@ -179,6 +182,8 @@ final class CallEngine {
     private var stops: [Bool] = [] // Loore held by the voice alone: whether each was right
     private var noEcho = false // Loore's voice doesn't come back through the microphone
     private var offlineSince: Double?
+    private var starting = false // the server has not answered the start yet
+    private var keptSentAt = 0.0 // since when the sound kept until then is being sent
     private var lastOffline: (since: Double, until: Double)? // the break before
     private var isQuieter = false
     private var isHeld = false
@@ -334,7 +339,16 @@ final class CallEngine {
     /// Sound that holds no words: a fan that was switched on, a street. A voice that
     /// begins while it goes on counts from there.
     private var isNoise: Bool {
-        voice && offlineSince == nil && now - max(voiceSince, lastWordAt, sure ? sureSince : 0) > CallRules.noise
+        guard voice, offlineSince == nil else { return false }
+        let known = max(voiceSince, lastWordAt, sure ? sureSince : 0, keptSentAt)
+        return now - known > CallRules.noise && now - keptWordAt(current) > CallRules.noise
+    }
+
+    /// When the last word came of what was kept until the start was answered, up to this
+    /// segment: much sound at once is understood for some seconds, and what is said
+    /// meanwhile waits behind it.
+    private func keptWordAt(_ number: Int) -> Double {
+        segments.values.lazy.filter { $0.kept && !$0.closed && $0.number <= number }.map(\.wordAt).max() ?? 0
     }
 
     /// Since when the person has said nothing.
@@ -359,14 +373,14 @@ final class CallEngine {
         guard let offlineSince else {
             return now - waitsSince(segment, committedAt) < CallRules.lastWords
         }
-        return now - offlineSince < CallRules.offline || now - committedAt < CallRules.pause
+        return starting || now - offlineSince < CallRules.offline || now - committedAt < CallRules.pause
     }
 
     /// Sent once more after a break: its words come one after another again, and
     /// the connection may stop in the middle of them. Only the service can say
     /// which was the last one.
     private func waitsSince(_ segment: Segment, _ committedAt: Double) -> Double {
-        segment.resent ? max(committedAt, segment.wordAt) : committedAt
+        max(committedAt, segment.resent ? segment.wordAt : 0, keptWordAt(segment.number))
     }
 
     private func isLongEnough(_ segment: Segment) -> Bool {
@@ -774,6 +788,8 @@ final class CallEngine {
         var n = current - 1
         while let s = segments[n] {
             if s.closed || s.aside || s.echo || s.lost || s.unheard || s.settled { break }
+            // Nobody knows which words the last seconds of its sound hold.
+            if s.kept { break }
             // Loore's own words were cut off its beginning.
             if s.from != nil, ownWords(s) != CallWords.trimmed(s.text) { break }
             if entry.segments.contains(n) || !s.final {
@@ -798,6 +814,7 @@ final class CallEngine {
     private func openSegment() {
         let again = soundAgain()
         let segment = Segment(number: current, startedAt: voiceSince, again: again, sure: sure)
+        segment.kept = starting
         segments[current] = segment
         if !again.numbers.isEmpty {
             command(.again(segment: current, segments: again.numbers,
@@ -870,7 +887,10 @@ final class CallEngine {
         }
 
         if let open = segments[current], open.committedAt == nil {
-            let quiet = quietFor >= CallRules.commit && (!voice || CallWords.hasWords(newWords(of: open)))
+            // What is said before the server has answered stays in one piece: it is
+            // understood better as a whole, and nothing waits for it.
+            let quiet = !starting && quietFor >= CallRules.commit
+                && (!voice || CallWords.hasWords(newWords(of: open)))
             if quiet || ending != nil { commitSegment(open) }
         }
 
@@ -889,7 +909,7 @@ final class CallEngine {
             return
         }
 
-        if let offlineSince, now - offlineSince >= CallRules.plainAfter { plain = plain ?? .lost }
+        if let offlineSince, !starting, now - offlineSince >= CallRules.plainAfter { plain = plain ?? .lost }
         if let plain, reply == nil, entry.posting.map(\.trouble) ?? true {
             goOnRecording(plain)
             return
@@ -933,7 +953,7 @@ final class CallEngine {
         }
 
         let heardAll = !loose.contains { !$0.aside && !$0.echo && isWaiting($0) }
-        if reply == nil, entry.posting == nil, heardAll {
+        if reply == nil, entry.posting == nil, heardAll, !starting {
             let lost = loose.contains { isMissing($0) && !$0.unheard && $0.committedAt != nil }
             let text = text(of: entry.segments)
             let usual = CallWords.endsSentence(text) ? CallRules.sentencePause : CallRules.pause
@@ -1041,17 +1061,23 @@ final class CallEngine {
             if speaking != nil { segments[current]?.place = (position(), isHeld ? 0 : since) }
         case .words(let segment, let text, let final, let lost):
             heardWords(segment, text, final: final, lost: lost)
-        case .offline:
-            guard offlineSince == nil else { return }
+        case .offline(let isStarting):
+            guard offlineSince == nil || starting else { return }
+            starting = isStarting
             offlineSince = lastOffline.flatMap { now - $0.until < CallRules.back ? $0.since : nil } ?? now
         case .online:
             guard let since = offlineSince else { return }
             lastOffline = (since, now)
             offlineSince = nil
+            starting = false
             // The kept sound is on its way: its words may take as long as ever.
             for s in loose where !s.final && s.committedAt != nil {
                 s.committedAt = now
                 s.resent = true
+            }
+            if let open = segments[current], open.kept {
+                open.resent = true
+                keptSentAt = now
             }
         case .microphone(let ok, let refused):
             microphone = ok
@@ -1235,7 +1261,7 @@ final class CallEngine {
         if ending != nil { return .ending }
         if stopAt != nil { return .speaking }
         if !microphone { return .noMicrophone }
-        if let offlineSince, now - offlineSince >= CallRules.reconnectingAfter { return .reconnecting }
+        if let offlineSince, !starting, now - offlineSince >= CallRules.reconnectingAfter { return .reconnecting }
         if entry.posting?.trouble == true { return .reconnecting }
         if muted { return .muted }
         if speaking != nil { return .speaking }

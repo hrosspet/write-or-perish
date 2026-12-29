@@ -56,7 +56,8 @@ struct LiveScreen: View {
     private var hasWords: Bool { call.picture?.words?.isEmpty == false }
 
     private func said(_ state: LiveState) -> some View {
-        LiveSaid(picture: call.isOn ? call.picture : nil, state: state, question: question)
+        LiveSaid(picture: call.isOn ? call.picture : nil, state: state,
+                 explanation: state.explanation(call.alone), question: question)
     }
 
     @ViewBuilder private func sound(_ state: LiveState, _ height: CGFloat) -> some View {
@@ -114,13 +115,13 @@ enum LiveState: String, CaseIterable {
     /// read out over Loore's voice, in every turn.
     var isSaidAloud: Bool { self != .thinking && self != .speaking }
 
-    var explanation: String? {
+    func explanation(_ alone: CallPlainReason? = nil) -> String? {
         switch self {
         case .reconnecting:
             return "The connection is gone for the moment. Go on speaking: Loore keeps what you say "
                 + "and answers when it is back."
         case .noMicrophone: return CallController.microphoneLostText
-        case .recording: return "Loore answers when you press Stop."
+        case .recording: return alone == .slow ? CallRules.slowStartText : "Loore answers when you press Stop."
         case .paused: return "Recording paused: another app took the microphone. Everything up to then is saved."
         default: return nil
         }
@@ -181,6 +182,7 @@ private struct LiveRoom<Content: View>: View {
 private struct LiveSaid: View {
     let picture: CallPicture?
     let state: LiveState
+    let explanation: String?
     let question: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -217,7 +219,7 @@ private struct LiveSaid: View {
                 .accessibilityLabel("Loore: \(loore)")
                 .accessibilityIdentifier("call.loore")
         }
-        if let explanation = picture?.blocked ?? state.explanation ?? picture?.note {
+        if let explanation = picture?.blocked ?? explanation ?? picture?.note {
             Text(explanation)
                 .font(LooreFont.sans(15.2, .light))
                 .foregroundStyle(LooreColor.textSecondary)

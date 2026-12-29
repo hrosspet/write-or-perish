@@ -25,6 +25,7 @@ final class CallLater<Value> {
 
     init() {}
     init(_ value: Value) { self.value = value }
+    var isKnown: Bool { value != nil }
 
     /// The first value counts.
     func set(_ new: Value) {

@@ -45,6 +45,7 @@ const mode = {
   liveCall: true,
   firstWord: 900, // ms until a reply begins
   openAfter: 0, // ms until a recording is open
+  startAfter: 0, // ms until the start of a conversation is answered
   offers: false, // recordings that were left are offered as unfinished
 };
 const events = [];
@@ -467,6 +468,7 @@ const server = http.createServer((req, res) => {
     const [status, answer] = route(req.method, url, body, req.headers);
     if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });
     if (url.pathname === '/api/drafts/streaming/init') return setTimeout(say, mode.openAfter, status, answer);
+    if (url.pathname === '/api/call/start') return setTimeout(say, mode.startAfter, status, answer);
     return say(status, answer);
   });
 });

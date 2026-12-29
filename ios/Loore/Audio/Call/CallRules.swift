@@ -4,6 +4,12 @@ import Foundation
 /// each is explained. The tests compare them (`CallConformanceTests`).
 /// Milliseconds, unless said otherwise.
 enum CallRules {
+    // The start (`CallServer.start`). INTRODUCED HEURISTICS (the web's): so long an answer to
+    // it is waited for, from the press on; and so long after a request that got no answer it
+    // is asked for once more. On a full connection a packet can take 3 s, and a request
+    // several.
+    static let startWithin = 20000.0
+    static let startAgain = 1000.0
     // From the specification.
     static let pause = 600.0
     static let longPause = 2500.0
@@ -62,6 +68,10 @@ enum CallRules {
     static let saidBefore = 90
     static let saidAfter = 60
 
+    /// On the screen when the start got no answer and the recording goes on alone.
+    /// (Peter, 30 December 2026: word for word.)
+    static let slowStartText = "The connection is slow. Loore answers after Stop."
+
     static let silentReplyText = "Loore's voice is missing for now. "
         + "You can read the answer here, and go on speaking."
 }
@@ -75,8 +85,9 @@ enum CallEvent: Equatable {
     case silence(since: Double)
     /// A segment's words so far; lost: the transcription gave up on it.
     case words(segment: Int, text: String, final: Bool = false, lost: Bool = false)
-    /// The transcription's connection.
-    case offline
+    /// The transcription's connection. starting: the server has not answered the start yet;
+    /// offline without it once it has.
+    case offline(starting: Bool = false)
     case online
     /// The microphone was lost / is back; blocked: what the person can do.
     case microphone(ok: Bool, blocked: String? = nil)
@@ -122,7 +133,8 @@ enum CallEndReason: String {
 /// Why the recording goes on without the call; finalize: Stop, and its words are
 /// needed; hidden: the web's, for a page in the background.
 enum CallPlainReason: String {
-    case finalize, limit, lost, refused, hidden
+    /// slow: the start got no answer.
+    case finalize, limit, lost, refused, slow, hidden
     case untilStop = "until-stop"
 }
 

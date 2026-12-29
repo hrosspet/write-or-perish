@@ -453,13 +453,14 @@ final class CallControllerTests: XCTestCase {
     }
 
     /// The server says nothing for five seconds: the recording has gone on.
-    func testAServerThatDoesNotAnswerIsNotWaitedFor() throws {
+    func testAServerThatDoesNotAnswerIsNotWaitedForForEver() throws {
         isSlow = true
         try press()
-        time.pass(4900)
+        time.pass(19_900)
         XCTAssertEqual(call.phase, .starting)
         time.pass(200)
-        XCTAssertEqual(overs.map(\.how), [.recording(.refused)])
+        XCTAssertEqual(overs.map(\.how), [.recording(.slow)])
+        XCTAssertEqual(call.alone, .slow)
         networks[0].goesOn?()
         time.pass(1000)
         XCTAssertFalse(call.isOn, "too late")
@@ -825,6 +826,73 @@ final class CallControllerTests: XCTestCase {
                       "the pause was long enough already: Loore answers")
     }
 
+    /// On a full connection the start is answered after ten seconds (30 December 2026, twice
+    /// more than 5): the page says "Starting", and what is said until then is understood as
+    /// one piece, with its pauses, and answered once.
+    func testTheConversationBeginsWhenTheAnswerComes() throws {
+        isSlow = true
+        let microphone = try XCTUnwrap(call.press(nodeId: 7))
+        networks[0].sentences = ["I called my sister this morning. And my brother?"]
+        try hear(voice: true, 1500)
+        try hear(voice: false, 1500)
+        along = Along("recording", microphone)
+        call.open(along: along, nodeId: 7, entry: nil)
+        try hear(voice: true, 1500)
+        try hear(voice: false, 5500)
+        XCTAssertEqual(call.phase, .starting)
+        XCTAssertNotEqual(call.picture?.state, .reconnecting, "it hasn't been there yet")
+        XCTAssertEqual(networks[0].opened, [])
+        XCTAssertEqual(overs.count, 0)
+
+        networks[0].goesOn?()
+        XCTAssertEqual(call.phase, .live)
+        try hear(voice: false, 1500)
+        XCTAssertEqual(networks[0].items, 1)
+        XCTAssertGreaterThan(networks[0].sent, 3, "in pieces of a second")
+        XCTAssertEqual(networks[0].arrived.filter { $0.path == CallPath.turn }.map(\.text),
+                       ["I called my sister this morning. And my brother?"])
+        XCTAssertEqual(along.cuts, 1, "the recording can let go of it")
+    }
+
+    /// A start that got no answer is asked for once more; not when nobody waits for it, and
+    /// not when the server has refused it.
+    func testAStartWithoutAnAnswerIsAskedForOnceMore() throws {
+        isSlow = true
+        func press(_ failure: CallFailure) throws -> Network {
+            try self.press(in: 7)
+            let network = networks.last!
+            network.refusal = failure
+            network.isSlow = false
+            network.goesOn?()
+            return network
+        }
+        var network = try press(CallFailure())
+        network.refusal = nil
+        XCTAssertEqual(call.phase, .starting)
+        time.pass(1200)
+        XCTAssertEqual(network.starts.count, 2)
+        XCTAssertEqual(call.phase, .live)
+
+        network = try press(CallFailure())
+        call.reset()
+        time.pass(5000)
+        XCTAssertEqual(network.starts.count, 1)
+
+        overs = []
+        network = try press(CallFailure())
+        time.pass(1200)
+        XCTAssertEqual(network.starts.count, 2, "and not a third time")
+        XCTAssertEqual(overs.map(\.how), [.recording(.slow)])
+        time.pass(5000)
+        XCTAssertEqual(network.starts.count, 2)
+
+        overs = []
+        network = try press(CallFailure(status: 429))
+        XCTAssertEqual(overs.map(\.how), [.recording(.refused)], "at once")
+        time.pass(5000)
+        XCTAssertEqual(network.starts.count, 1)
+    }
+
     /// The sound from before is cut into the same segments as if it had come live: not at
     /// every short pause.
     func testAShortPauseBeforeTheOpeningIsNoEndOfASentence() throws {
@@ -949,7 +1017,7 @@ final class CallControllerTests: XCTestCase {
         engines = []
         isSlow = true
         let microphone = try XCTUnwrap(call.press(nodeId: nil))
-        networks[0].refusal = CallFailure()
+        networks[0].refusal = CallFailure(status: 429)
         along = Along("recording", microphone)
         try microphone.start()
         call.open(along: along, nodeId: nil, entry: nil)
@@ -1160,7 +1228,7 @@ final class CallControllerTests: XCTestCase {
             queue: CallRecordingQueue(network: network, time: time), player: player,
             timing: CallTiming(time: time) { _, _ in }, along: Along("recording", CallMicrophone(
                 outlet: CallOutlet(), hold: {}, goOn: {}, end: {})),
-            starting: CallLater(CallStart(callId: "c", secret: CallSecret(value: "s", url: "wss://example.invalid"))),
+            starting: CallLater(.begun(CallStart(callId: "c", secret: CallSecret(value: "s", url: "wss://example.invalid")))),
             onView: { _ in }, onOver: { _ in })
         func hear(_ ms: Double, _ size: (Double) -> Double) {
             let count = Int(ms / CallVoice.frameMs)

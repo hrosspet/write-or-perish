@@ -208,13 +208,26 @@ struct CallServer {
     static let turnRetry = [400.0, 1000, 2000, 4000, 8000]
     static let serverErrors = 4
 
-    /// INTRODUCED HEURISTIC (the web's): a server that takes longer to answer the
-    /// start has not started the call. The recording has gone on from the press on.
-    static let startWithin = 5000.0
+    /// Known when the server has answered, or was waited for long enough. What is said until
+    /// then is kept (`CallSession`). `isWanted`: false once nobody waits for it any more.
+    func start(_ nodeId: Int?, isWanted: @escaping @MainActor () -> Bool = { true }) -> CallLater<CallStarting> {
+        let starting = CallLater<CallStarting>()
+        let timer = time.after(CallRules.startWithin) { starting.set(.slow) }
+        func answered(_ answer: CallStarting) {
+            timer.cancel()
+            starting.set(answer)
+        }
+        askToStart(nodeId) { answer in
+            guard case .slow = answer else { return answered(answer) }
+            time.after(CallRules.startAgain) {
+                guard !starting.isKnown, isWanted() else { return answered(.slow) }
+                askToStart(nodeId, answered)
+            }
+        }
+        return starting
+    }
 
-    /// Known when the server has answered: nil, and there is no live conversation.
-    func start(_ nodeId: Int?) -> CallLater<CallStart?> {
-        let started = CallLater<CallStart?>()
+    private func askToStart(_ nodeId: Int?, _ done: @escaping @MainActor (CallStarting) -> Void) {
         let have = kept.good(now: time.now)
         var body: [String: JSONValue] = [:]
         if let nodeId { body["node_id"] = .from(nodeId) }
@@ -222,14 +235,15 @@ struct CallServer {
             body["have_secret"] = true
             body["secret_of"] = have.callId.map { .string($0) }
         }
-        let timer = time.after(Self.startWithin) { started.set(nil) }
         network.post(CallPath.start, body, timeout: 60) { answer in
-            timer.cancel()
-            guard case .success(let body) = answer, var start = CallStart(body) else { return started.set(nil) }
-            start.secret = start.secret.flatMap { kept.keep($0, of: start.callId, now: time.now) } ?? have
-            started.set(start)
+            switch answer {
+            case .failure(let failure): done(failure.status == nil ? .slow : .refused)
+            case .success(let body):
+                guard var start = CallStart(body) else { return done(.refused) }
+                start.secret = start.secret.flatMap { kept.keep($0, of: start.callId, now: time.now) } ?? have
+                done(.begun(start))
+            }
         }
-        return started
     }
 
     func freshSecret(_ callId: String, _ done: @escaping @MainActor (Result<CallSecret, CallFailure>) -> Void) {

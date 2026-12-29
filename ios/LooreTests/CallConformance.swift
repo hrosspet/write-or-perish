@@ -32,7 +32,7 @@ enum CallConformance {
         case "words":
             return .words(segment: int(json["segment"]) ?? -1, text: text(json["text"]) ?? "",
                           final: flag(json["final"]), lost: flag(json["lost"]))
-        case "offline": return .offline
+        case "offline": return .offline(starting: flag(json["starting"]))
         case "online": return .online
         case "microphone": return .microphone(ok: flag(json["ok"]), blocked: text(json["blocked"]))
         case "mute": return .mute
@@ -186,7 +186,8 @@ enum CallConformance {
             "ANSWER_MS": CallRules.answer, "KEEP_MS": CallRules.keep,
             "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "HOLD_MS": CallRules.hold,
             "TURN_OVER_MS": CallRules.turnOver,
-            "WRONG_STOPS": Double(CallRules.wrongStops), "NO_ECHO_MS": CallRules.noEcho,
+            "WRONG_STOPS": Double(CallRules.wrongStops), "START_WITHIN_MS": CallRules.startWithin, "START_AGAIN_MS": CallRules.startAgain,
+            "NO_ECHO_MS": CallRules.noEcho,
             "STOP_HEARD_MS": CallRules.stopHeard,
             "ENDING_MS": CallRules.ending, "STOP_TROUBLE_MS": CallRules.stopTrouble,
             "PLAIN_AFTER_MS": CallRules.plainAfter, "WORDLESS": Double(CallRules.wordless),

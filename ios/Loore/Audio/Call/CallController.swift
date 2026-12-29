@@ -104,9 +104,11 @@ final class CallController: VoiceLive {
         var network: CallPhoneNetwork
         var server: CallServer
         var mixer: CallMixer
-        var starting: CallLater<CallStart?>
+        var starting: CallLater<CallStarting>
     }
     @ObservationIgnored private var pressed: Pressed?
+    /// Changes when nobody waits for the last press's conversation any more.
+    @ObservationIgnored private var press = 0
     @ObservationIgnored private var session: CallSession?
     /// Every conversation that still has something to send, the one that is on included.
     @ObservationIgnored private var unsettled: [(session: CallSession, network: CallPhoneNetwork)] = []
@@ -177,7 +179,9 @@ final class CallController: VoiceLive {
         UIApplication.shared.isIdleTimerDisabled = true
         let network = makeNetwork(api())
         let server = CallServer(network: network, time: time, kept: secrets)
-        pressed = Pressed(network: network, server: server, mixer: mixer, starting: server.start(nodeId))
+        let mine = press
+        pressed = Pressed(network: network, server: server, mixer: mixer,
+                          starting: server.start(nodeId) { [weak self] in self?.press == mine })
         phase = .starting
         guard let outlet = sound?.outlet else { return refuse() }
         return CallMicrophone(
@@ -225,7 +229,7 @@ final class CallController: VoiceLive {
         var hasStarted = false
         var node = nodeId
         // Its answer may be here already: the session hears it when it is this one's.
-        let starting = CallLater<CallStart?>()
+        let starting = CallLater<CallStarting>()
         weak var mine: CallSession?
         let isNow = { [weak self] in mine != nil && self?.session === mine }
         let session = CallSession(
@@ -256,7 +260,7 @@ final class CallController: VoiceLive {
         }
         session.onNote = { RecordingLog.shared.note("call: \($0)") }
         session.leaks(fromTheLoudspeaker: place.kind == .speaker)
-        session.begin(with: early)
+        session.begin(with: early, isAnswered: pressed.starting.isKnown)
         early = []
         sound.onFrame = { [weak session] in session?.frame($0) }
         sound.onLost = { [weak self, weak session] in
@@ -270,9 +274,12 @@ final class CallController: VoiceLive {
         watchNetwork()
         let since = time.now
         pressed.starting.then { [weak self] started in
-            RecordingLog.shared.note(started == nil ? "call: the server began no conversation"
-                                     : "call: the conversation began \(Int(time.now - since)) ms after the recording")
-            if started != nil {
+            switch started {
+            case .begun: RecordingLog.shared.note("call: the conversation began \(Int(time.now - since)) ms after the recording")
+            case .refused: RecordingLog.shared.note("call: the server began no conversation")
+            case .slow: RecordingLog.shared.note("call: no answer to the start")
+            }
+            if started.start != nil {
                 hasStarted = true
                 if let self, isNow(), self.phase == .starting {
                     self.phase = .live
@@ -347,6 +354,7 @@ final class CallController: VoiceLive {
     }
 
     private func forgetSession() {
+        press += 1
         session = nil
         phase = nil
         picture = nil
@@ -365,6 +373,7 @@ final class CallController: VoiceLive {
             return true
         }
         if pressed != nil {
+            press += 1
             pressed = nil
             phase = nil
         }
@@ -394,6 +403,7 @@ final class CallController: VoiceLive {
     }
 
     func reset() {
+        press += 1
         pressed = nil
         if let leaving = session {
             forgetSession()

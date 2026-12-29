@@ -598,8 +598,9 @@ final class LiveStateTests: XCTestCase {
         XCTAssertEqual(screen(nil, alone: .lost), .recording)
         XCTAssertEqual(screen(nil, alone: .refused, muted: true), .muted)
         XCTAssertEqual(screen(nil, alone: .hidden, interrupted: true), .paused)
-        XCTAssertNil(LiveState.untilStop.explanation)
-        XCTAssertNotNil(LiveState.recording.explanation)
+        XCTAssertNil(LiveState.untilStop.explanation())
+        XCTAssertEqual(LiveState.recording.explanation(.lost), "Loore answers when you press Stop.")
+        XCTAssertEqual(LiveState.recording.explanation(.slow), "The connection is slow. Loore answers after Stop.")
         XCTAssertFalse(LiveState.speaking.isSaidAloud, "not over Loore's own voice")
     }
 }

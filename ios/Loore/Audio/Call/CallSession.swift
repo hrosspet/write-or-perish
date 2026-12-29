@@ -39,6 +39,13 @@ protocol CallAlong: AnyObject {
     func discard()
 }
 
+/// What came of the request for a conversation: refused by the server, or no answer.
+enum CallStarting: Equatable {
+    case begun(CallStart), refused, slow
+
+    var start: CallStart? { if case .begun(let start) = self { return start } else { return nil } }
+}
+
 /// The server's answer to a call's start.
 struct CallStart: Equatable {
     var callId: String
@@ -105,7 +112,9 @@ final class CallSession {
     private let recording: String
     /// The server's answer to the start; nil: there is no live conversation. What is
     /// said until it comes is kept and goes out with it.
-    private let starting: CallLater<CallStart?>
+    private let starting: CallLater<CallStarting>
+    /// Whether the engine was told that there is no transcription (yet).
+    private var isOffline = false
     private let callKey: String
     private let entry: String?
     private let onView: (CallPicture) -> Void
@@ -164,7 +173,7 @@ final class CallSession {
     ///   - onView: what the screen shows, when it has changed
     ///   - onOver: the call is over
     init(time: CallTime, server: CallServer, queue: CallRecordingQueue, player: CallVoicePlaying,
-         timing: CallTiming, along: CallAlong, starting: CallLater<CallStart?>, nodeId: Int? = nil,
+         timing: CallTiming, along: CallAlong, starting: CallLater<CallStarting>, nodeId: Int? = nil,
          entry: String? = nil, callKey: String = CallSession.randomKey(),
          onView: @escaping (CallPicture) -> Void, onOver: @escaping (CallOutcome) -> Void) {
         self.time = time
@@ -192,16 +201,32 @@ final class CallSession {
         player.onHeard = { [weak self] in self?.dispatch(.heard(replyId: $0, index: $1)) }
         transcriber = CallTranscriber(
             time: time,
+            whenReady: { ready in starting.then { if $0.start != nil { ready() } } },
             getSecret: { [weak self] in self?.getSecret($0) },
             openSocket: { server.network.socket(url: $0.url, secret: $0.value) },
-            dispatch: { [weak self] in self?.dispatch($0) })
+            dispatch: { [weak self] in self?.transcribed($0) })
         ticking = time.every(Self.tickMs) { [weak self] in self?.tick() }
         show()
         starting.then { [weak self] started in
             guard let self, !self.isDropped else { return }
-            self.callId = started?.callId
-            if started == nil { self.goOnAlone(.refused, atOnce: true) }
+            guard let start = started.start else {
+                return self.goOnAlone(started == .slow ? .slow : .refused, atOnce: true)
+            }
+            self.callId = start.callId
+            // From now on it is a connection like any other that is not there.
+            if self.isOffline { self.dispatch(.offline()) }
         }
+    }
+
+    private func transcribed(_ event: CallEvent) {
+        switch event {
+        case .offline: isOffline = true
+        case .online:
+            guard isOffline else { return }
+            isOffline = false
+        default: break
+        }
+        dispatch(event)
     }
 
     nonisolated static func randomKey() -> String {
@@ -210,7 +235,7 @@ final class CallSession {
 
     private func getSecret(_ done: @escaping @MainActor (CallSecret?) -> Void) {
         starting.then { [weak self] started in
-            guard let self, let started else { return done(nil) }
+            guard let self, let started = started.start else { return done(nil) }
             if self.isFirstSecret, let secret = started.secret {
                 self.isFirstSecret = false
                 return done(secret)
@@ -318,7 +343,7 @@ final class CallSession {
         }
         // Strongly held: a turn is brought to its end also when the screen is gone.
         starting.then { started in
-            guard let started else { return } // the recording goes on
+            guard let started = started.start else { return } // the recording goes on
             body["call_id"] = .string(started.callId)
             self.server.sendTurn(body, onTrouble: { self.dispatch(.trouble(key: key)) }, isTaken: {
                 // Its words went with Stop's turn, or are the recording's now.
@@ -437,7 +462,10 @@ final class CallSession {
     /// What the microphone brought since the press on Record, before there was a
     /// recording for a conversation to run along with. With the clock of then: a short
     /// pause in a sentence stays a short one, and a long one is over already.
-    func begin(with early: [CallHeard]) {
+    /// `isAnswered`: the server has answered the start by now. If not, this and what is said
+    /// until it does stays in one piece.
+    func begin(with early: [CallHeard], isAnswered: Bool) {
+        if !isAnswered, callId == nil, !isOver { transcribed(.offline(starting: true)) }
         guard var last = early.first?.at else { return }
         engine.heard(since: last - Self.gap)
         for heard in early {
@@ -632,7 +660,7 @@ final class CallSession {
 
     private func sendEnd(_ end: CallEnd, _ done: @escaping @MainActor (Bool) -> Void) {
         starting.then { started in
-            guard let started else { return done(false) }
+            guard let started = started.start else { return done(false) }
             var end = end
             end.callId = started.callId
             @MainActor func attempt(_ i: Int) {

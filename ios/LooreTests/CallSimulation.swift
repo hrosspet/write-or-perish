@@ -70,8 +70,10 @@ final class CallSimulation {
         var lively: Double?
         /// Turns that may go on with the last answer (`reflection_live.AGAIN_AFTER`).
         var again = 8
-        /// The start is refused, or takes too long.
+        /// The start is refused.
         var startFails = false
+        /// Ms the server may take to answer the start; nil: it answers at once.
+        var startsWithin: Double?
     }
 
     struct Result {
@@ -612,7 +614,9 @@ final class CallSimulation {
                   _ done: @escaping @MainActor (CallAnswer) -> Void) {
             world.requests.append((world.time.now, path))
             if isBroken(min(timeout, 20), done) { return }
-            let ms = world.between(60, 500)
+            let slowest = path == CallPath.start ? world.options.startsWithin : nil
+            let ms = slowest.map { world.between(0, $0) } ?? world.between(60, 500)
+            if slowest != nil { world.later(ms) { [world] in world.note("STARTED") } }
             let answer = world.answer(path, body)
             world.later(ms) { [world] in done(world.serverIs == .deaf ? .failure(CallFailure()) : answer) }
         }
@@ -877,6 +881,8 @@ final class CallSimulation {
                 default: tape.isOn = false
                 }
             })
+
+        session.begin(with: [], isAnswered: false)
 
         if options.mutes, !options.conversation, options.lively == nil, chance(0.3) {
             let at = between(0, endAt)

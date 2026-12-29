@@ -62,6 +62,8 @@ final class CallTranscriber {
     private var socket: CallSocket? // the one in use
     private var opening: Attempt?
     private var openedAt = 0.0
+    private var isReady = false
+    private var isFirst = true
     private var isOffline = false
     private var failures = 0
     private var timer: CallTimer?
@@ -74,15 +76,21 @@ final class CallTranscriber {
 
     /// - Parameters:
     ///   - getSecret: the one that came with the call's start, then fresh ones
-    ///   - dispatch: takes `.words`, `.offline` and `.online`
-    init(time: CallTime,
+    ///   - whenReady: calls back when the server has begun the conversation; before that
+    ///     nothing is opened, and the sound is kept
+    ///   - dispatch: takes `.words`, `.offline` and `.online`; that also when the first
+    ///     connection is there
+    init(time: CallTime, whenReady: (@escaping @MainActor () -> Void) -> Void,
          getSecret: @escaping (@escaping @MainActor (CallSecret?) -> Void) -> Void,
          openSocket: @escaping (CallSecret) -> CallSocket, dispatch: @escaping (CallEvent) -> Void) {
         self.time = time
         self.getSecret = getSecret
         self.openSocket = openSocket
         self.dispatch = dispatch
-        connect()
+        whenReady { [weak self] in
+            self?.isReady = true
+            self?.connect()
+        }
     }
 
     // MARK: Sending
@@ -116,6 +124,13 @@ final class CallTranscriber {
         dispatch(.words(segment: segment.number, text: text, final: true, lost: lost))
     }
 
+    /// What was kept is sent at once, and understood one after another, about four times as
+    /// fast as it was spoken: those that wait for their turn, and the rest of this one, are
+    /// not late while words come.
+    private func goesOn(_ segment: Segment) {
+        for s in segments where s.number >= segment.number && s.committedAt != nil { s.committedAt = time.now }
+    }
+
     /// The service names a segment by its own id, in the order they were sent.
     private func segment(of itemId: String?) -> Segment? {
         if let known = segments.first(where: { $0.itemId == itemId && itemId != nil }) { return known }
@@ -132,6 +147,7 @@ final class CallTranscriber {
             _ = segment(of: item)
         } else if type.hasSuffix("input_audio_transcription.delta") {
             guard let segment = segment(of: item) else { return }
+            goesOn(segment)
             segment.text += json["delta"]?.stringValue ?? ""
             // Sent again after a break, a segment's words begin anew: what was
             // understood before stays until there is more.
@@ -141,6 +157,7 @@ final class CallTranscriber {
             }
         } else if type.hasSuffix("input_audio_transcription.completed") {
             guard let segment = segment(of: item) else { return }
+            goesOn(segment)
             finished(segment, CallWords.trimmed(json["transcript"]?.stringValue ?? ""))
         } else if type.hasSuffix("input_audio_transcription.failed") {
             guard let segment = segment(of: item) else { return }
@@ -162,7 +179,7 @@ final class CallTranscriber {
     private func goOffline() {
         if isOffline || isClosed { return }
         isOffline = true
-        dispatch(.offline)
+        dispatch(.offline())
     }
 
     private func change(to next: CallSocket) {
@@ -176,10 +193,9 @@ final class CallTranscriber {
             sendSound(Array(segment.sound.joined()))
             if segment.committed { sendCommit(segment) }
         }
-        if isOffline {
-            isOffline = false
-            dispatch(.online)
-        }
+        let isNews = isFirst || isOffline
+        (isFirst, isOffline) = (false, false)
+        if isNews { dispatch(.online) }
     }
 
     private func retry() {
@@ -217,7 +233,7 @@ final class CallTranscriber {
     }
 
     private func connect() {
-        if isClosed || opening != nil { return }
+        if isClosed || !isReady || opening != nil { return }
         let attempt = Attempt()
         opening = attempt
         attempt.timer = time.after(Self.openTimeout) { [weak self] in self?.giveUp(attempt) }

@@ -70,7 +70,8 @@ final class CallUITests: XCTestCase {
     private func launch(route: String = "/voice", liveCall: Bool = true) throws {
         _ = try happened("")
         try server(["down": false, "start": NSNull(), "record": NSNull(), "turn": NSNull(), "signedOut": false,
-                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "offers": false, "firstWord": 900])
+                    "aiUsage": "chat", "liveCall": liveCall, "openAfter": 0, "startAfter": 0, "offers": false,
+                    "firstWord": 900])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -294,7 +295,9 @@ final class CallUITests: XCTestCase {
         pass(4)
         XCTAssertEqual(state, "Starting")
         snapshot("slow-starting")
-        try wait("the words from before") { self.element("call.words").label.contains("sister") }
+        try wait("the words from before") {
+            self.element("call.words").exists && self.element("call.words").label.contains("sister")
+        }
         snapshot("slow-words")
         try wait("Loore answers them", 60) { self.state == "Speaking" }
         XCTAssertTrue((try happened("turn").first?["text"] as? String ?? "").hasPrefix("Hi."), "from the first word on")
@@ -311,6 +314,33 @@ final class CallUITests: XCTestCase {
         try wait("the usual reply", 40) { self.element("voice.continue").exists }
         snapshot("slow-reply")
         XCTAssertGreaterThan(try happened("turn").count + happened("finalize").count, before, "what was said has its answer")
+    }
+
+    /// A full connection: the answer to the conversation's start takes seven seconds longer
+    /// than the recording's. It says "Starting", and then has every word. Without any answer
+    /// the recording is all there is, and the screen says why.
+    func testTheStartIsAnsweredLate() throws {
+        try launch()
+        try server(["openAfter": 2000, "startAfter": 9000])
+        try record()
+        pass(7)
+        XCTAssertEqual(state, "Starting")
+        snapshot("late-starting")
+        try wait("Loore answers", 60) { self.state == "Speaking" }
+        let turns = try happened("turn")
+        XCTAssertTrue((turns.first?["text"] as? String ?? "").hasPrefix("Hi."), "from the first word on")
+        snapshot("late-speaking")
+        let next = try stopAndWait()
+
+        try server(["openAfter": 0, "startAfter": 40_000])
+        next.tap()
+        pass(15)
+        XCTAssertEqual(state, "Starting")
+        try wait("the recording is all there is", 20) { self.state == "Recording" }
+        XCTAssertEqual(element("call.explanation").label, "The connection is slow. Loore answers after Stop.")
+        snapshot("late-recording")
+        try stopAndHearTheReply()
+        XCTAssertGreaterThan(try happened("finalize").count, 0)
     }
 
     /// Voice is left while the server still opens the recording: what was said is offered as
