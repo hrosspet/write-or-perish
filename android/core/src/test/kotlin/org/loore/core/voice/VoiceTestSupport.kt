@@ -242,7 +242,8 @@ class FakeRecorder(private val scope: CoroutineScope) : VoiceRecording {
 
     // Not in [calls]: a recording without a live conversation has neither.
     override var storeOnly = false
-    private var cuts = 0
+    var cuts = 0
+        private set
     override fun cut(): Int {
         cuts += 1
         return cuts

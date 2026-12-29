@@ -183,6 +183,23 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         assertNull(turn.alone)
     }
 
+    /** The system shows an open microphone: it is closed at Stop, however long the last pieces take. */
+    @Test
+    fun theMicrophoneClosesAtStopAndNotWithTheLastUpload() = test {
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        aReplyComes()
+        recorder.stopDelay = 1.0
+        record()
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 77)
+        assertTrue(live.hasMicrophone)
+        turn.stop()
+        assertFalse(live.hasMicrophone)
+        assertEquals(State.STOPPING, turn.state)
+        assertFalse("the last pieces are still being sent", isFinalized())
+        wait("attached") { backend.streams[101] != null }
+        assertTrue("finalize total=2 parent=77 model=gpt-6-luna" in backend.log)
+    }
+
     /** Stop, and the conversation can't answer it: the recording is finalized, and nobody has to press again. */
     @Test
     fun stopFallsBackToTheRecording() = test {
@@ -246,6 +263,19 @@ class VoiceLiveTest : VoiceTurnTestBase() {
         turn.mute(true)
         assertEquals("mute true", live.calls.last())
         assertFalse("the samples aren't dropped twice", "pause" in recorder.calls)
+    }
+
+    /** Nothing said before "Mute" waits on the phone until the piece would have been full. */
+    @Test
+    fun muteSendsWhatWasSaidBeforeIt() = test {
+        record()
+        turn.mute(true)
+        assertEquals("live", 1, recorder.cuts)
+        turn.mute(false)
+        assertEquals("nothing new to send", 1, recorder.cuts)
+        live.over(CallOver.Recording(CallAlone.LOST), parentId = 50)
+        turn.mute(true)
+        assertEquals("alone", 2, recorder.cuts)
     }
 
     /** Its own recorder's microphone: "Mute" is the pause it always had. */

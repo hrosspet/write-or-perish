@@ -929,6 +929,8 @@ class VoiceTurnController(
         val live = live
         if (live != null && live.hasMicrophone) {
             live.mute(on)
+            // What was said before it is sent now, as at the pause of an ordinary recording.
+            if (on) recorder.cut()
             audio.refreshNowPlaying()
         } else if (on) {
             pauseRecording()
@@ -1175,13 +1177,14 @@ class VoiceTurnController(
         // next. A turn torn down meanwhile must not reactivate the audio (M11):
         // the return from a cancelled flow ends it there.
         val stop = stopRecorder()
+        // The microphone that the conversation had left to the recording closes with the
+        // press on Stop, not once everything is sent.
+        if (alone != null) live?.reset()
         flowJob = launch {
             val outcome = stop.await()
             if (gen != generation) return@launch
             audio.switchToPlayback()
             elapsed = max(0.0, recorder.elapsed - answeredSeconds)
-            // The microphone that the conversation had left to the recording.
-            if (alone != null) live?.reset()
             val fatal = outcome.fatalMessage
             // A live conversation's Stop that was answered after all has ended it too.
             if (fatal != null && !(wasLive && fatal != RecordingDevice.TAKEN_OVER_MESSAGE)) {
