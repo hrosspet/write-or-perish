@@ -55,6 +55,7 @@ from backend.utils.live_call_reply import (
 from backend.utils.live_call_text import (
     PROMISED_LINE, SILENCE_LINE, with_heard_line, without_marker,
 )
+from backend.utils import language_marks
 from backend.utils.llm_stream import ReplyStream
 from backend.utils import voice_timing
 from backend.utils.api_keys import (
@@ -2990,7 +2991,7 @@ def _resolve_artifact_write(inp, previous):
                       "updated_content with the full text to create it.")
     # Shared with the todo merge (utils/todo_merge_edits.py).
     return apply_text_edits(
-        previous.get_content() or "", edits,
+        previous.get_content() or "", edits, marked=True,
         not_found_hint=(", or send updated_content with the full new "
                         "text instead"))
 
@@ -4580,7 +4581,7 @@ def render_system_message(system_node, user_id, usage=None, patterns=(),
     author = system_node.user.username if system_node.user else "Unknown"
     time_prefix = local_stamp(
         system_node.updated_at or system_node.created_at, user_tz)
-    text = f"{time_prefix} author {author}: {system_node.get_content()}"
+    text = f"{time_prefix} author {author}: {system_node.get_raw_content()}"
     if node_is_users(system_node, user_id):
         values = _hold_document_markers(
             _own_system_values(text, system_node, user_id, usage), user_id)
@@ -6432,6 +6433,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 {"effort": call_reply.effort}
                 if call_reply is not None and call_reply.effort else {})
 
+            # While Microsoft's voice reads, the model marks what it
+            # writes in another language (language_marks, A.260). One look
+            # at the setting for the whole turn. A read's reply is JSON its
+            # collect puts together: it has none. The marks are taken out
+            # of what is shown whether they were asked for or not: the
+            # model also sees them in the thread's texts.
+            marks_told = language_marks.are_on(flask_app.config)
+            marks_kept = not (needs_ca or needs_news)
+
+            def _marks_in_order(resp):
+                """*resp* as everything after the model call gets it."""
+                return language_marks.of_answer(resp, keep=marks_kept)
+
             def _live_call(target_node, model_call, stream=True):
                 """One model call writing *target_node*'s reply, shown (and
                 in voice, spoken) while it streams (#367).
@@ -6446,7 +6460,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     call_reply.prompt_chars = prompt_size["chars"]
                 if (not (stream and streaming_replies) and speech is None
                         and call_reply is None):
-                    return model_call(None)
+                    return _marks_in_order(model_call(None))
                 reply = ReplyStream(
                     target_node,
                     canonicalize=lambda raw: _canonicalize_quote_labels(
@@ -6454,11 +6468,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     speech=speech,
                     show=(stream and streaming_replies
                           or call_reply is not None),
+                    tell_language=marks_told and marks_kept,
                     **({"call": call_reply} if call_reply else {}))
                 try:
                     if call_reply is not None:
-                        return call_reply.model_call(model_call, reply)
-                    return model_call(reply)
+                        response = call_reply.model_call(model_call, reply)
+                    else:
+                        response = model_call(reply)
+                        reply.finish()
+                    return _marks_in_order(response)
                 except (PromptTooLongError, Retry, Reject):
                     raise
                 except Exception as e:
@@ -6704,7 +6722,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         })
                         continue
 
-                    node_content = node.get_content()
+                    # With its language marks, as it is stored: byte for
+                    # byte the same on every turn (the cached prefix).
+                    node_content = node.get_raw_content()
                     sent_node_ids.add(node.id)
                     # This reply's update_artifact calls, replayed after its
                     # text as tool calls with the system's answers (#604).
@@ -7167,6 +7187,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         notes.append(year_note.text)
                 if promised and is_agentic and not in_others_thread:
                     notes.append(PROMISED_LINE)
+                if marks_told and marks_kept:
+                    # On every turn, whatever the session's prompt says.
+                    notes.append(f"[{language_marks.NOTE}]")
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:
@@ -7623,8 +7646,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # Canonicalize relative quote labels ({quote:A}) to absolute
                 # markers first — everything downstream (storage, exports,
                 # rendering, TTS) sees only absolute references.
-                f_llm_text = _canonicalize_quote_labels(
+                # Everything here reads the text as people see it; it is
+                # stored with its language marks (f_marked).
+                f_marked = _canonicalize_quote_labels(
                     resp["content"], quote_labels)
+                f_llm_text = language_marks.visible(f_marked)
                 # #179: strip hallucinated context-timestamp echoes from the
                 # response edges before anything stores or speaks the text.
                 f_scrubbed = strip_edge_timestamps(f_llm_text)
@@ -7724,10 +7750,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     decided_at=quotes_decided_at, picked_by=model_id,
                     already_logged=logged_ext_ids)
 
-                if call_reply is not None:
-                    target_node.set_content(f_llm_text, dek=call_reply.dek)
-                else:
-                    target_node.set_content(f_llm_text)
+                target_node.set_content(
+                    language_marks.carried(f_marked, f_llm_text),
+                    **({"dek": call_reply.dek} if call_reply is not None
+                       else {}))
                 # The partial text goes in the same commit as the final.
                 target_node.streaming_content = None
                 # chars/4, NOT the provider's output_tokens: Node.token_count
@@ -7871,7 +7897,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             if batch_resp is not None:
                 # The collecting run: the poll above found the batch ended
                 # and holds its reply; the context was built for ca_refs.
-                response = batch_resp
+                response = _marks_in_order(batch_resp)
                 # Only a Read goes through a batch: one collected while its
                 # owner's writing is on hold is dropped (#268), whether or
                 # not its thread was hidden with the rest.
@@ -7953,9 +7979,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         response_tool_calls)
                     # #179: scrub timestamp echoes from interim text too —
                     # it's stored on the interim node and spoken in voice.
-                    interim_text = strip_edge_timestamps(resp_text)
+                    interim_text = strip_edge_timestamps(
+                        language_marks.visible(resp_text))
                     if call_reply is not None:
                         interim_text = without_marker(interim_text)
+                    # As it is stored, and shown to the model again.
+                    interim_marked = language_marks.carried(
+                        resp_text, interim_text) or interim_fallback
                     interim_truncated = response.get("truncated", False)
                     # Interim text is stored (and rendered) — record any
                     # references it already quotes.
@@ -8083,8 +8113,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     if call_reply is not None:
                         call_reply.own(current_node)
                         call_key = {"dek": call_reply.dek}
-                    current_node.set_content(
-                        interim_text or interim_fallback, **call_key)
+                    current_node.set_content(interim_marked, **call_key)
                     current_node.streaming_content = None
                     current_node.token_count = approximate_token_count(
                         interim_text or interim_fallback)
@@ -8170,7 +8199,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "role": "assistant",
                         "content": [{
                             "type": "text",
-                            "text": interim_text or interim_fallback,
+                            "text": interim_marked,
                         }],
                     })
                     messages.append({

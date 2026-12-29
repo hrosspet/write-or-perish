@@ -30,7 +30,7 @@ from datetime import datetime
 from backend.extensions import db
 from backend.models import Node, TTSChunk
 from backend.utils.encryption import encrypt_file, encrypt_with_dek
-from backend.utils import voice_timing
+from backend.utils import language_marks, voice_timing
 from backend.utils.node_deletion import lock_node
 from backend.utils.tts_stream_text import (
     MIN_FIRST_CHUNK_CHARS, ChunkPlanner, SpeechSchedule, SpokenTextProjector)
@@ -64,17 +64,24 @@ class OpenAITTSAudio:
     it is made (#526): the engine does, for every reading it paid for.
     Swapped for a fake in tests.
 
-    ``before_request`` is for an engine that looks again right before it
-    sends a text once more (tasks/tts.ElevenLabsSpeechEngine).
-    ``about_reply(reply_text, read_node)`` is for one that has to know the
-    language (tasks/tts.AzureSpeechEngine): two functions, called only
-    when that engine asks. For the others nothing is read."""
+    ``before_request`` is for an engine that looks again right before every
+    request, also one that is sent once more (tasks/tts, the engines of
+    ElevenLabs and Azure). ``about_reply(reply_text, read_node)`` is for one
+    that has to know the language (tasks/tts.AzureSpeechEngine): two
+    functions, called only when that engine asks. For the others nothing is
+    read."""
 
     before_request = None
 
     def __init__(self, api_key, user_id=None):
         from backend.tasks.tts import open_speech_engine
         self._engine = open_speech_engine(api_key, user_id)
+
+    @property
+    def chosen_voice(self):
+        """The voice the person chose, as it was when the turn began: the
+        whole turn is read in it (A.259). "" for the server's."""
+        return getattr(self._engine, "chosen_voice", "")
 
     def about_reply(self, reply_text, read_node):
         if hasattr(self._engine, "about_reply"):
@@ -142,6 +149,11 @@ class NodeSpeech:
         self.cache_bust = None
         self.segments = []
         self.clause_end = False  # the last chunk ended inside a sentence
+
+    def written(self):
+        """What there is of the reply, as it is spoken."""
+        with self._turn.cv:
+            return self.text
 
     def written(self):
         """What there is of the reply, as it is spoken."""
@@ -477,8 +489,9 @@ class VoiceTTSStream:
                        section_index=chunk.section_index,
                        section_title=(chunk.section_title or None)
                        and chunk.section_title[:256],
-                       text_digest=tts_chunk_digest(chunk.text,
-                                                    chunk.section_end),
+                       text_digest=tts_chunk_digest(
+                           chunk.text, chunk.section_end,
+                           getattr(self._audio, "chosen_voice", "")),
                        status="processing")
         db.session.add(row)
         db.session.commit()
@@ -513,7 +526,10 @@ class VoiceTTSStream:
             if self._stopped():
                 raise NodeDeleted()
             encrypt_file(str(path), dek=self._call.dek)
-            row.spoken_text = encrypt_with_dek(chunk.text, self._call.dek)
+            # What the page shows: without the tags that tell the voice the
+            # language of a passage.
+            row.spoken_text = encrypt_with_dek(
+                language_marks.untagged(chunk.text), self._call.dek)
         row.audio_url = self._media_url(speech, path.name)
         row.duration = duration
         row.status = "completed"

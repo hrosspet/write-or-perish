@@ -139,8 +139,9 @@ def _validate_azure_speech(config, engine):
     voice = config.get("TTS_AZURE_VOICE")
     if not azure_speech.is_voice(voice):
         raise RuntimeError(
-            f"TTS_AZURE_VOICE={voice!r} is not the name of a standard voice "
-            f"(as en-US-AvaMultilingualNeural).")
+            f"TTS_AZURE_VOICE={voice!r} is not the name of a voice (as "
+            f"de-DE-SeraphinaMultilingualNeural or "
+            f"en-US-Nova:DragonHDLatestNeural).")
     try:
         azure_speech.parse_voices(config.get("TTS_AZURE_VOICES"))
     except ValueError as e:
@@ -152,11 +153,13 @@ def _validate_azure_speech(config, engine):
         raise RuntimeError(
             f"AZURE_SPEECH_REGION={region!r} is not the name of a region "
             f"(as germanywestcentral).")
-    if azure_speech.MODEL not in (config.get("AZURE_SPEECH_PRICING") or {}):
-        raise RuntimeError(
-            f"AZURE_SPEECH_PRICING has no row for {azure_speech.MODEL}.")
-    if (config.get("TTS_AZURE_USD_PER_1M_CHARS") or 0) < 0:
-        raise RuntimeError("TTS_AZURE_USD_PER_1M_CHARS must be 0 or more.")
+    prices = config.get("AZURE_SPEECH_PRICING") or {}
+    for model in (azure_speech.MODEL, azure_speech.HD_MODEL):
+        if model not in prices:
+            raise RuntimeError(f"AZURE_SPEECH_PRICING has no row for {model}.")
+        name = prices[model]["own_price"]
+        if (config.get(name) or 0) < 0:
+            raise RuntimeError(f"{name} must be 0 or more.")
     if engine == "azure":
         _validate_speech_key(config, engine, "AZURE_SPEECH_KEY")
 
@@ -892,6 +895,8 @@ def create_app():
 
     from backend.routes.call import call_bp
     app.register_blueprint(call_bp, url_prefix="/api/call")
+    from backend.routes.voices import voices_bp
+    app.register_blueprint(voices_bp, url_prefix="/api/voices")
 
     from backend.routes.read import read_bp
     app.register_blueprint(read_bp, url_prefix="/api/read")
@@ -1151,6 +1156,8 @@ def create_app():
     app.cli.add_command(artifact_names_cleanup_command)
     from backend.references_cli import external_references_on_command
     app.cli.add_command(external_references_on_command)
+    from backend.voices_cli import voice_samples_command
+    app.cli.add_command(voice_samples_command)
     from backend.news_cli import (
         news_fetch_command, news_sentinel_fetch_command,
         news_sentinel_login_command, news_sentinel_logout_command)

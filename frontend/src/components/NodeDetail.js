@@ -2663,7 +2663,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           nodeFormProps={{
             editMode: true,
             nodeId: editTarget.id,
-            initialContent: editTarget.content,
+            // With the marks of other languages (<lang cs>…</lang>), which
+            // the page doesn't show; null when the entry has none.
+            initialContent: editTarget.raw_content ?? editTarget.content,
             initialPrivacyLevel: editTarget.privacy_level,
             initialAiUsage: editTarget.ai_usage,
             // Fetched through the X API: no Train (#689).

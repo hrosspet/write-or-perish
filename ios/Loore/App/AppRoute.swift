@@ -67,6 +67,8 @@ enum AppRoute: Hashable, Sendable {
     /// The emailed link that confirms an account deletion (#269).
     case confirmAccountDeletion(token: String?)
     case waitlist
+    /// "Loore's voice" (`/account/voice`): a web page with the app's sign-in, like Admin.
+    case voiceChoice
     /// Marketing and public pages shown as web views (`/@user`, `/vision`, …).
     /// `path` may end in the web hash of a part of the page.
     case webPage(path: String)
@@ -150,6 +152,7 @@ enum AppRoute: Hashable, Sendable {
         case ("prompts", 1): return .prompts
         case ("prompts", 2): return .prompt(key: parts[1])
         case ("account", 1): return .account(anchor: anchor)
+        case ("account", 2) where parts[1] == "voice": return .voiceChoice
         case ("import", 1):
             // The X Bookmarks card moved to References: old "X disconnected"
             // notifications link `/import#x-bookmarks`, and an X connect that
@@ -198,7 +201,7 @@ enum AppRoute: Hashable, Sendable {
              .confirmAccountDeletion, .circles, .sharedWithYou:
             return .more
         case .thread, .errand: return nil
-        case .waitlist, .webPage, .browserPage, .external: return nil
+        case .waitlist, .voiceChoice, .webPage, .browserPage, .external: return nil
         }
     }
 

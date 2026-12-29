@@ -5,6 +5,7 @@ with its own switch. Where it is missing or off, nothing here is offered.
 """
 from backend.extensions import db
 from backend.models import Node
+from backend.utils.language_marks import without_any
 from backend.utils.quotes import find_quote_ids
 
 NOT_HERE = "Sharing with people you choose is not available here now."
@@ -44,7 +45,7 @@ def give(user, content, ai_usage, circle_ids, usernames):
     circles = _circles()
     if not people_ready(user):
         raise GiveRefused(NOT_HERE, 409, "circles_off")
-    if find_quote_ids(content or ""):
+    if find_quote_ids(without_any(content or "")):
         raise GiveRefused(QUOTES, 409, "quotes_inside")
     from backend.utils.tokens import approximate_token_count
     node = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,

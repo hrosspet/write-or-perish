@@ -18,6 +18,7 @@ import functools
 import os
 import re
 
+from backend.utils.language_marks import raw_place, visible
 from backend.utils.markdown_cut import cut_place, words_after
 from backend.utils.timefmt import _LEADING_STAMPS_RE
 from backend.utils.tts_stream_text import _is_stamp_prefix
@@ -508,10 +509,13 @@ def with_heard_line(content, heard):
     middle of a sentence. The text is cut there as it is; emphasis or a link
     may stand open. A pure function of its arguments, so the model reads the
     same bytes on every later turn. Unchanged with *heard* None. The line is
-    never stored, shown to the person or exported."""
+    never stored, shown to the person or exported.
+
+    *content* has its language marks (Node.get_raw_content), and *heard*
+    counts the text people see, without them."""
     if heard is None or not content:
         return content
-    place = cut_place(content, heard)
+    place = raw_place(content, cut_place(visible(content), heard))
     before, after = content[:place].rstrip(), content[place:].strip()
     if not after:
         return f"{before}\n{HEARD_LINE_AT_END}"

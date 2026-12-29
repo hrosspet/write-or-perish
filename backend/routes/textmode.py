@@ -298,8 +298,8 @@ def add_message(conversation_id):
     parent_id = data.get("parent_id")
     if not content or not content.strip():
         return jsonify({"error": "Content is required"}), 400
-    from backend.utils.node_split import NODE_CHAR_CAP
-    if len(content) > NODE_CHAR_CAP:
+    from backend.utils.node_split import NODE_CHAR_CAP, too_long
+    if too_long(content):
         return jsonify({
             "error": (
                 f"Content exceeds the {NODE_CHAR_CAP:,}-character "
@@ -565,8 +565,8 @@ def continue_from_node(node_id):
     content = data.get("content")
     if not content or not content.strip():
         return jsonify({"error": "Content is required"}), 400
-    from backend.utils.node_split import NODE_CHAR_CAP
-    if len(content) > NODE_CHAR_CAP:
+    from backend.utils.node_split import NODE_CHAR_CAP, too_long
+    if too_long(content):
         return jsonify({
             "error": (
                 f"Content exceeds the {NODE_CHAR_CAP:,}-character "

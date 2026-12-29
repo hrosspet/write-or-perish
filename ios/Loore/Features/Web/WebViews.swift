@@ -21,7 +21,7 @@ struct SafariView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
 
-/// A web page that needs the signed-in session (Admin, Connect X and the X
+/// A web page that needs the signed-in session (Admin, Loore's voice, Connect X and the X
 /// bookmarks connect): a `WKWebView` on the web sheets' in-memory store
 /// (`WebSheetStore`), which is emptied and then given the app's cookies, as
 /// cookies of the backend's host only (`WebFlow.webViewCookies`), before

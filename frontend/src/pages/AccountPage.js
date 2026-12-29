@@ -27,6 +27,7 @@ import { X_LOGIN_MESSAGES } from "../utils/xLogin";
 import Switch from "../components/Switch";
 import { whenShown } from "../utils/whenOpened";
 import { isReviewAccount, REVIEW_ACCOUNT_TEXT } from "../utils/reviewAccount";
+import VoiceRow from "../components/VoiceRow";
 
 const MatchingSwitch = whenShown(() => import("../components/intentions/MatchingSwitch"));
 
@@ -846,6 +847,10 @@ export default function AccountPage() {
           Used for profile generation and LLM responses.
         </div>
       </div>
+
+      {/* The voice Loore reads in: not there while the server has no
+          choice of voices. Anchor: /account#voice */}
+      <VoiceRow rowStyle={rowStyle} labelStyle={labelStyle} inputStyle={inputStyle} helperStyle={helperStyle} />
 
       {/* Both providers for background tasks (#599). Anchor for the
           question's link: /account#background-tasks. Until the user

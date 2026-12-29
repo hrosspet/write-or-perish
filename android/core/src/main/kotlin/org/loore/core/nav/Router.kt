@@ -12,7 +12,7 @@ data class WebPresentation(val url: String, val kind: Kind, val title: String? =
     enum class Kind {
         /** Custom Tabs, without the app's cookies. */
         BROWSER,
-        /** A web view carrying the app's sign-in (Admin, Connect X). */
+        /** A web view carrying the app's sign-in (Admin, Loore's voice, Connect X). */
         AUTHENTICATED,
         /** The system's handler: the mail app for `mailto:`, the phone's browser for a [AppRoute.BrowserPage]. */
         SYSTEM,
@@ -136,6 +136,12 @@ class Router {
             AppRoute.Admin -> {
                 _selectedTab.value = AppTab.MORE
                 presentedWeb.value = WebPresentation(environment.frontendUrl("/admin"), WebPresentation.Kind.AUTHENTICATED, "Admin")
+                return
+            }
+            AppRoute.VoiceChoice -> {
+                // Over the screen it was opened from: closing it returns there.
+                presentedWeb.value =
+                    WebPresentation(environment.frontendUrl("/account/voice"), WebPresentation.Kind.AUTHENTICATED, route.screenTitle)
                 return
             }
             AppRoute.Waitlist -> return

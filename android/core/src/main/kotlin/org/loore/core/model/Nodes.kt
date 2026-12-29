@@ -224,6 +224,11 @@ data class ToolCallMeta(val name: String, val raw: JsonObject) {
 data class NodeDetail(
     val id: Int,
     val content: String,
+    /**
+     * The text with the marks of other languages (`<lang cs>…</lang>`), which
+     * [content] leaves out; null when it has none or the viewer can't edit it.
+     */
+    val rawContent: String? = null,
     val nodeType: NodeType = NodeType.USER,
     val createdAt: Instant? = null,
     val updatedAt: Instant? = null,
@@ -274,6 +279,9 @@ data class NodeDetail(
     val threadLengthMessage: String? = null,
 ) {
     val isLLM: Boolean get() = nodeType == NodeType.LLM
+
+    /** What an edit form opens on. */
+    val editText: String get() = rawContent ?: content
     val authorUsername: String get() = user?.username ?: ""
 
     override fun toString(): String = "NodeDetail($id, ${children.size} children)"
@@ -283,6 +291,7 @@ data class NodeDetail(
         fun from(o: JsonObject, children: List<TreeNode>? = null) = NodeDetail(
             id = o.requireInt("id"),
             content = o.string("content", ""),
+            rawContent = o.string("raw_content"),
             nodeType = o.string("node_type")?.let(::NodeType) ?: NodeType.USER,
             createdAt = o.instant("created_at"),
             updatedAt = o.instant("updated_at"),

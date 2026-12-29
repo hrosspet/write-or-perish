@@ -628,10 +628,10 @@ class NodeFormModel(
             entryIsRead = false
             return
         }
-        if (fresh.content != base) {
+        if (fresh.editText != base) {
             val untouched = content == base
-            _state.update { it.copy(content = if (untouched) fresh.content else it.content, base = fresh.content) }
-            drafts.base = fresh.content
+            _state.update { it.copy(content = if (untouched) fresh.editText else it.content, base = fresh.editText) }
+            drafts.base = fresh.editText
         }
         _state.update { it.copy(audience = fresh.audience, audienceRead = true) }
         // A setting the person already changed here stays theirs (#797, #799 second review).

@@ -199,6 +199,62 @@ def test_her_prompt_edit_before_the_start_brings_in_nothing_beyond_loores(
         "the reflection's prompt")
 
 
+def test_language_marks_bring_nothing_past_the_limits_before_the_start(
+        real_app):
+    """The checks look at the text an edit would store and at the one
+    people would see of it (utils/language_marks), whatever text the form
+    says it was opened on."""
+    from backend.utils.node_split import MARKED_CHAR_CAP
+    mara, root, opening = _held()
+
+    def edit(node, text, **body):
+        return _gate(real_app, mara, "PUT", f"/api/nodes/{node.id}", json={
+            "content": text, "privacy_level": "private", "ai_usage": "chat",
+            **body})
+    # A placeholder in or around marks.
+    for text in ("{user_<lang cs></lang>export}", "{<lang cs>user</lang>_todo}",
+                 "<lang cs>{user_export}</lang>",
+                 "{user_profile} {user<lang cs></lang>_profile}"):
+        for base in ({}, {"base_content": "the reflection's prompt"}):
+            assert edit(root, text, **base)["code"] == (
+                "first_reflection_prompt_placeholders"), text
+    assert edit(root, "Mine. <lang cs>{user_profile}</lang>") is None
+    # Marks count as what the model reads, and are not read without end.
+    # (Loore's prompt has a mark now, so an edit could keep some.)
+    raw = "the <lang cs>řeka</lang> prompt"
+    root.set_content(raw)
+    _db.session.commit()
+    real_app.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = 3000
+    many = "<lang cs>a</lang> b " * 1000
+    assert edit(root, many)["code"] == "first_reflection_prompt_too_long"
+    assert edit(root, "a" * MARKED_CHAR_CAP + "a")["code"] == (
+        "first_reflection_prompt_too_long")
+    # The shown text over a form with marks takes them out: a change, so it
+    # is checked like one. Without that form they stay: none.
+    root.set_content(many)
+    _db.session.commit()
+    shown = root.get_content()
+    assert edit(root, shown) is None
+    assert edit(root, shown, base_content="something else") is None
+    root.set_content("<lang cs>a</lang>{user_todo}")
+    _db.session.commit()
+    assert edit(root, "a{user_todo}") is None
+    assert edit(root, "a{user_todo}",
+                base_content="<lang cs>a</lang>{user_todo}")["code"] == (
+        "first_reflection_prompt_placeholders")
+
+    # Her own entry: only what changes nothing at all.
+    mine = _write(mara, opening.id, raw)
+    for text, base in ((raw, raw), (raw, None), (mine.get_content(), None),
+                       (mine.get_content(), "something else")):
+        assert edit(mine, text, base_content=base) is None
+        assert edit(mine, text, base_content=base, ai_usage="none") is None
+    for text, base in ((mine.get_content(), raw), (raw + "x", raw),
+                       (raw.replace("cs", "de"), raw),
+                       (raw.replace("cs", "de"), None)):
+        assert _refused(edit(mine, text, base_content=base))
+
+
 def test_her_edited_prompt_counts_in_the_conversation_before_the_start(
         real_app):
     """Loore's prompt is left out of the conversation's cap; once its text

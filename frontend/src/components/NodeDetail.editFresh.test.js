@@ -90,3 +90,28 @@ test('Edit reads the entry first and opens the form on its current text', async 
   // The page shows the current text too.
   await waitFor(() => expect(screen.getByTestId('page-text').textContent).toBe('version two'));
 });
+
+// The marks of other languages (A.260) are the server's to take out: the page
+// shows `content`, the form opens `raw_content`.
+test('Edit opens the text with its language marks, the page never shows one', async () => {
+  const raw = 'You wrote <lang cs>řeka</lang>.';
+  mockGet.mockImplementation((url) => {
+    if (url === '/nodes/41') {
+      return Promise.resolve({ data: { ...entry('You wrote řeka.'), raw_content: raw } });
+    }
+    if (url.endsWith('/llm-status')) return new Promise(() => {});
+    return Promise.reject(new Error(`unexpected GET ${url}`));
+  });
+  render(
+    <MemoryRouter initialEntries={['/node/41']}>
+      <Routes>
+        <Route path="/node/:id" element={<NodeDetailWrapper />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('You wrote řeka.')).toBeInTheDocument();
+  fireEvent.click(screen.getAllByLabelText('More actions')[0]);
+  fireEvent.click(await screen.findByText('Edit'));
+  expect((await screen.findByTestId('edit-form')).textContent).toBe(raw);
+  expect(screen.getByTestId('page-text').textContent).toBe('You wrote řeka.');
+});

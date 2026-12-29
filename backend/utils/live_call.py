@@ -44,6 +44,7 @@ from backend.extensions import db
 from backend.models import APICostLog, Node, NodeVersion, TTSChunk
 from backend.utils import run_locks
 from backend.utils.interrupted import mark_stopped
+from backend.utils.language_marks import carried
 from backend.utils.live_call_text import heard_value
 
 logger = logging.getLogger(__name__)
@@ -1133,7 +1134,7 @@ def replace_text(entry, heard, dek=None, join=False):
     old = entry.get_content() or ""
     text = words_now(entry, heard, join)
     if text != old:
-        entry.set_content(text, dek=dek)
+        entry.set_content(carried(entry.get_raw_content(), text), dek=dek)
         entry.token_count = approximate_token_count(text)
     return old
 

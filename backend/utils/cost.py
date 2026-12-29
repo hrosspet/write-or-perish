@@ -217,11 +217,12 @@ def calculate_elevenlabs_speech_cost_microdollars(model_id, chars,
 
 def calculate_azure_speech_cost_microdollars(model_id, chars):
     """The cost of one Azure Speech request (A.238): its billed characters
-    (utils/azure_speech.ssml) times the price per million
-    (AZURE_SPEECH_PRICING, or TTS_AZURE_USD_PER_1M_CHARS). Raises KeyError
-    for a model with no price row, as above."""
+    (utils/azure_speech.ssml) times the price per million of its kind of
+    voice (AZURE_SPEECH_PRICING, or the setting the row names). Raises
+    KeyError for a model with no price row, so no request is ever recorded
+    as free (validate_tts_settings)."""
     row = current_app.config["AZURE_SPEECH_PRICING"][model_id]
-    usd = (current_app.config.get("TTS_AZURE_USD_PER_1M_CHARS")
+    usd = (current_app.config.get(row["own_price"])
            or row["usd_per_1m_chars"])
     return round(chars * usd)
 

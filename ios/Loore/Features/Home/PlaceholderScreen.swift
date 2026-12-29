@@ -73,6 +73,7 @@ extension AppRoute {
         case .confirmEmail: return "Confirm email"
         case .confirmAccountDeletion: return "Delete my account"
         case .waitlist: return "Loore"
+        case .voiceChoice: return VoiceChoice.title
         case .webPage, .browserPage: return "Loore"
         case .external(let url): return url.host ?? "Link"
         }
@@ -124,6 +125,7 @@ extension AppRoute {
         case .confirmAccountDeletion(let token):
             return "/confirm-account-deletion" + (token.map { "?token=\($0)" } ?? "")
         case .waitlist: return "/beta-thank-you"
+        case .voiceChoice: return "/account/voice"
         case .webPage(let path): return path
         case .browserPage, .external: return nil
         }

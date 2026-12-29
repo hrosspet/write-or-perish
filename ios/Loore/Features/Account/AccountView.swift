@@ -6,7 +6,7 @@ import SwiftUI
 /// all my content" (#268), "Delete my account" (#269), the app version and, in
 /// Debug builds, the hidden environment switcher (long-press the version line).
 /// `anchor` is the web hash (`email`, `x`, `sign-out-everywhere`, `subscription`,
-/// `model`, `background-tasks`, `glean`, `references`, `tweets`, `craft`,
+/// `model`, `voice`, `background-tasks`, `glean`, `references`, `tweets`, `craft`,
 /// `delete-data`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
@@ -69,6 +69,7 @@ struct AccountView: View {
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 if model == nil { model = AccountModel(app: app) }
+                Task { await model?.loadVoice() }
                 if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
                 if deleteContentModel == nil {
                     // The deletion state is read again when the page opens (web).
@@ -85,6 +86,10 @@ struct AccountView: View {
         }
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
+        // Back from the voices page: another voice may be in use now.
+        .onChange(of: app.router.presentedWeb == nil) { _, closed in
+            if closed { Task { await model?.loadVoice() } }
+        }
         .sheet(isPresented: $connectingX) {
             CookieWebFlowSheet(flow: .xConnect) { url in
                 Task { await model?.xLoginReturned(AccountModel.xConnectOutcome(url)) }
@@ -129,8 +134,8 @@ struct AccountView: View {
 /// under Default privacy, Glean right after it; the others kept their order.
 /// A setting the account does not have shows nothing in its place.
 enum AccountSetting: CaseIterable {
-    case model, backgroundTasks, privacy, aiUsage, circles, glean, externalReferences, publicSharing, tweetSeed, craftMode,
-         aiPreferences
+    case model, voice, backgroundTasks, privacy, aiUsage, circles, glean, externalReferences, publicSharing, tweetSeed,
+         craftMode, aiPreferences
 
     static let order: [AccountSetting] = allCases
 }
@@ -196,6 +201,25 @@ private struct AccountForm: View {
             }
             .id("model")
             .onAppear { if preferredModel == nil { preferredModel = user.preferredModel } }
+        case .voice:
+            if let voice = model.voiceName {
+                AccountRow(label: VoiceChoice.title, helper: VoiceChoice.helper) {
+                    Button { app.open(.voiceChoice) } label: {
+                        HStack {
+                            Text(voice).foregroundStyle(LooreColor.textPrimary)
+                            Spacer()
+                            Text("Change").foregroundStyle(LooreColor.accent)
+                        }
+                        .modifier(AccountFieldStyle())
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(VoiceChoice.title), \(voice)")
+                    .accessibilityHint("Opens the voices to choose from")
+                    .accessibilityIdentifier("account.voice")
+                }
+                .id("voice")
+            }
         case .backgroundTasks:
             backgroundTasksRow.id("background-tasks")
         case .privacy:

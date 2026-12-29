@@ -379,11 +379,11 @@ class SpeechRates(namedtuple("SpeechRates", "gen_chars_per_sec "
 # purpose: a larger figure would only make the first part longer, and the
 # first sound later. 0.066 s of audio per character (English 0.059, Czech
 # 0.071).
-# "azure" (A.238), INTRODUCED HEURISTIC from the multilingual voice's five
-# readings of 190 to 903 characters on 2026-12-14: 0.55 to 0.86 s to the
-# first sound, then 115 to 185 characters a second, all in all 100 to 170;
-# 0.057 (English) to 0.074 (Czech) s of audio per character. It keeps the
-# Speech API's 106 for the same reason.
+# "azure" (A.238), INTRODUCED HEURISTIC from readings of 190 to 903
+# characters on 2026-12-14 and one of 194 by each of 117 voices on
+# 2026-12-29: the first sound after 0.2 to 1.8 s; all in all about 100
+# characters a second, the default voice 112; 0.044 to 0.078 s of audio
+# per character. It keeps the Speech API's 106.
 SPEECH_RATES = {
     "speech": SpeechRates(TTS_GEN_CHARS_PER_SEC, TTS_AUDIO_SECS_PER_CHAR,
                           TTS_CHUNK_OVERHEAD_SECS, 2.5),

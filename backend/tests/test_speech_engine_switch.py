@@ -299,7 +299,8 @@ def _no_engine(*a, **k):
 
 @pytest.mark.parametrize("engine,model", [
     ("speech", None), ("realtime", "gpt-realtime-2.1-mini"),
-    ("realtime", "gpt-realtime-2.1"), ("elevenlabs", None)])
+    ("realtime", "gpt-realtime-2.1"), ("elevenlabs", None),
+    ("azure", None)])
 def test_complete_audio_is_served_whatever_the_engine(
         app, tts, alice, engine, model):
     """Peter, 2026-12-08: old audio is not made again because the model
@@ -343,7 +344,7 @@ class FakeEngine:
         self.name, self.fail_at, self.calls = name, fail_at, []
 
     def __call__(self, api_key, cost_user_id=None, request_type="tts",
-                 config=None):
+                 config=None, voice=None):
         return self
 
     def synthesize(self, text, path, section_end=False, mark=None):
@@ -494,7 +495,7 @@ def test_clips_are_made_by_the_engine_and_billed_to_the_asker(
 
     class Engine(FakeEngine):
         def __call__(self, api_key, cost_user_id=None, request_type="tts",
-                     config=None):
+                     config=None, voice=None):
             opened.append((cost_user_id, request_type))
             return self
 
@@ -555,15 +556,20 @@ def test_the_default_settings_boot():
     ({"TTS_ENGINE": "elevenlabs"}, "ELEVENLABS_API_KEY"),
     # A.238
     ({"TTS_AZURE_VOICE": "Ava"}, "TTS_AZURE_VOICE"),
-    ({"TTS_AZURE_VOICE": "en-US-Ava:DragonHDLatestNeural"},
-     "TTS_AZURE_VOICE"),
+    ({"TTS_AZURE_VOICE": "en-US-Ava:DragonHDV3Neural"}, "TTS_AZURE_VOICE"),
     ({"TTS_AZURE_VOICE": "en-US-AvaNeural'><x/>"}, "TTS_AZURE_VOICE"),
     ({"TTS_AZURE_VOICES": "cs-CZ-VlastaNeural"}, "TTS_AZURE_VOICES"),
     ({"TTS_AZURE_VOICES": "sk=cs-CZ-VlastaNeural"}, "TTS_AZURE_VOICES"),
     ({"AZURE_SPEECH_REGION": "example.org/"}, "AZURE_SPEECH_REGION"),
-    ({"TTS_AZURE_USD_PER_1M_CHARS": -1}, "USD_PER_1M_CHARS"),
+    ({"TTS_AZURE_USD_PER_1M_CHARS": -1}, "TTS_AZURE_USD_PER_1M_CHARS"),
+    ({"TTS_AZURE_HD_USD_PER_1M_CHARS": -1}, "TTS_AZURE_HD_USD_PER_1M_CHARS"),
+    ({"AZURE_SPEECH_PRICING": {"azure-neural": {
+        "usd_per_1m_chars": 15.0, "own_price": "TTS_AZURE_USD_PER_1M_CHARS"}}},
+     "azure-neural-hd"),
     ({"TTS_ENGINE": "azure"}, "AZURE_SPEECH_KEY"),
     ({"TTS_ENGINE": "azure", "AZURE_SPEECH_KEY": "a1\nb2"},
+     "AZURE_SPEECH_KEY"),
+    ({"TTS_ENGINE": "azure", "AZURE_SPEECH_KEY": "a1 # mine"},
      "AZURE_SPEECH_KEY"),
     ({"TTS_ENGINE": "elevenlabs", "ELEVENLABS_API_KEY": "sk_1\nsk_2"},
      "ELEVENLABS_API_KEY"),

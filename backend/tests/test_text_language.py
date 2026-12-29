@@ -4,10 +4,12 @@ speech engine is told, found without sending the text anywhere.
 Three answers matter: the right one; none, when the text does not say it;
 and never a wrong one that sounds sure.
 """
-import time
+import itertools
+from pathlib import Path
 
 import pytest
 
+from backend.tests.growth import grows_evenly
 from backend.utils import text_language as tl
 
 SAID = [
@@ -134,10 +136,260 @@ def test_the_language_most_of_a_text_is_in_decides():
                           + czech) == "en-US"
 
 
-@pytest.mark.parametrize("text", [
-    "a" * 200_000, "a'" * 100_000, "ř" * 200_000, "川" * 200_000,
-    "' " * 100_000, "आ" * 200_000, " " * 200_000])
-def test_a_long_or_strange_text_takes_no_time(text):
-    started = time.perf_counter()
-    tl.language_of(text)
-    assert time.perf_counter() - started < 1.0
+@pytest.mark.parametrize("signs", ["a", "a'", "ř", "川", "' ", "आ", " "])
+def test_the_time_grows_with_a_strange_text_and_no_faster(signs):
+    grows_evenly(tl.language_of, lambda n: signs * (n // len(signs)), 50_000)
+
+
+# ── Passages in another language ────────────────────────────────────────
+
+LOCALE = {"cs": "cs-CZ", "sk": "sk-SK", "en": "en-US", "de": "de-DE"}
+INTRODUCED = {"cs": "Píšeš: „%s“", "sk": "Napísala si: „%s“",
+              "en": "You wrote: “%s”", "de": "Du schreibst: „%s“"}
+
+
+def _sentences():
+    out, language = {}, None
+    path = Path(__file__).parent / "fixtures" / "language_sentences.txt"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("["):
+            language = out.setdefault(line.strip("[]"), [])
+        elif line and not line.startswith("#"):
+            language.append(line)
+    return out
+
+
+SENTENCES = _sentences()
+
+
+def _locales(text, locale, words):
+    """The locales in which *words*, a part of *text*, are read."""
+    pieces = tl.passages(text, locale)
+    assert "".join(piece for piece, _its in pieces) == text
+    assert all(a[1] != b[1] for a, b in itertools.pairwise(pieces))
+    since = text.index(words)
+    until, at, found = since + len(words), 0, set()
+    for piece, its in pieces:
+        if tl._LETTER_OR_DIGIT.search(
+                piece[max(0, since - at):max(0, until - at)]):
+            found.add(its)
+        at += len(piece)
+    return found
+
+
+@pytest.mark.parametrize("language", sorted(LOCALE))
+def test_a_sentence_is_never_given_a_wrong_language(language):
+    """240 sentences, each in a text of its own language, and quoted and not
+    quoted in the three others: its own language or, when it doesn't show
+    it clearly, that of the text. Never a third one, but Czech for a Slovak
+    one that could be both, and never another one for what stands around
+    it."""
+    own, right, all_of_them = LOCALE[language], 0, 0
+    sentences = SENTENCES[language]
+    assert len(sentences) == 60
+    for n, sentence in enumerate(sentences):
+        before, after = sentences[n - 1], sentences[n - 2]
+        assert tl.passages(f"{before} {sentence} {after}", own) == [
+            (f"{before} {sentence} {after}", own)]
+        for other in sorted(set(LOCALE) - {language}):
+            around = LOCALE[other]
+            first, last = SENTENCES[other][n], SENTENCES[other][n - 1]
+            quoted = INTRODUCED[other] % sentence
+            for text in (f"{first} {quoted} {last}",
+                         f"{first} {sentence} {last}",
+                         f"{first}\n\n{sentence}\n\n{last}"):
+                found = _locales(text, around, sentence)
+                assert found in ({own}, {around}) or (
+                    language == "sk" and found == {"cs-CZ"}), text
+                right, all_of_them = right + (found == {own}), all_of_them + 1
+                assert _locales(text, around, first) == {around}, text
+                assert _locales(text, around, last) == {around}, text
+            assert _locales(f"{first} {quoted} {last}", around,
+                            quoted.split()[0]) == {around}
+    assert right / all_of_them > (0.5 if language == "sk" else 0.7)
+
+
+AROUND = {
+    "en-US": "That sounds like a lot for one evening. %s What would you like "
+             "to say to her now?",
+    "cs-CZ": "To zní jako hodně na jeden večer. %s Co bys jí teď chtěla "
+             "říct?",
+    "sk-SK": "To znie ako veľa na jeden večer. %s Čo by si jej teraz chcela "
+             "povedať?",
+    "de-DE": "Das klingt nach viel für einen Abend. %s Was möchtest du ihr "
+             "jetzt sagen?"}
+
+
+@pytest.mark.parametrize("locale, sentence", [
+    # Words that are frequent in another language too, and names.
+    *(("en-US", one) for one in (
+        "Take a deep breath.", "Take a break.", "Take a walk.",
+        "Take a few minutes.", "I take a pill.", "The U.S. is far away.",
+        "U.S. politics bore me.", "AI replies are temporarily unavailable.",
+        "We met in Rio de Janeiro.", "War in Ukraine again.",
+        "Growth through word of mouth.", "Most care is free.")),
+    ("cs-CZ", "Je to stále nejrychlejší trasa."),
+    ("cs-CZ", "Vždy jej najdu až večer."),
+    ("sk-SK", "Vaše Apple Vision Pro je zamknuté."),
+    ("sk-SK", "Bez neho a so mnou."),
+    ("de-DE", "Alle anderen waren da."),
+    ("de-DE", "Regen in 60 Min."),
+])
+def test_an_ordinary_sentence_stays_in_its_text(locale, sentence):
+    text = AROUND[locale] % sentence
+    assert tl.passages(text, locale) == [(text, locale)]
+
+
+@pytest.mark.parametrize("its, sentence", [
+    ("cs-CZ", "Sejdeme se 3. ledna ve 14 hodin u babičky, protože tam bude "
+              "klid."),
+    ("cs-CZ", "Tu zprávu musím napsat do 12. 5. 2026."),
+    ("cs-CZ", "Měli jsme např. rozhovor o tom, co bude dál."),
+    ("cs-CZ", "Bylo to v roce 2019. Potom jsem odešla."),
+    ("sk-SK", "Stretneme sa 3. januára o 14. hodine u babky."),
+    ("de-DE", "Wir treffen uns am 3. Mai bei meiner Mutter."),
+    ("de-DE", "Das war im 19. Jahrhundert nicht anders als heute."),
+    ("hu-HU", "Találkozunk január 3. napján a nagymamánál, mert ott csend "
+              "van."),
+    ("fi-FI", "Nähdään 3. tammikuuta mummon luona, koska siellä on "
+              "hiljaista."),
+    ("da-DK", "Vi ses den 3. januar hos min mor, fordi der er stille."),
+])
+def test_a_number_with_a_full_stop_tears_no_sentence(its, sentence):
+    assert _locales(AROUND["en-US"] % sentence, "en-US", sentence) == {its}
+
+
+@pytest.mark.parametrize("quotation", [
+    "“%s”", "„%s“", "„%s”", "\"%s\"", "«%s»", "»%s«", "‘%s’", "‚%s‘", "'%s'",
+    "“She said ‘%s’”"])
+def test_every_kind_of_quotation_mark(quotation):
+    words = "Babička říkávala, že spěch je špatný rádce."
+    text = f"I still think about {quotation % words} when I walk by the river."
+    pieces = tl.passages(text, "en-US")
+    assert [its for _piece, its in pieces] == ["en-US", "cs-CZ", "en-US"]
+    # With its marks.
+    own = quotation if "She" not in quotation else "‘%s’”"
+    assert pieces[1][0].strip() == own % words
+
+
+@pytest.mark.parametrize("text, around", [
+    # Undecided sentences take the language of a line that is all in it.
+    ("Seděli jsme na schodech. Ano. Byla to hloupost, přiznávám.", "cs-CZ"),
+    ("Seděli jsme na schodech. Byla to hloupost, přiznávám. Ano.", "cs-CZ"),
+    # Not of a neighbour on one side only.
+    ("Seděli jsme na schodech, jedli třešně. OK.", None),
+])
+def test_what_shows_no_language_has_the_one_around_it(text, around):
+    last = "Ano." if "Ano." in text else "OK."
+    whole = f"I found this in the book.\n{text}\nThat was all she wrote."
+    assert _locales(whole, "en-US", last) == {around or "en-US"}
+
+
+@pytest.mark.parametrize("text, locale", [
+    # Written without kana, and a relative's words.
+    ("「設定」を開いて、次に「音声認識」を選んでください。", "ja-JP"),
+    ("Hvis ikke, kan det hende nødetatene sendes til feil sted ved "
+     "nødanrop.", "nb-NO"),
+    ("I like “Yesterday”, “Café Müller” and “Rock'n'Roll”.", "en-US"),
+    ("It's the dogs' bowl, isn't it? 'Tis hers, and that's fine.", "en-US"),
+    ("", "en-US"), ("“”", "en-US"), ("12:30: „15. 3.“", "cs-CZ"),
+])
+def test_what_is_no_other_language_stays(text, locale):
+    assert all(its == locale for _piece, its in tl.passages(text, locale))
+    assert "".join(piece for piece, _its in tl.passages(text, locale)) == text
+
+
+@pytest.mark.parametrize("text, locale", [
+    ("Možná je to přesně ten fresh start, o kterém mluvíš už od jara.",
+     "cs-CZ"),
+    ("You called it Někde u starého mostu, and it stayed with me.", "en-US"),
+])
+def test_foreign_words_in_a_sentence_have_the_sentences_language(text,
+                                                                 locale):
+    assert tl.passages(text, locale) == [(text, locale)]
+
+
+LONG = {
+    "dots": lambda n: "a" + "." * n + "a",
+    "dots and a space": lambda n: "a" + "." * n + " a",
+    "two signs in turn": lambda n: "a" + "?!" * (n // 2) + "a",
+    "a sign that ends and one that doesn't": (
+        lambda n: "a" + ".-" * (n // 2) + "a"),
+    "a line of dashes": lambda n: "- " * (n // 2),
+    "a table row": lambda n: "| river | bridge | 12:30 " * (n // 25),
+    "a code block": lambda n: (
+        "    x = f(a[0], \"b\").c('d')  # e.g. !!\n" * (n // 38)),
+    "one line of code": lambda n: "x=f(a[0],\"b\").c('d');" * (n // 22),
+    "short sentences": lambda n: "a. " * (n // 3),
+    "introductions": lambda n: "a: " * (n // 3),
+    **{f"{sign!r} again and again": (
+        lambda n, sign=sign: sign * (n // len(sign))) for sign in (
+        "“", "„", "'", "'a ", "a'", "‘a’a", "\"", ". ", "“a” ", "\n", "a.\n",
+        "。", "。」", "»«", "ř “the ”")},
+}
+
+
+@pytest.mark.parametrize("what", sorted(LONG))
+def test_the_time_grows_with_the_text_and_no_faster(what):
+    """Not with its square or its cube. A part has up to 4,000 signs."""
+    def look(text):
+        pieces = tl.passages(text, "en-US")
+        tl.language_around_quotations(text)
+        assert "".join(tl.sentences(text)) == text
+        assert "".join(piece for piece, _its in pieces) == text
+    grows_evenly(look, LONG[what], 1500)
+
+
+@pytest.mark.parametrize("text, most", [
+    ("You said it was enough. Řeka byla hlasitější, než tvrdil vodočet, a "
+     "ty sis to zapsala. Celý den pršelo.", "cs-CZ"),
+    ("You said it was enough for you. And then it rained all day. Celý den "
+     "pršelo.", "en-US"),
+    # One word of it is enough where the two have no letter in common.
+    ("今日は川沿いを散歩して、少し楽になった。 It was fine.", "ja-JP"),
+    ("It was fine, and then we went home by the river. 雨だ。", "en-US"),
+    ("Je to tak. Je to tak.", None), ("", None),
+])
+def test_the_language_of_most_of_a_text(text, most):
+    assert tl.language_around_quotations(text) == most
+
+
+@pytest.mark.parametrize("line, sentences", [
+    ("One. Two! Three?", ["One. ", "Two! ", "Three?"]),
+    ("Wait... what?! No.\n", ["Wait... what?! ", "No.\n"]),
+    # Who writes no capital letters ends sentences before small ones.
+    ("i left. it rained.", ["i left. ", "it rained."]),
+    ("3. ledna 2026. Potom nic.", ["3. ledna 2026. ", "Potom nic."]),
+    ("Am 12. 5. or on 5. Mai.", None),
+    ("She wrote. “Ano” and left.", ["She wrote. ", "“Ano” and left."]),
+    ("She said it.” Then she left.", ["She said it.” ", "Then she left."]),
+    ("(It was late.) We left.", ["(It was late.) ", "We left."]),
+    ("You wrote: it rained", ["You wrote: ", "it rained"]),
+    ("**You wrote:** it rained", ["**You wrote:** it rained"]),
+    ("At 12:30 we had 3.5 km to loore.org", None),
+    ("雨だ。川へ行く。", ["雨だ。", "川へ行く。"]),
+    ("「雨だ。」と言った。", ["「雨だ。」", "と言った。"]),
+    ("a - b, c\n", None), ("", []),
+])
+def test_where_a_sentence_ends(line, sentences):
+    assert [line[start:end] for start, end in tl._sentences(line)] == (
+        [line] if sentences is None else sentences)
+
+
+@pytest.mark.parametrize("text, sentences", [
+    ("One. Two! Three?\n\nFour.", ["One. ", "Two! ", "Three?\n\n", "Four."]),
+    # In doubt it is one: torn, it would be heard.
+    ("On 5. Mai Dr. Smith met J. Novák. He left.",
+     ["On 5. Mai Dr. Smith met J. Novák. ", "He left."]),
+    ("It was... well, late. Three things: One. two", [
+        "It was... well, late. ", "Three things: One. two"]),
+    ("“No!” she said. “(Yes.) No.” And", [
+        "“No!” she said. ", "“(Yes.) ", "No.” ", "And"]),
+    ("雨だ。川へ行く。「雨だ。」と言った。", [
+        "雨だ。", "川へ行く。", "「雨だ。」と言った。"]),
+    # A line of signs belongs to what stands before it.
+    ("— \nOne.\n***\nTwo.", ["— \nOne.\n***\n", "Two."]),
+    ("", []), ("...", ["..."]),
+])
+def test_the_sentences_a_request_names(text, sentences):
+    assert tl.sentences(text) == sentences

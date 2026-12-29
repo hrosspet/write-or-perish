@@ -1044,18 +1044,22 @@ class Config:
         os.environ.get("AZURE_SPEECH_KEY") or "").strip() or None
     AZURE_SPEECH_REGION = (os.environ.get("AZURE_SPEECH_REGION")
                            or "germanywestcentral").strip().lower()
-    # One voice for every language: Ava, the multilingual voice of the
-    # listening test of 2026-12-14. Her male counterpart is
-    # en-US-AndrewMultilingualNeural.
+    # One voice for every language: Seraphina, chosen by the owner on
+    # 2026-12-29 among all voices of the listening page. A standard voice,
+    # or a released HD one ("en-US-Nova:DragonHDLatestNeural"), which costs
+    # about half as much again.
     TTS_AZURE_VOICE = (os.environ.get("TTS_AZURE_VOICE")
-                       or "en-US-AvaMultilingualNeural").strip()
+                       or "de-DE-SeraphinaMultilingualNeural").strip()
     # Another voice for single languages, when the one above does not say
     # them well enough: "cs=cs-CZ-VlastaNeural, sk=sk-SK-ViktoriaNeural".
     TTS_AZURE_VOICES = (os.environ.get("TTS_AZURE_VOICES") or "").strip()
-    # The price of a million characters in dollars, when it differs from
-    # the published one (AZURE_SPEECH_PRICING). 0: the published.
+    # The price of a million characters in dollars, by a standard and by an
+    # HD voice, when it differs from the published one
+    # (AZURE_SPEECH_PRICING). 0: the published.
     TTS_AZURE_USD_PER_1M_CHARS = float_from_env(
         "TTS_AZURE_USD_PER_1M_CHARS", 0.0)
+    TTS_AZURE_HD_USD_PER_1M_CHARS = float_from_env(
+        "TTS_AZURE_HD_USD_PER_1M_CHARS", 0.0)
     # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
     # reading (utils/realtime_speech.py), set on 139 readings by
     # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
@@ -1843,13 +1847,17 @@ class Config:
 
     # Speech by Azure (A.238, TTS_ENGINE=azure): dollars per million
     # characters for every standard voice ("S1 Neural Text To Speech
-    # Characters", Germany West Central, Microsoft's price list
-    # prices.azure.com/api/retail/prices, 2026-12-23; the price page
+    # Characters") and for every HD one ("Neural HD"), Germany West Central,
+    # Microsoft's price list prices.azure.com/api/retail/prices, 2026-12-14
+    # and 2026-12-23; the price page
     # azure.microsoft.com/pricing/details/cognitive-services/speech-services
-    # shows no figures). About $0.014 a minute of English. What counts as a
-    # character: utils/azure_speech.ssml.
+    # shows no figures. About $0.014 and $0.02 a minute of English. What
+    # counts as a character: utils/azure_speech.ssml.
     AZURE_SPEECH_PRICING = {
-        "azure-neural": {"usd_per_1m_chars": 15.0},
+        "azure-neural": {"usd_per_1m_chars": 15.0,
+                         "own_price": "TTS_AZURE_USD_PER_1M_CHARS"},
+        "azure-neural-hd": {"usd_per_1m_chars": 22.0,
+                            "own_price": "TTS_AZURE_HD_USD_PER_1M_CHARS"},
     }
 
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---

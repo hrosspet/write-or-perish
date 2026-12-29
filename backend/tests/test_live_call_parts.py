@@ -18,6 +18,7 @@ from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
     _FakeSelf, _llm_task_mod, _mk_user, _resp, _ScriptedProvider, app,
 )
 from backend.utils import encryption, live_call_reply, live_call_turns
+from backend.utils.language_marks import visible
 from backend.utils.live_call import Call
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, ListeningGate, call_note, heard_value,
@@ -70,6 +71,23 @@ class TestHeard:
         # Not interrupted, or nothing there.
         assert with_heard_line(TEXT, None) == TEXT
         assert with_heard_line("", 3) == ""
+
+    @pytest.mark.parametrize("reply, said, rest", [
+        ("You wrote: ‖<lang cs>Někde u mostu.</lang> What next?",
+         "You wrote:", "<lang cs>Někde u mostu.</lang> What next?"),
+        ("You wrote: <lang cs>Někde u mostu.</lang> ‖What next?",
+         "You wrote: <lang cs>Někde u mostu.</lang>", "What next?"),
+        ("You wrote: <lang cs>Někde ‖u mostu.</lang> What next?",
+         "You wrote: <lang cs>Někde", "u mostu.</lang> What next?"),
+        ("<lang cs>Řeka</lang> is a <lang de>Fluss</lang> or ‖a river.",
+         "<lang cs>Řeka</lang> is a <lang de>Fluss</lang> or", "a river.")])
+    def test_a_reply_with_language_marks(self, reply, said, rest):
+        """The place counts the text people see; the model reads the marks."""
+        stored = reply.replace("‖", "")
+        at = visible(reply).index("‖")
+        assert with_heard_line(stored, at) == f"{said}\n{HEARD_LINE}\n{rest}"
+        assert cut_markdown(visible(stored), at) == (
+            visible(reply).split("‖")[0].rstrip(), visible(reply).split("‖")[1])
 
     def test_the_same_bytes_every_time(self):
         assert len({with_heard_line(TEXT, 14) for _ in range(5)}) == 1

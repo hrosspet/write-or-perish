@@ -58,6 +58,8 @@ EXPECTED_OPEN = NO_SUBSCRIPTION_OPEN | {
     ("GET", "/api/export/profile-progress"),
     ("GET", "/api/read/sources"),
     ("GET", "/api/voice/refusal/<code>.mp3"),
+    ("GET", "/api/voices"),
+    ("GET", "/api/voices/<voice_id>.mp3"),
 }
 EXPECTED_OPEN_PREFIXES = OPEN_PREFIXES + (
     "/api/cohort/", "/api/invitation/",

@@ -169,7 +169,8 @@ def _older_than_entry(draft, node):
     """The edit draft was written on an older version of its entry.
 
     A draft that knows the entry's text its form was opened on
-    (Draft.base_content): when that is no longer the entry's text. This
+    (Draft.base_content): when that is no longer the entry's text, with
+    its language marks (the web's form) or without (an older app's). This
     holds also when the form kept typing after the entry changed elsewhere,
     and after an edit Save was refused for a newer version: reopened, the
     form shows the entry as it is now and offers the draft instead of
@@ -178,7 +179,8 @@ def _older_than_entry(draft, node):
     the entry changed (#761; any change to the entry counts)."""
     base = draft.get_base_content()
     if base is not None:
-        return base != (node.get_content() or "")
+        return base not in (node.get_content() or "",
+                            node.get_raw_content() or "")
     return bool(draft.updated_at and node.updated_at
                 and draft.updated_at < node.updated_at)
 

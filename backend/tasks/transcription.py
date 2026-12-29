@@ -411,7 +411,7 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
             # Only add title for top-level nodes, not replies
             final_content = voice_note_content(node, filename, transcript)
 
-            final_content = final_content or node.get_content()
+            final_content = final_content or node.get_raw_content()
             node.set_content(final_content)
             from backend.utils.tokens import approximate_token_count
             node.token_count = approximate_token_count(final_content)

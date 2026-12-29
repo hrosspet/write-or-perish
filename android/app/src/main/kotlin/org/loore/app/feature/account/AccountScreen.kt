@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import org.loore.app.feature.more.versionLine
 import org.loore.app.feature.web.WebFlowSheet
 import org.loore.core.auth.WebFlow
 import org.loore.core.feature.AccountModel
+import org.loore.core.model.VoiceChoice
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
 
@@ -80,6 +82,9 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
     val session = org.loore.app.state.rememberSessionScope()
     val state by model.state.collectAsState()
     val user by app.user.collectAsState()
+    // "Loore's voice" is chosen on a web page over this screen: its name is read again when that page closes.
+    val web by app.router.presentedWeb.collectAsState()
+    LaunchedEffect(web == null) { if (web == null) model.loadVoice() }
     var craftDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val u = user ?: return
     Column(
@@ -198,6 +203,17 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     onPick = ::pick,
                     enabled = "preferred_model" !in state.savingFields,
                 )
+            }
+            state.voiceName?.let { name ->
+                AccountRow(VoiceChoice.TITLE, helper = VoiceChoice.HELPER) {
+                    Row(
+                        Modifier.fillMaxWidth().combinedClickable(role = Role.Button) { app.open(AppRoute.VoiceChoice) }
+                            .padding(vertical = 10.dp).testTag("account.voice"),
+                    ) {
+                        Text(name, style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
+                        Text("Change", style = LooreType.sans(15f), color = c.accent)
+                    }
+                }
             }
             // "Background tasks" (#599, web `#background-tasks`): the answer to the both-providers question, changed
             // both ways. Until the user answers nothing is selected (no answer is not a no); the helper says what

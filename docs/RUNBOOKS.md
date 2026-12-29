@@ -927,7 +927,8 @@ reference, the streamed voice reply and the announcement and refusal clips
 fail unless production runs another engine. `TTS_ENGINE` chooses the engine
 for all of them; speech stays OpenAI's for everyone with the first two. The
 third, `elevenlabs`, and the fourth, `azure`, send the texts to another
-company: read "Switching to ElevenLabs" or "Switching to Azure" below first.
+company: read "Switching to ElevenLabs" or "Switching to Microsoft's voice"
+below first.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -1026,13 +1027,12 @@ the provider's terms for this use are settled.
    `HTTP 429` at the end, after five waits: the plan allows too few requests
    at the same time.
 
-### Switching to Azure (A.238)
+### Switching to Microsoft's voice (A.238)
 
 What it does and what nobody has tried yet: [SPEECH-AZURE.md](SPEECH-AZURE.md).
-**The engine has never spoken with the real service**, so step 2 comes before
-any server. **Not in production before people have been told** who gets the
-texts (the privacy page, and the sentences in the web and phone apps that name
-OpenAI for reading aloud).
+**Not in production before people have been told** who gets the texts (the
+privacy page, and the sentences in the web and phone apps that name OpenAI for
+reading aloud).
 
 1. In the Azure portal: a "Speech" resource in Germany West Central, tier S0
    (the free tier F0 is enough for step 2, but only the paid tier's sound may
@@ -1046,11 +1046,13 @@ OpenAI for reading aloud).
    import os, wave
    from backend.utils import azure_speech as az
    speaker = az.Speaker(os.environ["AZURE_SPEECH_KEY"], "germanywestcentral",
-                        "en-US-AvaMultilingualNeural")
+                        "de-DE-SeraphinaMultilingualNeural")
    for n, text in enumerate((
            "I hear you. You wrote it down in Loore, and that was enough.",
            "Rozumím ti. Zapsala sis to v Loore a na dnešek to stačilo.",
-           "Rozumiem ti. Zapísala si si to v Loore a na dnešok to stačilo.")):
+           "Rozumiem ti. Zapísala si si to v Loore a na dnešok to stačilo.",
+           "I hear you. You wrote: “Někde u starého mostu mě přešel strach "
+           "z odchodu.” What made you sure?")):
        reading = speaker.speak(text)
        with wave.open(f"azure-{n}.wav", "wb") as f:
            f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000)
@@ -1060,24 +1062,36 @@ OpenAI for reading aloud).
    ```
 
    Listen to the beginning of each file, and to how "Loore" is said.
-3. In the server's environment file, for the web server and the workers, on
-   staging first:
+3. **Only when the code with this engine is deployed and runs** (older code
+   doesn't start with `TTS_ENGINE=azure`): in the server's environment file,
+   for the web server and the workers, on staging first:
 
    ```bash
    TTS_ENGINE=azure
    AZURE_SPEECH_KEY=...
    # optional, these are the defaults:
    AZURE_SPEECH_REGION=germanywestcentral
-   TTS_AZURE_VOICE=en-US-AvaMultilingualNeural
+   TTS_AZURE_VOICE=de-DE-SeraphinaMultilingualNeural
    ```
 
-4. Restart the web and worker services (or deploy). A wrong name or a missing
-   key stops the app at its start and names the setting.
+4. Restart the web and worker services. A wrong name or a missing key stops
+   the app at its start and names the setting.
 5. Check: make one spoken reply and one long reading in the language of most
-   entries. The worker's log shows `Azure speech <request id>: N chars, S s of
-   audio, first audio ...` per part; the admin's spending shows an amount for
+   entries. The worker's log shows `Azure speech: N chars, S s of audio,
+   first audio ...` per part; the admin's spending shows an amount for
    Azure.
-6. When speech fails, `Azure speech failed after ...` in the log carries the
+6. So that people can choose their own voice (A.259), make the samples once,
+   on the server, with its key. Until then there is no choice, and everybody
+   hears the default:
+
+   ```bash
+   flask voice-samples          # what is missing, and the price
+   flask voice-samples --make   # 0.42 dollars, about 0.48 billed; 115 requests
+   ```
+
+   `Azure refused the voice ...` in the log or in Sentry later on: Microsoft
+   took a voice away. Remove its line from `backend/utils/speech_voices.json`.
+7. When speech fails, `Azure speech failed after ...` in the log carries the
    status. `wrong_key_or_region (HTTP 401)`: the key belongs to another
    region. `bad_request (HTTP 400)`: the voice's name, or a sign the service
    does not take. `too_many_requests (HTTP 429)` after five waits: the service
@@ -1086,9 +1100,15 @@ OpenAI for reading aloud).
 
 ### Switching back
 
-From ElevenLabs or Azure: set `TTS_ENGINE` to another engine and restart. From
-the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE` (or set
-`speech`) and restart the web and worker services. Audio made with the realtime engine stays and
+From ElevenLabs: set `TTS_ENGINE` to another engine and restart.
+
+From Microsoft's voice: set `TTS_ENGINE` to another engine and restart the web
+and worker services; the key can stay. What Microsoft's voice has read stays
+and plays. **Do this before going back to code from before this engine**: with
+`TTS_ENGINE=azure` that code refuses to start.
+
+From the Realtime API, before 2027-01-06 only: remove `TTS_ENGINE` (or set
+`speech`) and restart both. Audio made with the realtime engine stays and
 plays; a run retried after switching back makes its parts again with the
 Speech API engine. After 2027-01-06 the Speech API engine fails every
 call; switch the realtime model or voice instead.

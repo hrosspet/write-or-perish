@@ -9,7 +9,7 @@ from backend.extensions import db
 from backend.utils.encryption import (
     encrypt_content, decrypt_content, dek_of, encrypt_with_dek,
     is_encrypted, is_encryption_enabled)
-from backend.utils import tool_record
+from backend.utils import language_marks, tool_record
 from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
 logger = logging.getLogger(__name__)
@@ -216,6 +216,11 @@ class User(db.Model, UserMixin):
     # back on 2026" for good. NULL = never closed. The page stays in the
     # menu.
     year_line_closed_at = db.Column(db.DateTime, nullable=True)
+
+    # The voice this person hears (A.259): an id from
+    # utils/speech_voices.json. NULL = the server's default, also when that
+    # changes later; an id no longer on the list reads in the default too.
+    speech_voice = db.Column(db.String(64), nullable=True)
 
     # IANA timezone name (e.g. "Europe/Prague") captured from the browser via
     # Intl.DateTimeFormat().resolvedOptions().timeZone. Used to render absolute
@@ -1604,7 +1609,16 @@ class Node(db.Model):
         self._held_content = text
 
     def get_content(self) -> str:
-        """Get decrypted content. Resolves from linked UserPrompt if set."""
+        """The text as people see it: decrypted, without its language marks
+        (utils/language_marks). Whatever stores a changed version of it
+        starts from ``get_raw_content`` or uses ``language_marks.carried``,
+        or the entry loses its marks."""
+        return language_marks.visible(self.get_raw_content())
+
+    def get_raw_content(self) -> str:
+        """Get decrypted content, with its language marks: only for the edit
+        window, the model that reads the thread, the voice and the person's
+        own download. Resolves from linked UserPrompt if set."""
         held = getattr(self, "_held_content", None)
         if held is not None:
             return held
@@ -1919,7 +1933,7 @@ class NodeVersion(db.Model):
         self.content = encrypt_content(plaintext)
 
     def get_content(self) -> str:
-        """Get decrypted content."""
+        """Get decrypted content, with its language marks."""
         return decrypt_content(self.content)
 
 class Draft(db.Model):

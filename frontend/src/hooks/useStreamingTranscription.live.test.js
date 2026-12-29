@@ -29,6 +29,9 @@ const SOUND = { echoCancellation: true };
 const recorders = [];
 let asked;
 let tracks;
+// Another one in every test: a page has one sender for each recording.
+let session;
+let sessions = 0;
 
 class FakeRecorder {
   static isTypeSupported(type) { return type.startsWith('audio/webm'); }
@@ -73,6 +76,8 @@ const chunks = () => mockPost.mock.calls.filter(([url]) => /audio-chunk$/.test(u
   .map(([, form]) => [form.get('chunk_index'), form.get('store_only')]);
 
 beforeEach(() => {
+  sessions += 1;
+  session = `s${sessions}`;
   recorders.length = 0;
   asked = [];
   tracks = [];
@@ -80,7 +85,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   [mockPost, mockGet, mockDelete, mockAddToast].forEach((mock) => mock.mockReset());
   mockPost.mockImplementation((url) => Promise.resolve({
-    data: url === '/drafts/streaming/init' ? { draft_id: 7, session_id: 's1' } : {},
+    data: url === '/drafts/streaming/init' ? { draft_id: 7, session_id: session } : {},
   }));
   mockGet.mockImplementation(() => new Promise(() => {}));
   global.MediaRecorder = FakeRecorder;
@@ -111,7 +116,7 @@ test('it asks for the microphone as the conversation needs it, and gives it its 
   const { records, along } = await record();
   expect(records).toBe(true);
   expect(asked).toEqual([{ audio: SOUND }]);
-  expect(along.session()).toBe('s1');
+  expect(along.session()).toBe(session);
   expect(along.stream().getTracks()).toEqual([tracks[0]]);
 });
 
@@ -243,7 +248,7 @@ test('Stop answered in the thread: nothing is finalized, released or reported', 
   expect(result.current.sessionState).toBe('idle');
   unmount();
   expect(mockPost.mock.calls.map(([url]) => url)).toEqual([
-    '/drafts/streaming/init', '/drafts/streaming/s1/audio-chunk']);
+    '/drafts/streaming/init', `/drafts/streaming/${session}/audio-chunk`]);
   expect(navigator.sendBeacon).not.toHaveBeenCalled();
   expect(onError).not.toHaveBeenCalled();
   expect(onComplete).not.toHaveBeenCalled();
@@ -253,7 +258,7 @@ test('a chunk refused after Stop, because its answer ended the session, is no er
   const onError = jest.fn();
   mockPost.mockImplementation((url) => {
     if (url === '/drafts/streaming/init') {
-      return Promise.resolve({ data: { draft_id: 7, session_id: 's1' } });
+      return Promise.resolve({ data: { draft_id: 7, session_id: session } });
     }
     return Promise.reject(Object.assign(new Error('ended'), {
       response: { status: 400, data: { code: 'session_not_recording' } },
@@ -273,7 +278,7 @@ const refusing = ({ finalize, chunk = 'session_not_active' }) => (url) => {
     Object.assign(new Error('refused'), { response: { status, data } }));
   if (/audio-chunk$/.test(url)) return refused(400, { code: chunk });
   if (/finalize$/.test(url)) return refused(finalize, { error: 'x' });
-  return Promise.resolve({ data: { draft_id: 7, session_id: 's1' } });
+  return Promise.resolve({ data: { draft_id: 7, session_id: session } });
 };
 test.each([
   ['its row is there', 400, () => Promise.resolve({
@@ -292,7 +297,7 @@ test.each([
   act(() => { stopped = along.stop(); });
   along.goOn({ stopped: true });
   await act(async () => { await stopped; await result.current.stopStreaming({ label: 'Voice' }); });
-  expect(mockPost.mock.calls.map(([url]) => url)).toContain('/drafts/streaming/s1/finalize');
+  expect(mockPost.mock.calls.map(([url]) => url)).toContain(`/drafts/streaming/${session}/finalize`);
   await act(async () => { window.dispatchEvent(new Event('online')); });
   await flush();
   expect(onError).not.toHaveBeenCalled();

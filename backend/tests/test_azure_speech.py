@@ -1,26 +1,27 @@
 """Azure Speech as the engine that makes speech (A.238): TTS_ENGINE=azure.
 
 utils/azure_speech.py and tasks/tts.AzureSpeechEngine against a small
-server on 127.0.0.1 (FakeAzure) that behaves as the 15 requests of the
-listening test of 2026-12-14 and Microsoft's documentation say: it reads
-the SSML as XML, refuses what is none, and sends sound in pieces, as long
-as the text needs. No request leaves this machine, and THE ENGINE HAS NEVER
-SPOKEN WITH THE REAL SERVICE: what is proven here is what Loore does.
+server on 127.0.0.1 (FakeAzure) that behaves as the requests of the
+listening tests (2026-12-14, 2026-12-29) and Microsoft's documentation say:
+it reads the SSML as XML, refuses what is none, and sends sound in pieces,
+as long as the text needs. No request leaves this machine, and THE ENGINE
+HAS NEVER SPOKEN WITH THE REAL SERVICE: what is proven here is what Loore
+does.
 
 Covered: what a request carries; that no text can become markup; the
-language given, and by what; one voice for a reply; the name; what is
-billed; which errors are tried once more, which wait and which fail at
-once; the checks of the sound; the ten minutes; None and a deletion before
-every request, the spending limit at a job's start only; a live call; the
-whole job.
+language given, and by what; one voice for a reply; standard and HD voices
+and their prices; the name; what is billed; which errors are tried once
+more, which wait and which fail at once; the checks of the sound; the ten
+minutes; None and a deletion before every request, the spending limit at a
+job's start only; a live call; the whole job.
 """
+import itertools
 import logging
 import re
 import shutil
 import subprocess
 import sys
 import threading
-import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock
@@ -29,14 +30,16 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 
-from backend.tests.test_elevenlabs_speech import (  # noqa: F401
-    RATE, Clock, _hostile_lines, _set, sound)
+from backend.tests.growth import grows_evenly
 from backend.tests.test_speech_engine_switch import (  # noqa: F401
     Config, _db, _node, _rows, _settings, alice, app, tts, RealAudioSegment)
+from backend.tests.test_speech_parts import (
+    Clock, _hostile_lines, _set, sound)
 from backend.utils import azure_speech as az
 from backend.utils import text_language
 
-AVA = "en-US-AvaMultilingualNeural"
+VOICE = "de-DE-SeraphinaMultilingualNeural"
+HD = "en-US-Nova:DragonHDLatestNeural"
 ANTONIN = "cs-CZ-AntoninNeural"
 EN = "The river was louder than the gauge said, and you wrote that down."
 CS = "Řeka byla hlasitější, než tvrdil vodočet, a ty sis to zapsala."
@@ -55,14 +58,25 @@ class Request:
         self.path, self.headers, self.body = path, headers, body
         self.speak = ElementTree.fromstring(body)
         (self.voice,) = self.speak
-        self.lang = None
-        inside = list(self.voice)
-        if inside:
-            (element,) = inside
+        # [(language, its words)], and the one language of a text in one.
+        # The service reads one sentence in one language: in a text with
+        # two, each <lang> is alone in an <s>.
+        self.passages = []
+        sentences = self.voice.findall(SYNTHESIS + "s")
+        assert len(sentences) in (0, len(self.voice))
+        assert len(sentences) != 1
+        for sentence in sentences or [self.voice] * len(self.voice):
+            (element,) = sentence
             assert element.tag == SYNTHESIS + "lang"
-            assert not list(element) and not self.voice.text
-            self.lang = element.get(XML_LANG)
-        self.text = "".join(self.voice.itertext())
+            assert not list(element) and not element.tail
+            assert not self.voice.text and re.search(r"\w", element.text)
+            assert not sentences or element.text == element.text.strip()
+            assert not (sentence is not self.voice and sentence.tail)
+            self.passages.append((element.get(XML_LANG), element.text))
+        langs = [lang for lang, _again in itertools.groupby(
+            lang for lang, _text in self.passages)]
+        self.lang = langs[0] if len(langs) == 1 else langs or None
+        self.text = " ".join(self.voice.itertext())
 
     @property
     def billed(self):
@@ -142,7 +156,6 @@ class FakeAzure:
                sound(2.0) if answer == "broken" else answer)
         http.send_response(200)
         http.send_header("Content-Type", "audio/basic")
-        http.send_header("X-RequestId", f"req{len(self.requests)}")
         http.send_header("Transfer-Encoding", "chunked")
         http.end_headers()
         try:
@@ -173,7 +186,7 @@ def azure():
 def speaker():
     made = []
 
-    def make(server, voice=AVA, **kw):
+    def make(server, voice=VOICE, **kw):
         clock = Clock()
         kw.setdefault("clock", clock)
         kw.setdefault("sleep", clock.sleep)
@@ -213,19 +226,18 @@ def test_a_request_carries_the_text_its_language_and_the_voice_only(
         "raw-24khz-16bit-mono-pcm")
     assert request.headers["User-Agent"] == "Loore"
     assert (request.voice.get("name"), request.lang, request.text) == (
-        AVA, "cs-CZ", CS)
+        VOICE, "cs-CZ", CS)
     # Nothing else in it, and only what HTTP itself needs around it.
     assert set(h.lower() for h in request.headers) == {
         "host", "accept", "accept-encoding", "connection", "user-agent",
         "ocp-apim-subscription-key", "content-type", "content-length",
         "x-microsoft-outputformat"}
-    assert reading.request_id == "req1"
     assert reading.seconds == pytest.approx(az.expected_seconds(CS) + 0.5,
                                             abs=0.1)
 
 
 def test_the_address_is_the_regions():
-    s = az.Speaker("key-1", "germanywestcentral", AVA)
+    s = az.Speaker("key-1", "germanywestcentral", VOICE)
     assert str(s._http.base_url).rstrip("/") == (
         "https://germanywestcentral.tts.speech.microsoft.com")
     s.close()
@@ -299,7 +311,7 @@ def test_the_name_is_written_as_it_is_said(azure, speaker, text, said):
 
 def test_every_language_found_is_one_the_voice_can_be_given():
     assert text_language.LOCALES <= az.LOCALES
-    assert len(az.LOCALES) == 91
+    assert len(az.LOCALES) == 90
 
 
 def test_a_part_is_given_its_own_language_and_the_voice_stays(azure, speaker):
@@ -309,7 +321,7 @@ def test_a_part_is_given_its_own_language_and_the_voice_stays(azure, speaker):
         s.speak(text)
     assert [r.lang for r in server.requests] == [
         "en-US", "cs-CZ", "sk-SK", "ja-JP"]
-    assert {r.voice.get("name") for r in server.requests} == {AVA}
+    assert {r.voice.get("name") for r in server.requests} == {VOICE}
 
 
 def test_a_part_that_does_not_show_its_language_gets_the_whole_replys(
@@ -322,27 +334,149 @@ def test_a_part_that_does_not_show_its_language_gets_the_whole_replys(
     assert server.requests[0].lang == "cs-CZ"
 
 
+LONG_SK = " ".join([SK] * 3)
+
+
 def test_then_the_parts_before_then_what_stands_before_the_reply(
         azure, speaker):
     server = azure()
     asked = []
 
     def earlier():
-        for text in ("OK.", SK, EN):
+        for text in ("OK.", LONG_SK, EN):
             asked.append(text)
             yield text
     s = speaker(server)
     s.reply_text, s.earlier_texts = (lambda: "OK."), earlier
     s.speak("OK.")
     # Read one at a time, and no further than needed.
-    assert server.requests[-1].lang == "sk-SK" and asked == ["OK.", SK]
+    assert server.requests[-1].lang == "sk-SK" and asked == ["OK.", LONG_SK]
+    s.reply_text = lambda: " ".join(("OK.", CS, CS, "OK."))
     s.speak(CS)
     s.speak("OK.")
-    assert server.requests[-1].lang == "cs-CZ" and asked == ["OK.", SK]
+    assert server.requests[-1].lang == "cs-CZ" and asked == ["OK.", LONG_SK]
+
+
+LONG_CS = " ".join([
+    "Dneska jsem se vzbudila v pět a už neusnula.",
+    "Celý den pršelo a mně to vůbec nevadilo.",
+    "Večer přišla máma a povídaly jsme si."])
+LONG_EN = " ".join([
+    "I woke up at five and did not fall asleep again.",
+    "It rained all day and I did not mind.",
+    "In the evening my mother came and we talked."])
+# Alone it is Galician: every word but one is.
+DREAM = "Ten sen se vrací."
+
+
+@pytest.mark.parametrize("reply, earlier, locale", [
+    (DREAM, [LONG_CS], "cs-CZ"),
+    # A short entry before it is no surer: what stands before that one says.
+    (DREAM, [DREAM, "Ano.", LONG_CS], "cs-CZ"),
+    ("Take a deep breath.", [LONG_EN], "en-US"),
+    # Clearly another language than the conversation's.
+    ("What do you think it is telling you?", [LONG_CS], "en-US"),
+    ("That sounds like a lot. What do you need now?", [LONG_CS], "en-US"),
+    (CS, [LONG_EN], "cs-CZ"),
+    (LONG_EN, [LONG_CS], "en-US"),
+])
+def test_a_short_reply_has_its_conversations_language(azure, speaker, reply,
+                                                      earlier, locale):
+    """One or two sentences leave it only on the evidence that a sentence
+    inside a text needs."""
+    server = azure()
+    s = speaker(server)
+    s.reply_text, s.earlier_texts = (lambda: reply), lambda: iter(earlier)
+    s.speak(reply)
+    (request,) = server.requests
+    assert request.lang == request.speak.get(XML_LANG) == locale
+
+
+MOSTLY_EN = """## What stayed
+
+You named one thing you would like to keep.
+
+Každé ráno si chceš na chvíli sednout ke stromu.
+
+- no phone
+- a cup of tea
+- ten minutes 🌿
+
+Shall we start tomorrow?"""
+MOSTLY_CS = """## Co zůstalo
+
+Pojmenovala sis jednu věc, kterou si chceš nechat.
+
+I want to sit by the tree for a while every morning.
+
+- žádný telefon
+- hrnek čaje
+- deset minut 🌿
+
+Začneme zítra?"""
+
+
+@pytest.mark.parametrize("earlier", [None, LONG_CS, LONG_EN])
+@pytest.mark.parametrize("text, most, line", [
+    (MOSTLY_EN, "en-US", "Každé ráno si chceš na chvíli sednout ke stromu."),
+    (MOSTLY_CS, "cs-CZ",
+     "I want to sit by the tree for a while every morning.")])
+def test_a_mixed_text_has_the_language_of_most_of_it(azure, speaker, text,
+                                                     most, line, earlier):
+    """Its headings and short lines too, whatever the conversation's."""
+    server = azure()
+    s = speaker(server)
+    if earlier:
+        s.earlier_texts = lambda: iter([earlier])
+    s.speak(text)
+    (request,) = server.requests
+    assert request.speak.get(XML_LANG) == most
+    assert [(its == most, words.strip()) for its, words in request.passages
+            if its != most] == [(False, line)]
+
+
+@pytest.mark.parametrize("earlier, locale", [
+    (None, "en-US"), (LONG_CS, "cs-CZ"), (LONG_EN, "en-US"),
+    # A third language decides nothing.
+    (JA * 3, "en-US")])
+def test_two_languages_in_equal_parts(azure, speaker, earlier, locale):
+    """The conversation's, or the first sentence's."""
+    text = f"{EN} {CS} {EN[:-1]}! {CS[:-1]}!"
+    server = azure()
+    s = speaker(server)
+    if earlier:
+        s.earlier_texts = lambda: iter([earlier])
+    s.speak(text)
+    (request,) = server.requests
+    assert request.speak.get(XML_LANG) == locale
+    assert {its for its, _words in request.passages} == {"en-US", "cs-CZ"}
+
+
+def test_a_short_part_has_its_replys_language(azure, speaker):
+    server = azure()
+    s = speaker(server)
+    s.reply_text = lambda: f"{LONG_CS} {DREAM} What does it mean for you?"
+    s.earlier_texts = lambda: iter([LONG_EN])
+    for part in (LONG_CS, DREAM, "What does it mean for you?"):
+        s.speak(part)
+    assert [r.lang for r in server.requests] == ["cs-CZ", "cs-CZ", "en-US"]
+
+
+def test_the_next_reply_asks_its_own_conversation(azure, speaker):
+    """A Voice turn of several replies has one speaker."""
+    server = azure()
+    s = speaker(server)
+    for earlier in (LONG_CS, LONG_EN):
+        s.reply_text, s.earlier_texts = (
+            lambda: "OK."), lambda text=earlier: iter([text])
+        s.speak("OK.")
+        s._language = None
+    assert [r.lang for r in server.requests] == ["cs-CZ", "en-US"]
 
 
 def test_when_nothing_shows_it_the_voice_finds_it_itself(azure, speaker):
-    """The request of the listening test: no <lang>."""
+    """The request of the listening test: no <lang>, and English as the
+    body's language, also for a voice at home in German."""
     server = azure()
     speaker(server).speak("OK.")
     (request,) = server.requests
@@ -369,14 +503,14 @@ def test_the_voice_changes_only_for_what_it_cannot_say(azure, speaker):
     for part in (CS, EN, CS):
         s.speak(part)
     assert [(r.voice.get("name"), r.lang) for r in server.requests] == [
-        (ANTONIN, None), (AVA, "en-US"), (ANTONIN, None)]
-    # The other way round there is no reason: Ava can say Czech.
+        (ANTONIN, None), (VOICE, "en-US"), (ANTONIN, None)]
+    # The other way round there is no reason: Seraphina can say Czech.
     s = speaker(server, voices={"cs": ANTONIN})
     s.reply_text = lambda: " ".join((EN, EN, EN, CS))
     s.speak(EN)
     s.speak(CS)
     assert [(r.voice.get("name"), r.lang) for r in server.requests[3:]] == [
-        (AVA, "en-US"), (AVA, "cs-CZ")]
+        (VOICE, "en-US"), (VOICE, "cs-CZ")]
 
 
 @pytest.mark.parametrize("setting, voices", [
@@ -384,9 +518,195 @@ def test_the_voice_changes_only_for_what_it_cannot_say(azure, speaker):
     ("cs=cs-CZ-AntoninNeural, sk = sk-SK-LukasNeural",
      {"cs": ANTONIN, "sk": "sk-SK-LukasNeural"}),
     ("de=en-US-AndrewMultilingualNeural",
-     {"de": "en-US-AndrewMultilingualNeural"})])
+     {"de": "en-US-AndrewMultilingualNeural"}),
+    ("sk=" + HD, {"sk": HD})])
 def test_the_setting_for_single_languages(setting, voices):
     assert az.parse_voices(setting) == voices
+
+
+# ── HD voices ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name, voice", [
+    (VOICE, True), (HD, True), ("cs-CZ-AntoninNeural", True),
+    ("en-US-Andrew:DragonHDOmniLatestNeural", True),
+    ("zh-CN-Xiaoyue:DragonHDOmniLatestNeural", True),
+    # A preview, and a kind that reads a few languages only.
+    ("en-US-Ava:DragonHDV3Neural", False),
+    ("en-US-Tiana:DragonHDFlashLatestNeural", False),
+    ("en-US-Nova:Neural", False), ("en-US-Nova:DragonHDLatest", False),
+    ("en-US-:DragonHDLatestNeural", False), ("Nova", False), ("", False),
+    ("en-US-Nova:DragonHDLatestNeural'><x/>", False), (None, False)])
+def test_what_is_the_name_of_a_voice(name, voice):
+    assert az.is_voice(name) is voice
+
+
+def test_an_hd_voice_is_told_the_language_as_the_others_are(azure, speaker):
+    """As the listening test of 2026-12-29 asked four HD voices for a Czech
+    text."""
+    server = azure()
+    s = speaker(server, voice=HD)
+    for text in (CS, SK, EN):
+        s.speak(text)
+    assert [(r.voice.get("name"), r.lang, r.speak.get(XML_LANG))
+            for r in server.requests] == [
+        (HD, "cs-CZ", "cs-CZ"), (HD, "sk-SK", "sk-SK"), (HD, "en-US", "en-US")]
+
+
+# ── A sentence in another language ──────────────────────────────────────
+
+WALK = ("That walk by the river after the rain sounds like it gave you room "
+        "to breathe.")
+BRIDGE = "Někde u starého mostu mě přešel strach z odchodu."
+MIXED = [
+    # The two texts heard on 2026-12-29, marked as in the requests that read
+    # "You wrote:" and "Píšeš:" in their own languages.
+    (f"{WALK} You wrote: “{BRIDGE}” What made you sure it was time to go?",
+     [("en-US", WALK), ("en-US", "You wrote:"), ("cs-CZ", f"“{BRIDGE}”"),
+      ("en-US", "What made you sure it was time to go?")]),
+    ("Ta procházka podél řeky zní, jako by ti dala prostor se nadechnout. "
+     "Píšeš: „Somewhere by the old bridge I stopped being afraid of "
+     "leaving.“ Co tě tam venku přesvědčilo nejvíc?",
+     [("cs-CZ", "Ta procházka podél řeky zní, jako by ti dala prostor se "
+       "nadechnout."), ("cs-CZ", "Píšeš:"),
+      ("en-US", "„Somewhere by the old bridge I stopped being afraid of "
+       "leaving.“"), ("cs-CZ", "Co tě tam venku přesvědčilo nejvíc?")]),
+    # A quotation inside a sentence, and what stands right behind it.
+    (f"{WALK} Your line (“{BRIDGE}”), and the day after it, stayed with me.",
+     [("en-US", WALK), ("en-US", "Your line,"), ("cs-CZ", f"“{BRIDGE}”,"),
+      ("en-US", "and the day after it, stayed with me.")]),
+    (f"You wrote: “{BRIDGE}”", [("en-US", "You wrote:"),
+                                ("cs-CZ", f"“{BRIDGE}”")]),
+    # A quotation that isn't marked as one.
+    (f"{WALK}\n\nYou wrote:\n\n> {BRIDGE}\n\nWhat made you sure?",
+     [("en-US", WALK), ("en-US", "You wrote:"), ("cs-CZ", BRIDGE),
+      ("en-US", "What made you sure?")]),
+    # The name as each language says it, and signs that mean something.
+    (f"{WALK} She wrote in Loore: “V Loore <tu> byla & řeka klidná, "
+     "když jsme tam přišli.”",
+     [("en-US", WALK), ("en-US", "She wrote in Lore:"),
+      ("cs-CZ", "“V Lór tu byla & řeka klidná, když jsme tam přišli.”")]),
+]
+
+
+@pytest.mark.parametrize("voice", [VOICE, HD])
+@pytest.mark.parametrize("text, passages", MIXED)
+def test_a_passage_in_another_language_is_read_in_it(
+        azure, speaker, voice, text, passages):
+    """In the one request of its part, and with one voice."""
+    server = azure()
+    s = speaker(server, voice=voice)
+    s.reply_text = lambda: f"{text}\n\n{WALK}"
+    reading = s.speak(text)
+    (request,) = server.requests
+    assert request.passages == passages
+    assert request.speak.get(XML_LANG) == passages[0][0]
+    # The marks are billed; the time it may take is that of the words.
+    assert reading.chars == request.billed > len(request.text) + 60
+    assert reading.seconds == pytest.approx(
+        az.expected_seconds(request.text) + 0.5, abs=0.1)
+
+
+@pytest.mark.parametrize("text", [
+    EN, CS, SK, JA, f"{WALK} {EN}\n\n{WALK}", "Karel, Jana, Petr.",
+    "OK.", "Mám ráda „Yesterday“ a taky „Ústí“, ale dnes ne.",
+    # Foreign words in a sentence that aren't quoted.
+    "Možná je to přesně ten fresh start, o kterém mluvíš už od jara.",
+    "設定\n\n" + JA])
+def test_a_text_in_one_language_is_sent_as_it_was(azure, speaker, text):
+    """One <lang> around all of it, or none; no <s>."""
+    server = azure()
+    speaker(server).speak(text)
+    locale = text_language.language_of(text)
+    inner = az.xml_text(text)
+    assert server.requests[0].body.decode() == (
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+        "xmlns:mstts='https://www.w3.org/2001/mstts' "
+        f"xml:lang='{locale or 'en-US'}'><voice name='{VOICE}'>"
+        + (f"<lang xml:lang='{locale}'>{inner}</lang>" if locale else inner)
+        + "</voice></speak>")
+
+
+def test_two_languages_that_hide_each_other_are_both_said(azure, speaker):
+    text = f"{BRIDGE}\n\nWe sat on the steps and it was fun."
+    assert text_language.language_of(text) is None
+    server = azure()
+    speaker(server).speak(text)
+    assert server.requests[0].lang == ["cs-CZ", "en-US"]
+
+
+def test_what_a_part_quotes_does_not_decide_its_language(azure, speaker):
+    server = azure()
+    s = speaker(server)
+    quotation = f"You wrote: “{BRIDGE}”"
+    # Nothing else says it: better the quotation's than none.
+    s.speak(quotation)
+    s.reply_text = lambda: f"{quotation} {EN}"
+    s.speak(quotation)
+    s.speak(f"“{BRIDGE}”")
+    s.speak(f"{EN} “{BRIDGE} {CS}”")
+    assert [(r.speak.get(XML_LANG), r.lang) for r in server.requests] == [
+        ("cs-CZ", "cs-CZ"), ("en-US", ["en-US", "cs-CZ"]),
+        ("en-US", "cs-CZ"), ("en-US", ["en-US", "cs-CZ"])]
+
+
+def test_a_language_the_voice_cannot_say_is_not_asked_for(azure, speaker):
+    text = f"{WALK} You wrote: “{SK}”"
+    server = azure()
+    speaker(server, voice="en-US-JennyMultilingualNeural").speak(text)
+    speaker(server, voice="en-GB-SoniaNeural").speak(text)
+    assert [r.lang for r in server.requests] == ["en-US", None]
+
+
+def test_a_long_text_keeps_its_passages_when_it_is_cut(azure, speaker,
+                                                       monkeypatch):
+    monkeypatch.setattr(az, "REQUEST_SECS", 9.0)
+    text = " ".join([f"{WALK} You wrote: “{BRIDGE} {BRIDGE} {BRIDGE}”"] * 3)
+    server = azure()
+    paid = []
+    speaker(server, on_request=lambda r, a: paid.append(r.chars)).speak(text)
+    assert len(server.requests) > 3
+    assert re.sub(r"\s", "", "".join(r.text for r in server.requests)) == (
+        re.sub(r"\s", "", text))
+    assert paid == [r.billed for r in server.requests]
+    for request in server.requests:
+        for lang, words in request.passages:
+            assert (words.strip(" “”") in " ".join([BRIDGE] * 3)) == (
+                lang == "cs-CZ")
+
+
+@pytest.mark.parametrize("home", ["ja-JP-Nanami:DragonHDLatestNeural",
+                                  "fr-FR-RemyMultilingualNeural"])
+def test_a_voice_says_every_language_whatever_its_home(home):
+    assert all(az._says(home, locale) for locale in text_language.LOCALES)
+
+
+def test_the_two_oldest_voices_say_fewer_languages():
+    for name in ("en-US-JennyMultilingualNeural",
+                 "en-US-RyanMultilingualNeural"):
+        assert az._says(name, "cs-CZ") and not az._says(name, "sk-SK")
+    assert az._says("en-US-Jenny:DragonHDLatestNeural", "sk-SK")
+
+
+@needs_ffmpeg
+def test_each_reading_is_recorded_at_the_price_of_its_voice(
+        azure, switched_on, app, alice, tts, tmp_path):  # noqa: F811
+    """Also in one job: Czech by an HD voice, the rest by the default."""
+    server = azure()
+    switched_on(server, TTS_AZURE_VOICES="cs=" + ANTONIN)
+    app.config["TTS_AZURE_VOICE"] = HD
+    engine = tts.open_speech_engine(None, alice.id)
+    assert engine.model == "azure-neural-hd"
+    for text in (EN, CS):
+        engine.speaker._reply_voice = None      # another reply
+        engine.synthesize(text, tmp_path / "p.mp3")
+    engine.close()
+    assert [r.voice.get("name") for r in server.requests] == [HD, ANTONIN]
+    assert [(r.model_id, r.cost_microdollars) for r in _rows()] == [
+        ("azure-neural-hd", server.requests[0].billed * 22),
+        ("azure-neural", server.requests[1].billed * 15)]
+    from backend.utils.spend import get_month_spend_microdollars as spend
+    assert spend(app.config, provider="azure") == sum(
+        r.cost_microdollars for r in _rows())
 
 
 # ── The sound ───────────────────────────────────────────────────────────
@@ -572,12 +892,12 @@ def test_pieces_lose_nothing(text):
 
 @pytest.mark.parametrize("what", sorted(_hostile_lines(0)))
 def test_the_time_grows_with_the_text(what):
-    line = _hostile_lines(5000)[what]
-    started = time.perf_counter()
-    text = az.plain_text(line)
-    az.pieces(az.say_name(text, text_language.language_of(text)))
-    az.ssml(text, AVA, "en-US")
-    assert time.perf_counter() - started < 1.0
+    def read(line):
+        text = az.plain_text(line)
+        said = az.in_languages(text, VOICE, text_language.language_of(text))[1]
+        for one in az.requests_of(said):
+            az.ssml(one, VOICE, "en-US")
+    grows_evenly(read, lambda n: _hostile_lines(n)[what], 2000)
 
 
 # ── What is decided while a text is read ────────────────────────────────
@@ -710,7 +1030,7 @@ def test_a_voice_reply_is_spoken_to_its_end_at_the_spending_limit(
 
 def test_a_part_is_given_up_when_the_person_speaks(
         azure, switched_on, alice, tts, tmp_path):  # noqa: F811
-    from backend.utils.elevenlabs_speech import SpeechGivenUp
+    from backend.utils.speech_parts import SpeechGivenUp
     asked = []
     server = azure()
     switched_on(server)
@@ -766,15 +1086,19 @@ def test_every_request_the_service_took_is_paid(
     total = sum(r.cost_microdollars for r in _rows())
     assert spend(app.config) == spend(app.config, provider="azure") == total
     assert spend(app.config, provider="openai") == 0
-    assert spend(app.config, provider="elevenlabs") == 0
 
 
 def test_the_price(app):  # noqa: F811
     from backend.utils.cost import (
         calculate_azure_speech_cost_microdollars as cost)
     assert cost("azure-neural", 1_000_000) == 15_000_000
+    assert cost("azure-neural-hd", 1_000_000) == 22_000_000
+    # A price of one's own is one kind of voice's.
     app.config["TTS_AZURE_USD_PER_1M_CHARS"] = 12.0
     assert cost("azure-neural", 1000) == 12_000
+    assert cost("azure-neural-hd", 1000) == 22_000
+    app.config["TTS_AZURE_HD_USD_PER_1M_CHARS"] = 20.0
+    assert cost("azure-neural-hd", 1000) == 20_000
     with pytest.raises(KeyError):
         cost("azure-other", 10)
 
@@ -798,13 +1122,16 @@ def test_the_setting_picks_the_engine_and_its_voices(app, tts):  # noqa: F811
     engine = tts.open_speech_engine("sk-openai")
     assert isinstance(engine, tts.AzureSpeechEngine)
     engine.close()
-    assert tts.speech_settings() == ("azure", "azure-neural", AVA)
+    assert tts.speech_settings() == ("azure", "azure-neural", VOICE)
     digests = [tts.tts_chunk_digest("Some text.", False)]
     app.config["TTS_AZURE_VOICES"] = "cs=" + ANTONIN
     digests.append(tts.tts_chunk_digest("Some text.", False))
     app.config["TTS_AZURE_VOICE"] = "en-US-AndrewMultilingualNeural"
     digests.append(tts.tts_chunk_digest("Some text.", False))
-    assert len(set(digests)) == 3
+    app.config.update(TTS_AZURE_VOICE=HD, TTS_AZURE_VOICES="")
+    assert tts.speech_settings() == ("azure", "azure-neural-hd", HD)
+    digests.append(tts.tts_chunk_digest("Some text.", False))
+    assert len(set(digests)) == 4
     from backend.utils.audio_processing import speech_rates
     assert speech_rates().gen_chars_per_sec == 106.0
 
@@ -851,7 +1178,7 @@ def test_an_entry_is_read_from_its_chapters_to_the_joined_file(
     assert {c.section_title for c in chunks} == {"Řeka", "Marit"}
     assert text_language.language_of(server.requests[0].text) is None
     assert {(r.voice.get("name"), r.lang) for r in server.requests} == {
-        (AVA, "cs-CZ")}
+        (VOICE, "cs-CZ")}
     whole = RealAudioSegment.from_file(
         str(app.audio_root / f"user/{alice.id}/node/{node.id}/tts.mp3"))
     assert len(whole) / 1000 == pytest.approx(
