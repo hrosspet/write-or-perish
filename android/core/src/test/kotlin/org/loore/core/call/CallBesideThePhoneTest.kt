@@ -310,6 +310,25 @@ class CallBesideThePhoneTest {
         assertEquals("the server knows where", 1, networks[0].arrived.count { it.first == CallPath.STOP })
     }
 
+    /** Stop while a phone call has the sound: nothing waits for the end of that call. */
+    @Test
+    fun stopDuringAPhoneCall() {
+        for (isHeard in listOf(false, true)) {
+            goLive(node = 7)
+            sayASentenceAndLetLooreSpeak()
+            if (isHeard) looreIsHeard(200.0)
+            phone.onTaken!!(true)
+            time.pass(300.0)
+            assertTrue(call.stop())
+            assertFalse(call.isSayingLast)
+            assertEquals("stopped", phone.sound.state)
+            time.pass(5000.0)
+            assertEquals("heard already: $isHeard", CallOver.Ended(CallEndReason.STOPPED), outcomes.last().how)
+            assertFalse(phone.isOpen)
+        }
+        assertEquals(2, outcomes.size)
+    }
+
     /** A phone call during it: it waits, and goes on without the microphone. */
     @Test
     fun aPhoneCallWhileTheLastAnswerIsSaid() {

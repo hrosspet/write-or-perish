@@ -138,8 +138,8 @@ sealed interface CallEvent {
     data class Heard(val replyId: Int, val index: Int) : CallEvent
 
     /**
-     * The person presses Stop. [atOnce]: the phone ends it (three minutes in a phone call);
-     * nobody waits for an answer that has only just begun.
+     * The person presses Stop. [atOnce]: a phone call has the sound, or has had it for three
+     * minutes; nobody waits for an answer that has only just begun.
      */
     data class Stop(val atOnce: Boolean = false) : CallEvent
 

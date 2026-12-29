@@ -358,7 +358,8 @@ class CallController(
 
     override fun stop(): Boolean {
         val session = session ?: return false
-        session.stop()
+        // In a phone call nobody waits for an answer that has just begun: it can't be heard.
+        session.stop(atOnce = now.held != null)
         return true
     }
 
