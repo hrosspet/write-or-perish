@@ -194,7 +194,9 @@ test('spoken over after a while: the server hears how far, and its changes are a
 test('Stop while Loore thinks on: that answer is handed over, and the recording closed', async () => {
   await say('Think harder about it.');
   reply({ type: 'text', replyId: 12, text: 'Give me a moment.' });
-  reply({ type: 'part', replyId: 12, index: 0, url: '/a', seconds: 1, text: 'Give me a moment.' });
+  reply({
+    type: 'part', replyId: 12, index: 0, url: '/a', node_id: 12, seconds: 1, text: 'Give me a moment.',
+  });
   voice.onSounding(12);
   await frames(quiet, 1000);
   voice.onHeard(12, 0);
@@ -205,7 +207,8 @@ test('Stop while Loore thinks on: that answer is handed over, and the recording 
   expect(stopReply).not.toHaveBeenCalled();
   expect(sendTurn).toHaveBeenCalledTimes(1);
   expect(over).toEqual([{
-    reason: 'answered', message: null, code: null, node: 12, replyId: 12, entryId: 11, heard: ['/a'],
+    reason: 'answered', message: null, code: null, node: 12, replyId: 12, entryId: 11,
+    heard: [{ node: 12, url: '/a' }],
   }]);
   expect(endCall).toHaveBeenCalledWith(expect.objectContaining({ parentId: 12, text: null }));
 });

@@ -62,6 +62,7 @@ class ReplyView:
                 voice_timing.mark(self.reply_id, "part_sent")
             events.append(("part", {
                 "index": index, "url": chunk.audio_url,
+                "node_id": chunk.node_id,
                 "seconds": chunk.duration,
                 "text": decrypt_content(chunk.spoken_text) or "",
             }, index))

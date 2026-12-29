@@ -862,6 +862,7 @@ class TestReplyStream:
                                                 "done"]
         assert events[0][1] == {"text": "First. Second."}
         assert events[1][1] == {"index": 0, "url": "/media/0.mp3",
+                                "node_id": reply.id,
                                 "seconds": 1.5, "text": "First."}
         assert events[3][1] == {"text": "First. Second.",
                                 "parent_id": reply.id, "speech": True}

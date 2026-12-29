@@ -212,7 +212,7 @@ const REFUSED_STREAMS = 20;
 
 /**
  * Follows a reply as it is written and spoken. Events: text {text}, part
- * {index, url, seconds, text}, listening, done, failed {error}. The browser
+ * {index, url, node_id, seconds, text}, listening, done, failed {error}. The browser
  * opens a broken stream again by itself, and the server then tells
  * everything from the start; what is known already changes nothing.
  * Returns the function that stops following.

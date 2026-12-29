@@ -175,7 +175,7 @@ The first reflection is live too, before the free period starts and after it (Pe
   - `recording: true`: the live words were not usable and the entry's recording follows. The entry is made with the words there are (`text` may be empty), without a reply: `reply_id` is null. The reply starts with the recording's words, see below. Only such an entry's recording is transcribed, once for each turn that said so. Together with `replaces` (they went on, and the live words are still missing) what the entry says stays, whether `text` repeats it or not, and the entry's recording is sent again from its beginning.
 - `GET /reply/<reply_id>` server-sent events. One stream covers the whole answer, also when Loore looks something up in between:
   - `text` `{text}`: the reply so far, always the whole text that is said; a proposal at its end is not in it.
-  - `part` `{index, url, seconds, text}`: as soon as a part of the speech is ready; `text` is what is said in it.
+  - `part` `{index, url, node_id, seconds, text}`: as soon as a part of the speech is ready; `text` is what is said in it.
   - `listening` `{until_stop?}`: not finished yet, nothing is said; the reply is gone. `until_stop: true`: they asked Loore only to listen.
   - `done` `{text, parent_id, speech}`: after the last part. `parent_id`: where the next entry goes (the `reply_id` works too). `speech: false`: the sound is missing or not complete, the text is whole.
   - `failed` `{error, parent_id}`. `parent_id`: the reply's last step with words, or the entry when it has none; `reply_id` works too.

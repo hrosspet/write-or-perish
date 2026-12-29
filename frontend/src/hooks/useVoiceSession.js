@@ -187,8 +187,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   const ttsAttemptAtRef = useRef(null);
   const sseDeliveredForNodeRef = useRef(null);
   const restDeliveredForNodeRef = useRef(null);
-  // Sound files of this turn's reply that were played in the live
-  // conversation already, before Stop: they are not played again.
+  // The parts of this turn's reply that were played in the live
+  // conversation already, before Stop ([{node, url}]): they are not played
+  // again.
   const heardLiveRef = useRef([]);
   // Bumped by the recovery watchdog to re-run the TTS-trigger effect after
   // it re-arms ttsTriggeredForNodeRef (llm-status polling has already
@@ -748,7 +749,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // nodes have chunk URLs that differ from the full-file URL.)
       if (restDeliveredForNodeRef.current === llmNodeId) return;
       sseDeliveredForNodeRef.current = llmNodeId;
-      if (heardLiveRef.current.includes(data.audio_url)) return;
+      if (heardLiveRef.current.some((part) => part.url === data.audio_url)) return;
       audioTurnRef.current = turnRef.current;
       awaitingNextNodeRef.current = false;
       if (firstChunkRef.current) {
@@ -1025,6 +1026,12 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // TTS_TRIGGER_WATCHDOG_MS. The endpoint is idempotent (200 if
       // already generated, 202-no-reenqueue if in progress).
       ttsAttemptAtRef.current = Date.now();
+      // Partly heard before Stop: its stream has the parts one by one, and
+      // the whole file would say again what was heard.
+      if (heardLiveRef.current.some((part) => part.node === llmNodeId)) {
+        setTtsGenerating(true);
+        return;
+      }
       const turn = turnRef.current;
       // Await the TTS POST before enabling SSE to avoid the race where
       // the EventSource connects before tts_task_status is set to 'pending'.

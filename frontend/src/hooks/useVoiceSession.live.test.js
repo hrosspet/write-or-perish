@@ -12,8 +12,9 @@ jest.mock('./useLongRecordingWarning', () => {
   return { useLongRecordingWarning: () => ({ armAlertContext }) };
 });
 let mockPolled;
+let mockReply;
 jest.mock('./useAsyncTaskPolling', () => ({
-  useAsyncTaskPolling: (url) => { mockPolled = url; return { data: null, status: 'idle', error: null }; },
+  useAsyncTaskPolling: (url) => { mockPolled = url; return mockReply; },
 }));
 jest.mock('./useLlmTaskWarnings', () => ({ useLlmTaskWarnings: () => {} }));
 let mockSpeech;
@@ -83,6 +84,7 @@ beforeEach(() => {
   records = true;
   mockSession = null;
   mockPolled = null;
+  mockReply = { data: null, status: 'idle', error: null };
   [mockPost, mockAddToast, mockSay, mockAudio.stop, mockAudio.loadAudioQueue].forEach((mock) => mock.mockReset());
   mockPost.mockResolvedValue(STARTED);
   given = {
@@ -187,7 +189,7 @@ test('Stop while Loore thinks on: what it had said aloud is not played again', a
   const result = await recording();
   act(() => result.current.handleStop());
   isOver({
-    reason: 'answered', replyId: 14, entryId: 13, node: 14, heard: ['/moment.mp3'],
+    reason: 'answered', replyId: 14, entryId: 13, node: 14, heard: [{ node: 14, url: '/moment.mp3' }],
   });
   await act(() => mockSpeech.onChunkReady({ audio_url: '/moment.mp3', chunk_index: 0, duration: 1 }));
   expect(mockAudio.loadAudioQueue).not.toHaveBeenCalled();
@@ -195,6 +197,24 @@ test('Stop while Loore thinks on: what it had said aloud is not played again', a
   await act(() => mockSpeech.onChunkReady({ audio_url: '/answer.mp3', chunk_index: 1, duration: 4 }));
   expect(mockAudio.loadAudioQueue.mock.calls.map(([urls]) => urls)).toEqual([['/answer.mp3']]);
   expect(result.current.phase).toBe('playback');
+});
+
+test('and the step it said is written already: its speech is not asked for as a whole', async () => {
+  const result = await recording();
+  mockReply = {
+    data: { node_id: 14, content: 'Give me a moment.', continuation_node_id: 15 }, status: 'completed', error: null,
+  };
+  act(() => result.current.handleStop());
+  isOver({
+    reason: 'answered', replyId: 14, entryId: 13, node: 14, heard: [{ node: 14, url: '/moment.mp3' }],
+  });
+  await flush();
+  expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/call/start']);
+  await act(() => mockSpeech.onChunkReady({ audio_url: '/moment.mp3', chunk_index: 0, duration: 1 }));
+  act(() => mockSpeech.onAllComplete({ continuation_node_id: 15 }));
+  expect(mockPolled).toBe('/nodes/15/llm-status');
+  expect(mockAudio.loadAudioQueue).not.toHaveBeenCalled();
+  expect(result.current.phase).toBe('processing');
 });
 
 test.each([['stopped'], ['close']])('nothing unanswered (%s): the screen for another recording', async (reason) => {
