@@ -206,6 +206,8 @@ final class CallEngine {
     private var promised = false // Loore said it will prepare a change at Stop
     private var plain: CallPlainReason? // why the recording is to go on alone
 
+    private var stopAt: Double? // Stop was pressed then; the answer is said to its end
+
     private var note: String? // what went wrong with the last reply
     private var ending: Ending?
     private var over: CallPicture.Over?
@@ -725,6 +727,19 @@ final class CallEngine {
         ending?.stop = true
     }
 
+    /// Whether Stop is pressed just as Loore begins to speak (or a second time right after
+    /// that).
+    private var isForThisAnswer: Bool {
+        guard let speaking else { return false }
+        return now - (stopAt ?? speaking.soundAt ?? now) < CallRules.stopHeard
+    }
+
+    /// Before Stop is told: whether this answer will be said to its end.
+    var letsAnswerEnd: Bool {
+        now = clock()
+        return over == nil && ending == nil && isForThisAnswer
+    }
+
     private func stopVoice() {
         guard voice else { return }
         voice = false
@@ -842,6 +857,10 @@ final class CallEngine {
 
     private func settle() {
         if over != nil { return }
+
+        // The answer that Stop let go on was heard, or what the person had said before Stop
+        // has ended it: now it is as after any Stop.
+        if stopAt != nil, speaking == nil { stopCall(.stopped) }
 
         // The live time is used up with the answer that was just heard.
         if ending == nil, reply == nil, let then = lastReply?.then {
@@ -1133,10 +1152,19 @@ final class CallEngine {
             reply.played = max(reply.played, index + 1)
             finishReply()
         case .stop:
-            stopCall(.stopped)
+            guard ending == nil else { return }
+            if !isForThisAnswer {
+                stopCall(.stopped)
+            } else if stopAt == nil {
+                stopAt = now
+                take(.silence(since: 0))
+                command(.deaf)
+            }
         case .plain(let why, let atOnce):
             plain = why
-            if atOnce, ending == nil { goOnRecording(why) }
+            guard atOnce, ending == nil else { return }
+            // Nothing is recorded any more: the answer can't be heard to its end.
+            if stopAt != nil { stopCall(.stopped) } else { goOnRecording(why) }
         case .leave:
             // The request that answers Stop outlives the screen.
             if ending?.key != nil {
@@ -1205,6 +1233,7 @@ final class CallEngine {
     private var state: CallPicture.State {
         if over != nil { return .ended }
         if ending != nil { return .ending }
+        if stopAt != nil { return .speaking }
         if !microphone { return .noMicrophone }
         if let offlineSince, now - offlineSince >= CallRules.reconnectingAfter { return .reconnecting }
         if entry.posting?.trouble == true { return .reconnecting }
@@ -1230,6 +1259,7 @@ final class CallEngine {
         }
         return CallPicture(state: state, muted: muted, blocked: blocked,
                            words: speaking != nil || words.isEmpty ? nil : words, loore: loore,
-                           note: note, over: over, node: reply?.id ?? entry.id ?? lastReply?.id)
+                           note: note, over: over, node: reply?.id ?? entry.id ?? lastReply?.id,
+                           last: stopAt != nil && speaking != nil)
     }
 }

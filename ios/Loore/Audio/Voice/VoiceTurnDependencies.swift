@@ -154,6 +154,9 @@ protocol VoiceLive: AnyObject {
     /// Whether it takes this Stop (`onOver` says how it goes on). If not, Stop is the
     /// recording's.
     func stop() -> Bool
+    /// Loore has only just begun to speak: Stop turns the microphone off, and this answer is
+    /// said to its end. `onOver` follows then.
+    var letsAnswerEnd: Bool { get }
     /// Stop, pressed before the server has opened the recording: the microphone goes off,
     /// and what was said since the press on Record is kept for `open`.
     func stopEarly()

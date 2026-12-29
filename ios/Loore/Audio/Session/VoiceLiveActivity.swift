@@ -28,6 +28,8 @@ final class VoiceLiveActivity {
         var muted = false
         /// A phone call or another app has the sound.
         var held = false
+        /// Stop was pressed as Loore began this answer: the microphone is off.
+        var last = false
     }
 
     private var activity: Activity<VoiceActivityAttributes>?
@@ -80,6 +82,7 @@ final class VoiceLiveActivity {
         }
         var state = State(phase: phase)
         state.muted = live.muted
+        state.last = live.last
         return state
     }
 

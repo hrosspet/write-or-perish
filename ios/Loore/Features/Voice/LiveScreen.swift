@@ -322,8 +322,8 @@ private struct LiveButtons: View {
                 quiet { Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill") }
             }
             .buttonStyle(.plain)
-            .disabled(voice.isStopping)
-            .opacity(voice.isStopping ? 0.4 : 1)
+            .disabled(voice.isStopping || call.picture?.last == true)
+            .opacity(voice.isStopping || call.picture?.last == true ? 0.4 : 1)
             .accessibilityLabel(isMuted ? "Unmute" : "Mute")
             .accessibilityIdentifier("call.mute")
         }

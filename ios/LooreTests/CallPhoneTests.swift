@@ -273,9 +273,9 @@ final class PhoneCallSoundTests: XCTestCase {
         init(fails: Bool) { self.fails = fails }
 
         func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
-                   tap: @escaping (AVAudioPCMBuffer) -> Void) throws {
+                   tap: ((AVAudioPCMBuffer) -> Void)?) throws {
             if fails { throw MicrophoneSource.SourceError.noInput }
-            (isRunning, isTapped, self.tap) = (true, true, tap)
+            (isRunning, isTapped, self.tap) = (true, tap != nil, tap)
         }
         func startAgain() throws {
             timesAgain += 1
@@ -512,6 +512,49 @@ final class PhoneCallSoundTests: XCTestCase {
         XCTAssertTrue(isDone)
         time.pass(60_000)
         XCTAssertEqual(engines.count, 1)
+    }
+
+    /// Stop, as Loore began its answer: an engine without the microphone says it.
+    func testTheLastAnswerNeedsNoMicrophone() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        hear(engines[0])
+        let heard = frames
+        XCTAssertGreaterThan(heard, 0)
+        sound.stopListening()
+        sound.stopListening()
+        XCTAssertFalse(engines[0].isRunning)
+        XCTAssertEqual(engines.count, 2)
+        XCTAssertTrue(engines[1].isRunning)
+        XCTAssertFalse(engines[1].isTapped)
+        engines[0].hear()
+        time.pass(60_000)
+        XCTAssertEqual(frames, heard)
+        XCTAssertEqual(engines.count, 2, "nothing is missing")
+
+        // To mute it would make the microphone's node.
+        sound.mute(true)
+        change()
+        XCTAssertFalse(engines.last!.isMuted)
+        // A phone call, and it goes on.
+        sound.hold()
+        XCTAssertFalse(engines.last!.isRunning)
+        try sound.goOn()
+        XCTAssertTrue(engines.last!.isRunning)
+        XCTAssertFalse(engines.last!.isTapped)
+        XCTAssertFalse(engines.last!.isMuted)
+        XCTAssertFalse(said.contains("gave up"))
+    }
+
+    /// No engine starts any more: that is told, and not waited for.
+    func testTheLastAnswerFindsNoSound() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        hear(engines[0])
+        fails = true
+        sound.stopListening()
+        time.pass(PhoneCallSound.giveUpAfter)
+        XCTAssertEqual(said.last, "gave up")
     }
 }
 

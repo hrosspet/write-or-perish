@@ -207,7 +207,9 @@ private struct Controls: View {
                 RoundButton(intent: StopVoiceRecordingIntent(), symbol: "stop.fill",
                             label: "Stop and send", filled: true, size: size)
             case .listening, .considering, .speaking, .reconnecting, .noMicrophone:
-                if state.muted {
+                if state.last {
+                    EmptyView()
+                } else if state.muted {
                     RoundButton(intent: ResumeVoiceRecordingIntent(), symbol: "mic.slash.fill",
                                 label: "Unmute", filled: false, size: size)
                 } else {

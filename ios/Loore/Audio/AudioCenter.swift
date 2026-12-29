@@ -510,7 +510,8 @@ final class AudioCenter {
     /// The live conversation as the voice activity shows it; nil: there is none.
     private var liveOnLockScreen: VoiceLiveActivity.Live? {
         guard call.isOn else { return nil }
-        return .init(state: call.picture?.state ?? .listening, muted: call.isMuted, held: call.isHeld)
+        return .init(state: call.picture?.state ?? .listening, muted: call.isMuted, held: call.isHeld,
+                     last: call.picture?.last == true)
     }
 
     func refreshNowPlaying() {

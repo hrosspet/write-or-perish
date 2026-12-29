@@ -89,6 +89,7 @@ enum CallConformance {
         case .silence: return ["type": "silence"]
         case .stop(let id, let heard, let ended):
             return ["type": "stop", "replyId": id, "heard": heard].merging(ended ? ["ended": true] : [:]) { $1 }
+        case .deaf: return ["type": "deaf"]
         case .recording(let id, let segments):
             return ["type": "recording", "entryId": id, "segments": segments]
         case .passed(let id, let parentId, let clean):
@@ -130,7 +131,7 @@ enum CallConformance {
         ["state": view.state.rawValue, "muted": view.muted, "blocked": plain(view.blocked),
          "words": plain(view.words), "loore": plain(view.loore), "note": plain(view.note),
          "over": view.over.map { plain($0) as Any } ?? NSNull(),
-         "node": plain(view.node)]
+         "node": plain(view.node)].merging(view.last ? ["last": true] : [:]) { $1 }
     }
 
     private static func isSame(_ a: Any, _ b: Any) -> Bool { (a as? NSObject)?.isEqual(b) ?? false }
@@ -186,6 +187,7 @@ enum CallConformance {
             "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "HOLD_MS": CallRules.hold,
             "TURN_OVER_MS": CallRules.turnOver,
             "WRONG_STOPS": Double(CallRules.wrongStops), "NO_ECHO_MS": CallRules.noEcho,
+            "STOP_HEARD_MS": CallRules.stopHeard,
             "ENDING_MS": CallRules.ending, "STOP_TROUBLE_MS": CallRules.stopTrouble,
             "PLAIN_AFTER_MS": CallRules.plainAfter, "WORDLESS": Double(CallRules.wordless),
             "SENSITIVE_AGAIN_MS": CallRules.sensitiveAgain, "UNHEARD_SOUND_MS": CallRules.unheardSound,

@@ -822,6 +822,13 @@ final class VoiceTurnController {
             return
         }
         guard state == .recording, let sid = sessionId else { return }
+        if let live, live.letsAnswerEnd {
+            // The answer that was waited for has begun: the page stays "Speaking", and Stop
+            // pressed again means silence.
+            _ = live.stop()
+            audio.refreshNowPlaying()
+            return
+        }
         beginStopping()
         // A live conversation sends what has no answer yet, and says how it goes on
         // (`liveOver`).

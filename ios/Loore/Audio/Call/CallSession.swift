@@ -274,6 +274,9 @@ final class CallSession {
             player.louder()
         case .silence: player.silence()
         case .stop(let replyId, let heard, let ended): server.stopReply(replyId, heard: heard, ended: ended)
+        case .deaf:
+            isSayingItsLast = true
+            stopHearing()
         case .recording(let entryId, let segments): keepRecording(entryId, segments)
         case .passed(let entryId, let parentId, let clean): passed(entryId, parentId, clean)
         case .lessSensitive: detector.lessSensitive()
@@ -534,6 +537,11 @@ final class CallSession {
 
     /// The person presses Stop.
     func stop() { dispatch(.stop) }
+
+    /// Stop now would let the answer that has just begun be said to its end.
+    var letsAnswerEnd: Bool { !isOver && engine.letsAnswerEnd }
+    /// It is: the microphone is off, Loore's voice goes on.
+    private(set) var isSayingItsLast = false
 
     /// The conversation can't go on; the recording does.
     func goOnAlone(_ why: CallPlainReason, atOnce: Bool = false) { dispatch(.plain(why: why, atOnce: atOnce)) }

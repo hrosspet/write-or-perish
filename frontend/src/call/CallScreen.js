@@ -73,10 +73,14 @@ const stateOf = ({
  *   children    what the page shows on every screen
  */
 export default function CallScreen({
-  live, question, time, isStopping, isPaused, onStop, onResume, children,
+  live, question, time, isStopping: isPressed, isPaused, onStop, onResume, children,
 }) {
-  const state = stateOf(live, { isStopping, isPaused });
   const isLive = live.phase !== null;
+  // Stop as Loore began to speak: this answer is said to its end, and a second
+  // Stop ends that.
+  const isLast = isLive && !!(live.view && live.view.last);
+  const isStopping = isPressed && !isLast;
+  const state = stateOf(live, { isStopping, isPaused });
   const { words, loore, note, blocked } = (isLive && live.view) || {};
   const explanation = blocked || EXPLANATIONS[state] || note;
   const aloud = useRef('');
@@ -150,7 +154,7 @@ export default function CallScreen({
               <span className="call-mute">
                 <LooreTooltip text={muteName} describe={false} wrap>
                   <button type="button" aria-label={muteName} data-on={live.muted}
-                    disabled={isStopping} onClick={() => live.mute(!live.muted)}>
+                    disabled={isStopping || isLast} onClick={() => live.mute(!live.muted)}>
                     {live.muted ? <FaMicrophoneSlash aria-hidden="true" />
                       : <FaMicrophone aria-hidden="true" />}
                   </button>

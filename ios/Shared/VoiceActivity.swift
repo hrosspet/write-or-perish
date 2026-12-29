@@ -63,6 +63,9 @@ struct VoiceActivityAttributes: ActivityAttributes {
         var approvalWaiting = false
         /// A live conversation, and the person has muted the microphone.
         var muted = false
+        /// Stop was pressed as Loore began to speak: this answer is said to its end with the
+        /// microphone off, so there is nothing to mute.
+        var last = false
 
         /// The card's line while a change waits, where Record would be.
         static let approvalWaitingLine = "Approve or reject the change in Loore"
