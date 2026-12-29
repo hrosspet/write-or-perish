@@ -84,6 +84,17 @@ test('while Stop is carried out it is not pressed twice', () => {
   expect(screen.getByRole('button', { name: 'Mute' })).toBeDisabled();
 });
 
+test('Stop as Loore began to speak: the answer goes on, nobody listens, and Stop can end it', () => {
+  show({}, { state: 'speaking', loore: 'And then?', last: true }, { isStopping: true });
+  expect(state()).toBe('Speaking');
+  expect(screen.getByText('And then?')).toHaveAttribute('data-now', 'true');
+  expect(screen.getByRole('button', { name: 'Mute' })).toBeDisabled();
+  const stop = screen.getByRole('button', { name: 'Stop' });
+  expect(stop).toHaveAttribute('aria-busy', 'false');
+  fireEvent.click(stop);
+  expect(onStop).toHaveBeenCalledTimes(1);
+});
+
 test.each([
   ['refused', 'Recording'], ['limit', 'Recording'], ['lost', 'Recording'], ['hidden', 'Recording'],
   ['until-stop', 'Listening until you press Stop'],

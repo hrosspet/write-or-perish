@@ -49,7 +49,9 @@
 //                                       they asked it to only listen
 //   sounding {replyId}                  its first sound left the player
 //   heard {replyId, index}              that part was played to its end
-//   stop                                the person presses Stop
+//   stop                                the person presses Stop: "answer now".
+//                                       An answer that has only just begun is
+//                                       said to its end (STOP_HEARD_MS)
 //   plain {why, atOnce}                 live cannot go on: the recording does,
 //                                       when Loore has said what it is saying
 //   leave                               the page closes
@@ -74,6 +76,9 @@
 //   stop {replyId, heard, ended}        tell the server; heard in characters;
 //                                       ended: not the person's voice stopped it
 //                                       (Stop, the page left, live gave way)
+//   deaf                                Stop, as Loore began to speak: nothing
+//                                       more is heard, the microphone goes off,
+//                                       and the answer goes on
 //   recording {entryId, segments}       the entry is complete
 //   passed {entryId, parentId, clean}   and answered: what is recorded now
 //                                       belongs to the next one, under
@@ -166,6 +171,11 @@ export const RULES = {
   // And not before Loore has spoken this long without the microphone taking
   // anything for a voice: then its own does not come back from there.
   NO_ECHO_MS: 2000,
+  // Stop means "answer now". Pressed when less than this of an answer was
+  // heard, the person did not mean that answer but was still waiting for it:
+  // it is said to its end, and no other is made. From here on, or pressed
+  // once more after this long, it means silence.
+  STOP_HEARD_MS: 1000,
   // Stop waits this long for the last words.
   ENDING_MS: 2000,
   // A final turn that does not get through for this long: Stop is that of
@@ -265,6 +275,7 @@ export function createEngine({
 
   let promised = false; // Loore said it will prepare a change at Stop
   let plain = null; // why the recording is to go on alone
+  let stopAt = null; // Stop was pressed then; the answer is said to its end
 
   let note = null; // what went wrong with the last reply
   let ending = null;
@@ -719,6 +730,11 @@ export function createEngine({
     ending.stop = true;
   };
 
+  // Whether Stop was pressed just as Loore began to speak (or a second time
+  // right after that).
+  const isForThisAnswer = () => speaking() && now - (stopAt ?? reply.soundAt ?? now)
+    < RULES.STOP_HEARD_MS;
+
   // ── What time decides ──────────────────────────────────────────────────
 
   const commitSegment = (segment) => {
@@ -841,6 +857,10 @@ export function createEngine({
 
   const settle = () => {
     if (over) return;
+
+    // The answer that Stop let go on was heard, or what the person had said
+    // before Stop has ended it: now it is as after any Stop.
+    if (stopAt !== null && !speaking()) stopCall('stopped');
 
     // The live time is used up with the answer that was just heard.
     if (!ending && !reply && lastReply && lastReply.then) {
@@ -1162,10 +1182,22 @@ export function createEngine({
       reply.played = Math.max(reply.played, event.index + 1);
       finishReply();
     },
-    stop() { stopCall('stopped'); },
+    stop() {
+      if (over || ending) return;
+      if (!isForThisAnswer()) {
+        stopCall('stopped');
+      } else if (stopAt === null) {
+        stopAt = now;
+        events.silence({});
+        command('deaf');
+      }
+    },
     plain({ why, atOnce = false }) {
       plain = why;
-      if (atOnce && !ending) goOnRecording(why);
+      if (!atOnce || ending) return;
+      // Nothing is recorded any more: the answer can't be heard to its end.
+      if (stopAt !== null) stopCall('stopped');
+      else goOnRecording(why);
     },
     leave() {
       // The request that answers Stop outlives the page.
@@ -1224,6 +1256,7 @@ export function createEngine({
   const state = () => {
     if (over) return 'ended';
     if (ending) return 'ending';
+    if (stopAt !== null) return 'speaking';
     if (!microphone) return 'no-microphone';
     if ((offlineSince !== null && now - offlineSince >= RULES.RECONNECTING_AFTER_MS)
         || (entry.posting && entry.posting.trouble)) return 'reconnecting';
@@ -1252,6 +1285,8 @@ export function createEngine({
         ? sentenceOf(reply, charactersHeard(reply.text, reply.parts, position())) : said,
       note,
       over,
+      // Stop was pressed: the microphone is off, and this is the last answer.
+      ...(stopAt !== null && speaking() ? { last: true } : {}),
       // Where the thread opens: the newest node this call made.
       node: (reply && reply.id) ?? entry.id ?? (lastReply ? lastReply.id : null),
     };
