@@ -253,16 +253,16 @@ class CallBusy(Exception):
 
 
 @contextmanager
-def one_at_a_time(user_id):
+def one_at_a_time(user_id, wait=LOCK_WAIT_SECONDS):
     """One request at a time changes an account's call. Without Redis
     nothing is held, and the words are saved all the same; the row locks
-    below still are."""
+    below still are. *wait*: how many seconds for the one before."""
     client = _redis()
     if client is None:
         yield
         return
     key, token = f"loore:call:lock:{int(user_id)}", uuid.uuid4().hex
-    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    deadline = time.monotonic() + wait
     try:
         while not client.set(key, token, nx=True, ex=LOCK_SECONDS):
             if time.monotonic() >= deadline:
@@ -360,6 +360,30 @@ def _may_link(session_id, call):
     return True
 
 
+def claim_recording(session_id, call):
+    """A turn is about to write an entry: the recording *session_id* that
+    began with *call* is known to be the call's from now on, so that its
+    own Stop, should the page send that too, goes on with this entry
+    instead of making a second one (take_rest). False when that Stop was
+    first, and nothing of the call is known to the recording: it has all
+    the words."""
+    if linked_entry(session_id, call.user_id) is not None:
+        return True
+    link_recording(session_id, call, None)
+    if linked_entry(session_id, call.user_id) is not None:
+        return True
+    from backend.models import Draft, NodeTranscriptChunk
+    status = db.session.query(Draft.streaming_status).filter_by(
+        session_id=session_id, user_id=call.user_id).scalar()
+    if status is not None:
+        return status == "recording"
+    # Its row goes when the page was told of the entry it became.
+    return NodeTranscriptChunk.query.join(
+        Node, Node.id == NodeTranscriptChunk.node_id).filter(
+        NodeTranscriptChunk.session_id == session_id,
+        Node.user_id == call.user_id).first() is None
+
+
 def link_recording(session_id, call, entry_id):
     """The sound of recording *session_id* (what of it is not let go of)
     was said in *entry_id*; None: in no entry yet. Only for the recording
@@ -377,15 +401,49 @@ def take_rest(session_id, user_id):
     """Stop of the recording *session_id*, which goes on after live was
     over: (Call, entry id or None) of the conversation it is the rest of,
     or None when it is a recording of its own. The call then takes no turn
-    any more, and one that had its answer to Stop has no rest."""
+    any more. None also when the page's own Stop has brought its answer
+    into the thread (stop_answer): one of the two is carried out, whichever
+    is first, and the other finds what it did."""
     linked = linked_entry(session_id, user_id)
     if linked is None:
         return None
     state, mine = CallState(linked[0]), f"rec:{session_id}"
-    if state.get("final") not in (None, "", mine):
+    if state.get("final") == mine:
+        return linked
+
+    def take():
+        if stop_answer(linked[0]) is not None:
+            return None
+        state.put(final=mine)
+        # As it is now: a turn may have been written while this waited.
+        return linked_entry(session_id, user_id)
+    try:
+        # A turn that is being written is waited for. The lock of a server
+        # that was stopped in the middle ends by itself.
+        with one_at_a_time(user_id, LOCK_SECONDS + LOCK_WAIT_SECONDS):
+            return take()
+    except CallBusy:
+        return take()
+
+
+def stop_answer(call):
+    """What the final turn of *call* brought into the thread: its answer
+    (``entry_id``, ``reply_id``, or the refusal's text), or None: there was
+    none, or it was stopped before there was a reply."""
+    state = CallState(call)
+    key = state.get("final")
+    if not key or key.startswith("rec:"):
         return None
-    state.put(final=mine)
-    return linked
+    body, _ = state.answer(key) or ({}, None)
+    if body.get("entry_id") or body.get("reply_id"):
+        return body
+    # The server was stopped before it noted its answer.
+    from backend.utils.live_call_turns import call_entry, reply_under
+    known = state.get(f"e:{key}")
+    entry = call_entry(int(known), call) if known else None
+    reply_id = reply_under(entry, call, final=True) if entry else None
+    return ({"entry_id": entry.id, "reply_id": reply_id}
+            if reply_id is not None else None)
 
 
 def linked_entry(session_id, user_id):

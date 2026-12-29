@@ -60,6 +60,10 @@ test('the end tells whether the recording has the last words; without a call it 
   expect(api.post.mock.calls[0][1]).toEqual({
     call_id: 'c', key: 'e', text: 'And', session: 'rec',
   });
+  await endCall({ callId: 'c', key: 'e', text: null, unheard: true, session: 'rec' });
+  expect(api.post.mock.calls[1][1]).toEqual({
+    call_id: 'c', key: 'e', unheard: true, session: 'rec',
+  });
   api.delete.mockResolvedValue({});
   await discardRecording('rec');
   expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/rec/discard');

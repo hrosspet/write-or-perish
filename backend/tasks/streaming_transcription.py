@@ -133,6 +133,10 @@ VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED = (
     "Your recording is saved, but nothing could be transcribed. Loore "
     "didn't reply."
 )
+# INTRODUCED HEURISTIC (docs/LIVE-CALL.md): the chunks, of 15 seconds each,
+# that may follow Loore's last answer in a live conversation without a word
+# in them and leave nothing behind.
+SILENT_REST_CHUNKS = 1
 VOICE_REPLY_SKIPPED_NO_WORDS = (
     "Loore didn't hear any words in this recording. It's saved with its "
     "audio, without a reply."
@@ -1555,6 +1559,9 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         # thread already: the turn stays there.
         live = (_live_entry(session_id, user_id)
                 if user_id and label == 'Voice' else None)
+        if (live is None and user_id and label == 'Voice'
+                and _stop_was_answered(draft)):
+            return {'session_id': session_id, 'status': 'answered'}
         if live is not None and live[1] is not None:
             parent_id = live[1].parent_id
 
@@ -1840,8 +1847,10 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                 full_transcript = (final_content if failed_chunks
                                    or untranscribed else "")
                 no_text, should_chain, untranscribed_note = False, True, ""
-            elif not failed_chunks and not untranscribed:
-                # Nothing was said that is not in the thread already.
+            elif (len(chunks) <= SILENT_REST_CHUNKS and not failed_chunks
+                    and not untranscribed):
+                # The moment between Loore's answer and Stop. (Any longer
+                # rest is kept, as an ordinary recording without words.)
                 chunks = []
 
         if no_text and not chunks:
@@ -1935,6 +1944,19 @@ def _live_entry(session_id, user_id):
         logger.exception("Session %s: its live entry was not found",
                          session_id)
         return None
+
+
+def _stop_was_answered(draft):
+    """call_recording.end_with_stop, never in the way of a recording."""
+    from backend.utils.call_recording import end_with_stop
+    session_id = draft.session_id
+    try:
+        return end_with_stop(draft)
+    except Exception:  # noqa: BLE001 - then it is written down
+        db.session.rollback()
+        logger.exception("Session %s: the answer to its Stop was not found",
+                         session_id)
+        return False
 
 
 def _mark_of_live(session_id, user_id):

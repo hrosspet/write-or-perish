@@ -510,7 +510,7 @@ export function createSession({
   async function finish(command) {
     over = true;
     const { reason, message, code } = command;
-    const holdsWords = !!command.text || command.missing;
+    const holdsWords = !!command.text || command.missing || command.unheard;
     const end = () => ({
       callId,
       key: `${callKey}end`,
@@ -518,6 +518,7 @@ export function createSession({
       parentId: command.parentId,
       seconds: transcriber.takeSeconds(),
       recording: command.missing,
+      unheard: command.unheard,
       session: recording,
     });
     const { node } = engine.view();

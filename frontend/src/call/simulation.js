@@ -273,6 +273,7 @@ export async function simulateCall(seed, options = {}) {
     const { recording } = server;
     if (recording.status !== 'recording') return;
     recording.status = 'completed';
+    server.final = 'the recording';
     // The word of each frame, in order.
     const frames = [...recording.chunks].sort(([a], [b]) => a - b).flatMap(([, all]) => all);
     const heard = [...new Set(frames)]
@@ -330,8 +331,14 @@ export async function simulateCall(seed, options = {}) {
   const takeEnd = (body) => {
     let id = null;
     const { recording } = server;
+    const isUnheard = !!body.unheard || !server.entries.size;
     const isUnsent = !!(body.text || body.recording);
     const isThere = recording.status === 'recording';
+    if (isThere && isUnheard && !isUnsent) {
+      if (body.parent_id) recording.parent = body.parent_id;
+      note('END', { left: true });
+      return { entry_id: null, recording: true };
+    }
     if (isThere && !isUnsent) recording.status = recording.link ? 'completed' : 'dropped';
     if (isThere && isUnsent && recording.chunks.size) {
       if (body.parent_id) recording.parent = body.parent_id;

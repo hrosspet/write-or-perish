@@ -74,14 +74,14 @@ def _rest(user, texts, parent=None, let_go=0):
     return draft, let_go + len(texts)
 
 
-def _finalize(st, user, total, parent):  # noqa: F811
+def _finalize(st, user, total, parent, status="completed"):  # noqa: F811
     Draft.query.filter_by(session_id=SESSION).update(
         {"streaming_status": "finalizing"})
     _db.session.commit()
     result = st.finalize_draft_streaming(
         MagicMock(), SESSION, total, label="Voice", user_id=user.id,
         parent_id=parent.id if parent else None, model="gpt-5")
-    assert result["status"] == "completed", result
+    assert result["status"] == status, result
     _db.session.expire_all()
     return Draft.query.filter_by(session_id=SESSION).first()
 
@@ -143,6 +143,43 @@ def test_silence_after_the_last_answer_is_nothing(st, alice):  # noqa: F811
     assert draft.llm_node_id is None and draft.streaming_warning
 
 
+def test_a_long_silence_after_the_last_answer_is_kept(st, alice):  # noqa
+    """More than the moment before Stop, and nobody found a word in it (a
+    microphone that gives nothing): said and kept, as in any recording."""
+    call, entry, reply, root = _entry(alice, "I was at the river.")
+    _, total = _rest(alice, ["", ""], reply, let_go=4)
+    live_call.link_recording(SESSION, call, None)
+    draft = _finalize(st, alice, total, reply)
+    new = Node.query.filter_by(parent_id=reply.id).one()
+    assert "No words were transcribed" in new.get_content()
+    assert new.streaming_transcription
+    assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_WORDS
+
+
+def test_the_page_finalizes_what_stop_has_answered(
+        st, alice, monkeypatch):  # noqa: F811
+    """It did not hear the answer: nothing is written down a second time,
+    and the answer is the recording's."""
+    queued = MagicMock()
+    monkeypatch.setattr(st, "queue_batches", queued)
+    call, entry, reply, root = _entry(alice, "Good night.")
+    reply.tool_calls_meta = None
+    draft, total = _rest(alice, ["words"])
+    NodeTranscriptChunk.query.update({"status": "stored"})
+    live_call.link_recording(SESSION, call, entry.id)
+    state = live_call.CallState(call)
+    state.put(final="k1")
+    state.remember_answer(
+        "k1", {"entry_id": entry.id, "reply_id": reply.id}, 200)
+    draft = _finalize(st, alice, total, None, status="answered")
+    assert draft.streaming_status == "completed"
+    assert draft.llm_node_id == reply.id
+    assert not queued.called
+    assert [n.id for n in _entries(alice)] == [entry.id]
+    assert entry.get_content() == "Good night."
+    st._fake_llm.generate_llm_response.si.assert_not_called()
+
+
 def test_a_recording_without_a_call_is_as_it_was(st, alice):  # noqa: F811
     _, total = _rest(alice, ["Hello."])
     draft = _finalize(st, alice, total, None)
@@ -194,6 +231,40 @@ class TestTheTaskAfterStop:
         assert task.keep_call_recording(SESSION, entry.id) == {
             "status": "dropped"}
         assert not task.kept and not Draft.query.count()
+
+    def test_the_entry_was_deleted(self, task, alice):
+        """Its sound goes with it."""
+        _, entry, _, _ = _entry(alice, "Hello.")
+        folder = self._over(alice, entry)
+        entry.deleted_at = datetime.utcnow()
+        _db.session.commit()
+        assert task.keep_call_recording(SESSION, entry.id) == {
+            "status": "dropped"}
+        assert not task.kept and not folder.exists()
+        assert not Draft.query.count()
+        assert not NodeTranscriptChunk.query.count()
+
+    def test_the_task_never_came(self, task, alice, monkeypatch):
+        """The daily clean-up queues it again; not for a recording that is
+        over since a moment, and none that belongs to no conversation."""
+        call, entry, _, _ = _entry(alice, "Hello.")
+        self._over(alice, entry)
+        Draft.query.update({"streaming_warning": "No reply was made."})
+        _db.session.commit()
+        queued = MagicMock()
+        monkeypatch.setattr(task.keep_call_recording, "apply_async", queued,
+                            raising=False)
+
+        def look(hours):
+            Draft.query.update({"updated_at": datetime.utcnow() - timedelta(
+                hours=hours)}, synchronize_session=False)
+            _db.session.commit()
+            return call_recording.look_after_left_behind()
+        assert look(30) == 0
+        live_call.link_recording(SESSION, call, entry.id)
+        assert look(0) == 0 and not queued.called
+        assert look(30) == 1
+        assert queued.call_args.kwargs["args"] == (SESSION, entry.id)
 
     def test_not_while_it_records(self, task, alice):
         _, entry, _, _ = _entry(alice, "Hello.")

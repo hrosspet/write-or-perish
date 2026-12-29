@@ -125,7 +125,7 @@ export const stopReply = (replyId, heard) => {
 };
 
 const endBody = ({
-  callId, key, text, parentId, seconds, recording, session,
+  callId, key, text, parentId, seconds, recording, unheard, session,
 }) => ({
   call_id: callId,
   key,
@@ -134,6 +134,8 @@ const endBody = ({
   ...(seconds ? { seconds } : {}),
   // Something was said whose words are not known here.
   ...(recording ? { recording: true } : {}),
+  // Maybe something was, and live has no word of it.
+  ...(unheard ? { unheard: true } : {}),
   // The recording that ran along: it has them.
   ...(session ? { session } : {}),
 });

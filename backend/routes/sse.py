@@ -596,7 +596,11 @@ def draft_transcription_stream(session_id):
                         user_node_id = draft_user_node_id(current_draft)
                         if user_node_id:
                             complete_data["user_node_id"] = user_node_id
-                    from backend.utils.call_recording import waits_for_sound
+                    from backend.utils.call_recording import (
+                        refused_entry, waits_for_sound)
+                    entry_id = refused_entry(current_draft)
+                    if entry_id:
+                        complete_data["user_node_id"] = entry_id
                     if ((current_draft.llm_node_id
                             or current_draft.streaming_warning)
                             and not waits_for_sound(current_draft)):

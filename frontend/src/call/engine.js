@@ -180,6 +180,9 @@ export const RULES = {
   SENSITIVE_AGAIN_MS: 60000,
   // Shorter sounds are not taken for speech when nothing can tell.
   UNHEARD_SOUND_MS: 400,
+  // As much sound of a voice without a word since the last answer is not a
+  // cough: live could not write it down, and the recording has it.
+  UNWRITTEN_MS: 1500,
   // An echo is over when Loore's sound is. A sound that begins this long after
   // it, or lasts this much longer, is the person, also when they answer in
   // Loore's own words ("relief or guilt?" - "Guilt.").
@@ -255,6 +258,7 @@ export function createEngine({
   let reply = null;
   let lastReply = null;
   let turns = 0;
+  let passedAt = now; // the last answer was heard, or stopped
 
   let promised = false; // Loore said it will prepare a change at Stop
   let plain = null; // why the recording is to go on alone
@@ -447,6 +451,7 @@ export function createEngine({
     const clean = !!reply.finishedAt && !voice && !loose().some((s) => !s.final || s.aside);
     command('passed', { entryId: entry.id, parentId: reply.id, clean });
     promised = promised || !!reply.atStop;
+    passedAt = now;
     parentId = reply.id;
     lastReply = reply;
     reply = null;
@@ -622,6 +627,16 @@ export function createEngine({
   const isLost = (s) => isMissing(s) || (!s.final && isLongEnough(s));
   const joinLost = () => loose().filter((s) => isLost(s) && !s.aside && !s.echo).forEach(join);
 
+  // There was a voice since the last answer, and no word of it came.
+  const isUnwritten = () => loose()
+    .filter((s) => !s.aside && !s.echo && !s.settled && s.startedAt >= passedAt
+      && !hasWords(s.text))
+    .reduce((ms, s) => ms + (s.endedAt ?? now) - s.startedAt, 0) >= RULES.UNWRITTEN_MS;
+  // Something may have been said that only the recording has: that, or not one
+  // turn was sent in all this time (a voice that hardly stands out from the
+  // room). It is never deleted: the recording is used as any other is.
+  const isUnheard = () => turns === 0 || isUnwritten();
+
   const isOver = (how) => {
     over = how;
     ending = null;
@@ -645,6 +660,7 @@ export function createEngine({
       text: isWorth(text) ? text : null,
       parentId: entry.id ?? parentId,
       missing: entry.segments.some((n) => !has.has(n) && isLost(segments.get(n))),
+      unheard: isUnheard(),
     });
     isOver({ reason, message, code });
   };
@@ -672,13 +688,16 @@ export function createEngine({
   };
 
   // Stop: all that was not answered yet gets the usual reply, in one
-  // request. Without the words the recording does it, as it always did.
+  // request. Without the words, or where some may be missing, the recording
+  // does it, as it always did. Only when all that was said is answered, there
+  // is nothing to do.
   const answerStop = () => {
     joinLost();
     const isOpen = entry.id !== null || !!entry.posting;
     const isSaid = isWorth(textOf(entry.segments));
     if (entry.segments.some((n) => isLost(segments.get(n)))
-        || (entry.posting && entry.posting.missing) || (isOpen && !isSaid)) {
+        || (entry.posting && entry.posting.missing) || (isOpen && !isSaid)
+        || isUnwritten() || (turns === 0 && !isSaid)) {
       goOnRecording('finalize');
     } else if (isSaid || promised) sendTurn({ final: true });
     else finish();
@@ -909,8 +928,9 @@ export function createEngine({
     if (voice && offlineSince !== null) lastActivity = now;
     const busy = entry.posting ? !entry.posting.trouble : !!reply;
     if (!busy && now - lastActivity >= RULES.NOBODY_SPOKE_MS) {
-      // What Loore promised is not lost with the silence.
-      if (promised) stopCall('quiet');
+      // What Loore promised is not lost with the silence, nor what it could
+      // not hear.
+      if (promised || isUnheard()) stopCall('quiet');
       else endCall('quiet');
       settle();
     }

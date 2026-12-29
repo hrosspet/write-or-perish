@@ -16,7 +16,8 @@ from backend.utils import call_recording, open_streams, voice_timing
 from backend.utils.audio_storage import is_storage_id
 from backend.utils.live_call import (
     CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
-    call_reported, charge_transcription, hint_languages, is_call_reply,
+    call_reported, charge_transcription, claim_recording, hint_languages,
+    is_call_reply,
     link_recording, linked_entry, live_call_allowed, new_call, new_secret,
     one_at_a_time, outcome_of, quiet_update, read_call, reply_nodes,
     stop_reply, was_said,
@@ -295,6 +296,14 @@ def _turn(call, state, key, data, received):
             data.get("replaces"))
     except ValueError:
         return NOT_FOUND
+    session = _session(data)
+    # The same request once more after its entry was written: that entry.
+    written = state.get(f"e:{key}") if key else None
+    if (session is not None and not written
+            and not claim_recording(session, call)):
+        # The page has given Stop to the recording meanwhile: that writes
+        # these words down, and answers them.
+        return CALL_OVER
     if final:
         state.put(final=key or "-")
         if replaces is None and isinstance(data.get("after"), str):
@@ -302,11 +311,8 @@ def _turn(call, state, key, data, received):
             replaces = int(earlier) if earlier else None
     elif not _goes_on(call, state, user, replaces):
         return LIVE_OVER
-    session = _session(data)
     if not text and not recording:
         return _promised_reply(call, state, user, parent_id, session)
-    # The same request once more after its entry was written: that entry.
-    written = state.get(f"e:{key}") if key else None
     entry = call_entry(int(written), call) if written else None
     if entry is not None and not recording:
         # And its reply, when only the note of it is missing.
@@ -323,7 +329,7 @@ def _turn(call, state, key, data, received):
         state.put(entry=entry.id, reply=None,
                   **({f"e:{key}": entry.id} if key else {}))
     entry_id = entry.id
-    if session is not None and not final:
+    if session is not None:
         link_recording(session, call, entry_id)
     if recording:
         expect_recording(state, entry_id)
@@ -381,29 +387,13 @@ def _final_reply(call, state, user, entry, session=None, marks=None,
 
 
 def _recording_over(session, user, entry_id, body):
-    """Stop was answered: the recording *session* is over."""
+    """Stop was answered: the recording *session* is over. (One that the
+    page has finalized meanwhile finds the answer itself:
+    call_recording.end_with_stop.)"""
     draft = (call_recording.own_recording(session, user.id)
              if session is not None else None)
-    if draft is None:
-        return
-    reply_id = body.get("reply_id")
-    call_recording.close(draft, reply_id, None if reply_id else str(
-        body.get("message") or body.get("error") or "No reply was made."))
-    db.session.commit()
-    _keep_sound(session, entry_id, call_recording.KEEP_AFTER_SECONDS)
-
-
-def _keep_sound(session, entry_id, seconds):
-    """In *seconds* the recording's sound becomes the entry's, unless the
-    page has sent the entry's own until then. Never in the way."""
-    try:
-        from backend.tasks.call_recording import keep_call_recording
-        keep_call_recording.apply_async(
-            args=(session, entry_id), countdown=seconds)
-    except Exception as e:  # noqa: BLE001 - the words are saved
-        current_app.logger.warning(
-            "Live call: a recording is not looked after (%s)",
-            type(e).__name__)
+    if draft is not None:
+        call_recording.end(draft, entry_id, body)
 
 
 def _promised_reply(call, state, user, parent_id, session):
@@ -633,6 +623,7 @@ def entry_audio(entry_id):
                  audio_mime_type=file.mimetype)
     db.session.commit()
     call_reported(call)
+    call_recording.entry_has_sound(call, entry_id)
     if not transcribe:
         return jsonify({"entry_id": entry_id})
     refused = _transcribe(call, entry_id, url, file, seconds[0], deadline)
@@ -771,7 +762,9 @@ def end():
     them than the page knows: no entry is written, and the Voice page
     offers to go on with the recording, as after any that was interrupted.
     Only when none of its sound has arrived yet, the words become an entry
-    here, and the recording goes on with that one."""
+    here, and the recording goes on with that one. The same offer is made
+    when live has heard no word at all, or (``unheard`` true) sound it has
+    no word of since the last answer: only what was answered is let go."""
     data = _json()
     call = _call(data)
     if call is None:
@@ -792,13 +785,14 @@ def _end(call, state, data):
     session = _session(data)
     draft = (call_recording.own_recording(session, user.id)
              if session else None)
-    if not text and data.get("recording") is not True:
-        charge_transcription(call, data.get("seconds"))
-        db.session.commit()
-        if draft is not None:
-            _nothing_unsent(state, draft, user)
-        return {"entry_id": None}, 200
-    if draft is not None and call_recording.holds_sound(draft):
+    has_words = bool(text) or data.get("recording") is True
+    # Nothing live has a word of is ever deleted unasked: neither a
+    # recording in which it heard none at all, nor sound it could not write
+    # down.
+    unheard = not has_words and (
+        data.get("unheard") is True or state.newest()[0] is None)
+    if draft is not None and (
+            unheard or has_words and call_recording.holds_sound(draft)):
         charge_transcription(call, data.get("seconds"), len(text))
         place = (alive_place(parent_id, user.id)[0]
                  if parent_id is not None else None)
@@ -806,6 +800,12 @@ def _end(call, state, data):
             draft.parent_id = place.id
         db.session.commit()
         return {"entry_id": None, "recording": True}, 200
+    if not has_words:
+        charge_transcription(call, data.get("seconds"))
+        db.session.commit()
+        if draft is not None:
+            _nothing_unsent(state, draft, user)
+        return {"entry_id": None}, 200
     text = text or WAITING_FOR_RECORDING
     # Sent twice (a beacon beside the request it was to replace, or a turn
     # whose answer never came): the entry that is there.
@@ -829,20 +829,19 @@ def _end(call, state, data):
 
 
 def _nothing_unsent(state, draft, user):
-    """The page was left when all that was said is in the thread: the
-    running recording is over. If the page had no time to send the last
-    entry's own recording, this one becomes it."""
+    """The page was left when all that was said is in the thread, and
+    answered: the running recording is over. If the page had no time to
+    send the last entry's own recording, this one becomes it."""
     linked = linked_entry(draft.session_id, user.id)
     if linked is None or linked[1] is None:
         call_recording.drop(draft)
         return
-    session, reply_id = draft.session_id, state.newest()[1]
+    reply_id = state.newest()[1]
     reply = db.session.get(Node, reply_id) if reply_id else None
     there = reply is not None and reply.deleted_at is None
-    call_recording.close(draft, reply_id if there else None,
-                         None if there else "The conversation ended here.")
-    db.session.commit()
-    _keep_sound(session, linked[1], 10)
+    call_recording.end(draft, linked[1], {
+        "reply_id": reply_id if there else None,
+        "error": "The conversation ended here."}, seconds=10)
 
 
 def _is_under(entry, parent_id, user_id):

@@ -235,6 +235,22 @@ test('Stop while the conversation can\'t send it: the recording has the words', 
   expect(mockPolled).toBe('/nodes/14/llm-status');
 });
 
+test('Stop refused, and only the recording could say so: shown all the same', async () => {
+  const result = await recording();
+  act(() => result.current.handleStop());
+  isOver({ reason: 'recording', why: 'finalize', parentId: 12 });
+  expect(result.current.isStopping).toBe(true);
+  await act(async () => {
+    await mockStreamingOptions.onComplete({
+      content: '', llmNodeId: null, userNodeId: 13, warning: 'x', warningCode: AI_USAGE_REFUSAL,
+    });
+  });
+  expect(result.current.phase).toBe('ready');
+  expect(given.onEntrySaved).toHaveBeenLastCalledWith({ noText: false, warning: true });
+  expect(mockAddToast).toHaveBeenCalledWith('x', 8000);
+  expect(mockSay.mock.calls[0][0]).toBe(REFUSAL_SENTENCES[AI_USAGE_REFUSAL]);
+});
+
 test('Stop refused: said aloud and shown as after a recording; the entry is saved', async () => {
   const result = await recording();
   isOver({

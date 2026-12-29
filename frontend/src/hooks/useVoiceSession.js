@@ -546,8 +546,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // so it can't play if new TTS chunks fail to arrive.
       audio.stop();
       const finalTranscript = data.content || transcriptRef.current;
-      // (After a live conversation there may be an answer without new words.)
-      if (!finalTranscript.trim() && !data.llmNodeId) {
+      // (After a live conversation there may be an answer without new words,
+      // or an entry that got none.)
+      if (!finalTranscript.trim() && !data.llmNodeId && !data.userNodeId) {
         setPhase('ready');
         return;
       }
@@ -1352,7 +1353,11 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         const stopped = how.why === 'finalize';
         goOnUnder(how.parentId);
         streaming.along.goOn({ stopped });
-        if (stopped) finalizeRecording();
+        if (stopped) {
+          // Also when nobody pressed Stop: three minutes without a word.
+          setIsStopping(true);
+          finalizeRecording();
+        }
         return;
       }
       streaming.along.over();

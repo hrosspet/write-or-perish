@@ -266,6 +266,88 @@ test('a chunk refused after Stop, because its answer ended the session, is no er
   expect(result.current.sessionState).toBe('recording');
 });
 
+// Stop's answer was lost, and the last chunk is still being sent again: the
+// server refuses it, because that answer ended the session.
+const refusing = ({ finalize, chunk = 'session_not_active' }) => (url) => {
+  const refused = (status, data) => Promise.reject(
+    Object.assign(new Error('refused'), { response: { status, data } }));
+  if (/audio-chunk$/.test(url)) return refused(400, { code: chunk });
+  if (/finalize$/.test(url)) return refused(finalize, { error: 'x' });
+  return Promise.resolve({ data: { draft_id: 7, session_id: 's1' } });
+};
+test.each([
+  ['its row is there', 400, () => Promise.resolve({
+    data: { streaming_status: 'completed', content: '', llm_node_id: 12, user_node_id: 11 },
+  })],
+  ['its row is gone', 404, () => Promise.reject(Object.assign(new Error('gone'), {
+    response: { status: 404, data: { error: 'x', user_node_id: 11, llm_node_id: 12 } },
+  }))],
+])('a chunk refused after Stop was given to the recording is no end elsewhere: %s', async (_, finalize, status) => {
+  const onError = jest.fn();
+  const onComplete = jest.fn();
+  mockPost.mockImplementation(refusing({ finalize }));
+  mockGet.mockImplementation(status);
+  const { along, result } = await record({ onError, onComplete });
+  let stopped;
+  act(() => { stopped = along.stop(); });
+  along.goOn({ stopped: true });
+  await act(async () => { await stopped; await result.current.stopStreaming({ label: 'Voice' }); });
+  expect(mockPost.mock.calls.map(([url]) => url)).toContain('/drafts/streaming/s1/finalize');
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  await flush();
+  expect(onError).not.toHaveBeenCalled();
+  expect(onComplete).toHaveBeenCalledTimes(1);
+  expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ llmNodeId: 12, userNodeId: 11 }));
+  expect(result.current.sessionState).toBe('complete');
+});
+
+test('a refusal that was lost is found too: the entry without a reply, and why', async () => {
+  const onComplete = jest.fn();
+  mockPost.mockImplementation(refusing({ finalize: 400 }));
+  mockGet.mockResolvedValue({
+    data: {
+      streaming_status: 'completed', content: '', user_node_id: 11, warning: 'The limit.',
+      warning_code: 'spend_cap',
+    },
+  });
+  const { along, result } = await record({ onComplete });
+  await act(async () => { await along.stop(); });
+  along.goOn({ stopped: true });
+  await act(async () => { await result.current.stopStreaming({ label: 'Voice' }); });
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  await flush();
+  expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
+    llmNodeId: null, userNodeId: 11, warning: 'The limit.', warningCode: 'spend_cap',
+  }));
+});
+
+test('another device goes on with the recording: that is still said', async () => {
+  const onError = jest.fn();
+  const { along, result } = await record({ onError });
+  await act(async () => { await along.stop(); });
+  along.goOn({ stopped: true });
+  mockPost.mockRejectedValue(Object.assign(new Error('taken over'), {
+    response: { status: 409, data: { code: 'session_taken_over' } },
+  }));
+  await act(async () => { await result.current.stopStreaming({ label: 'Voice' }); });
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0][0]).toMatchObject({ sessionEnded: true });
+  expect(result.current.sessionState).toBe('error');
+});
+
+test('a recording nobody knows any more is an error, and not waited for', async () => {
+  const onError = jest.fn();
+  mockPost.mockImplementation(refusing({ finalize: 404 }));
+  mockGet.mockRejectedValue(Object.assign(new Error('gone'), {
+    response: { status: 404, data: { error: 'x' } },
+  }));
+  const { along, result } = await record({ onError });
+  await act(async () => { await along.stop(); });
+  along.goOn({ stopped: true });
+  await act(async () => { await result.current.stopStreaming({ label: 'Voice' }); });
+  expect(onError).toHaveBeenCalledTimes(1);
+});
+
 test('offline while the reply was made: the 404 of the recording names it', async () => {
   const onComplete = jest.fn();
   const { along, result } = await record({ onComplete });

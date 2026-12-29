@@ -1122,13 +1122,24 @@ describe('three dropped replies in one entry', () => {
 
 describe('silence', () => {
   test('after 3 minutes without a word the call ends by itself', () => {
-    const c = call();
+    const c = untilSpeaking();
+    c.send('done', { replyId: 12 });
+    c.send('heard', { replyId: 12, index: 0 });
     c.wait(179000);
     expect(c.count('finish')).toBe(0);
     c.wait(1100);
-    expect(c.last('finish')).toMatchObject({ reason: 'quiet', text: null });
+    expect(c.last('finish')).toMatchObject({ reason: 'quiet', text: null, unheard: false });
     expect(c.state()).toBe('ended');
     expect(c.view().over).toMatchObject({ reason: 'quiet' });
+  });
+
+  test('not one word was heard in them: that is Stop, and the recording is written down', () => {
+    const c = call({ parentId: 5 });
+    c.wait(179000);
+    expect(c.count('over')).toBe(0);
+    c.wait(1100);
+    expect(c.count('finish')).toBe(0);
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize', parentId: 5 });
   });
 
   test('sounds without words do not keep it going, words and replies do', () => {
@@ -1191,15 +1202,75 @@ describe('Stop', () => {
     expect(c.view().node).toBe(12);
   });
 
-  test('when nothing was said, or only "um": silent', () => {
-    const c = call();
+  // Stop never deletes a recording silently.
+  test('no word was heard, or only "um": the recording is used, as any without live is', () => {
+    const c = call({ parentId: 5 });
     c.wait(2000);
-    expect(c.send('stop').map((x) => x.type)).toEqual(['finish']);
+    expect(c.send('stop')).toEqual([
+      { type: 'over', reason: 'recording', why: 'finalize', parentId: 5 },
+    ]);
     const d = call();
     d.say('Um', { pause: 500 });
     d.send('stop');
     expect(d.turns()).toHaveLength(0);
-    expect(d.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+    expect(d.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
+    // A voice live did not know as one, and words it did not know.
+    const e = call();
+    e.noise(2500);
+    e.send('stop');
+    expect(e.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
+  });
+
+  const heardAll = () => {
+    const c = untilSpeaking();
+    c.send('done', { replyId: 12 });
+    c.send('heard', { replyId: 12, index: 0 });
+    c.segment = 2;
+    c.wait(1000);
+    return c;
+  };
+
+  test('after an answer, with nothing or only "um" said since, or a cough: silent', () => {
+    [() => {}, (c) => c.say('Um', { pause: 500 }), (c) => c.noise(400)].forEach((then) => {
+      const c = heardAll();
+      then(c);
+      c.send('stop');
+      expect(c.turns()).toHaveLength(1);
+      expect(c.count('over')).toBe(0);
+      expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null, unheard: false });
+    });
+  });
+
+  test('after an answer, with a voice since that live has no word of: the recording is used', () => {
+    const c = heardAll();
+    c.noise(1000);
+    c.noise(1000);
+    c.send('stop');
+    expect(c.count('finish')).toBe(0);
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize', parentId: 12 });
+  });
+
+  test('and so it is when only a part of what was said has words', () => {
+    const c = heardAll();
+    c.noise(2000);
+    c.say('Good night', { pause: 0 });
+    c.send('stop');
+    expect(c.turns().filter((x) => x.final)).toHaveLength(0);
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
+  });
+
+  test('the page is left: the same is told, so that the recording is offered and not deleted', () => {
+    const c = call();
+    c.wait(1000);
+    c.send('leave');
+    expect(c.last('finish')).toMatchObject({ reason: 'leave', text: null, unheard: true });
+    const d = heardAll();
+    d.send('leave');
+    expect(d.last('finish')).toMatchObject({ reason: 'leave', text: null, unheard: false });
+    const e = heardAll();
+    e.noise(2000);
+    e.send('leave');
+    expect(e.last('finish')).toMatchObject({ reason: 'leave', text: null, unheard: true });
   });
 
   test('while Loore thinks: its answer is not used, the entry gets the usual reply', () => {

@@ -151,6 +151,92 @@ def close(draft, reply_id=None, warning=None):
     draft.streaming_warning = warning
 
 
+def end(draft, entry_id, answer, seconds=KEEP_AFTER_SECONDS):
+    """``close`` for the *answer* a turn was given (``reply_id``, or the
+    text of the refusal). In *seconds* the recording's sound becomes that
+    of the entry (*entry_id*, or the one the recording belongs to), unless
+    the page has sent the entry's own until then. Commits."""
+    from backend.utils.live_call import linked_entry
+    session_id, reply_id = draft.session_id, answer.get("reply_id")
+    linked = linked_entry(session_id, draft.user_id)
+    entry_id = entry_id or (linked[1] if linked else None)
+    close(draft, reply_id, None if reply_id else str(
+        answer.get("message") or answer.get("error")
+        or "No reply was made."))
+    db.session.commit()
+    _keep_later(session_id, entry_id, seconds)
+
+
+def _keep_later(session_id, entry_id, seconds=0):
+    """Never in the way: the words are saved, and the daily clean-up looks
+    for what was left (``left_behind``)."""
+    try:
+        from backend.tasks.call_recording import keep_call_recording
+        keep_call_recording.apply_async(
+            args=(session_id, entry_id), countdown=seconds)
+    except Exception as e:  # noqa: BLE001 - see above
+        logger.warning("A live recording is not looked after (%s)",
+                       type(e).__name__)
+
+
+def end_with_stop(draft):
+    """The recording is finalized though the page's own Stop was answered:
+    the page did not hear of it. Nothing is written down a second time, and
+    there is no second reply: that answer is the recording's. Whether it
+    was so."""
+    from backend.utils.live_call import linked_entry, stop_answer
+    linked = linked_entry(draft.session_id, draft.user_id)
+    answer = stop_answer(linked[0]) if linked else None
+    if answer is None:
+        return False
+    end(draft, answer.get("entry_id"), answer)
+    return True
+
+
+def entry_has_sound(call, entry_id):
+    """The entry has its own recording now: the running one, if it is over,
+    was kept only for that."""
+    from backend.utils.live_call import CallState, linked_entry
+    session_id = CallState(call).get("session")
+    linked = linked_entry(session_id, call.user_id) if session_id else None
+    if linked is None or linked[1] != entry_id:
+        return
+    draft = Draft.query.filter_by(
+        session_id=session_id, user_id=call.user_id,
+        streaming_status="completed").first()
+    if draft is not None and waits_for_sound(draft):
+        drop(draft)
+
+
+# INTRODUCED HEURISTIC: when the task after Stop never came (a worker that
+# was stopped, a lost queue), the daily clean-up does its work: so long
+# after it was due, and for at most so many a day.
+LEFT_BEHIND_AFTER = timedelta(hours=1)
+LEFT_BEHIND_PER_RUN = 200
+
+
+def look_after_left_behind():
+    """Queue the task after Stop again for the recordings it never came to;
+    how many."""
+    from backend.utils.live_call import linked_entry
+    drafts = Draft.query.filter(
+        Draft.streaming_status == "completed",
+        db.or_(Draft.llm_node_id.isnot(None),
+               Draft.streaming_warning.isnot(None)),
+        Draft.updated_at < datetime.utcnow() - LEFT_BEHIND_AFTER,
+        db.session.query(NodeTranscriptChunk.id).filter(
+            NodeTranscriptChunk.session_id == Draft.session_id,
+            NodeTranscriptChunk.node_id.is_(None)).exists()).order_by(
+        Draft.updated_at).limit(LEFT_BEHIND_PER_RUN).all()
+    found = 0
+    for draft in drafts:
+        linked = linked_entry(draft.session_id, draft.user_id)
+        if linked is not None:
+            _keep_later(draft.session_id, linked[1])
+            found += 1
+    return found
+
+
 def drop(draft):
     """The recording goes, with its sound. Commits."""
     folder = session_folder(draft)
@@ -174,16 +260,32 @@ def waits_for_sound(draft):
             NodeTranscriptChunk.node_id.isnot(None)).first() is None
 
 
+def refused_entry(draft):
+    """The entry that Stop has saved without a reply (``close`` with a
+    warning), for the page that did not hear of it; or None."""
+    from backend.utils.live_call import linked_entry
+    if draft.llm_node_id or not draft.streaming_warning \
+            or not waits_for_sound(draft):
+        return None
+    return linked_entry(draft.session_id, draft.user_id)[1]
+
+
 def saved_as(session_id, user_id):
     """Where a recording is that is over and has no row any more: the ids
     of its entry and of Loore's answer to it, as far as there are any. A
     page that was offline when they were made asks for them."""
-    from backend.utils.live_call import linked_entry
+    from backend.utils.live_call import linked_entry, stop_answer
     chunk = NodeTranscriptChunk.query.filter(
         NodeTranscriptChunk.session_id == session_id,
         NodeTranscriptChunk.node_id.isnot(None)).first()
     linked = linked_entry(session_id, user_id) if chunk is None else None
     entry_id = chunk.node_id if chunk else linked[1] if linked else None
+    if linked is not None and entry_id is None:
+        # A promised change, with nothing new said: its answer stands alone.
+        reply_id = (stop_answer(linked[0]) or {}).get("reply_id")
+        reply = db.session.get(Node, reply_id) if reply_id else None
+        return ({"llm_node_id": reply.id}
+                if reply is not None and reply.deleted_at is None else {})
     entry = db.session.get(Node, entry_id) if entry_id else None
     if entry is None or entry.user_id != user_id \
             or entry.deleted_at is not None:

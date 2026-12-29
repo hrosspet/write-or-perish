@@ -427,7 +427,26 @@ test('refused in the middle: said, and what is only in the recording is offered'
   expect(left).toBe(1);
 });
 
+test('Stop, and live has not heard a word: the recording has it, and nothing is thrown away', async () => {
+  session.stop();
+  await flush();
+  expect(over).toEqual([{
+    reason: 'recording', why: 'finalize', parentId: 5, node: null,
+  }]);
+  expect(sendTurn).not.toHaveBeenCalled();
+  expect(endCall).not.toHaveBeenCalled();
+  expect(discardRecording).not.toHaveBeenCalled();
+});
+
+test('the page closes before a word was heard: the server is told, and keeps the recording', async () => {
+  session.leave();
+  expect(endCallNow).toHaveBeenCalledWith(expect.objectContaining({
+    text: null, recording: false, unheard: true, session: 'rec',
+  }));
+});
+
 test('the end is told until the server has it', async () => {
+  await answered();
   endCall.mockRejectedValueOnce(new Error('Network Error'));
   session.stop();
   await flush();

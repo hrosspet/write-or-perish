@@ -120,6 +120,18 @@ async function claimSession(sessionId, listedChunkCount) {
   }
 }
 
+// Whether the server can say what became of a recording that has no row any
+// more: Stop's answer, which ended it, is named by its status.
+const isKnown = async (session) => {
+  try {
+    await api.get(`/drafts/streaming/${session}/status`);
+    return true;
+  } catch (err) {
+    const saved = err.response?.data;
+    return !!(saved && (saved.llm_node_id || saved.user_node_id));
+  }
+};
+
 /**
  * useStreamingTranscription - Complete streaming transcription workflow (Draft-based).
  *
@@ -224,8 +236,9 @@ export function useStreamingTranscription(options = {}) {
   // A live conversation this recording runs along with (call/session.js,
   // docs/LIVE-CALL.md): 'live' while it goes on: the sound is only stored;
   // 'stopping' from Stop on: the server ends the session with its answer;
-  // 'alone' when the recording goes on without it. Null for an ordinary
-  // recording.
+  // 'given' when Stop was given to the recording, and an answer may have
+  // ended the session all the same; 'alone' when the recording goes on
+  // without it. Null for an ordinary recording.
   const liveRef = useRef(null);
   // "<session>:<code>" of the notices already shown that a recording's
   // audio is kept without its text (utils/recordingLimits): once each.
@@ -291,8 +304,11 @@ export function useStreamingTranscription(options = {}) {
   // #388: the same when another tab or device continued the session
   // (TAKEN_OVER_MESSAGE): the server refuses what this tab still sends.
   const stopEndedSession = useCallback((endedSessionId, message = SESSION_ENDED_MESSAGE) => {
-    // Its own Stop ended it.
+    // Its own Stop ended it, maybe with an answer that did not come here:
+    // then a chunk that is still being sent again is refused, and finalize
+    // and the status check find the answer.
     if (liveRef.current === 'stopping') return;
+    if (liveRef.current === 'given' && message !== TAKEN_OVER_MESSAGE) return;
     if (!endedSessionId || endedSessionRef.current === endedSessionId) return;
     endedSessionRef.current = endedSessionId;
     console.warn(`[StreamingTranscription] Session ${endedSessionId} was ended or continued elsewhere — stopping the recorder`);
@@ -753,7 +769,8 @@ export function useStreamingTranscription(options = {}) {
         const res = await api.get(`/drafts/streaming/${sessionIdRef.current}/status`);
         if (cancelled) return;
         if (res.data.streaming_status === 'completed'
-            && (res.data.content || (liveRef.current && res.data.llm_node_id))) {
+            && (res.data.content || (liveRef.current
+              && (res.data.llm_node_id || res.data.user_node_id)))) {
           console.log('[StreamingTranscription] Polling recovery: transcription already complete');
           finish(res.data);
           return; // Done — don't schedule another poll
@@ -1211,8 +1228,10 @@ export function useStreamingTranscription(options = {}) {
         return;
       }
       // Stop of a live conversation was answered after all, though its
-      // answer never came here: the status check below brings it.
+      // answer never came here: the status check above brings it, also when
+      // the recording has no row any more (404) but is known.
       if (liveRef.current && err.response?.status === 400) return;
+      if (liveRef.current && err.response?.status === 404 && await isKnown(sessionIdRef.current)) return;
       console.error(`[StreamingTranscription] Finalize FAILED:`, err);
       playErrorSound();
       setErrorMessage(err.message);
@@ -1301,7 +1320,7 @@ export function useStreamingTranscription(options = {}) {
     // Stop was pressed: then it is only finalized.
     goOn: ({ stopped = false } = {}) => {
       if (!liveRef.current) return;
-      liveRef.current = 'alone';
+      liveRef.current = stopped ? 'given' : 'alone';
       if (interruptedRef.current && !stopped) handleInterruption();
     },
     // The conversation has ended in the thread: nothing is finalized, and

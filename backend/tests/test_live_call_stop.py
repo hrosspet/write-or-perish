@@ -308,13 +308,227 @@ class TestTheRecordingThatRunsAlong:
         assert draft.llm_node_id == reply.id
         assert later.call_args.kwargs["args"] == (SESSION, entry.id)
 
-    def test_leaving_with_nothing_said_at_all(
+    def test_leaving_when_live_heard_no_word(
             self, call_app, alice, later):  # noqa: F811
-        _running(alice)
+        """A voice too quiet for the live conversation is in the recording:
+        it stays, and is offered as any that was interrupted."""
+        draft = _running(alice)
         call = _start(call_app, alice)
-        _client(call_app, alice).post("/api/call/end", json={
+        response = _client(call_app, alice).post("/api/call/end", json={
             "call_id": call["call_id"], "text": "", "session": SESSION})
-        assert not Draft.query.count() and not NodeTranscriptChunk.query.count()
+        assert response.get_json() == {"entry_id": None, "recording": True}
+        assert draft.streaming_status == "recording"
+        assert NodeTranscriptChunk.query.filter_by(
+            status="stored").count() == 3
+        assert call_recording.session_folder(draft).exists()
+
+    @pytest.mark.parametrize("unheard", [False, True])
+    def test_leaving_after_an_answer(
+            self, call_app, alice, later, unheard):  # noqa: F811
+        """With sound the page has no word of since then, or without."""
+        draft = _running(alice)
+        call = _start(call_app, alice)
+        entry, reply = _said(call_app, alice, call, "Hello.", session=SESSION)
+        _written(reply, "Hello, Alice.")
+        client = _client(call_app, alice)
+        client.post("/api/call/recording", json={
+            "call_id": call["call_id"], "session": SESSION, "before": 2,
+            "entry_id": entry.id, "parent_id": reply.id})
+        response = client.post("/api/call/end", json={
+            "call_id": call["call_id"], "text": "", "session": SESSION,
+            "parent_id": reply.id, "unheard": unheard})
+        if unheard:
+            assert response.get_json()["recording"] is True
+            assert draft.streaming_status == "recording"
+            assert draft.parent_id == reply.id
+        else:
+            assert response.get_json() == {"entry_id": None}
+            assert not Draft.query.count()
+
+
+def _finalized(draft):
+    """What the page's request to finalize does before its task."""
+    draft.streaming_status = "finalizing"
+    _db.session.commit()
+
+
+class TestStopTwice:
+    """The page sent Stop's one request and did not hear its answer: it
+    finalizes the recording. The same words are saved once, with one reply,
+    whichever of the two the server came to first."""
+    TEXT = "I was at the river."
+
+    def _call(self, app, user, earlier):  # noqa: F811
+        """A call with its recording; with *earlier*, the first words of its
+        entry were sent before."""
+        draft, call = _running(user), _start(app, user)
+        more = {}
+        if earlier:
+            entry, _ = _said(app, user, call, "I was at", session=SESSION,
+                             key="k0")
+            more["replaces"] = entry.id
+        return draft, call, {"session": SESSION, "final": True, "key": "k1",
+                             **more}
+
+    def _is_once(self, user, reply_id):
+        assert [e.get_content() for e in _mine(user)] == [self.TEXT]
+        entry, = _mine(user)
+        standing = Node.query.filter_by(
+            parent_id=entry.id, node_type="llm", deleted_at=None).all()
+        assert [r.id for r in standing] == [reply_id]
+
+    @pytest.mark.parametrize("earlier", [False, True])
+    def test_the_recording_belongs_to_the_entry(
+            self, call_app, alice, later, earlier):  # noqa: F811
+        draft, call, more = self._call(call_app, alice, earlier)
+        entry, reply = _said(call_app, alice, call, self.TEXT, **more)
+        assert live_call.linked_entry(SESSION, alice.id)[1] == entry.id
+        # Its row waits for the entry's own sound, and names both until then
+        # and after it.
+        assert draft.streaming_status == "completed"
+        assert call_recording.waits_for_sound(draft)
+        assert later.call_args.kwargs["args"] == (SESSION, entry.id)
+        call_recording.drop(draft)
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "user_node_id": entry.id, "llm_node_id": reply.id}
+
+    @pytest.mark.parametrize("earlier", [False, True])
+    def test_the_recording_was_first(
+            self, call_app, alice, later, earlier):  # noqa: F811
+        """The turn comes in when the recording has taken over: it has all
+        the words, so the turn writes nothing."""
+        draft, call, more = self._call(call_app, alice, earlier)
+        before = [(e.id, e.get_content()) for e in _mine(alice)]
+        _finalized(draft)
+        taken = live_call.take_rest(SESSION, alice.id)
+        assert (taken is not None) == earlier
+        late = _turn(call_app, alice, call, self.TEXT, **more)
+        assert late.get_json()["code"] == "call_over"
+        assert [(e.id, e.get_content()) for e in _mine(alice)] == before
+
+    def test_the_recording_was_first_and_is_done(
+            self, call_app, alice, later):  # noqa: F811
+        """Its row is gone; its chunks name the entry it became."""
+        draft, call, more = self._call(call_app, alice, False)
+        entry = _node(alice, content=self.TEXT)
+        NodeTranscriptChunk.query.update({"node_id": entry.id})
+        _db.session.delete(draft)
+        _db.session.commit()
+        for how in (more, {"session": SESSION, "key": "k2"}):
+            late = _turn(call_app, alice, call, self.TEXT, **how)
+            assert late.get_json()["code"] == "call_over"
+
+    @pytest.mark.parametrize("earlier", [False, True])
+    def test_both_at_once(
+            self, call_app, alice, later, monkeypatch, earlier):  # noqa: F811
+        """The page finalizes while the turn is being written: the task
+        waits for it, and takes its answer."""
+        from backend.routes import call as routes
+        draft, call, more = self._call(call_app, alice, earlier)
+        reply_to_stop = routes._final_reply
+
+        def slowly(*args, **kwargs):
+            _finalized(draft)
+            return reply_to_stop(*args, **kwargs)
+        monkeypatch.setattr(routes, "_final_reply", slowly)
+        entry, reply = _said(call_app, alice, call, self.TEXT, **more)
+        assert draft.streaming_status == "finalizing"
+        assert live_call.take_rest(SESSION, alice.id) is None
+        assert call_recording.end_with_stop(draft)
+        assert draft.streaming_status == "completed"
+        assert draft.llm_node_id == reply.id
+        assert later.call_args.kwargs["args"] == (SESSION, entry.id)
+        self._is_once(alice, reply.id)
+
+    def test_the_task_waits_for_the_turn(
+            self, call_app, alice, later, monkeypatch):  # noqa: F811
+        waited = []
+        real = live_call.one_at_a_time
+        monkeypatch.setattr(live_call, "one_at_a_time", lambda user, wait=0: (
+            waited.append(wait), real(user, wait))[1])
+        _, call, more = self._call(call_app, alice, True)
+        assert live_call.take_rest(SESSION, alice.id) is not None
+        # Longer than a stopped server can hold it.
+        assert waited[-1] > live_call.LOCK_SECONDS
+
+    def test_the_server_was_stopped_in_the_turn(
+            self, call_app, alice, later, monkeypatch):  # noqa: F811
+        """The entry is written, its reply was not: the recording goes on
+        with the entry."""
+        from backend.routes import call as routes
+        draft, call, more = self._call(call_app, alice, False)
+
+        def stopped(*args, **kwargs):
+            raise SystemExit
+        monkeypatch.setattr(routes, "_final_reply", stopped)
+        with pytest.raises(SystemExit):
+            _turn(call_app, alice, call, self.TEXT, **more)
+        _db.session.rollback()
+        _finalized(draft)
+        taken = live_call.take_rest(SESSION, alice.id)
+        assert taken[1] == _mine(alice)[0].id
+        assert not call_recording.end_with_stop(draft)
+        entry, answered = words_of_recording(SESSION, self.TEXT, alice)
+        _db.session.commit()
+        assert answered is None and entry.id == taken[1]
+        assert [e.get_content() for e in _mine(alice)] == [self.TEXT]
+
+    def test_a_refusal_is_found_too(
+            self, call_app, alice, later, monkeypatch):  # noqa: F811
+        """No reply (the usage limit, say), and the page did not hear why:
+        the entry is there, and nothing is written down again."""
+        from backend.routes import call as routes
+        draft, call, more = self._call(call_app, alice, False)
+        monkeypatch.setattr(routes, "start_reply", lambda *a, **k: (
+            None, ({"error": "spend_cap", "message": "The limit."}, 429)))
+        reply_to_stop = routes._final_reply
+
+        def slowly(*args, **kwargs):
+            _finalized(draft)
+            return reply_to_stop(*args, **kwargs)
+        monkeypatch.setattr(routes, "_final_reply", slowly)
+        assert _turn(call_app, alice, call, self.TEXT,
+                     **more).status_code == 429
+        assert live_call.take_rest(SESSION, alice.id) is None
+        assert call_recording.end_with_stop(draft)
+        assert draft.streaming_warning == "The limit."
+        assert call_recording.refused_entry(draft) == _mine(alice)[0].id
+
+    def test_a_promised_change_is_found_without_the_row(
+            self, call_app, alice, later):  # noqa: F811
+        draft = _running(alice)
+        call = _start(call_app, alice)
+        entry, reply = _said(call_app, alice, call, "Add milk.",
+                             session=SESSION)
+        _written(reply, "I'll prepare it when you press Stop.")
+        _client(call_app, alice).post("/api/call/recording", json={
+            "call_id": call["call_id"], "session": SESSION, "before": 3,
+            "entry_id": entry.id, "parent_id": reply.id})
+        change = _turn(call_app, alice, call, "", final=True, promised=True,
+                       parent_id=reply.id, key="k1",
+                       session=SESSION).get_json()["reply_id"]
+        assert draft.llm_node_id == change
+        call_recording.drop(draft)
+        assert call_recording.saved_as(SESSION, alice.id) == {
+            "llm_node_id": change}
+
+    def test_the_entrys_own_sound_ends_it(
+            self, call_app, alice, later):  # noqa: F811
+        """The running recording was kept only for that: no row and no file
+        stays."""
+        import io
+        draft, call, more = self._call(call_app, alice, False)
+        entry, _ = _said(call_app, alice, call, self.TEXT, **more)
+        folder = call_recording.session_folder(draft)
+        assert folder.exists()
+        response = _client(call_app, alice).post(
+            f"/api/call/entry/{entry.id}/audio", data={
+                "call_id": call["call_id"],
+                "audio_file": (io.BytesIO(b"RIFF"), "entry.wav",
+                               "audio/wav")})
+        assert response.status_code == 200, response.get_json()
+        assert not folder.exists() and not Draft.query.count()
+        assert not NodeTranscriptChunk.query.count()
 
 
 class TestTheRecordingGoesOn:

@@ -1828,6 +1828,9 @@ def get_streaming_status(session_id):
     # a skipped reply as "no server-side chain" and saves the entry again.
     if draft.streaming_warning:
         status_data["warning"] = draft.streaming_warning
+        entry_id = call_recording.refused_entry(draft)
+        if entry_id:
+            status_data["user_node_id"] = entry_id
         # A reply skipped for a refusal (#648, #651): Voice says it.
         from backend.utils.voice_refusals import skipped_reply_code
         code = skipped_reply_code(draft.streaming_warning)
