@@ -6,14 +6,16 @@ import { BUILTIN_KIND_ORDER, isBuiltinKind } from '../utils/artifactKinds';
 // Shared navigator row for the "documents workspace" — rendered identically
 // on the Profile, Todo, and Artifacts pages so they cross-link. Bubbles, in
 // order: Profile · Intentions · Todo · remaining built-in artifacts
-// (canonical order) · custom artifacts (alphabetical) · {children} (e.g. the
-// Artifacts page's + button).
+// (canonical order) · "Your 2026" (a page of its own, no artifact; YEAR_V1) ·
+// custom artifacts (alphabetical) · {children} (e.g. the Artifacts page's +
+// button).
 // Module-level cache of the last-fetched artifact list. Lets the bubble row
 // render instantly when ArtifactsNav remounts on cross-page navigation
 // (Profile/Todo/Artifacts are separate routes) instead of flashing empty
 // while it re-fetches. Refreshed in the background on every mount + on the
 // loore_artifacts_changed event.
 let _artifactsCache = [];
+let _yearsCache = [];
 
 const bubbleStyle = (active) => ({
   display: 'inline-flex',
@@ -46,12 +48,15 @@ export default function ArtifactsNav({ activeKind, onNavigate, creating, childre
   // page guarding unsaved edits). Falls back to direct navigation.
   const go = (to) => (onNavigate ? onNavigate(to) : navigate(to));
   const [artifacts, setArtifacts] = useState(_artifactsCache);
+  const [years, setYears] = useState(_yearsCache);
 
   const fetchArtifacts = useCallback(async () => {
     try {
       const res = await api.get('/artifacts');
       _artifactsCache = res.data.artifacts || [];
+      _yearsCache = res.data.years || [];
       setArtifacts(_artifactsCache);
+      setYears(_yearsCache);
     } catch (err) {
       // Profile/Todo bubbles still render; the artifact list just stays empty.
       console.error('ArtifactsNav: failed to load artifacts', err);
@@ -131,6 +136,7 @@ export default function ArtifactsNav({ activeKind, onNavigate, creating, childre
       {intentionsArtifact && artBubble(intentionsArtifact)}
       {navBubble('Todo', '/todo')}
       {pinned.map(artBubble)}
+      {years.map((year) => navBubble(`Your ${year}`, `/year/${year}`))}
       {custom.map(artBubble)}
       <a
         href="/artifacts?create=1"

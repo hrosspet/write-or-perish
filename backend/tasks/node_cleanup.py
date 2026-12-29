@@ -278,6 +278,22 @@ def finalize_deleted_nodes(now=None):
             errors += 1
             continue
 
+    # What was written from entries whose text is gone goes from the stored
+    # years (YEAR_V1): of every such entry, not only today's.
+    try:
+        from backend.utils.year_page import forget_deleted
+        from backend.utils.year_windows import drop_old_work
+        drop_old_work()
+        years_changed, years_failed = forget_deleted()
+    except Exception:
+        db.session.rollback()
+        logger.exception("cleanup_deleted_nodes: the stored years failed")
+        years_changed, years_failed = 0, 1
+    if years_changed or years_failed:
+        logger.info("cleanup_deleted_nodes: years without what deleted "
+                    "entries told: %d, failed: %d", years_changed,
+                    years_failed)
+
     # Deleted artifacts (#603) go for good after the same grace
     # period, with the sessions' pins to their versions.
     from backend.utils.artifact_deletion import purge_deleted_artifacts

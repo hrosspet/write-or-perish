@@ -154,6 +154,17 @@ TASK_QUEUES = {
     # it) and the one a person waits for at their first reflection.
     "backend.tasks.first_reflection.draft_first_message": _I,
     "backend.tasks.first_reflection.draft_opening": _I,
+    # Your year (A.232): the person who asked for it waits a few minutes
+    # and may leave; it holds a worker for all of them, so not among the
+    # voice turns.
+    "backend.tasks.year.make_year": _B,
+    # The same by itself: for one person who opened Loore, and one after
+    # the other for `flask make-years`.
+    "backend.tasks.year.make_ahead": _B,
+    "backend.tasks.year.make_years": _B,
+    # The batches of long years made in advance: collects them and sends
+    # their years on (make_year).
+    "backend.tasks.year.collect_year_batches": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.

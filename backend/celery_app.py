@@ -65,6 +65,13 @@ celery.conf.update(
             'task': 'backend.tasks.recent_context.collect_recent_context_batches',
             'schedule': 60.0,  # batches typically finish in 1-5 min
         },
+        # The windows of long years made in advance (A.232): puts what was
+        # read into the year and sends it on. No-op when nothing is
+        # pending (YEAR_V1 off: nothing ever is).
+        'collect-year-batches': {
+            'task': 'backend.tasks.year.collect_year_batches',
+            'schedule': 60.0,
+        },
         # Emails the owner when the server disk is nearly full. No-op
         # unless DISK_ALERT_ENABLED (backend/utils/disk_alert.py).
         'check-disk-usage': {
@@ -360,3 +367,4 @@ from backend.tasks import first_reflection  # noqa: F401
 from backend.tasks import intentions_windows  # noqa: F401
 from backend.tasks import feedback_notices  # noqa: F401
 from backend.tasks import prefill_offer  # noqa: F401
+from backend.tasks import year  # noqa: F401

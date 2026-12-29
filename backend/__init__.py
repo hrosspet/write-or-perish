@@ -896,6 +896,11 @@ def create_app():
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
 
+    # Your year (dark behind YEAR_V1; every route answers 404 while it is
+    # off).
+    from backend.routes.year import year_bp
+    app.register_blueprint(year_bp, url_prefix="/api/year")
+
     # First letters (experiment, dark behind COHORT_V1; every route
     # answers 404 while it is off): the public letter page and its preview
     # cards, the invited person's own routes and the founder's admin
@@ -1046,6 +1051,8 @@ def create_app():
     app.cli.add_command(artifact_names_cleanup_command)
     from backend.references_cli import external_references_on_command
     app.cli.add_command(external_references_on_command)
+    from backend.year_cli import make_years_command
+    app.cli.add_command(make_years_command)
     from backend.news_cli import (
         news_fetch_command, news_sentinel_fetch_command,
         news_sentinel_login_command, news_sentinel_logout_command)

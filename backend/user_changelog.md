@@ -11,6 +11,11 @@ Authoring rules:
 - Give each section a stable id with an HTML comment on the line above the
   heading: `<!-- id: my-feature -->`. Without one, the slugified title is
   used — renaming the title then re-notifies everyone.
+- A section only some people should see says what they need in a comment
+  above its heading: `<!-- needs: year 2026 -->` shows it once somebody's look
+  back on 2026 is finished, on the web only (the phone apps have no such page).
+  Such a section can have no date, so that it also shows to somebody who signed
+  up after it was written. The kinds: `needs_met` in backend/utils/changelog.py.
 - Write each paragraph as ONE line of text (no hard wrapping) — the UI
   breaks lines to fit the screen.
 - Write for users, not developers: what's new, why it matters, how to try
@@ -26,6 +31,16 @@ Authoring rules:
   direct-to-main fixes just don't touch this file. Dark-shipped features
   get their section in the commit that turns them ON, not at merge.
 -->
+
+<!-- id: year-2026 -->
+<!-- needs: year 2026 -->
+## Your look back on 2026
+
+Loore read what you wrote and said in 2026 and wrote a text about your year: its main topics from beginning to end, with your own words in it.
+
+[Look back on 2026](/year/2026)
+
+No other user can read it. You can correct every section or take it out, and you'll find it again under Artifacts.
 
 <!-- id: beta-opens -->
 ## 2026-12-22 — Loore enters its Beta

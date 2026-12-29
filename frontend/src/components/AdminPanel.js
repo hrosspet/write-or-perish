@@ -1551,6 +1551,14 @@ function AdminPanel() {
                       : "Inherited from the global default"
                   }
                 />
+                {u.spend_limit_raised_usd > 0 && (
+                  <div
+                    title="Raised once, for the month or period the limit is counted over now: what the look back at their year cost that Loore made in advance"
+                    style={{ color: "var(--text-muted)", fontSize: "0.85em", whiteSpace: "nowrap" }}
+                  >
+                    +${u.spend_limit_raised_usd.toFixed(2)} once
+                  </div>
+                )}
               </td>
               <td
                 style={{ border: "1px solid var(--border)", padding: "8px", width: "150px", whiteSpace: "nowrap", fontSize: "0.9em" }}

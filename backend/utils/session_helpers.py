@@ -154,7 +154,8 @@ def attach_agentic_prompt_under(node, user_id, prompt_key, message_privacy,
     return prompt_node
 
 
-def create_agentic_root(user_id, prompt_key, message_privacy, ai_usage):
+def create_agentic_root(user_id, prompt_key, message_privacy, ai_usage,
+                        prompt=None):
     """The system node that starts a new agentic thread: empty, top-level,
     linked to the user's *prompt_key* prompt record (and the artifact
     snapshots its placeholders name) through attach_context_artifacts.
@@ -162,11 +163,15 @@ def create_agentic_root(user_id, prompt_key, message_privacy, ai_usage):
     the first message (created at *message_privacy*) under it and
     commits. The root's level is prompt_entry_privacy's. The public
     listings show the thread by its first public message
-    (utils/public_threads)."""
+    (utils/public_threads).
+
+    *prompt*: the prompt record and its text, from a caller that has read
+    them already."""
     from backend.extensions import db
     from backend.utils.prompts import get_user_prompt_record
     from backend.utils.context_artifacts import attach_context_artifacts
-    prompt_record = get_user_prompt_record(user_id, prompt_key)
+    prompt_record, prompt_text = prompt or (
+        get_user_prompt_record(user_id, prompt_key), None)
     root = Node(
         user_id=user_id,
         human_owner_id=user_id,
@@ -178,7 +183,8 @@ def create_agentic_root(user_id, prompt_key, message_privacy, ai_usage):
     )
     db.session.add(root)
     db.session.flush()
-    attach_context_artifacts(root.id, user_id, prompt_record=prompt_record)
+    attach_context_artifacts(root.id, user_id, prompt_record=prompt_record,
+                             prompt_text=prompt_text)
     return root
 
 

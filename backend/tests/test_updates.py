@@ -86,6 +86,24 @@ class TestParser:
         for s in sections:
             assert "<!--" not in s["body"]
 
+    def test_what_a_section_needs_is_read_and_not_shown(self, tmp_path):
+        path = tmp_path / "needs.md"
+        path.write_text(
+            "<!-- id: a -->\n<!-- needs: year 2026 -->\n## A\n\nfirst\n\n"
+            "## 2026-01-02 — B\n\nsecond\n", encoding="utf-8")
+        a, b = parse_changelog(str(path))
+        assert (a["id"], a["needs"], a["body"]) == ("a", "year 2026", "first")
+        assert b["needs"] is None
+
+    @pytest.mark.parametrize("needs", ["moon", "year", "year soon", ""])
+    def test_a_need_nobody_knows_shows_the_section_to_nobody(
+            self, tmp_path, needs):
+        path = tmp_path / "needs.md"
+        path.write_text(f"<!-- needs: {needs} -->\n## A\n\nfirst\n",
+                        encoding="utf-8")
+        user = MagicMock(created_at=datetime(2026, 1, 1))
+        assert unread_sections_for(user, [], str(path)) == []
+
     def test_missing_file_is_empty(self, tmp_path):
         assert parse_changelog(str(tmp_path / "nope.md")) == []
 

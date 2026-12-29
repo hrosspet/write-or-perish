@@ -240,6 +240,16 @@ def _intentions_status_map():
     return out
 
 
+def _limit_raised_usd(user, config, raised):
+    """The one-time increase of the user's limit now, for a look back at a
+    year that Loore made in advance (utils/spend.limit_raised_now); 0 for
+    everybody without one (*raised*: the ids of those who had one)."""
+    from backend.utils.spend import limit_raised_now
+    if user.id not in raised:
+        return 0
+    return limit_raised_now(user, config) / 1_000_000
+
+
 def _period_spend_fields(user, config):
     from backend.utils.spend import (
         ceiling_period_start, counted_spend_microdollars)
@@ -259,7 +269,7 @@ def _period_spend_fields(user, config):
 def list_users():
     from backend.utils.spend import (
         get_user_spend_limit_usd, month_start, rolled_spend_carry,
-        user_is_capped,
+        user_is_capped, users_with_makings_in_advance,
     )
     from backend.utils.approval import (
         approval_waived, counts_as_approved, held_as_spam, is_blocked)
@@ -273,6 +283,7 @@ def list_users():
     intentions_status = _intentions_status_map()
     profile_backoff = _profile_backoff_map()
     purge_jobs = _latest_purge_jobs()
+    raised = users_with_makings_in_advance()
 
     # Aggregate total (all-time) spending per user in a single query
     spending_rows = db.session.query(
@@ -357,6 +368,9 @@ def list_users():
             # distinguish a custom value from the inherited default.
             "spend_limit_usd": get_user_spend_limit_usd(user, config),
             "spend_limit_is_override": user.monthly_spend_limit_usd is not None,
+            # Once, on top of the limit, in the month or period it is
+            # counted over now: what a look back made in advance cost.
+            "spend_limit_raised_usd": _limit_raised_usd(user, config, raised),
             "spend_blocked": user_is_capped(user, now),
             # The overflow of earlier months counted this month (#594),
             # next to current_month_spending_usd, which stays the real
@@ -1088,7 +1102,9 @@ def update_user_spend_limit(user_id):
         "message": "Spend limit updated",
         "limit_usd": user.monthly_spend_limit_usd,
         "spend_blocked": state["blocked"],
-        "current_month_spending_usd": state["spend_usd"],
+        # What was spent, the part the limit was raised by included.
+        "current_month_spending_usd": state["spend_usd"] + _limit_raised_usd(
+            user, current_app.config, {user.id}),
         "spend_carried_usd": state["carried_usd"],
     }), 200
 
@@ -1108,7 +1124,9 @@ def clear_user_spend_carry(user_id):
     return jsonify({
         "message": "Carry cleared",
         "spend_blocked": state["blocked"],
-        "current_month_spending_usd": state["spend_usd"],
+        # What was spent, the part the limit was raised by included.
+        "current_month_spending_usd": state["spend_usd"] + _limit_raised_usd(
+            user, current_app.config, {user.id}),
         "spend_carried_usd": state["carried_usd"],
     }), 200
 

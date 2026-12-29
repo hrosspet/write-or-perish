@@ -116,9 +116,9 @@ def test_the_request_cancels_batches_that_carry_only_her_old_work(
     # A batch submitted for her after the request is not cancelled (it
     # read the new writing); nor is one shared with bob.
     _ask(app, world)
-    # Only hers, read before the request: her profile batch and the AI
-    # draft of her poll answer.
-    assert sorted(stubs.cancelled) == ["b-only", "pd-a"]
+    # Only hers, read before the request: her profile batch, the AI draft
+    # of her poll answer and the windows of her year.
+    assert sorted(stubs.cancelled) == ["b-only", "pd-a", "yr"]
     # The rows stay pending: the collectors still collect what ran before
     # the cancel landed, drop it and log its cost.
     for bid in ("b-only", "b-mixed", "b-bob"):

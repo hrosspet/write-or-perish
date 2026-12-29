@@ -1,0 +1,33 @@
+Another reader wrote the text below about these entries, for the person who wrote them. You are the last one to read it before the person does. You did not write it and you owe it nothing.
+
+The text is cut into pieces. Each begins with its number in round brackets and ends with the numbers of the entries it was written from, in braces. [[12|words]] is a quote from entry 12; the page shows the words in quotation marks. Below a piece stands what a program found wrong in it.
+
+{beside}<text>
+{draft}
+</text>
+
+Do three things.
+
+1. Every piece. Go to the entries it names and read them again. Is every statement in it carried by them: what happened, who did it, to whom, when, in which order, who said it? Is nobody taken for somebody else? Does a quote mean there what it means here, and did the person say it themselves, not a letter they pasted in or somebody else in the recording? A conclusion ("It looks as if ...") must be one a careful reader would draw from these entries, and nothing in the other entries may speak against it. Praise, blame, comfort, advice, a diagnosis, or a guess at a feeling or at somebody's reasons that no entry gives goes. Look for these mistakes above all:
+ - two facts beside each other that sound like cause and effect and were not, or stand in the wrong order;
+ - "decided" where the person only thought about it, felt it or let go of it inwardly;
+ - as a fact what the person said with "I think" or "maybe";
+ - "never", "nobody", "always", "again", "for the first time" where an entry speaks against it;
+ - one side of a conflict where the entries also hold what the other one said or did, and something disputed told as settled;
+ - what somebody did that was good, left out where it belongs to what is told. When a piece is one-sided without it, add it in a few words with its number;
+ - an intimate detail, somebody else's illness or secret, a harsh sentence about somebody else: out, or one plain sentence when the year can't be understood without it.
+What a program found wrong must be put right: a quote gets the words exactly as they stand in the entry or is told without a quote, and a piece without numbers gets them.
+
+2. The whole. Read the text once more as the person would in a year, without the entries. Is it clear who everybody is and what "it" is? Does it contradict itself?
+
+3. The gaps. A piece disappears when the person deletes one of its entries. Leave out each piece in thought: can what follows still be understood? If a piece can't be understood without the one before it, join the two.
+
+Answer with one JSON object and nothing else:
+{
+ "pieces": {"1": "ok", "2": "out", "3": "In June you asked [[12|who else has a key]]. {12, 15}"},
+ "join": [[4, 5]],
+ "question": {"text": "...", "rests_on": [12, 40], "quotes": false, "names": false, "tells": false}
+}
+- "pieces": every number of the text, none left out, because a piece you do not mention is thrown away. "ok" when it is right, also when you would say it in another way. Otherwise the piece as it should be, with its quotes and its numbers in braces, in as few changes as possible. "out" when nothing in it can be kept; then what follows it must be understandable without it. The whole text must not become longer: when you have to add something in one place, shorten the same piece or another one, or put "out" for what the person would miss least.
+- "join": the numbers of neighbouring pieces that can't be understood without each other; they disappear together. Often none, and seldom more than two or three together.
+- "question": the question, null when there is none. "text": as it is, or repaired. "rests_on": the numbers of all the entries it speaks of or draws on. "quotes" is true when it repeats a sentence or a turn of phrase from an entry; "names" is true when a person's name stands in it ("your sister" is no name, "Anna" is one); "tells" is true when somebody who reads only the question learns something that one entry alone could have told, such as an event, what happened on a day, or an illness ("the garden" tells nothing of the kind). When you hesitate, true: the question is dropped, and one that says less takes its place.

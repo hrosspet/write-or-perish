@@ -319,7 +319,8 @@ function NavBar() {
               color:
                 currentPath === "/profile" ||
                 currentPath === "/todo" ||
-                currentPath.startsWith("/artifacts")
+                currentPath.startsWith("/artifacts") ||
+                currentPath.startsWith("/year")
                   ? "var(--accent)"
                   : "var(--text-muted)",
             }}

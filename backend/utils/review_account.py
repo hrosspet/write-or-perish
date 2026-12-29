@@ -178,6 +178,9 @@ REFUSED = {
     "share.update_share": (None, "public"),
     "share.publish_share": (None, "public"),
     "share.save_proposal": (None, "public"),
+    # Your year is written by a model, and so is the session after it.
+    "year.start": (None, "ai_usage"),
+    "year.start_session": (None, "ai_usage"),
     # Inviting anyone.
     "referrals_bp.make_invite": (None, "invite"),
     # API tokens other than the clipper's one-click connect

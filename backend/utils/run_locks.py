@@ -148,6 +148,19 @@ class RunLock:
         self._redis, self.locked = client, True
         return True
 
+    def take_over(self):
+        """Hold the key whoever holds it now: their next beat raises
+        RunLockLost, and they stop. For a job where the run started last
+        is the one that goes on."""
+        try:
+            client = _client()
+            client.set(self.key, self.token, ex=self.ttl)
+        except Exception as e:  # noqa: BLE001 — the job must not stop on it
+            log.warning("run lock %s unavailable (%s); running unlocked",
+                        self.key, type(e).__name__)
+            return
+        self._redis, self.locked = client, True
+
     def adopt(self):
         """Hold a key taken for this run before it started (a request takes
         it for the job it queues, with this run's token): its beats then

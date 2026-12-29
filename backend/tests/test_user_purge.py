@@ -48,7 +48,7 @@ from backend.models import (  # noqa: E402
     PollDraftBatchJob, PollResponse, ProfileBatchJob, RecentContextBatchJob,
     ReferenceAction, ShareDraft, TTSChunk, Thread, User, UserArtifact,
     UserDataPurge, UserFeedback, UserNotification, UserProfile, UserPrompt,
-    UserRecentContext, UserTodo,
+    UserRecentContext, UserTodo, YearBatchJob, YearReview,
 )
 from backend.utils import user_purge as up  # noqa: E402
 from backend.utils.system_accounts import (  # noqa: E402
@@ -292,6 +292,10 @@ def world(app, stubs):
         kw = {"kind": "memory", "title": "Memory"} if model is UserArtifact else {}
         _add(model(user_id=a.id, content="x", generated_by="m", **kw))
         _add(model(user_id=b.id, content="x", generated_by="m", **kw))
+    # A year looked back at (A.232), begun a session from.
+    _add(YearReview(user_id=a.id, year=2026, state="done", content="{}",
+                    session_node_id=w.A2.id))
+    _add(YearReview(user_id=b.id, year=2026, state="done", content="{}"))
     _add(ArtifactView(user_id=a.id, kind="memory"))
     _add(ArtifactView(user_id=b.id, kind="memory"))
     _add(UserPrompt(user_id=a.id, prompt_key="voice", title="v", content="p"))
@@ -337,6 +341,10 @@ def world(app, stubs):
                                       status="pending",
                                       items=[{"custom_id": "r1", "user_id": a.id},
                                              {"custom_id": "r2", "user_id": b.id}]))
+    # Windows of her long year (A.232): always one person's.
+    w.YJ = _add(YearBatchJob(provider_key="anthropic", batch_id="yr",
+                             status="pending", review_id=1,
+                             items=[{"custom_id": "year-1-0", "user_id": a.id}]))
     _db.session.commit()
 
     au, d = stubs.audio, stubs.data
@@ -404,7 +412,7 @@ def _bob_snapshot(w):
         "user_tables": {m.__name__: rows(m, m.user_id == b) for m in (
             UserProfile, UserRecentContext, UserTodo, UserArtifact,
             ArtifactView, UserPrompt, UserFeedback, UserNotification,
-            PollResponse, ExternalItem, APICostLog)},
+            PollResponse, ExternalItem, YearReview, APICostLog)},
         "user": rows(User, User.id == b),
     }
 
@@ -492,7 +500,7 @@ def test_dry_run_changes_nothing_and_matches_the_purge(world, stubs, monkeypatch
     assert dry["files"] == len(world.files_alice)
     assert dry["api_cost_log"] == 2
     assert dry["celery_tasks_revoked"] == 6
-    assert dry["provider_batches_cancelled"] == 2   # b-only, pd-a
+    assert dry["provider_batches_cancelled"] == 3   # b-only, pd-a, yr
     assert dry["profile_batch_job"] == 3
     assert dry["draft.parent_id"] == 1    # bob's draft under A2
     assert dry["node.linked_node_id"] == 1
@@ -521,7 +529,7 @@ def test_all_of_alices_data_is_gone(world, stubs):
     for model in (UserProfile, UserRecentContext, UserTodo, UserArtifact,
                   ArtifactView, UserPrompt, UserFeedback, UserNotification,
                   PollResponse, ExternalItem, ExternalItemEmbedding,
-                  ExternalAccount, Draft, ShareDraft, FeedPick,
+                  YearReview, ExternalAccount, Draft, ShareDraft, FeedPick,
                   ReferenceAction, NodeEmbedding, APICostLog):
         assert model.query.filter_by(user_id=a).count() == 0, model.__name__
     assert NodeTranscriptChunk.query.filter(
@@ -630,7 +638,7 @@ def test_in_flight_work_is_stopped(world, stubs):
     assert sorted(stubs.revoked) == sorted(
         ["t-a2", "t-l1", "t-p2", "t-poll", "t-profile", "t-chunk"])
     # Provider batches carrying only her requests are cancelled.
-    assert sorted(stubs.cancelled) == ["b-only", "pd-a"]
+    assert sorted(stubs.cancelled) == ["b-only", "pd-a", "yr"]
     only = _db.session.get(ProfileBatchJob, world.J_only.id)
     assert only.status == "cancelled" and only.items == []
     mixed = _db.session.get(ProfileBatchJob, world.J_mixed.id)
@@ -645,6 +653,8 @@ def test_in_flight_work_is_stopped(world, stubs):
     rj = _db.session.get(RecentContextBatchJob, world.RJ.id)
     assert rj.status == "pending"
     assert rj.items == [{"custom_id": "r2", "user_id": world.bob.id}]
+    yj = _db.session.get(YearBatchJob, world.YJ.id)
+    assert (yj.status, yj.items) == ("cancelled", [])
 
 
 def test_read_batch_of_a_node_is_cancelled(world, stubs):
@@ -679,6 +689,7 @@ def test_the_purged_users_anthropic_batches_are_queued_for_deletion(
         "b-only": ("profile_batch_job", "chat"),
         "b-done": ("profile_batch_job", "chat"),
         "pd-a": ("poll_draft_batch_job", "chat"),
+        "yr": ("year_batch_job", "chat"),
         "read-ant": ("purge", "train"),
     }
 

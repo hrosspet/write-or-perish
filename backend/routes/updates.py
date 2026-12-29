@@ -20,6 +20,7 @@ from backend.utils.changelog import parse_changelog, unread_sections_for
 from backend.utils.own_entries import has_own_entries
 from backend.utils.profile_versions import current_profile_version
 from backend.utils.timefmt import iso_utc
+from backend.utils import year_ahead
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,11 @@ def get_updates():
         return jsonify({
             "changelog": changelog, "notifications": [], "polls": [],
         }), 200
+
+    # The web and the apps ask this once when they open: a look back at the
+    # year that is over is begun in the background (YEAR_V1). The section
+    # above speaks of it once it is ready.
+    year_ahead.on_open(current_user)
 
     unread = UserNotification.query.filter_by(
         user_id=current_user.id, status="unread"

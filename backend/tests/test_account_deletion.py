@@ -1081,7 +1081,8 @@ def test_after_the_grace_period_nothing_of_the_account_is_left(
         assert n == 0, f"{table.name}.{col.name}"
     assert acc.references_to_user(a_id) == {}
     for model in (up.ProfileBatchJob, up.PollDraftBatchJob,
-                  up.ExternalDigestBatchJob, up.RecentContextBatchJob):
+                  up.ExternalDigestBatchJob, up.RecentContextBatchJob,
+                  up.YearBatchJob):
         for j in model.query:
             assert all(i.get("user_id") != a_id for i in j.items or []), model
     # The job row stays, with ids and counts only.

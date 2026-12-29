@@ -2156,6 +2156,84 @@ class UserArtifact(db.Model):
         return latest
 
 
+class YearReview(db.Model):
+    """One making of a person's year (YEAR_V1, A.232; utils/year_page.py,
+    docs/YOUR-YEAR.md): one text about its main topics, with their own
+    sentences in it.
+
+    Append-only like UserArtifact's versions: making the year again adds a
+    row, the newest row in state "done" is the one shown, and the person's
+    corrections go on into it. Only the corrections (and the session's
+    node) are written into a finished row.
+
+    Not an artifact: an artifact's text is read as it is stored, and here
+    what was written from an entry has to be gone as soon as the entry is
+    deleted, changed or set to None. ``content`` holds the entries' ids
+    beside every piece of the text (utils/year_text), and
+    utils/year_page.shown() looks at each entry at every display.
+    Encrypted at rest; private always."""
+    __tablename__ = "year_review"
+
+    # "batched": a part of a long year is with the provider as a batch, and
+    # no worker holds the run (utils/year_windows).
+    # "deleted": the person deleted this year. An empty row, so that Loore
+    # does not make them another one by itself (utils/year_ahead).
+    STATES = ("waiting", "running", "batched", "done", "failed", "deleted")
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
+                        index=True)
+    # Loore began this making by itself (utils/year_ahead), not the person
+    # at the button: a failure is not shown to them.
+    by_itself = db.Column(db.Boolean, nullable=False, default=False)
+    # The calendar year looked back at, in the person's time zone.
+    year = db.Column(db.Integer, nullable=False)
+    state = db.Column(db.String(16), nullable=False, default="waiting")
+    # "reading", "writing" or "checking" while it runs: what the page says.
+    step = db.Column(db.String(16), nullable=True)
+    # Why a failed run stopped: a code of year_page.FAILURES (or
+    # year_page.ACCOUNT), never text.
+    error = db.Column(db.String(32), nullable=True)
+    task_id = db.Column(db.String(64), nullable=True)
+    model_id = db.Column(db.String(64), nullable=True)
+    # JSON (utils/year_page), encrypted. NULL until the run is done.
+    content = db.Column(db.Text, nullable=True)
+    # The ids of the entries ``content`` was written from (a JSON list, ids
+    # only): the daily cleanup finds by them, without opening any year, the
+    # ones that tell of an entry whose text is gone.
+    quoted_nodes = db.Column(db.Text, nullable=True)
+    # The ids of all entries of the year that could be read when this was
+    # made (a JSON list, ids only): what is not among them is new
+    # (year_page.added_since).
+    read_nodes = db.Column(db.Text, nullable=True)
+    # Of a long year, while it is made: what its windows are and what was
+    # read of them (JSON, utils/year_windows), encrypted. NULL when done; a
+    # failed run's goes after a few days.
+    work = db.Column(db.Text, nullable=True)
+    # Always "chat", never "train": a year is made of all entries, and one
+    # not licensed for training is enough.
+    ai_usage = db.Column(db.String(16), nullable=False, default="chat")
+    # As Node.unlicensed_input (#689): made from posts fetched through the
+    # X API, among others.
+    unlicensed_input = db.Column(db.String(16), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)     # asked for, or begun
+    # The work, or its part after the last batch.
+    started_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    # The root of the session started from this year, or NULL. No foreign
+    # key: the thread can be deleted without the year.
+    session_node_id = db.Column(db.Integer, nullable=True)
+
+    user = db.relationship("User", backref="year_reviews")
+
+    def set_content(self, plaintext):
+        self.content = encrypt_content(plaintext)
+
+    def get_content(self):
+        return decrypt_content(self.content) if self.content else None
+
+
 class UserFeedback(db.Model):
     """User feedback proposed by the AI (under a ### Feedback heading) and
     sent only after the user confirms — via the Send button
@@ -3426,6 +3504,31 @@ class RecentContextBatchJob(db.Model):
     collected_at = db.Column(db.DateTime, nullable=True, index=True)
 
 
+class YearBatchJob(db.Model):
+    """A submitted provider batch that reads windows of one person's long
+    year, made in advance (YEAR_V1, A.232; utils/year_windows): one item
+    for each window. Mirrors RecentContextBatchJob. Ids, numbers and times
+    only; what was read is in YearReview.work."""
+    __tablename__ = "year_batch_job"
+
+    id = db.Column(db.Integer, primary_key=True)
+    # "anthropic" | "openai:<api_model>"
+    provider_key = db.Column(db.String(64), nullable=False)
+    batch_id = db.Column(db.String(255), nullable=False, index=True)
+    # "pending" | "collected" | "abandoned" (never ended) | "cancelled"
+    status = db.Column(db.String(16), nullable=False, default="pending",
+                       index=True)
+    # The YearReview it reads for. No foreign key: the person can delete
+    # the year while the batch runs, and its cost is still to be booked.
+    review_id = db.Column(db.Integer, nullable=False, index=True)
+    # List of {custom_id, user_id, window, model_id, cost_ref, read_at},
+    # plus `outcome` once closed: "read" | "declined" | "failed".
+    items = db.Column(db.JSON, nullable=False, default=list)
+    submitted_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow)
+    collected_at = db.Column(db.DateTime, nullable=True)
+
+
 class AnthropicBatchDeletion(db.Model):
     """An Anthropic Message Batch Loore created, kept until the batch is
     deleted at Anthropic once Loore no longer needs it (#693; the OpenAI
@@ -4387,7 +4490,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, YearReview,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

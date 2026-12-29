@@ -90,6 +90,7 @@ from backend.models import (
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
+    YearBatchJob, YearReview,
 )
 from backend.utils import tool_record
 from backend.utils.hidden_rows import (
@@ -1117,6 +1118,7 @@ def _batch_tables(user_id, response_ids, scope=None):
          "poll_draft_batch_job"),
         (ExternalDigestBatchJob, users, "external_digest_batch_job"),
         (RecentContextBatchJob, users, "recent_context_batch_job"),
+        (YearBatchJob, users, "year_batch_job"),
     )
 
 
@@ -1129,6 +1131,7 @@ _USER_TABLES = (
     (UserProfile, "user_profile"),
     (UserTodo, "user_todo"),
     (UserArtifact, "user_artifact"),
+    (YearReview, "year_review"),
     (ArtifactView, "artifact_view"),
     (UserPrompt, "user_prompt"),
     (UserFeedback, "user_feedback"),

@@ -1,0 +1,19 @@
+This time you do not see the entries themselves. The year is long and was read in {parts} parts, and these are the notes, sorted by topic: each with the numbers of the entries it comes from, the day of the first, and what kind of note it is. Whoever read one part did not know the notes of most of the others. You bring together what belongs together. The year is then written from the notes and entries you name, so what you pass over is lost.
+
+{noted}
+
+"topics": the main topics of the whole year: what the person wrote about most, or what mattered most to them. The same thing has different names in different parts; make it one. At most {max_topics}. "name": two to five words, as the person calls it. "entries": the numbers from the notes that tell it from its beginning to its end, across all parts: how it stood at first, what happened, what changed, where it stands at the last mention. At most {max_entries}.
+
+"wishes": the wishes that mattered most over the year, those of a list for the year first. At most {max_wishes}. "wish" is the number of the entry it stands in. "with": the numbers of all entries that bear on it, from every part, also those noted under another topic: what came of it, a day on which some of it was so for once, the reason why it was not. An empty list when there is none.
+
+"together": pairs of entries that say something side by side that neither says alone, and that the person did not put side by side themselves. Look above all at notes from different parts and different topics. At most {max_together}. None is a good answer.
+
+"people": people and things that stand in the notes under more than one name or spelling, and those who can be taken for one another. "name": what the person calls them most. "also": the other names and spellings. "who": who they are, in a few words, as far as the notes say it. "entries": the numbers of the notes it comes from. At most {max_people}. Only when you are sure; none is a good answer.
+
+Answer with one JSON object and nothing else, the most important first:
+{
+ "topics": [{"name": "the shed", "entries": [3, 17, 140]}],
+ "wishes": [{"wish": 3, "with": [90, 120]}],
+ "together": [[17, 90]],
+ "people": [{"name": "Anna", "also": ["Hanna", "my neighbour"], "who": "the neighbour with the ladder", "entries": [3, 90]}]
+}

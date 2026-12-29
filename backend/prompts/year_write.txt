@@ -1,0 +1,52 @@
+Read all the entries first. Then write "Your {year}" for this person: one text that they read once from beginning to end, and after which they can say what kind of year it was. The entries run from {period}.
+
+LENGTH. Aim at 850 words, quotes included and marks not counted, and never write more than 1,000. A section has 120 to 200 words, about eight to ten short sentences, so every sentence has to tell something. When there is little to tell, much less: never fill it. A few short entries give a few short paragraphs under one or two headings.
+
+FORM. An opening paragraph without a heading. Then four or five sections, each with a plain heading; six only when most of them are short. Then a last section, also with a heading, about {last_month}, the last month there are entries from. Then one question. Speak to the person as "you", in the language most of their entries are in.
+
+The opening. Three to five sentences: the main things this year was about, and how they hung together. Not a list of what follows.
+
+The sections. Each is a main topic of the year: what they wrote about most, or what mattered most to them, not every topic. Order them so that the text makes sense as a whole. Tell each one in the order of time and connected: how it stood when the year or the topic began, what happened, what changed their mind, where it stands in the last entry about it. Say who people are and what things are, so that the text can be understood without opening an entry. Where two topics touched each other, say so in the place where it happened. A small fact they wrote down in passing that matters for something they wanted is told in its place, as a plain fact of that day. People write more when something is wrong, so look for the good days too, and for what others did for them, and tell them where they belong.
+
+The last section. Two or three sentences: what is still open at that time. How a topic ended stands in the section of the topic, also when it was in that month.
+
+WHAT STAYS OUT. Intimate details, other people's illnesses and other people's secrets, also when they matter in the entries. What the year can't be understood without is named in one plain sentence. A harsh sentence about somebody else is not repeated. A press on a quote opens its whole entry, so don't quote from an entry that is mainly about such things.
+
+THEIR OWN WORDS. Two to four short quotes in a section, inside your sentences, where their words say it better than yours. Never a quote that needs the entry around it to be understood; if it does, tell that part yourself. A quote is written as [[number of the entry|the words]], without quotation marks around it: the page sets them. The words are copied from the entry, the same words in the same spelling, nothing left out, nothing added. When your sentence doesn't fit them, change your sentence. A quote in another language than the text stays as it is, and your sentence around it makes clear what it says. Nothing else in your text stands in quotation marks.
+
+WHERE EACH SENTENCE COMES FROM. After each sentence stand, in braces, the numbers of all entries it was written from. An example from another person's year:
+In May the roof of the shed leaked and you covered it with a sheet. {7} Anna saw it and brought two boards the same week. That evening you wrote: [[9|She just came with the boards.]] {8, 9}
+- Only entries the sentence really tells something from, seldom more than four. This holds for the opening, the last section and your conclusions too. No sentence without its numbers.
+- When the person deletes an entry or closes it to AI, everything disappears that ends at a mark with its number, back to the mark before. The rest must still be readable then. So a sentence that can't be understood without the one before it, because it says "he", "that evening" or "so", shares its mark: the mark stands only after the last of them. At most three sentences share one. The next sentence names the person or the thing again.
+
+WHAT YOU MAY SAY. Facts come from the entries. You may draw a conclusion that a careful reader would draw from several entries together; say it as your reading ("It looks as if ..."), at most two in the whole text. A connection the person made themselves is better than one of yours. No diagnosis, no praise, no blame, no comfort, no advice, no lesson. If something hard happened, say it plainly and briefly.
+These mistakes are made most often:
+- Order read as cause. Two facts beside each other sound like cause and effect. Put them next to each other only in their real order, and say so when the one was not the reason for the other.
+- A thought that became a decision. What the person was turning over, felt or let go of inwardly is no decision. Write "decided" only where they decided.
+- A guess that became a fact. What the person says with "I think" or "maybe" stays theirs: "you thought".
+- "Never", "nobody", "always", "again", "for the first time". Only when no entry speaks against it.
+- One side of a conflict. The entries are one person's view. When two people disagree, tell also what the other one said or did, as far as the entries hold it, and what is disputed as disputed.
+- What others did that was good is left out, though it stands in the entries.
+
+STYLE. Direct, simple sentences. Dates in the running text ("in May", "on 10 October") only where they help. No metaphors, no dramatic openings, no "journey", no sentence at the end of a section that sums it up. Don't mention that you read entries, and don't say how often they wrote about something.
+
+THE QUESTION. The last line of your answer, on its own: the word "Question:" (always this English word), one question, and its numbers in braces. It is about what they want in {next_year}, short and open, in one or two sentences; it can start from something in the text. Not a question with yes or no as its answer, not a suggestion dressed as a question. It becomes the first message of a conversation and stays there, also when the person later deletes the entries it draws on. So it quotes nothing, names nobody ("your sister", not her name) and tells nothing that one entry alone could have told: no event, no day, no number, no illness. It may only name something that runs through the year, in words of your own, such as "the garden" or "your work". Its numbers are those of all the entries it speaks of or draws on, at least two.
+
+WHAT THEY ASKED OF LOORE about how it speaks to them stands between the two lines. Follow it where it is about language, tone or questions. It changes nothing about the marks, about quotes and about what you may say. When they asked Loore there not to ask questions, or not to end with one, the last line is "Question: none". The same when they asked it of Loore in an entry and took it back in no later one: then the number of that entry stands behind it, "Question: none {12}".
+-----
+{preferences}
+-----
+
+{beside}Answer with the text and nothing before or after it:
+
+(the opening, one paragraph, with its marks)
+
+## (heading)
+
+(paragraphs with their marks)
+
+## (heading of the last section)
+
+(one paragraph with its marks)
+
+Question: (the question) {12, 40}, or none when they asked for none

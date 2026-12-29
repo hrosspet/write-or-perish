@@ -736,6 +736,15 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Your year (A.232, docs/YOUR-YEAR.md) ---
+    # Dark, default off. Off: every /api/year route answers 404, the row of
+    # artifacts has no entry for it, nobody is shown its section in What's
+    # new, and nothing is made in advance. ON COSTS MONEY WITHOUT A PRESS:
+    # once the year is over, whoever has a whole one gets theirs made when
+    # they open Loore (utils/year_ahead; PROFILE_UPDATES_PAUSED stops it).
+    YEAR_V1 = os.environ.get(
+        "YEAR_V1", "false").lower() in ("1", "true", "yes")
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment
