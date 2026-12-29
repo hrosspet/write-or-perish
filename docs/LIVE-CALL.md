@@ -81,7 +81,8 @@ The iPhone's levels are played as made syllables, four a second. On an iPhone a 
 What Stop does depends on what is unanswered:
 
 - **Something was said that Loore has not begun to answer aloud**, also in the middle of a sentence: the page waits up to 2 s for the last words and sends one final turn. Its answer is the usual Voice reply: usual effort, every tool, proposals. The page follows it as the reply after a recording ("Thinking", playback, proposals), and then shows Record again, which is live again. The final turn takes the place of a reply that was still being made and was not heard, so there are never two replies to the same words.
-- **Loore is speaking, or nothing new was said after its answer:** the voice stops, nothing is sent, and the page shows Record.
+- **Loore has just begun to speak:** less than 1 s of the answer was heard (`STOP_HEARD_MS`, an introduced number, not measured). The person was still waiting for it when they pressed, and Stop means "answer now". So the microphone goes off, this answer is said to its end, and no other is made. Then it is as after any Stop: a promised change is prepared, a sound that the transcription never told of is the recording's, else the page shows Record. What they had said before Stop still counts: a word in it ends the answer, as always, and gets the usual reply. Meanwhile the page says "Speaking", Mute is off, and Stop pressed again (1 s or more after the first time) means silence. When the page can't speak any more (a phone call, a locked phone), it ends at once.
+- **Loore is speaking since 1 s or more, or nothing new was said after its answer:** the voice stops, nothing is sent, and the page shows Record.
 - **Something may have been said that live has no word of:** the recording is used, see the next paragraph.
 - **Loore promised a change** (see below) and nothing new was said: Stop asks for the reply that prepares it, under the answer with the promise.
 
