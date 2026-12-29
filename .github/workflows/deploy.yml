@@ -58,26 +58,41 @@ jobs:
           cache: 'pip'
           cache-dependency-path: backend/requirements-dev.lock.txt
 
-      - name: Install system dependencies
+      # ffmpeg, for the audio tests. A deploy keeps its packages in GitHub's
+      # cache; when they are not there, or are others than Ubuntu's list
+      # names, they are fetched (.github/scripts/ffmpeg.sh). Neither of the
+      # first two steps can fail the job.
+      - name: See which packages ffmpeg needs
+        id: ffmpeg
+        continue-on-error: true
+        timeout-minutes: 4
+        run: .github/scripts/ffmpeg.sh names >> "$GITHUB_OUTPUT"
+
+      - name: Take ffmpeg's packages from the cache
+        id: ffmpeg-kept
+        if: steps.ffmpeg.outputs.key != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/ffmpeg-packages
+          key: ${{ steps.ffmpeg.outputs.key }}
+
+      - name: Install ffmpeg
         timeout-minutes: 11
-        run: |
-          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
-          # A hung download used to hold the job until the step's time
-          # limit and fail it. Each attempt has three minutes; one that
-          # fails or hangs is tried again, three attempts in all. Every
-          # attempt refreshes the package list first.
-          for attempt in 1 2 3; do
-            if sudo timeout --kill-after=10 180 sh -c "apt-get $APT_OPTS update && apt-get $APT_OPTS install -y ffmpeg"; then
-              exit 0
-            fi
-            echo "ffmpeg install: attempt $attempt failed or timed out"
-            if [ "$attempt" -lt 3 ]; then
-              # An attempt stopped part-way can leave a package half set up.
-              sudo timeout 60 dpkg --configure -a || true
-              sleep 5
-            fi
-          done
-          exit 1
+        run: .github/scripts/ffmpeg.sh install
+
+      # Only here: what a run on main keeps, every branch can read.
+      - name: Keep ffmpeg's packages
+        if: >-
+          matrix.shard == 1 && steps.ffmpeg.outputs.key != ''
+          && steps.ffmpeg-kept.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/ffmpeg-packages
+          key: ${{ steps.ffmpeg.outputs.key }}
 
       - name: Install Python dependencies
         run: |

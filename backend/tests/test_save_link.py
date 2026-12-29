@@ -821,12 +821,16 @@ def test_a_busy_process_answers_at_once(app, client, web, monkeypatch):
 
 def test_a_slow_name_lookup_ends_at_the_saves_deadline(app, client, web,
                                                         monkeypatch):
+    import threading
     import time as _time
     real = nt.socket.getaddrinfo
+    # The lookup takes 8 s, unless the test is over. Far from the limit
+    # below, so that a slow machine isn't taken for a save that waited.
+    over = threading.Event()
 
     def slow(host, port, *a, **k):
         if host == "slow.example":
-            _time.sleep(1.5)
+            over.wait(8)
         return real(host, port, *a, **k)
     monkeypatch.setattr(nt.socket, "getaddrinfo", slow)
     monkeypatch.setattr(sl, "LINK_SAVE_SECONDS", 0.3)
@@ -834,7 +838,9 @@ def test_a_slow_name_lookup_ends_at_the_saves_deadline(app, client, web,
         302, b"", {"Location": "https://slow.example/a"})
     started = _time.monotonic()
     body = _save(client, "https://news.example/r").get_json()
-    assert _time.monotonic() - started < 1.2
+    took = _time.monotonic() - started
+    over.set()
+    assert took < 5
     assert body["reason"] == "timeout" and body["text_missing"] is True
 
 

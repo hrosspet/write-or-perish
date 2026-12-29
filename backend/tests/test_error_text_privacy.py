@@ -35,6 +35,7 @@ import flask_login as _real_flask_login  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import User  # noqa: E402
 import backend.models as _real_backend_models  # noqa: E402
+from backend.tests.growth import grows_evenly  # noqa: E402
 from backend.utils import error_privacy  # noqa: E402
 
 # Built at run time, so the marker is in no source line a traceback quotes
@@ -296,24 +297,17 @@ def test_tracebacks_stay_clean_whatever_handlers_the_root_logger_has():
     'value "', "invalid input syntax for ",
     'invalid input syntax for type integer: "', "DETAIL:", "CONTEXT:",
     "Key (", "Failing row contains ", "LINE 1: ", "[parameters: "])
-def test_scrubbing_takes_linear_time_on_crafted_text(opening):
+def test_scrubbing_takes_linear_time_on_crafted_text(opening, monkeypatch):
     """An opening phrase repeated with no closing one made the patterns
     quadratic (4,000 copies of 'value "' in 44 KB took 0.7 s). Patterns are
     linear now, and text is cut at MAX_SCRUB_CHARS before they run."""
-    import time
-    text = opening * (200_000 // len(opening))
-    started = time.perf_counter()
-    error_privacy.scrub_text(text, [ValueError(MARKER)])
-    capped = time.perf_counter() - started
-    saved = error_privacy.MAX_SCRUB_CHARS
-    error_privacy.MAX_SCRUB_CHARS = 10 ** 9
-    try:
-        started = time.perf_counter()
-        error_privacy.strip_database_values(text)
-        uncapped = time.perf_counter() - started
-    finally:
-        error_privacy.MAX_SCRUB_CHARS = saved
-    assert capped < 0.5 and uncapped < 1.0  # milliseconds in practice
+    def crafted(length):
+        return opening * (length // len(opening))
+    grows_evenly(
+        lambda text: error_privacy.scrub_text(text, [ValueError(MARKER)]),
+        crafted, 50_000)
+    monkeypatch.setattr(error_privacy, "MAX_SCRUB_CHARS", 10 ** 9)
+    grows_evenly(error_privacy.strip_database_values, crafted, 50_000)
 
 
 def test_long_text_is_cut_before_scrubbing():

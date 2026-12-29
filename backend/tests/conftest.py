@@ -3,6 +3,7 @@
 These are isolated unit tests that don't require a full Flask app or database.
 They test the privacy utility functions in isolation.
 """
+import gc
 import os
 import sys
 import types
@@ -155,11 +156,26 @@ def align_package_attributes():
                 delattr(package, child)
 
 
+def keep_earlier_objects_from_the_collector():
+    """Python's garbage collector walks through every object of the process
+    whenever a full run is due, in the middle of whichever test is running.
+    Late in a shard these are millions, most of them left by earlier test
+    files, and on GitHub's machines one such walk took about a second: a
+    page that reads in a fifth of a second went over its limit of one, and a
+    public page of three lines was shown as plain text, its half second of
+    processor time gone. What is there when a test file begins is therefore
+    put aside (gc.freeze): the collector then walks through the objects of
+    that file only. Collected first, so that garbage is not kept."""
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     """Before any fixture of the test is set up (module-scoped ones too)."""
     align_package_attributes()
     if _module_guard["file"] != item.path:
+        keep_earlier_objects_from_the_collector()
         _module_guard["file"] = item.path
         _module_guard["before"] = module_guard.Snapshot()
 

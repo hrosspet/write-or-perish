@@ -6,10 +6,10 @@ give the same spoken text however the stream is cut, and the chapters
 (sections, titles, chunk boundaries) must stay as batch makes them.
 """
 import random
-import time
 
 import pytest
 
+from backend.tests.growth import grows_evenly
 from backend.utils.audio_processing import section_aware_chunk_text
 from backend.utils.spoken_links import (
     CODE_BLOCK_SPOKEN, MAX_ADDRESS, MAX_BRACKET_DEPTH, MAX_LINE_HEAD,
@@ -511,48 +511,52 @@ def test_long_heading_and_fence_lines_are_ordinary_lines():
         f"{CODE_BLOCK_SPOKEN}\nb"
 
 
-_N = 200_000
-_WORST_CASES = {
-    "unclosed brackets": "[" * _N,
-    "nested brackets": "[" * (_N // 2) + "]" * (_N // 2),
-    "brackets before a close": ("[" * 400 + "](x)") * (_N // 404),
-    "images": "![" * (_N // 2),
-    "link openings": "[a](" * (_N // 4),
-    "destination never closed": "[a](" + "x" * _N,
-    "parentheses in a destination": "[a](" + "(" * _N,
-    "title never closed": '[a](u "' + "x" * _N,
-    "spaces in a link": "[a](" + " " * _N,
-    "long address": "https://example.com/" + "a" * _N,
-    "chained addresses": "x:https://a.b" * (_N // 13),
-    "closing parentheses after an address": "https://x.co/" + ")" * _N,
-    "angle brackets": "<" * _N,
-    "autolink never closed": "<https://" + "a" * _N,
-    "backticks": "`" * _N,
-    "long heading line": "## " + "x" * _N,
-    "long code line": "```\n" + "`" * _N + "\n```",
-}
+def _worst_cases(length):
+    """Texts of about *length* characters."""
+    return {
+        "unclosed brackets": "[" * length,
+        "nested brackets": "[" * (length // 2) + "]" * (length // 2),
+        "brackets before a close": ("[" * 400 + "](x)") * (length // 404),
+        "images": "![" * (length // 2),
+        "link openings": "[a](" * (length // 4),
+        "destination never closed": "[a](" + "x" * length,
+        "parentheses in a destination": "[a](" + "(" * length,
+        "title never closed": '[a](u "' + "x" * length,
+        "spaces in a link": "[a](" + " " * length,
+        "long address": "https://example.com/" + "a" * length,
+        "chained addresses": "x:https://a.b" * (length // 13),
+        "closing parentheses after an address": "https://x.co/" + ")" * length,
+        "angle brackets": "<" * length,
+        "autolink never closed": "<https://" + "a" * length,
+        "backticks": "`" * length,
+        "long heading line": "## " + "x" * length,
+        "long code line": "```\n" + "`" * length + "\n```",
+    }
 
 
-@pytest.mark.parametrize("name", list(_WORST_CASES))
-def test_long_hostile_text_takes_linear_time(name):
-    """~200k characters built to make a link scan go back over the text:
-    batch and streamed (small deltas, as a reply arrives) each finish well
-    under a second, the stream never holds back more than one link, and
-    both say the same thing."""
-    text = _WORST_CASES[name]
-    start = time.process_time()
-    whole = speak_links(text)
-    assert time.process_time() - start < 1.0
-
+def _in_small_deltas(text):
+    """*text* as a reply arrives, and the most that was held back."""
     rng = random.Random(461)
     speaker, out, i, held = LinkSpeaker(), [], 0, 0
-    start = time.process_time()
     while i < len(text):
         step = rng.randint(1, 32)
         out.append(speaker.feed(text[i:i + step]))
         held = max(held, len(speaker._buf))
         i += step
     out.append(speaker.close())
-    assert time.process_time() - start < 1.0
+    return "".join(out), held
+
+
+@pytest.mark.parametrize("name", list(_worst_cases(1_000)))
+def test_long_hostile_text_takes_linear_time(name):
+    """Texts built to make a link scan go back over the text: batch and
+    streamed (small deltas, as a reply arrives) take a time that grows with
+    the text and no faster, the stream never holds back more than one link,
+    and both say the same thing."""
+    def text(length):
+        return _worst_cases(length)[name]
+    grows_evenly(speak_links, text, 50_000)
+    grows_evenly(_in_small_deltas, text, 50_000)
+    streamed, held = _in_small_deltas(text(200_000))
     assert held <= MAX_LINK_SOURCE
-    assert "".join(out) == whole
+    assert streamed == speak_links(text(200_000))

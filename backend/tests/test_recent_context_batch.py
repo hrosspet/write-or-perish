@@ -1376,10 +1376,12 @@ def test_an_entry_changed_after_it_was_read_drops_the_request(
     not submitted."""
     first, second = _user("first"), _user("second")
     entry = _entry(first)
-    values = ({"ai_usage": "none"} if how == "AI usage None"
-              else {"deleted_at": datetime.utcnow() + timedelta(seconds=1)})
 
     def change():
+        # The time is that of the change, however long the run takes to get
+        # there.
+        values = ({"ai_usage": "none"} if how == "AI usage None"
+                  else {"deleted_at": datetime.utcnow()})
         _db.session.execute(Node.__table__.update()
                             .where(Node.__table__.c.id == entry.id)
                             .values(**values))

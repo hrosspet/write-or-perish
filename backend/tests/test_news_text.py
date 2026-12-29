@@ -329,12 +329,22 @@ def test_the_page_date_from_open_graph_and_json_ld():
 
 def _bounded_run(html, limit_seconds=1.0, limit_mb=40):
     """Timed on its own (under *limit_seconds*), then once more with
-    memory tracing on (peak under *limit_mb*)."""
+    memory tracing on (peak under *limit_mb*). What is timed is the
+    reading of the page and nothing around it: the processor time of this
+    thread, as a busy machine makes it wait, with the app's own limit out
+    of the way; and without the objects of the tests before it in this
+    process, which Python's garbage collector may walk through at any
+    moment (gc.freeze keeps it from them)."""
+    import gc
     import tracemalloc
     page = html.encode()
-    started = time.monotonic()
-    text, _ = nt.extract(page)
-    took = time.monotonic() - started
+    gc.freeze()
+    try:
+        started = time.thread_time()
+        text, _ = nt.extract(page, seconds=60)
+        took = time.thread_time() - started
+    finally:
+        gc.unfreeze()
     assert took < limit_seconds, took
     tracemalloc.start()
     try:
@@ -400,12 +410,20 @@ def test_a_json_ld_block_that_cannot_be_read_is_skipped():
     assert date == datetime(2026, 11, 29, 7, 30)
 
 
-def test_the_time_limit_covers_the_parse():
+def test_the_time_limit_covers_the_parse(monkeypatch):
+    """With no time at all the reading ends at the page's beginning, not
+    after its 5,000 paragraphs."""
     page = ("<article>" + "<p>word</p>" * 5_000 + "</article>").encode()
-    started = time.monotonic()
+    begun = []
+    begin = nt._Reader.handle_starttag
+
+    def counted(self, tag, attrs):
+        begun.append(tag)
+        begin(self, tag, attrs)
+    monkeypatch.setattr(nt._Reader, "handle_starttag", counted)
     with pytest.raises(nt.ExtractionTooSlow):
         nt.extract(page, seconds=0)
-    assert time.monotonic() - started < 0.5
+    assert len(begun) < 2_500
 
 
 def test_unclosed_paragraphs_are_paragraphs_each():
@@ -545,6 +563,7 @@ class _DripServer:
 
     def __init__(self, mode):
         self.mode = mode
+        self.sent = 0
         self.stop = threading.Event()
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server.bind(("127.0.0.1", 0))
@@ -573,6 +592,7 @@ class _DripServer:
                 conn.sendall(b"HTTP/1.1 200 OK\r\n")
             while not self.stop.is_set():
                 conn.sendall(b"a" if self.mode == "body" else b"X-Drip: a\r\n")
+                self.sent += 1
                 time.sleep(0.1)
         except OSError:
             pass
@@ -602,11 +622,12 @@ def test_a_slow_drip_ends_at_the_deadline(mode):
         result = nt.fetch_article(
             f"http://drip.test:{port}/a", _AllowAll(), nt.HostSlots(),
             deadline=started + 1.0, check=lambda url: checked)
-        took = time.monotonic() - started
     finally:
         server.close()
     assert result.status == "timeout"
-    assert took < 2.5, took
+    # Ten bytes at most fit into the second, on a slow machine fewer; the
+    # connection ends soon after it.
+    assert server.sent <= 20
 
 
 def test_a_fetch_past_its_deadline_does_not_start():
