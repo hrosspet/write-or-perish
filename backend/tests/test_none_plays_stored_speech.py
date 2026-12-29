@@ -388,7 +388,7 @@ class TestNothingLeavesForNone:
         from backend.utils import announcement_audio
         monkeypatch.setenv("AUDIO_STORAGE_PATH", str(tmp_path))
         monkeypatch.setattr(announcement_audio, "_tts_settings",
-                            lambda: ("gpt-4o-mini-tts", "alloy"))
+                            lambda voice="": ("gpt-4o-mini-tts", "alloy"))
         _set_account(data.alice, "none")
         resp = _call(app, data.alice, "GET",
                      "/api/voice/refusal/ai_usage_none.mp3")

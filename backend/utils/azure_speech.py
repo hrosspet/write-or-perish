@@ -302,6 +302,10 @@ _STATUS = {
     429: "too_many_requests", 502: "bad_gateway", 503: "unavailable",
     504: "gateway_timeout"}
 
+# What the service may answer for a voice it no longer has. The documentation
+# doesn't say; a text it can't take gives 400 as well.
+_MAYBE_THE_VOICE = (400, 403, 404)
+
 
 def _error_of(status, request_id):
     # 429 is mostly a full service for this voice in this region, not the
@@ -364,6 +368,9 @@ class Speaker:
     *before_request*, when set, is called right before every request, also
     before one that is sent again; it raises when the text may not be sent
     any more, and what it raises goes to the caller.
+    *instead*: (voice, voices) to read with when the service refuses *voice*
+    before it has read anything, as it does with one that was withdrawn;
+    *on_voice_refused(voice)* is then called.
     *reply_text*, when set, returns the whole reply a part belongs to, or
     as much of it as is written; *earlier_texts* what stands before it, the
     nearest first. They are read for their language only and never sent."""
@@ -375,11 +382,14 @@ class Speaker:
 
     def __init__(self, api_key, region, voice, voices=None, base_url=None,
                  attempts=2, timeouts=None, on_request=None, transport=None,
-                 clock=time.monotonic, sleep=time.sleep):
+                 clock=time.monotonic, sleep=time.sleep, instead=None,
+                 on_voice_refused=None):
         # Loaded now, not between the sound's arrival and its finish.
         import numpy  # noqa: F401
         self.voice = voice
         self.voices = dict(voices or {})
+        self._instead = instead
+        self._on_voice_refused = on_voice_refused or (lambda voice: None)
         self._attempts = attempts
         self._timeouts = timeouts or Timeouts()
         self._on_request = on_request or (lambda reading, accepted: None)
@@ -439,6 +449,34 @@ class Speaker:
             # Nothing a voice could say (a line of pictures).
             return Reading(pcm=b"\0" * (int(
                 SAMPLE_RATE * (QUIET_BEFORE_SECS + QUIET_AFTER_SECS)) * 2))
+        try:
+            reading = self._read(text, mark)
+        except AzureSpeechFailed as e:
+            if self._instead is None or getattr(
+                    e.__cause__, "status", None) not in _MAYBE_THE_VOICE:
+                raise
+            reading = self._read_instead(text, mark)
+        # It can read: what is refused from now on isn't the voice, and a
+        # reading keeps the voice it began with.
+        self._instead = None
+        return reading
+
+    def _read_instead(self, text, mark):
+        """The part once more with the voice that stands in. If that one is
+        refused too, the voice wasn't the reason, and all is as it was."""
+        refused = self.voice, self.voices
+        self.voice, self.voices = self._instead
+        self._reply_voice = None
+        try:
+            reading = self._read(text, mark)
+        except BaseException:
+            self.voice, self.voices = refused
+            self._reply_voice = None
+            raise
+        self._on_voice_refused(refused[0])
+        return reading
+
+    def _read(self, text, mark):
         locale, voice = self.choose(text)
         readings = [self._speak_piece(piece, voice, locale, mark if n == 0
                                       else None)

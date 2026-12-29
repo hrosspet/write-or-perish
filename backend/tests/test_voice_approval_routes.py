@@ -339,9 +339,9 @@ def clips(monkeypatch, tmp_path):
     monkeypatch.setenv("AUDIO_STORAGE_PATH", str(tmp_path))
     state = {"voice": "alloy", "calls": [], "costs": [], "fail": False}
     monkeypatch.setattr(announcement_audio, "_tts_settings",
-                        lambda: ("gpt-4o-mini-tts", state["voice"]))
+                        lambda voice="": ("gpt-4o-mini-tts", state["voice"]))
 
-    def synthesize(text, path, user_id):
+    def synthesize(text, path, user_id, voice=""):
         # The speech engine records the cost of what it made, billed to
         # *user_id* (#848).
         if state["fail"]:

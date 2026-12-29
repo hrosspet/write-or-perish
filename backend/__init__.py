@@ -873,6 +873,9 @@ def create_app():
     from backend.routes.voice import voice_bp
     app.register_blueprint(voice_bp, url_prefix="/api/voice")
 
+    from backend.routes.voices import voices_bp
+    app.register_blueprint(voices_bp, url_prefix="/api/voices")
+
     from backend.routes.read import read_bp
     app.register_blueprint(read_bp, url_prefix="/api/read")
 
@@ -1093,6 +1096,8 @@ def create_app():
     app.cli.add_command(artifact_names_cleanup_command)
     from backend.references_cli import external_references_on_command
     app.cli.add_command(external_references_on_command)
+    from backend.voices_cli import voice_samples_command
+    app.cli.add_command(voice_samples_command)
     from backend.news_cli import (
         news_fetch_command, news_sentinel_fetch_command,
         news_sentinel_login_command, news_sentinel_logout_command)

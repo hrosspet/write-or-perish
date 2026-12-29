@@ -339,8 +339,10 @@ def log_tts_cost(user_id, seconds, request_type="tts"):
     db.session.commit()
 
 
-def speech_settings(config=None):
-    """(engine, model, voice) of the speech made now (TTS_ENGINE, #848)."""
+def speech_settings(config=None, voice=""):
+    """(engine, model, voice) of the speech made now (TTS_ENGINE, #848).
+    *voice*: the one the person chose (speech_voices.reading_voice); only
+    the Azure engine has a choice."""
     config = current_app.config if config is None else config
     engine = config.get("TTS_ENGINE") or "speech"
     if engine == "realtime":
@@ -348,20 +350,23 @@ def speech_settings(config=None):
                 config.get("TTS_REALTIME_VOICE"))
     if engine == "azure":
         from backend.utils.azure_speech import model_of
+        if voice:
+            return "azure", model_of(voice), voice
         voice = config.get("TTS_AZURE_VOICE")
         return ("azure", model_of(voice), ",".join(filter(None, (
             voice, config.get("TTS_AZURE_VOICES")))))
     return "speech", TTS_MODEL, TTS_VOICE
 
 
-def tts_chunk_digest(text, section_end):
+def tts_chunk_digest(text, section_end, voice=""):
     """What a chunk's audio is made from, as an HMAC-SHA256 keyed with the
     app's SECRET_KEY: the text, the engine, the model, the voice and
     whether the chapter-end pause is appended. An equal digest means the
     same request, so a retry may keep that chunk's audio (#526). Keyed, so
     the stored value does not stand for the text by itself (as the PDF
     import's duplicate key, #529). None when no secret is set: nothing is
-    kept.
+    kept. *voice*: the one the person chose, as the engine reading for them
+    was opened with.
 
     The Speech API engine's digest is the one made before there were two
     engines (no engine name in it), so the chunks of a run that stopped
@@ -373,7 +378,7 @@ def tts_chunk_digest(text, section_end):
         return None
     if isinstance(secret, str):
         secret = secret.encode("utf-8")
-    engine, model, voice = speech_settings()
+    engine, model, voice = speech_settings(voice=voice)
     fields = (["tts-chunk", model, voice] if engine == "speech"
               else ["tts-chunk", engine, model, voice])
     msg = "\x00".join(fields + ["chapter-end" if section_end else "", text])
@@ -665,17 +670,26 @@ class AzureSpeechEngine(_StreamedSpeechEngine):
     read it (HD voices cost more).
 
     The voice has to be told the language. ``about_reply`` gives the engine
-    the text a part belongs to, for the parts that don't show theirs."""
+    the text a part belongs to, for the parts that don't show theirs.
+
+    *voice*: the one the person chose (A.259), for everything this engine
+    reads; "" is the server's (TTS_AZURE_VOICE, and TTS_AZURE_VOICES for
+    single languages). When Microsoft refuses a chosen voice, the server's
+    reads the whole job (``voice_refused``)."""
 
     name = "azure"
     label = "Azure"
 
     def __init__(self, cost_user_id=None, request_type="tts", config=None,
-                 **speaker_options):
+                 voice="", **speaker_options):
         from backend.utils.azure_speech import (
             AzureSpeechFailed, Speaker, Timeouts, model_of, parse_voices)
         config = current_app.config if config is None else config
-        self.voice = config.get("TTS_AZURE_VOICE")
+        default = (config.get("TTS_AZURE_VOICE"),
+                   parse_voices(config.get("TTS_AZURE_VOICES")))
+        self.chosen_voice = voice
+        self.voice_refused = False
+        self.voice = voice or default[0]
         self.model = model_of(self.voice)
         self._user_id = cost_user_id
         self._request_type = request_type
@@ -683,7 +697,9 @@ class AzureSpeechEngine(_StreamedSpeechEngine):
         self._failed = AzureSpeechFailed
         self.speaker = Speaker(
             config.get("AZURE_SPEECH_KEY"), config.get("AZURE_SPEECH_REGION"),
-            self.voice, voices=parse_voices(config.get("TTS_AZURE_VOICES")),
+            self.voice, voices={} if voice else default[1],
+            instead=default if voice and voice != default[0] else None,
+            on_voice_refused=self._voice_is_gone,
             timeouts=Timeouts(idle=TTS_SLOW_CHECK_SECS,
                               slow_check=TTS_SLOW_CHECK_SECS,
                               slow_min_realtime=TTS_SLOW_MIN_REALTIME,
@@ -696,9 +712,18 @@ class AzureSpeechEngine(_StreamedSpeechEngine):
         # knows (azure_speech.say_name).
         return text
 
+    def _voice_is_gone(self, voice):
+        self.voice_refused = True
+        logger.warning("Azure refused the chosen voice %s; the server's "
+                       "default reads instead", voice)
+        # Whoever keeps the list has to know (utils/speech_voices.json).
+        sentry_sdk.capture_message(
+            f"Azure refused the voice {voice}; the default reads instead",
+            level="warning")
+
     def _model_of(self, reading):
         # Another voice than the engine's reads single languages with
-        # TTS_AZURE_VOICES.
+        # TTS_AZURE_VOICES, and everything when the chosen one is refused.
         from backend.utils.azure_speech import model_of
         return model_of(reading.voice)
 
@@ -717,14 +742,19 @@ class AzureSpeechEngine(_StreamedSpeechEngine):
 
 
 def open_speech_engine(api_key, cost_user_id=None, request_type="tts",
-                       config=None):
+                       config=None, voice=None):
     """The engine TTS_ENGINE names, for one job. Close it at the end.
     *api_key*: OpenAI's, for its two engines; Azure's comes from its own
-    setting."""
+    setting. *voice*: what speech_voices.reading_voice said for the person
+    who has this read; None asks it now, for *cost_user_id*."""
     config = current_app.config if config is None else config
     engine = config.get("TTS_ENGINE") or "speech"
     if engine == "azure":
-        return AzureSpeechEngine(cost_user_id, request_type, config=config)
+        if voice is None:
+            from backend.utils.speech_voices import reading_voice
+            voice = reading_voice(cost_user_id, config)
+        return AzureSpeechEngine(cost_user_id, request_type, config=config,
+                                 voice=voice)
     if engine == "realtime":
         return RealtimeSpeechEngine(api_key, cost_user_id, request_type,
                                     config=config)
@@ -1121,9 +1151,13 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
         # A single chunk is written straight to the final file.
         return final_path if single else target_dir / f"tts_chunk_{i}.mp3"
 
-    digests = [tts_chunk_digest(chunk, i in section_end_indices)
-               for i, chunk in enumerate(chunks)]
+    # The voice of the person who has it read, asked once: a change of the
+    # setting from here on counts for the next reading (A.259).
+    from backend.utils.speech_voices import reading_voice
     cost_user_id = requesting_user_id or entity.user_id
+    voice = reading_voice(cost_user_id, flask_app.config)
+    digests = [tts_chunk_digest(chunk, i in section_end_indices, voice)
+               for i, chunk in enumerate(chunks)]
 
     chunk_fk = {chunk_fk_attr: entity.id}
     # The speech this run replaces may still be playing. Mark its folders
@@ -1141,7 +1175,8 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     # The engine TTS_ENGINE names (#848): it makes each part and records
     # what each cost as it is made (#526).
     engine = (None if single and keep else
-              open_speech_engine(api_key, cost_user_id, cost_type))
+              open_speech_engine(api_key, cost_user_id, cost_type,
+                                 voice=voice))
 
     def look_again():
         db.session.commit()     # the rows are read again
