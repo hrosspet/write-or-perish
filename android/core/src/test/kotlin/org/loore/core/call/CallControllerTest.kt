@@ -11,6 +11,7 @@ import org.junit.Test
 import org.loore.core.json.LooreJson
 import org.loore.core.json.bool
 import org.loore.core.json.int
+import org.loore.core.json.string
 
 /** What the app does around the live conversation of a recording: the press, phone calls, headsets, the end. */
 class CallControllerTest {
@@ -381,6 +382,7 @@ class CallControllerTest {
         call.reset()
         record()
         assertEquals("its own is used again", true, net.asked.single().body.bool("have_secret"))
+        assertEquals("and the server knows whose it is", "c2", net.asked.single().body.string("secret_of"))
         net.answer(CallPath.START, """{"call_id":"c3"}""")
         assertEquals(listOf("second"), net.secrets)
     }
@@ -409,12 +411,12 @@ class CallControllerTest {
         secrets.forget()
         net.answer(CallPath.SECRET, """{"value":"first","url":"ws://127.0.0.1/t"}""")
         assertEquals(listOf(null to true), got)
-        assertFalse(secrets.isGood)
+        assertNull(secrets.good)
 
         server.freshSecret("c2") { secret, refused -> got += secret to refused }
         net.answer(CallPath.SECRET, """{"value":"second","url":"ws://127.0.0.1/t"}""")
         assertEquals("second", got.last().first?.value)
-        assertTrue(secrets.isGood)
+        assertEquals("c2", secrets.good?.callId)
     }
 
     /** Pressed and left before it recorded: nobody waits for that start, and signing out ends it. */

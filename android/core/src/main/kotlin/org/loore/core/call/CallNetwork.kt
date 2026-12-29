@@ -114,8 +114,11 @@ object CallPath {
     fun audio(entryId: Int) = "/api/call/entry/$entryId/audio"
 }
 
-/** A short-lived key to the transcription service, made by Loore's server. [since]: when it came, if that is known. */
-data class CallSecret(val value: String, val url: String, val since: Double? = null) {
+/**
+ * A short-lived key to the transcription service, made by Loore's server. [since]: when it came, if
+ * that is known. [callId]: the conversation it came with.
+ */
+data class CallSecret(val value: String, val url: String, val since: Double? = null, val callId: String? = null) {
     companion object {
         fun of(json: JsonObject?): CallSecret? {
             return CallSecret(json?.string("value") ?: return null, json.string("url") ?: return null)
@@ -135,13 +138,13 @@ class CallSecrets(private val time: CallTime) {
     var epoch = 0
         private set
 
-    val isGood: Boolean get() = kept?.since?.let { time.now - it < KEPT_MS } ?: false
+    /** The last one, while it opens a connection. */
+    val good: CallSecret? get() = kept?.takeIf { it.since != null && time.now - it.since < KEPT_MS }
 
     /** [askedIn]: the [epoch] of the request. Null for an answer that comes after a sign-out: nothing of it is kept. */
-    fun keep(secret: CallSecret?, askedIn: Int): CallSecret? {
+    fun keep(secret: CallSecret, callId: String, askedIn: Int): CallSecret? {
         if (askedIn != epoch) return null
-        if (secret != null) kept = secret.copy(since = time.now)
-        return kept
+        return secret.copy(since = time.now, callId = callId).also { kept = it }
     }
 
     fun forget() {
@@ -209,14 +212,19 @@ class CallServer(
 ) {
     /** In the press on Record. Null: it did not start within [timeoutMs]; the recording is all there is. */
     fun startCall(nodeId: Int?, timeoutMs: Long, done: (CallStart?) -> Unit) {
+        val have = secrets.good
         val body = buildJsonObject {
             if (nodeId != null) put("node_id", nodeId)
-            if (secrets.isGood) put("have_secret", true)
+            if (have != null) {
+                put("have_secret", true)
+                // The server gives another account one of its own.
+                put("secret_of", have.callId)
+            }
         }
         val epoch = secrets.epoch
         network.post(CallPath.START, body, timeoutMs) { answer ->
             val started = (answer as? CallAnswer.Ok)?.takeIf { epoch == secrets.epoch }?.let { CallStart.of(it.body) }
-            done(started?.copy(secret = secrets.keep(started.secret, epoch)))
+            done(started?.copy(secret = started.secret?.let { secrets.keep(it, started.callId, epoch) } ?: have))
         }
     }
 
@@ -229,7 +237,7 @@ class CallServer(
                 epoch != secrets.epoch -> done(null, true)
                 answer is CallAnswer.Ok -> {
                     val secret = CallSecret.of(answer.body.obj("transcription") ?: answer.body)
-                    done(secret?.let { secrets.keep(it, epoch) }, false)
+                    done(secret?.let { secrets.keep(it, callId, epoch) }, false)
                 }
                 answer is CallAnswer.Failed -> done(null, !answer.failure.mayPass || answer.failure.status == 429)
             }

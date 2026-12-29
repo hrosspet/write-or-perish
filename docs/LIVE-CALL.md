@@ -238,7 +238,7 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 - With the screen off or another app in front it goes on, in the one foreground service that recordings have (`AudioService`). Its notification shows the state ("Listening", "Thinking", …), "Mute"/"Unmute" or "Continue", and "Stop"; it works on a locked phone and shows none of the words.
 - The screen stays on while an account with `live_call` records.
 - Back leaves Voice, as it does during a recording today. The conversation follows the route, not the drawing: a phone turned on its side goes on.
-- Signing out ends the requests of every conversation of that account (`CallController.Net.close`), and a transcription key belongs to the sign-in it was asked for (`CallSecrets.epoch`): an answer that comes later is dropped. The web has a new page then.
+- Signing out ends the requests of every conversation of that account (`CallController.Net.close`), and a transcription key belongs to the sign-in it was asked for (`CallSecrets.epoch`): an answer that comes later is dropped. `secret_of` goes along with `have_secret`, as from the web.
 - The transcription's hint is the phone's list of languages, on the two requests that make a key.
 - An answer that was spoken over: `SpokenOverAnswer`, in the thread and in quotes; cards and the page's title show what was said. TalkBack has no regions, so its line is a heading.
 - Emulator: `android/scripts/voice_walk.py` with `voice_server.js` (`android/README.md`).
