@@ -223,8 +223,12 @@ class VoiceRecorder(
         writer = makeWriter(firstChunkIndex)
         val source = makeSource()
         source.onBuffer = { pcm, count ->
-            if (gateOpen && ownerToken == token) writer?.append(pcm, count)
-            onLevel?.invoke(level(pcm, count))
+            // The writer first: the next recording's comes only after its token, so it never gets an old buffer.
+            val writer = writer
+            if (ownerToken == token) {
+                if (gateOpen) writer?.append(pcm, count)
+                onLevel?.invoke(level(pcm, count))
+            }
         }
         source.onEnd = { scope.launch { if (ownerToken == token) onSourceEnded?.invoke() } }
         source.onFailure = { reason ->

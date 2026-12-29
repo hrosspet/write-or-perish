@@ -397,9 +397,12 @@ class VoiceRecorderTest {
         recorder.start("new", "http://x/c", 0, 0.0)
         old.onFailure?.invoke("late")
         old.onEnd?.invoke()
+        var levels = 0
+        recorder.onLevel = { levels += 1 }
         old.feed(1.0)
         delay(30)
         assertEquals(emptyList<String>(), said)
+        assertEquals("the bars are the new recording's", 0, levels)
         assertEquals("nothing of the old microphone", 0.0, recorder.elapsed, 0.01)
         sources.last().feed(0.5)
         assertEquals("it still records", 0.5, recorder.elapsed, 0.1)
