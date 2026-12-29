@@ -6,7 +6,6 @@ formatting, the sound's loudness and the quiet at its ends, the MP3 written.
 test_azure_speech.py too.
 """
 import shutil
-import time
 import tracemalloc
 from pathlib import Path
 
@@ -14,6 +13,7 @@ import numpy as np
 import pytest
 from pydub import AudioSegment
 
+from backend.tests.growth import grows_evenly
 from backend.tests.test_speech_engine_switch import _db
 from backend.utils import speech_parts as sp
 
@@ -109,15 +109,10 @@ def _hostile_lines(n):
 
 @pytest.mark.parametrize("what", sorted(_hostile_lines(0)))
 def test_the_time_grows_with_the_text(what):
-    """One line of a reply can't hold a worker: 5,000 characters of the
-    worst kind each pattern knows take a few hundredths of a second (with
-    a nested repeat, 34 dashes took 1.7 s and every further one twice as
+    """One line of a reply can't hold a worker, whatever is in it (with a
+    nested repeat, 34 dashes took 1.7 s and every further one twice as
     long)."""
-    line = _hostile_lines(5000)[what]
-    started = time.perf_counter()
-    sp.plain_text(line)
-    # Far above what it takes, far below what a square would.
-    assert time.perf_counter() - started < 1.0
+    grows_evenly(sp.plain_text, lambda n: _hostile_lines(n)[what], 2000)
 
 
 @pytest.mark.parametrize("line, rule", [
