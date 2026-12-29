@@ -45,6 +45,8 @@ final class AudioSessionController {
                                          options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
 
     private(set) var mode: Mode = .inactive
+    /// Counts who asked for the session, to record or to play (`deactivate(ifStill:)`).
+    private(set) var use = 0
     var onEvent: ((Event) -> Void)?
 
     /// A microphone recording runs or is held: route changes and resumes ask
@@ -115,6 +117,7 @@ final class AudioSessionController {
     ///   no input: in the simulator a `.playAndRecord` session opens the Mac's
     ///   microphone and waits on macOS's consent prompt.
     func activateForRecording(microphone: Bool = true) throws {
+        use += 1
         recordingLog.begin(microphone ? "recording" : "recording (debug audio file)")
         do {
             if microphone {
@@ -223,6 +226,7 @@ final class AudioSessionController {
 
     /// Listening outside voice mode, or a replay after the turn ended.
     func activateForPlayback() {
+        use += 1
         guard mode != .playback else { return }
         do {
             if mode != .recording {
@@ -245,6 +249,17 @@ final class AudioSessionController {
         guard keepsHeadsetInput else { return }
         headsetKeeper.reset()
         keepHeadsetInput(reason: nil, previous: nil)
+    }
+
+    /// For a recording that gives the session back only when its last pieces are
+    /// sent: not when something else has asked for it since (`use`), which would
+    /// go silent.
+    func deactivate(ifStill use: Int) {
+        guard use == self.use else {
+            recordingLog.note("session kept: something else has it by now")
+            return
+        }
+        deactivate()
     }
 
     func deactivate() {

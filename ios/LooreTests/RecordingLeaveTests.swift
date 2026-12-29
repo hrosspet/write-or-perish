@@ -233,6 +233,55 @@ final class RecordingLeaveTests: XCTestCase {
         XCTAssertTrue(stored.allSatisfy { hasFtyp($0.body) })
     }
 
+    // Stop, Voice left and opened again, Record, all while the stopped recording's
+    // last piece is still being sent: its end touches nothing of the new one, which
+    // had no sound from then on.
+    func testARecordingBegunWhileTheStoppedOneIsStillSentKeepsItsSound() async throws {
+        gate.open = false
+        let recorder = try recorder(seconds: 10)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("2.5 s recorded") { recorder.elapsed >= 2.5 }
+        let stopping = Task { await recorder.stop() }
+        await wait("the last piece is on its way") { uploader.outcome("a").produced == 1 }
+        XCTAssertFalse(recorder.isRecording, "the microphone closes at Stop, not after the uploads")
+        XCTAssertTrue(stored.isEmpty)
+
+        try recorder.start(sessionId: "b", uploadURL: url("b"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("b records") { recorder.elapsed >= 1 }
+        gate.open = true
+        let first = await stopping.value
+        XCTAssertEqual(first.stored, 1)
+        XCTAssertEqual(first.failed, [])
+
+        XCTAssertTrue(recorder.isRecording)
+        await wait("b goes on") { recorder.elapsed >= 2.5 }
+        let second = await leave(recorder).value
+        XCTAssertEqual(second, .stored(sessionId: "b"), "b is still this recorder's: its last piece is kept")
+        XCTAssertEqual(stored.filter { $0.session == "a" }.map(\.index), [0])
+        let b = stored.filter { $0.session == "b" }
+        XCTAssertEqual(b.map(\.index), [0])
+        XCTAssertGreaterThan(b.first?.body.count ?? 0, 12_000, "2.5 s of sound")
+    }
+
+    // The same at once, before the stopped recording's last piece has left the encoder.
+    func testARecordingBegunRightAfterStopLeavesTheStoppedOneItsLastPiece() async throws {
+        let recorder = try recorder(seconds: 10)
+        try recorder.start(sessionId: "a", uploadURL: url("a"), firstChunkIndex: 0, elapsedOffset: 0)
+        await wait("2.5 s recorded") { recorder.elapsed >= 2.5 }
+        let stopping = Task { await recorder.stop() }
+        while recorder.isRecording { await Task.yield() }
+
+        try recorder.start(sessionId: "b", uploadURL: url("b"), firstChunkIndex: 0, elapsedOffset: 0)
+        let first = await stopping.value
+        XCTAssertEqual(first.produced, 1)
+        XCTAssertEqual(first.stored, 1)
+        await wait("b records") { recorder.elapsed >= 1 }
+        let second = await recorder.stop()
+        XCTAssertEqual(second.stored, 1)
+        XCTAssertEqual(stored.map(\.session), ["a", "b"])
+        XCTAssertEqual(stored.map(\.index), [0, 0])
+    }
+
     // #753 review, must-fix: the left recording's uploads are slow, and the
     // person continues the same session on this phone before they land (as
     // Voice's Continue recording does: held, then the claim answers). The late
@@ -309,6 +358,8 @@ final class DictationLeaveTests: XCTestCase {
     private var stored: [StoredChunk] = []
     /// Seconds the session's init takes.
     private var initDelay: TimeInterval = 0
+    /// Sessions made so far: d1, d2, …
+    private var sessions = 0
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString)")
@@ -324,7 +375,8 @@ final class DictationLeaveTests: XCTestCase {
             let path = request.url?.path(percentEncoded: true) ?? ""
             switch (request.httpMethod ?? "", path) {
             case ("POST", APIPath.streamingInit):
-                return StubResponse(status: 200, chunks: [Data(#"{"session_id":"d1","draft_id":5}"#.utf8)],
+                self.sessions += 1
+                return StubResponse(status: 200, chunks: [Data(#"{"session_id":"d\#(self.sessions)","draft_id":5}"#.utf8)],
                                     chunkDelay: self.initDelay)
             case ("GET", APIPath.streamingStatus("d1")):
                 return .json(200, #"{"session_id":"d1","streaming_status":"completed","content":"hello","chunks":[]}"#)
@@ -429,6 +481,33 @@ final class DictationLeaveTests: XCTestCase {
         await wait("transcript") { transcript == "hello" }
         XCTAssertTrue(calls.contains("POST /api/drafts/streaming/d1/finalize"))
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") || $0.hasSuffix("/discard") })
+    }
+
+    // The form is closed after Stop, and another recording begins while the last piece
+    // is still being sent: the audio session is that one's now, and stays on.
+    func testTheEndOfAStoppedDictationLeavesTheNextRecordingItsSound() async throws {
+        gate.open = false
+        let (first, _) = start()
+        var transcript: String?
+        first.callbacks.finished = { _, content in transcript = content }
+        await wait("recording") { first.state == .recording }
+        await wait("0.5 s recorded") { first.elapsed >= 0.5 }
+        first.stop()
+        XCTAssertNil(first.leave())
+
+        let (second, _) = start()
+        await wait("the next one records") { second.state == .recording && second.elapsed >= 0.5 }
+        gate.open = true
+        await wait("the first one's transcript") { transcript == "hello" }
+
+        XCTAssertEqual(app.audio.session.mode, .recording, "not switched off by the first one's end")
+        XCTAssertTrue(app.audio.activeDictation === second)
+        XCTAssertEqual(second.state, .recording)
+        let heard = second.elapsed
+        await wait("it goes on") { second.elapsed >= heard + 0.5 }
+
+        _ = await second.leave()?.value
+        XCTAssertEqual(app.audio.session.mode, .inactive, "its own end gives the session back")
     }
 
     func testLeavingAnIdleFormDoesNothing() {
