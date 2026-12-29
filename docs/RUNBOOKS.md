@@ -997,10 +997,9 @@ with the new voice on their next request.
 ### Switching to Microsoft's voice (A.238)
 
 What it does and what nobody has tried yet: [SPEECH-AZURE.md](SPEECH-AZURE.md).
-**The engine has never spoken with the real service**, so step 2 comes before
-any server. **Not in production before people have been told** who gets the
-texts (the privacy page, and the sentences in the web and phone apps that name
-OpenAI for reading aloud).
+**Not in production before people have been told** who gets the texts (the
+privacy page, and the sentences in the web and phone apps that name OpenAI for
+reading aloud).
 
 1. In the Azure portal: a "Speech" resource in Germany West Central, tier S0
    (the free tier F0 is enough for step 2, but only the paid tier's sound may
@@ -1045,8 +1044,8 @@ OpenAI for reading aloud).
 4. Restart the web and worker services. A wrong name or a missing key stops
    the app at its start and names the setting.
 5. Check: make one spoken reply and one long reading in the language of most
-   entries. The worker's log shows `Azure speech <request id>: N chars, S s of
-   audio, first audio ...` per part; the admin's spending shows an amount for
+   entries. The worker's log shows `Azure speech: N chars, S s of audio,
+   first audio ...` per part; the admin's spending shows an amount for
    Azure.
 6. So that people can choose their own voice (A.259), make the samples once,
    on the server, with its key. Until then there is no choice, and everybody

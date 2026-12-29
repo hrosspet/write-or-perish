@@ -156,7 +156,6 @@ class FakeAzure:
                sound(2.0) if answer == "broken" else answer)
         http.send_response(200)
         http.send_header("Content-Type", "audio/basic")
-        http.send_header("X-RequestId", f"req{len(self.requests)}")
         http.send_header("Transfer-Encoding", "chunked")
         http.end_headers()
         try:
@@ -233,7 +232,6 @@ def test_a_request_carries_the_text_its_language_and_the_voice_only(
         "host", "accept", "accept-encoding", "connection", "user-agent",
         "ocp-apim-subscription-key", "content-type", "content-length",
         "x-microsoft-outputformat"}
-    assert reading.request_id == "req1"
     assert reading.seconds == pytest.approx(az.expected_seconds(CS) + 0.5,
                                             abs=0.1)
 
@@ -336,23 +334,144 @@ def test_a_part_that_does_not_show_its_language_gets_the_whole_replys(
     assert server.requests[0].lang == "cs-CZ"
 
 
+LONG_SK = " ".join([SK] * 3)
+
+
 def test_then_the_parts_before_then_what_stands_before_the_reply(
         azure, speaker):
     server = azure()
     asked = []
 
     def earlier():
-        for text in ("OK.", SK, EN):
+        for text in ("OK.", LONG_SK, EN):
             asked.append(text)
             yield text
     s = speaker(server)
     s.reply_text, s.earlier_texts = (lambda: "OK."), earlier
     s.speak("OK.")
     # Read one at a time, and no further than needed.
-    assert server.requests[-1].lang == "sk-SK" and asked == ["OK.", SK]
+    assert server.requests[-1].lang == "sk-SK" and asked == ["OK.", LONG_SK]
+    s.reply_text = lambda: " ".join(("OK.", CS, CS, "OK."))
     s.speak(CS)
     s.speak("OK.")
-    assert server.requests[-1].lang == "cs-CZ" and asked == ["OK.", SK]
+    assert server.requests[-1].lang == "cs-CZ" and asked == ["OK.", LONG_SK]
+
+
+LONG_CS = " ".join([
+    "Dneska jsem se vzbudila v pět a už neusnula.",
+    "Celý den pršelo a mně to vůbec nevadilo.",
+    "Večer přišla máma a povídaly jsme si."])
+LONG_EN = " ".join([
+    "I woke up at five and did not fall asleep again.",
+    "It rained all day and I did not mind.",
+    "In the evening my mother came and we talked."])
+# Alone it is Galician: every word but one is.
+DREAM = "Ten sen se vrací."
+
+
+@pytest.mark.parametrize("reply, earlier, locale", [
+    (DREAM, [LONG_CS], "cs-CZ"),
+    # A short entry before it is no surer: what stands before that one says.
+    (DREAM, [DREAM, "Ano.", LONG_CS], "cs-CZ"),
+    ("Take a deep breath.", [LONG_EN], "en-US"),
+    # Clearly another language than the conversation's.
+    ("What do you think it is telling you?", [LONG_CS], "en-US"),
+    ("That sounds like a lot. What do you need now?", [LONG_CS], "en-US"),
+    (CS, [LONG_EN], "cs-CZ"),
+    (LONG_EN, [LONG_CS], "en-US"),
+])
+def test_a_short_reply_has_its_conversations_language(azure, speaker, reply,
+                                                      earlier, locale):
+    """One or two sentences leave it only on the evidence that a sentence
+    inside a text needs."""
+    server = azure()
+    s = speaker(server)
+    s.reply_text, s.earlier_texts = (lambda: reply), lambda: iter(earlier)
+    s.speak(reply)
+    (request,) = server.requests
+    assert request.lang == request.speak.get(XML_LANG) == locale
+
+
+MOSTLY_EN = """## What stayed
+
+You named one thing you would like to keep.
+
+Každé ráno si chceš na chvíli sednout ke stromu.
+
+- no phone
+- a cup of tea
+- ten minutes 🌿
+
+Shall we start tomorrow?"""
+MOSTLY_CS = """## Co zůstalo
+
+Pojmenovala sis jednu věc, kterou si chceš nechat.
+
+I want to sit by the tree for a while every morning.
+
+- žádný telefon
+- hrnek čaje
+- deset minut 🌿
+
+Začneme zítra?"""
+
+
+@pytest.mark.parametrize("earlier", [None, LONG_CS, LONG_EN])
+@pytest.mark.parametrize("text, most, line", [
+    (MOSTLY_EN, "en-US", "Každé ráno si chceš na chvíli sednout ke stromu."),
+    (MOSTLY_CS, "cs-CZ",
+     "I want to sit by the tree for a while every morning.")])
+def test_a_mixed_text_has_the_language_of_most_of_it(azure, speaker, text,
+                                                     most, line, earlier):
+    """Its headings and short lines too, whatever the conversation's."""
+    server = azure()
+    s = speaker(server)
+    if earlier:
+        s.earlier_texts = lambda: iter([earlier])
+    s.speak(text)
+    (request,) = server.requests
+    assert request.speak.get(XML_LANG) == most
+    assert [(its == most, words.strip()) for its, words in request.passages
+            if its != most] == [(False, line)]
+
+
+@pytest.mark.parametrize("earlier, locale", [
+    (None, "en-US"), (LONG_CS, "cs-CZ"), (LONG_EN, "en-US"),
+    # A third language decides nothing.
+    (JA * 3, "en-US")])
+def test_two_languages_in_equal_parts(azure, speaker, earlier, locale):
+    """The conversation's, or the first sentence's."""
+    text = f"{EN} {CS} {EN[:-1]}! {CS[:-1]}!"
+    server = azure()
+    s = speaker(server)
+    if earlier:
+        s.earlier_texts = lambda: iter([earlier])
+    s.speak(text)
+    (request,) = server.requests
+    assert request.speak.get(XML_LANG) == locale
+    assert {its for its, _words in request.passages} == {"en-US", "cs-CZ"}
+
+
+def test_a_short_part_has_its_replys_language(azure, speaker):
+    server = azure()
+    s = speaker(server)
+    s.reply_text = lambda: f"{LONG_CS} {DREAM} What does it mean for you?"
+    s.earlier_texts = lambda: iter([LONG_EN])
+    for part in (LONG_CS, DREAM, "What does it mean for you?"):
+        s.speak(part)
+    assert [r.lang for r in server.requests] == ["cs-CZ", "cs-CZ", "en-US"]
+
+
+def test_the_next_reply_asks_its_own_conversation(azure, speaker):
+    """A Voice turn of several replies has one speaker."""
+    server = azure()
+    s = speaker(server)
+    for earlier in (LONG_CS, LONG_EN):
+        s.reply_text, s.earlier_texts = (
+            lambda: "OK."), lambda text=earlier: iter([text])
+        s.speak("OK.")
+        s._language = None
+    assert [r.lang for r in server.requests] == ["cs-CZ", "en-US"]
 
 
 def test_when_nothing_shows_it_the_voice_finds_it_itself(azure, speaker):

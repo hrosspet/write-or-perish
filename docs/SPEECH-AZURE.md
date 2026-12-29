@@ -2,7 +2,7 @@
 
 A third speech engine, Microsoft's Azure Speech, chosen by one setting for a whole server. Off by default: at the merge nothing changes for anybody. How production changes from one engine to another and back: [RUNBOOKS.md, "Speech engine"](RUNBOOKS.md#speech-engine-switching-to-the-realtime-api-848). Why it exists: OpenAI switches off the model that reads aloud today on 2027-01-06, and these voices are made only to read a text, not to answer it.
 
-**This code has never spoken with the real service.** It was written after Microsoft's documentation (read 2026-12-23) and after the requests of two listening tests: 15 on 2026-12-14, and on 2026-12-29 one English text by each of Microsoft's voices and a Czech one by nine of them. It is tested against a small server on the same machine that behaves as those say. What nobody has tried yet is listed under "Before it is switched on".
+**It has spoken with the real service once, on 2026-12-29:** eleven sent texts from a laptop, all accepted at the first attempt ("What was measured"). It was written after Microsoft's documentation (read 2026-12-23) and after the requests of two listening tests. The tests use a small server on the same machine that behaves as those say. What nobody has tried yet is listed under "Before it is switched on".
 
 **Not to be switched on for people before they are told.** With this engine every text that is read aloud goes to a company that receives nothing today. The privacy page names who processes what and says that speech is OpenAI's; the both-providers question and Background tasks (web, iPhone, Android) say it too.
 
@@ -30,11 +30,15 @@ A name that is no voice, a voice that can't say the language it is set for, a re
 
 The multilingual voice garbled the beginning of a short Czech text when it had to find the language itself. So it is told, with `<lang xml:lang="cs-CZ">`. `backend/utils/text_language.py` finds the language on Loore's server; no request is made for it. The first of these that shows a language counts:
 
-1. the part itself (a Czech reply with an English chapter is read as both), without what it quotes;
+1. the part itself (a Czech reply with an English chapter is read as both), without what it quotes, when it has more than two sentences;
 2. the whole reply, or what is written of it so far, without its quotations when they aren't all of it; then the part with its quotations;
 3. the parts before it in the same job;
 4. up to three entries before the reply in its thread, the nearest first (a reply that is only "Ano."). Not a session's instructions, not a deleted entry, not one whose AI usage is None. They are read for their language only and never sent;
 5. none: the voice finds it itself, as in the listening test.
+
+**A text in two languages** is in the one most of it is written in (`language_around_quotations`): the lengths of its sentences are counted, each in the language it is more in, so that nine Czech words with their letters don't outweigh 23 English ones. With less than one and a half times as much of the one (`CLEARLY_MORE`) the conversation's language decides, then the first sentence's.
+
+**A short reply stays in its conversation's language.** "Ten sen se vrací." alone is Galician by its words. So a reply of one or two sentences (`SHORT_SENTENCES`), and a part of that length in a longer reply, is looked at like a sentence inside a text: it leaves the language of the steps 2 to 4 only when it can't just as well be in it (`language_in`). The same goes for a short entry before the reply; then the one before that is read too.
 
 The body's own language (`<speak xml:lang>`) is the text's too, and English when none was found, as in the listening tests; not the voice's home, which is German for the default voice.
 
@@ -57,9 +61,9 @@ Short messages of two programs, in more languages, are harder: of those with 100
 
 | Sentences | English | Czech | Slovak | German | Spanish |
 |---|---|---|---|---|---|
-| One: right / wrong | 63.1 / 0.03 % | 59.5 / 0.04 % | 52.1 / 0.05 % | 77.5 / 0.07 % | 47.8 / 0.09 % |
-| Two | 91.5 / 0.00 % | 89.2 / 0.01 % | 80.8 / 0.01 % | 97.6 / 0.00 % | 81.3 / 0.06 % |
-| Three | 97.7 / 0.02 % | 97.2 / 0.00 % | 91.9 / 0.00 % | 99.8 / 0.00 % | 93.6 / 0.00 % |
+| One: right / wrong | 63.0 / 0.03 % | 59.4 / 0.04 % | 52.1 / 0.05 % | 77.4 / 0.07 % | 47.7 / 0.09 % |
+| Two | 91.5 / 0.01 % | 89.2 / 0.02 % | 80.8 / 0.03 % | 97.5 / 0.04 % | 81.1 / 0.11 % |
+| Three | 97.7 / 0.04 % | 97.2 / 0.00 % | 91.9 / 0.00 % | 99.8 / 0.00 % | 93.6 / 0.03 % |
 
 Known gaps:
 
@@ -162,7 +166,7 @@ SSML has two notations for the same thing, not used here:
 | 408, other 5xx, no connection, a broken or slow answer, a failed check | Asked for once more, then fails |
 | 400, 401, 403, 404, 415 | Fails at once |
 
-The log and the error carry the status, lengths and the request's id, never the text, the key or the answer's words. For a live call there are `open()` (a request without a text, which opens the connection) and `stop`; nothing uses them yet.
+The log and the error carry the status and lengths, never the text, the key or the answer's words. For a live call there are `open()` (a request without a text, which opens the connection) and `stop`; nothing uses them yet.
 
 **Ten minutes.** Azure ends the sound of a request after ten minutes and doesn't say so. Loore's parts (up to 4,096 characters) take up to six minutes in an alphabet, but about 16 in Chinese. A part expected to take more than 400 s is sent in pieces that end at a sentence; sound of ten minutes is refused.
 
@@ -180,9 +184,18 @@ Right before every request, also before one that is sent again after a wait: the
 
 By its page of 2026-12-16 neither text nor sound of this interface is stored or logged ([data, privacy and security for text to speech](https://learn.microsoft.com/en-us/azure/ai-foundry/responsible-ai/speech-service/text-to-speech/data-privacy-security)), and the data is processed in the resource's region. So there is nothing to delete after a job. Not settled by the pages: a plain sentence that the texts aren't used for training, and how long technical records without text are kept.
 
-## What was measured (the listening tests, not this engine)
+## What was measured
 
-MP3, from a laptop, one reading each:
+**This engine with the real service** (2026-12-29, a laptop, the default voice, invented texts, 0.05 dollars): seven short texts in English, Czech, Slovak and German, three of them in two languages, and one entry of 1,673 characters through the ordinary task (4 parts, 104 s of sound, done in 17 s).
+
+- Every request was accepted at the first attempt, no reading was thrown away.
+- First sound after 0.31 to 0.85 s; whole parts at 2 to 7 times the speed they play. The raw sound comes as fast as the MP3 did.
+- -20.4 to -21.3 dBFS after the finish.
+- The connection opened ahead took 0.12 s.
+- An unknown voice is answered with 400, a wrong key with 401. Neither is paid.
+- The answers carry no id of the request, and the documentation names no header for one, so the log has none.
+
+**The listening tests before it** (not this engine; MP3, from a laptop, one reading each):
 
 - 2026-12-14, Ava, no `<lang>`: first sound after 0.55 to 0.86 s; a whole part of 190 to 903 characters at 100 to 170 characters a second; 0.057 s of sound for a character in English, 0.074 in Czech.
 - 2026-12-29, 117 voices, 194 characters of English: first sound after 0.2 to 1.8 s (Seraphina 0.5; the HD voices 0.2 to 0.5), the whole at about 100 characters a second in the middle (Seraphina 112). 0.044 to 0.071 s of sound for a character; Seraphina 0.058, in Czech 0.078.
@@ -190,12 +203,9 @@ MP3, from a laptop, one reading each:
 
 ## Before it is switched on
 
-1. Run the first real requests: six short texts and one long one, 3,000 characters at most. Listen to the files.
-2. Hear above all: the beginning of the Slovak text; the name in all six; the pauses after headings; the numbers.
-3. Look whether the raw sound comes as fast as the MP3 did; whether the connection opened ahead is used for the first part; which header carries the request's id (`_request_id` guesses two names); how the service answers a wrong request.
-4. Then one long entry, one Voice conversation and one saved reference on staging.
+On staging: one long entry, one Voice conversation and one saved reference.
 
-Not tried in any way: an HD voice with raw sound; long texts by the default voice; the voices of one language with this engine; the expected length for Chinese, Japanese, Korean, Arabic and the Indian scripts (taken from other voices); two workers at the same time.
+Not tried in any way: an HD voice with raw sound; the voices of one language with this engine; the expected length for Chinese, Japanese, Korean, Arabic and the Indian scripts (taken from other voices); two workers at the same time.
 
 ## Left out
 

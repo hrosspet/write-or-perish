@@ -321,7 +321,6 @@ class Reading:
     """What one request delivered."""
     pcm: bytes = b""
     chars: int = 0
-    request_id: str = None
     first_audio_s: float = None
     total_s: float = None
 
