@@ -240,6 +240,9 @@ export function useStreamingTranscription(options = {}) {
   // ended the session all the same; 'alone' when the recording goes on
   // without it. Null for an ordinary recording.
   const liveRef = useRef(null);
+  // The start under way ({ sessionId }, once the server has opened one), null
+  // when there is none: Stop, or leaving, ends it before anything is recorded.
+  const startingRef = useRef(null);
   // "<session>:<code>" of the notices already shown that a recording's
   // audio is kept without its text (utils/recordingLimits): once each.
   const untranscribedNoticesRef = useRef(new Set());
@@ -901,7 +904,8 @@ export function useStreamingTranscription(options = {}) {
   // Initialize streaming session (creates draft, NOT node)
   // overrideParentId allows callers to pass the current parent at call time
   // (useful when parentId changes between recording turns)
-  const initSession = useCallback(async (overrideParentId) => {
+  // isWanted(): false once it was stopped, or the page was left.
+  const initSession = useCallback(async (overrideParentId, isWanted = () => true) => {
     setSessionState('initializing');
     setErrorMessage(null);
 
@@ -915,6 +919,7 @@ export function useStreamingTranscription(options = {}) {
       });
 
       const { draft_id, session_id } = response.data;
+      if (!isWanted()) return { draftId: draft_id, sessionId: session_id };
 
       setDraftId(draft_id);
       setSessionId(session_id);
@@ -924,6 +929,7 @@ export function useStreamingTranscription(options = {}) {
       return { draftId: draft_id, sessionId: session_id };
 
     } catch (err) {
+      if (!isWanted()) throw err;
       console.error('Failed to initialize streaming session:', err);
       if (isSpendCapError(err)) {
         // Monthly spend cap (#341): the server refused before any draft
@@ -1012,12 +1018,22 @@ export function useStreamingTranscription(options = {}) {
     }
   }, [parentId, privacyLevel, aiUsage, label, onError, addToast]);
 
+  // A session without a sound, which nobody wants any more.
+  const discardSession = useCallback((id) => {
+    api.delete(`/drafts/streaming/${id}/discard`).catch((err) => {
+      console.warn('[StreamingTranscription] Failed to discard a session that was stopped before it began (non-fatal):', err?.message);
+    });
+  }, []);
+
   // Start streaming transcription
   // overrideParentId: optional parent ID to use instead of the hook's parentId
   // audio: what is asked of the microphone; live: a live conversation is to
   // run along with it (see liveRef). Resolves to whether it records.
   const startStreaming = useCallback(async (overrideParentId, { audio, live = false } = {}) => {
     let initSucceeded = false;
+    const start = { sessionId: null };
+    startingRef.current = start;
+    const isWanted = () => startingRef.current === start;
     liveRef.current = live ? 'live' : null;
     finalizeRequestedRef.current = false;
     releasedSessionRef.current = null;
@@ -1027,12 +1043,21 @@ export function useStreamingTranscription(options = {}) {
     // one ended without cancelStreaming (e.g. voice mode back to ready).
     resetSSE();
     try {
-      await initSession(overrideParentId);
+      const opened = await initSession(overrideParentId, isWanted);
+      if (!isWanted()) {
+        discardSession(opened.sessionId);
+        return false;
+      }
+      start.sessionId = opened.sessionId;
       initSucceeded = true;
-      await startMediaRecorder(audio ? { audio } : undefined);
+      // False: stopped before there was a microphone (stopStreaming).
+      if (await startMediaRecorder(audio ? { audio } : undefined) === false) return false;
+      startingRef.current = null;
       setSessionState('recording');
       return true;
     } catch (err) {
+      if (!isWanted()) return false;
+      startingRef.current = null;
       console.error('Failed to start streaming:', err);
       // Refused by the spend cap, by AI usage, by the plan (#438), by a
       // waiting change or for the thread's length: initSession already
@@ -1077,7 +1102,7 @@ export function useStreamingTranscription(options = {}) {
       }
       return false;
     }
-  }, [initSession, startMediaRecorder, onError, resetSSE]);
+  }, [initSession, discardSession, startMediaRecorder, onError, resetSSE]);
 
   // Resume an existing interrupted session (continue recording).
   // New chunks start after existingChunkCount, duration continues from estimated offset.
@@ -1093,6 +1118,7 @@ export function useStreamingTranscription(options = {}) {
   //   wait for the claim's answer and are numbered from the index it names.
   const resumeStreaming = useCallback(async (existingSessionId, existingDraftId, existingChunkCount, existingMimeType) => {
     let initSucceeded = false;
+    startingRef.current = null;
     liveRef.current = null;
     finalizeRequestedRef.current = false;
     releasedSessionRef.current = null;
@@ -1158,7 +1184,7 @@ export function useStreamingTranscription(options = {}) {
 
   // Stop streaming and finalize
   // extraParams: optional { parent_id, model } for server-side LLM chain
-  const stopStreaming = useCallback(async (extraParams) => {
+  const finalizeStreaming = useCallback(async (extraParams) => {
     console.log(`[StreamingTranscription] stopStreaming called: session=${sessionIdRef.current}, pendingUploads=${pendingUploadsRef.current.length}`);
 
     finalizeRequestedRef.current = true;
@@ -1268,6 +1294,7 @@ export function useStreamingTranscription(options = {}) {
     // unmounts mid-recording): release it so it is recoverable right away
     // (#320). The server ignores this for a session no longer recording.
     releaseIfAbandoned();
+    startingRef.current = null;
     finalizeRequestedRef.current = false;
     disconnectSSE();
     resetMediaRecorder();
@@ -1291,6 +1318,26 @@ export function useStreamingTranscription(options = {}) {
     liveRef.current = null;
     setClaimPending(false);
   }, [disconnectSSE, resetMediaRecorder, resetSSE, releaseIfAbandoned]);
+
+  // Stop. Pressed before anything is recorded, nothing will be: a session, or
+  // a microphone, that is granted later is given back, and the page is told
+  // (*stopped*, which is no error).
+  const stopStreaming = useCallback(async (extraParams) => {
+    const start = startingRef.current;
+    if (!start) {
+      await finalizeStreaming(extraParams);
+      return;
+    }
+    if (start.sessionId) {
+      endedSessionRef.current = start.sessionId;
+      discardSession(start.sessionId);
+    }
+    cancelStreaming();
+    if (onError) {
+      onError(Object.assign(new Error('Stopped before the recording began'),
+        { startup: true, stopped: true }));
+    }
+  }, [finalizeStreaming, cancelStreaming, discardSession, onError]);
 
   // What a live conversation does with the recording that runs along
   // (call/session.js). Always the same object.

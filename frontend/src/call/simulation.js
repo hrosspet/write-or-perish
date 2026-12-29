@@ -789,6 +789,8 @@ export async function simulateCall(seed, options = {}) {
     const mayBeLost = o.end === 'leave' && word.from > endAt - CHUNK_MS - WORD_MS;
     if (word.frames >= WORD_FRAMES && !at.length && !mayBeLost) problems.push(`LOST ${word.id}`);
     if (at.length > 1) problems.push(`DOUBLED ${word.id} in ${at}`);
+    // Said while muted, or after Stop: nobody is to have it.
+    if (!word.frames && at.length) problems.push(`LEAKED ${word.id}`);
   });
   const order = entries.flatMap(({ text }) => numbersIn(text));
   if (order.some((n, i) => i && n < order[i - 1])) problems.push(`ORDER ${order}`);

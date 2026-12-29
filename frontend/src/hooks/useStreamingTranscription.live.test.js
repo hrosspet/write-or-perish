@@ -42,6 +42,8 @@ class FakeRecorder {
 
   requestData() { setTimeout(() => this.give(), 0); }
 
+  pause() { this.state = 'paused'; }
+
   give() {
     this.ondataavailable({ data: new Blob([this.held], { type: this.mimeType }) });
     this.held = 'a';
@@ -180,6 +182,103 @@ test('Stop during a cut stops the new recorder, and a recorder that says nothing
     expect(recorders.map((r) => r.state)).toEqual(['inactive', 'inactive']);
     expect(stopped).toBe(true);
   } finally { jest.useRealTimers(); }
+});
+
+// After Stop nothing is recorded, whatever was still on its way.
+describe('after Stop', () => {
+  test('a cut that takes long: the new recorder keeps what it has, and takes no more', async () => {
+    const { along } = await record();
+    recorders[0].silent = true;
+    act(() => { along.next(); });
+    expect(recorders[1].state).toBe('recording');
+    let stopped;
+    act(() => { stopped = along.stop(); });
+    expect(recorders[1].state).toBe('paused');
+    recorders[0].onstop();
+    await act(async () => { await stopped; });
+    await flush();
+    expect(recorders.map((r) => r.state)).toEqual(['inactive', 'inactive']);
+    expect(tracks[0].readyState).toBe('ended');
+    // What the new one had heard before Stop went out.
+    expect(chunks()).toEqual([['0', '1']]);
+  });
+
+  test('another microphone was asked for: it is given back, and nothing is recorded from it', async () => {
+    const { along } = await record();
+    let grant;
+    const other = newTrack();
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+    let again;
+    act(() => { again = along.again(); });
+    await act(async () => { await along.stop(); });
+    await flush();
+    grant({ getTracks: () => [other], getAudioTracks: () => [other] });
+    await act(async () => { await again; });
+    expect(other.readyState).toBe('ended');
+    expect(recorders).toHaveLength(1);
+    expect(recorders[0].state).toBe('inactive');
+    // Nor does the page's own Resume, or a cut, begin anything.
+    await act(async () => { await along.next(); await along.saved(); });
+    expect(recorders).toHaveLength(1);
+  });
+
+  test('its last sound never comes: the microphone goes off all the same', async () => {
+    jest.useFakeTimers();
+    try {
+      const hook = renderHook(() => useStreamingTranscription({}));
+      await act(async () => { await hook.result.current.startStreaming(5, { audio: SOUND, live: true }); });
+      recorders[0].silent = true;
+      act(() => { hook.result.current.along.stop(); });
+      act(() => { jest.advanceTimersByTime(2100); });
+      expect(tracks[0].readyState).toBe('ended');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test.each([
+    ['the server has not opened it yet', false], ['the browser asks whether it may listen', true],
+  ])('before anything is recorded (%s): nothing will be, and that is no error', async (_, isOpened) => {
+    let open;
+    let grant;
+    const late = newTrack();
+    const microphone = jest.fn(() => new Promise((resolve) => { grant = resolve; }));
+    navigator.mediaDevices.getUserMedia = microphone;
+    mockDelete.mockResolvedValue({});
+    if (!isOpened) mockPost.mockImplementation(() => new Promise((resolve) => { open = resolve; }));
+    const onError = jest.fn();
+    const { result } = renderHook(() => useStreamingTranscription({ onError }));
+    let records;
+    act(() => { records = result.current.startStreaming(5); });
+    await flush();
+    await act(async () => { await result.current.stopStreaming({ parent_id: 5 }); });
+    expect(onError.mock.calls.map(([error]) => [error.startup, error.stopped])).toEqual([[true, true]]);
+    expect(result.current.sessionState).toBe('idle');
+    if (isOpened) grant({ getTracks: () => [late], getAudioTracks: () => [late] });
+    else open({ data: { draft_id: 7, session_id: 's1' } });
+    await act(async () => { expect(await records).toBe(false); });
+    expect(microphone).toHaveBeenCalledTimes(isOpened ? 1 : 0);
+    if (isOpened) expect(late.readyState).toBe('ended');
+    expect(recorders).toHaveLength(0);
+    expect(mockDelete.mock.calls).toEqual([['/drafts/streaming/s1/discard']]);
+    // No finalize for a recording that never was.
+    expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/drafts/streaming/init']);
+    expect(result.current.sessionState).toBe('idle');
+  });
+
+  test('the page is left before anything is recorded: the microphone that is granted then is given back', async () => {
+    let grant;
+    const late = newTrack();
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+    const { result, unmount } = renderHook(() => useStreamingTranscription({}));
+    let records;
+    act(() => { records = result.current.startStreaming(5); });
+    await flush();
+    act(() => result.current.cancelStreaming());
+    unmount();
+    grant({ getTracks: () => [late], getAudioTracks: () => [late] });
+    expect(await records).toBe(false);
+    expect(late.readyState).toBe('ended');
+    expect(recorders).toHaveLength(0);
+  });
 });
 
 test('a browser that starts no second recorder is not cut: the words stay in one piece', async () => {

@@ -369,7 +369,8 @@ export function createSession({
   }
   const ticking = setInterval(tick, TICK_MS);
 
-  // Stop: the recording ends with the listening.
+  // The recording ends with the listening: at Stop ("deaf"), and when the call
+  // ends for another reason.
   let stopped = Promise.resolve();
   function stopHearing() {
     if (deaf) return;

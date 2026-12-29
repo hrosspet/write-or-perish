@@ -472,6 +472,13 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // Non-fatal upload failures (transient network) preserve prior silent
       // retry-queue behavior so they don't interrupt an in-progress recording.
       if (!err?.startup && !err?.fatal) return;
+      // Stop was pressed before anything was recorded.
+      if (err.stopped) {
+        stopSilentAudio();
+        setIsStopping(false);
+        setPhase('ready');
+        return;
+      }
       // A refused start says why aloud (#651): the usage limit, AI usage, a
       // waiting change. The thread's length is said with its screen below.
       sayTurnRefusal(startRefusalCode(err));

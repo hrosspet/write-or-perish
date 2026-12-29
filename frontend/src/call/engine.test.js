@@ -1174,7 +1174,7 @@ describe('Stop', () => {
     c.send('sound');
     c.wait(900);
     c.words(1, 'I had a free');
-    expect(c.send('stop')).toEqual([{ type: 'commit', segment: 1 }]);
+    expect(c.send('stop')).toEqual([{ type: 'deaf' }, { type: 'commit', segment: 1 }]);
     c.wait(400);
     expect(c.state()).toBe('ending');
     expect(c.turns()).toHaveLength(0);
@@ -1205,7 +1205,7 @@ describe('Stop', () => {
     const c = untilSpeaking();
     const commands = c.send('stop');
     expect(commands.map((x) => x.type)).toEqual([
-      'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
+      'deaf', 'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
     ]);
     expect(c.last('stop').ended).toBe(true); // not a voice: the button
     expect(c.last('stop').heard).toBeGreaterThan(0);
@@ -1274,7 +1274,7 @@ describe('Stop', () => {
     test('from one second on it means silence, as ever', () => {
       const c = untilStop(RULES.STOP_HEARD_MS);
       expect(c.send('stop').map((x) => x.type)).toEqual([
-        'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
+        'deaf', 'silence', 'unfollow', 'stop', 'recording', 'passed', 'finish',
       ]);
     });
 
@@ -1382,11 +1382,59 @@ describe('Stop', () => {
     });
   });
 
+  // The recording goes on until somebody ends it. When the call is over in the
+  // same moment as Stop, nothing but this says so.
+  test('whatever comes of it, the microphone goes off first, and once', () => {
+    const silent = call();
+    silent.wait(2000);
+    const speaking = untilSpeaking();
+    const thinking = call();
+    thinking.say('Good night');
+    thinking.wait(300);
+    const inWord = call();
+    inWord.send('sound');
+    inWord.wait(900);
+    const lost = heardAll();
+    lost.noise(1000);
+    lost.noise(1000);
+    [[silent, 'over'], [speaking, 'finish'], [thinking, 'turn'], [inWord, 'commit'], [lost, 'over'],
+    ].forEach(([c, then]) => {
+      const types = c.send('stop').map((x) => x.type);
+      expect(types[0]).toBe('deaf');
+      expect(types.pop()).toBe(then);
+      c.wait(3000);
+      c.send('stop');
+      expect(c.count('deaf')).toBe(1);
+    });
+    // Three minutes without a word count as Stop.
+    const quiet = call();
+    quiet.wait(RULES.NOBODY_SPOKE_MS + 200);
+    expect(quiet.count('deaf')).toBe(1);
+    // The page that is left does not press it.
+    const left = untilSpeaking();
+    left.send('leave');
+    expect(left.count('deaf')).toBe(0);
+  });
+
+  test('a turn from before it is refused while the last words are waited for: the recording does not go on', () => {
+    const c = call();
+    c.say('Good night');
+    c.wait(700);
+    expect(c.turns()).toHaveLength(1);
+    c.send('sound', { since: 80 });
+    c.wait(300);
+    c.send('stop');
+    expect(c.state()).toBe('ending');
+    c.send('refused', { key: c.last('turn').key, message: 'x', ends: true });
+    expect(c.last('over')).toMatchObject({ reason: 'recording', why: 'finalize' });
+  });
+
   // Stop never deletes a recording silently.
   test('no word was heard, or only "um": the recording is used, as any without live is', () => {
     const c = call({ parentId: 5 });
     c.wait(2000);
     expect(c.send('stop')).toEqual([
+      { type: 'deaf' },
       { type: 'over', reason: 'recording', why: 'finalize', parentId: 5 },
     ]);
     const d = call();
@@ -1536,7 +1584,7 @@ describe('Stop', () => {
     c.say('Good night');
     c.wait(300);
     c.answer(11, 12);
-    expect(c.send('stop').map((x) => x.type)).toEqual(['unfollow', 'stop', 'turn']);
+    expect(c.send('stop').map((x) => x.type)).toEqual(['deaf', 'unfollow', 'stop', 'turn']);
     expect(c.last('stop')).toMatchObject({ replyId: 12, heard: 0 });
     expect(c.last('turn')).toMatchObject({
       text: 'Good night', replaces: 11, final: true, after: null,

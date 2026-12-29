@@ -76,9 +76,9 @@
 //   stop {replyId, heard, ended}        tell the server; heard in characters;
 //                                       ended: not the person's voice stopped it
 //                                       (Stop, the page left, live gave way)
-//   deaf                                Stop, as Loore began to speak: nothing
-//                                       more is heard, the microphone goes off,
-//                                       and the answer goes on
+//   deaf                                always the first at Stop: nothing more is
+//                                       heard or recorded, the microphone goes
+//                                       off, whatever comes of Stop
 //   recording {entryId, segments}       the entry is complete
 //   passed {entryId, parentId, clean}   and answered: what is recorded now
 //                                       belongs to the next one, under
@@ -684,7 +684,9 @@ export function createEngine({
 
   // The recording that runs along goes on alone: it holds everything since
   // the last answer that was heard.
-  const goOnRecording = (why) => {
+  const goOnRecording = (reason) => {
+    // After Stop it does not go on: it is written down and answered.
+    const why = ending && ending.stop ? 'finalize' : reason;
     if (speaking()) hush({ ended: true });
     else if (reply) dropReply();
     command('over', { reason: 'recording', why, parentId });
@@ -726,6 +728,8 @@ export function createEngine({
 
   const stopCall = (reason) => {
     if (over || ending) return;
+    // First of all, also when the call is over in this same moment.
+    if (stopAt === null) command('deaf');
     endCall(reason);
     ending.stop = true;
   };

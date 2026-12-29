@@ -337,6 +337,29 @@ test('Stop, and its turn does not get through: the recording takes over, once', 
   expect(over).toHaveLength(1);
 });
 
+test('Stop is the recording\'s at once: it is stopped before anything is waited for', async () => {
+  letGo.mockReturnValue(new Promise(() => {}));
+  await answered();
+  // A voice of which no word came: the recording has to answer.
+  await frames(loud, 1000);
+  await frames(quiet, 600);
+  transcription.onWords({ segment: 2, text: '', final: true, lost: false });
+  await frames(loud, 1000);
+  await frames(quiet, 600);
+  transcription.onWords({ segment: 3, text: '', final: true, lost: false });
+  await frames(quiet, 200);
+  expect(recorder.stop).not.toHaveBeenCalled();
+  session.stop();
+  expect(recorder.stop).toHaveBeenCalledTimes(1);
+  expect(microphone.close).toHaveBeenCalled();
+  await flush();
+  expect(over).toEqual([]); // the answered part is still being let go of
+  jest.advanceTimersByTime(2100);
+  await flush();
+  expect(over).toMatchObject([{ reason: 'recording', why: 'finalize' }]);
+  expect(recorder.stop).toHaveBeenCalledTimes(1);
+});
+
 test('without the words Stop is the recording\'s: first the answered part is let go of', async () => {
   let isLetGo;
   letGo.mockReturnValue(new Promise((resolve) => { isLetGo = resolve; }));
