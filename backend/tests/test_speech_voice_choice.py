@@ -225,9 +225,10 @@ def test_a_reading_that_failed_starts_over_in_the_new_voice(
     made before are kept."""
     monkeypatch.setattr(tts, "decrypt_file",
                         lambda p: open(p, "rb").read())
+    server = azure()
+    switched_on(server)
     for change, kept in ((None, 1), (NOVA, 0)):
-        server = azure(None, 400)
-        switched_on(server)
+        server.answers = [None, 400]
         _choose(alice, ADA)
         node = _node(alice, LONG)
         with pytest.raises(tts.TTSCallFailed):
