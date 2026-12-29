@@ -341,9 +341,9 @@ class LongYear:
 
     def found(self):
         """The notes as far as they hold at this moment: {"topics":
-        [{"name", "about", "notes"}], "wishes": {number of an entry:
-        {"entry", "words", "about"}}, "entries": {number: entry}}. A note
-        is {"numbers", "kind", "text", "quotes", "of"}."""
+        [{"part", "name", "about", "notes"}], "wishes": {number of an
+        entry: {"entry", "words", "about"}}, "entries": {number: entry}}.
+        A note is {"numbers", "kind", "text", "quotes", "of", "when"}."""
         answers = sorted((int(i), a) for i, a in list(
             self.work["answers"].items()) if a)
         now = {e.number: e for e in self.making.now(
@@ -351,7 +351,7 @@ class LongYear:
              if n in self.by_number])
             if self.work["read"].get(str(e.number)) == _mark(e)}
         out = {"topics": [], "wishes": {}, "entries": now}
-        for _i, answer in answers:
+        for i, answer in answers:
             room = MAX_NOTES
             for raw in _dicts(answer.get("topics"))[:MAX_TOPICS]:
                 notes = [n for r in _dicts(raw.get("notes"))[:room]
@@ -359,8 +359,9 @@ class LongYear:
                 room -= len(notes)
                 if notes:
                     out["topics"].append({
-                        "name": _line(raw.get("topic"), 80), "notes": notes,
-                        "about": ym.about_words(raw.get("about"))})
+                        "part": i + 1, "name": _line(raw.get("topic"), 80),
+                        "about": ym.about_words(raw.get("about")),
+                        "notes": notes})
         for topic in out["topics"]:
             for note in topic["notes"]:
                 for q in note["quotes"] if note["kind"] == "wish" else ():
@@ -568,7 +569,7 @@ def _as_line(note, quotes=()):
 
 def _noted(topics):
     """All notes, for the joining request. A wish has its sentence."""
-    return "\n\n".join(t["name"] + "\n" + "\n".join(
+    return "\n\n".join(f"Part {t['part']}: {t['name']}\n" + "\n".join(
         _as_line(n, [q["words"] for q in n["quotes"]]
                  if n["kind"] == "wish" else ()) for n in t["notes"])
         for t in topics)

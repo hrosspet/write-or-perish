@@ -269,6 +269,8 @@ def check_windows(reader, count, parts):
     assert dict(reader.told) == {
         i: i >= first for i in range(len(reader.windows))}
     assert len(reader.joins) == len(reader.writers) == 1
+    assert all(f"Part {i + 1}: the greenhouse" in reader.joins[0]
+               for i in range(len(reader.windows)))
     # The writer has the notes, the wish and what came of it, ten months
     # later, and the sentence in passing; and it is one request's size.
     [writer] = reader.writers
