@@ -847,15 +847,43 @@ class Config:
     #   realtime - the Realtime API with TTS_REALTIME_MODEL and
     #              TTS_REALTIME_VOICE, each reading checked
     #              (utils/realtime_speech.py)
+    #   azure -    Microsoft's Azure Speech with TTS_AZURE_VOICE
+    #              (utils/azure_speech.py, A.238)
     # The default stays "speech" until the owner switches production by
     # this setting (docs/RUNBOOKS.md). Speech is OpenAI's for everyone
-    # with either engine. Checked at boot (validate_tts_settings).
+    # with the first two; "azure" sends every text that is read aloud to
+    # another company, so people have to be told first
+    # (docs/SPEECH-AZURE.md). Checked at boot (validate_tts_settings).
     TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
     TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
                           or "gpt-realtime-2.1-mini").strip()
     # One of utils/realtime_speech.REALTIME_VOICES.
     TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
                           or "alloy").strip().lower()
+    # --- TTS_ENGINE=azure (A.238, docs/SPEECH-AZURE.md) ---
+    # A key of the Speech resource (a secret: never logged) and the region
+    # the resource is in: the texts go there, and the key works nowhere
+    # else.
+    AZURE_SPEECH_KEY = (
+        os.environ.get("AZURE_SPEECH_KEY") or "").strip() or None
+    AZURE_SPEECH_REGION = (os.environ.get("AZURE_SPEECH_REGION")
+                           or "germanywestcentral").strip().lower()
+    # One voice for every language: Seraphina, chosen by the owner on
+    # 2026-12-29 among all voices of the listening page. A standard voice,
+    # or a released HD one ("en-US-Nova:DragonHDLatestNeural"), which costs
+    # about half as much again.
+    TTS_AZURE_VOICE = (os.environ.get("TTS_AZURE_VOICE")
+                       or "de-DE-SeraphinaMultilingualNeural").strip()
+    # Another voice for single languages, when the one above does not say
+    # them well enough: "cs=cs-CZ-VlastaNeural, sk=sk-SK-ViktoriaNeural".
+    TTS_AZURE_VOICES = (os.environ.get("TTS_AZURE_VOICES") or "").strip()
+    # The price of a million characters in dollars, by a standard and by an
+    # HD voice, when it differs from the published one
+    # (AZURE_SPEECH_PRICING). 0: the published.
+    TTS_AZURE_USD_PER_1M_CHARS = float_from_env(
+        "TTS_AZURE_USD_PER_1M_CHARS", 0.0)
+    TTS_AZURE_HD_USD_PER_1M_CHARS = float_from_env(
+        "TTS_AZURE_HD_USD_PER_1M_CHARS", 0.0)
     # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
     # reading (utils/realtime_speech.py), set on 139 readings by
     # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
@@ -1605,6 +1633,21 @@ class Config:
             "text_output_per_mtok": 24.00,
             "audio_output_per_mtok": 64.00,
         },
+    }
+
+    # Speech by Azure (A.238, TTS_ENGINE=azure): dollars per million
+    # characters for every standard voice ("S1 Neural Text To Speech
+    # Characters") and for every HD one ("Neural HD"), Germany West Central,
+    # Microsoft's price list prices.azure.com/api/retail/prices, 2026-12-14
+    # and 2026-12-23; the price page
+    # azure.microsoft.com/pricing/details/cognitive-services/speech-services
+    # shows no figures. About $0.014 and $0.02 a minute of English. What
+    # counts as a character: utils/azure_speech.ssml.
+    AZURE_SPEECH_PRICING = {
+        "azure-neural": {"usd_per_1m_chars": 15.0,
+                         "own_price": "TTS_AZURE_USD_PER_1M_CHARS"},
+        "azure-neural-hd": {"usd_per_1m_chars": 22.0,
+                            "own_price": "TTS_AZURE_HD_USD_PER_1M_CHARS"},
     }
 
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---
