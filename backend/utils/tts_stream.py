@@ -42,18 +42,43 @@ class NodeDeleted(Exception):
     Expected (the user deleted it), so it is logged as a warning."""
 
 
+class SpeechNoLongerAllowed(Exception):
+    """AI usage was set to None while the reply was spoken: no further
+    part is sent."""
+
+
 class OpenAITTSAudio:
     """The real audio side: the speech engine TTS_ENGINE names
     (tasks/tts.open_speech_engine, #848) to MP3, pydub for durations and
     the joined file. ``synthesize`` also records what the part cost, as
     it is made (#526): the engine does, for every reading it paid for.
-    Swapped for a fake in tests."""
+    Swapped for a fake in tests.
+
+    ``before_request`` and ``about_reply(reply_text, read_node)`` are for
+    tasks/tts.AzureSpeechEngine. It looks again right before every request,
+    also one that is sent once more, and has to know the language: two
+    functions, called only when it asks. For the others nothing is
+    read."""
+
+    before_request = None
 
     def __init__(self, api_key, user_id=None):
         from backend.tasks.tts import open_speech_engine
         self._engine = open_speech_engine(api_key, user_id)
 
+    @property
+    def chosen_voice(self):
+        """The voice the person chose, as it was when the turn began: the
+        whole turn is read in it (A.259). "" for the server's."""
+        return getattr(self._engine, "chosen_voice", "")
+
+    def about_reply(self, reply_text, read_node):
+        if hasattr(self._engine, "about_reply"):
+            self._engine.about_reply(reply_text, read_node)
+
     def synthesize(self, text, path, section_end, mark=None):
+        if hasattr(self._engine, "before_request"):
+            self._engine.before_request = self.before_request
         return self._engine.synthesize(text, path, section_end=section_end,
                                        mark=mark)
 
@@ -88,6 +113,7 @@ class NodeSpeech:
         self.dir_rel = pathlib.Path(f"user/{node.user_id}/node/{node.id}")
         self.projector = SpokenTextProjector(proposals=True)
         self.planner = ChunkPlanner()
+        self.text = ""          # everything the planner was given
         self.released = False   # the node is committed (links included)
         self.dropped = False    # stop: failed, deleted or abandoned
         self.next_index = 0
@@ -99,7 +125,18 @@ class NodeSpeech:
         self.cache_bust = None
         self.segments = []
 
+    def written(self):
+        """What there is of the reply, as it is spoken."""
+        with self._turn.cv:
+            return self.text
+
     # ── called by the LLM thread ────────────────────────────────────────
+    def _add(self, events):
+        self.text += "".join(
+            value if kind == "text" else value + "\n"
+            for kind, value in events)
+        self.planner.add(events)
+
     def _mark_first_text(self):
         if not self.first_text_seen:
             self.first_text_seen = True
@@ -112,7 +149,7 @@ class NodeSpeech:
             self.fed_chars += len(text)
             self.feeds += 1
             if not self.planner.closed:
-                self.planner.add(self.projector.feed(text))
+                self._add(self.projector.feed(text))
                 self._turn.cv.notify_all()
         if before < MIN_FIRST_CHUNK_CHARS <= before + len(text):
             voice_timing.mark(self.node_id, "text_min_chunk")
@@ -126,8 +163,8 @@ class NodeSpeech:
             if self.planner.closed:
                 return
             if extra_text:
-                self.planner.add(self.projector.feed(extra_text))
-            self.planner.add(self.projector.close())
+                self._add(self.projector.feed(extra_text))
+            self._add(self.projector.close())
             self.planner.close()
             self._turn.cv.notify_all()
 
@@ -148,6 +185,7 @@ class NodeSpeech:
                 return False
             self.projector = SpokenTextProjector(proposals=True)
             self.planner = ChunkPlanner()
+            self.text = ""
             return True
 
 
@@ -300,6 +338,9 @@ class VoiceTTSStream:
                 if isinstance(e, NodeDeleted):
                     logger.warning("Voice TTS stopped for node %s: deleted "
                                    "mid-generation", speech.node_id)
+                elif isinstance(e, SpeechNoLongerAllowed):
+                    logger.info("Voice TTS stopped for node %s: AI usage "
+                                "set to none", speech.node_id)
                 else:
                     logger.exception("Voice TTS failed for node %s",
                                      speech.node_id)
@@ -309,6 +350,19 @@ class VoiceTTSStream:
                     if speech in self._nodes:
                         self._nodes.remove(speech)
                 self._mark_failed(speech.node_id)
+
+    def _look_again(self, node_id):
+        """Right before every request of an engine that asks: what is
+        decided while the reply is being spoken (the node deleted, AI usage
+        set to None) counts from the next request on."""
+        from backend.models import User
+        from backend.utils.privacy import speech_allowed
+        db.session.commit()     # the rows are read again
+        node = db.session.get(Node, node_id)
+        if node is None or node.deleted_at is not None:
+            raise NodeDeleted()
+        if not speech_allowed(node, db.session.get(User, self._user_id)):
+            raise SpeechNoLongerAllowed()
 
     def _speak(self, speech, index, chunk):
         from backend.tasks.tts import tts_chunk_digest
@@ -326,8 +380,9 @@ class VoiceTTSStream:
                        section_index=chunk.section_index,
                        section_title=(chunk.section_title or None)
                        and chunk.section_title[:256],
-                       text_digest=tts_chunk_digest(chunk.text,
-                                                    chunk.section_end),
+                       text_digest=tts_chunk_digest(
+                           chunk.text, chunk.section_end,
+                           getattr(self._audio, "chosen_voice", "")),
                        status="processing")
         db.session.add(row)
         db.session.commit()
@@ -338,6 +393,12 @@ class VoiceTTSStream:
         target_dir = self._audio_root / speech.dir_rel
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / f"tts_chunk_{index}.mp3"
+        self._audio.before_request = functools.partial(
+            self._look_again, speech.node_id)
+        if hasattr(self._audio, "about_reply"):
+            self._audio.about_reply(
+                speech.written,
+                functools.partial(db.session.get, Node, speech.node_id))
         # The chunk is billed as it is made, whatever then happens to the
         # node or the turn (deleted, failed, a crashed worker): the
         # engine commits each cost row before it returns, so nothing

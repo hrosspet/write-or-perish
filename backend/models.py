@@ -202,6 +202,11 @@ class User(db.Model, UserMixin):
     # Preferred AI model for craft-mode operations
     preferred_model = db.Column(db.String(64), nullable=True)
 
+    # The voice this person hears (A.259): an id from
+    # utils/speech_voices.json. NULL = the server's default, also when that
+    # changes later; an id no longer on the list reads in the default too.
+    speech_voice = db.Column(db.String(64), nullable=True)
+
     # IANA timezone name (e.g. "Europe/Prague") captured from the browser via
     # Intl.DateTimeFormat().resolvedOptions().timeZone. Used to render absolute
     # local-time stamps in the LLM context (#130). Defaults to "UTC" when the

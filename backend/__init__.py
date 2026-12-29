@@ -121,18 +121,65 @@ def validate_digest_settings(config):
             f"DIGEST_MAX_PROMPT_TOKENS={tokens!r} must be at least 1.")
 
 
+def _validate_speech_key(config, engine, name):
+    """The key of the engine that is switched on is there and can be one.
+    No key has a space, a line break or a sign outside ASCII in it, and the
+    error of a request with a line break in its key quotes the key. The
+    sentences here never do."""
+    if not config.get(name):
+        raise RuntimeError(f"TTS_ENGINE={engine} needs {name}.")
+    if not re.fullmatch(r"[!-~]+", config[name]):
+        raise RuntimeError(
+            f"{name} holds a space, a line break or a sign that no key has.")
+
+
+def _validate_azure_speech(config, engine):
+    """validate_tts_settings for TTS_ENGINE=azure (A.238)."""
+    from backend.utils import azure_speech
+    voice = config.get("TTS_AZURE_VOICE")
+    if not azure_speech.is_voice(voice):
+        raise RuntimeError(
+            f"TTS_AZURE_VOICE={voice!r} is not the name of a voice (as "
+            f"de-DE-SeraphinaMultilingualNeural or "
+            f"en-US-Nova:DragonHDLatestNeural).")
+    try:
+        azure_speech.parse_voices(config.get("TTS_AZURE_VOICES"))
+    except ValueError as e:
+        raise RuntimeError(
+            f"TTS_AZURE_VOICES: {str(e)!r} is not a language and a voice "
+            f"that speaks it (as cs=cs-CZ-AntoninNeural).") from None
+    region = config.get("AZURE_SPEECH_REGION")
+    if not azure_speech.is_region(region):
+        raise RuntimeError(
+            f"AZURE_SPEECH_REGION={region!r} is not the name of a region "
+            f"(as germanywestcentral).")
+    prices = config.get("AZURE_SPEECH_PRICING") or {}
+    for model in (azure_speech.MODEL, azure_speech.HD_MODEL):
+        if model not in prices:
+            raise RuntimeError(f"AZURE_SPEECH_PRICING has no row for {model}.")
+        name = prices[model]["own_price"]
+        if (config.get(name) or 0) < 0:
+            raise RuntimeError(f"{name} must be 0 or more.")
+    if engine == "azure":
+        _validate_speech_key(config, engine, "AZURE_SPEECH_KEY")
+
+
 def validate_tts_settings(config):
     """Refuse to boot on a speech setting that would fail every spoken
     reply or record it as free (#848): an unknown TTS_ENGINE, a
     TTS_REALTIME_VOICE the Realtime API does not offer, or a
-    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row. Checked with
-    either engine, so a typo shows before production is switched. As
-    with LLM_NAME, a red deploy instead of silent failures."""
+    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row; for Azure
+    (A.238) a voice, a region or a price that can be none and, once it is
+    the engine, a missing key. Checked with every engine, so a typo shows
+    before production is switched. As with LLM_NAME, a red deploy instead
+    of silent failures."""
     from backend.utils.realtime_speech import REALTIME_VOICES
     engine = config.get("TTS_ENGINE") or "speech"
-    if engine not in ("speech", "realtime"):
+    if engine not in ("speech", "realtime", "azure"):
         raise RuntimeError(
-            f"TTS_ENGINE={engine!r} is not 'speech' or 'realtime'.")
+            f"TTS_ENGINE={engine!r} is not 'speech', 'realtime' or "
+            f"'azure'.")
+    _validate_azure_speech(config, engine)
     voice = config.get("TTS_REALTIME_VOICE")
     if voice not in REALTIME_VOICES:
         raise RuntimeError(
@@ -826,6 +873,9 @@ def create_app():
     from backend.routes.voice import voice_bp
     app.register_blueprint(voice_bp, url_prefix="/api/voice")
 
+    from backend.routes.voices import voices_bp
+    app.register_blueprint(voices_bp, url_prefix="/api/voices")
+
     from backend.routes.read import read_bp
     app.register_blueprint(read_bp, url_prefix="/api/read")
 
@@ -1046,6 +1096,8 @@ def create_app():
     app.cli.add_command(artifact_names_cleanup_command)
     from backend.references_cli import external_references_on_command
     app.cli.add_command(external_references_on_command)
+    from backend.voices_cli import voice_samples_command
+    app.cli.add_command(voice_samples_command)
     from backend.news_cli import (
         news_fetch_command, news_sentinel_fetch_command,
         news_sentinel_login_command, news_sentinel_logout_command)

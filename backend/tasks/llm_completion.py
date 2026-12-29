@@ -452,8 +452,8 @@ def _start_voice_tts_stream(llm_node, user_id, source_mode):
             or llm_node.audio_tts_url
             or not speech_allowed(llm_node, User.query.get(user_id))):
         return None
-    from backend.utils.api_keys import get_openai_chat_key
-    api_key = get_openai_chat_key(flask_app.config)
+    from backend.utils.api_keys import get_speech_key
+    api_key = get_speech_key(flask_app.config)
     if not api_key:
         return None
     from backend.utils.tts_stream import (

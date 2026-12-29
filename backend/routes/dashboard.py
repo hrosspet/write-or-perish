@@ -746,6 +746,16 @@ def update_user():
             return jsonify({"error": f"Model not offered: {model_id}"}), 400
         current_user.preferred_model = model_id
 
+    # Loore's voice (A.259): an id from GET /api/voices, or null for the
+    # default. What is being read now is finished in its voice.
+    if "speech_voice" in data:
+        from backend.utils.speech_voices import by_id, choice_is_on
+        voice_id = data["speech_voice"]
+        if voice_id is not None and not (
+                choice_is_on() and by_id(voice_id)):
+            return jsonify({"error": "This voice is not offered."}), 400
+        current_user.speech_voice = voice_id
+
     # The user's own answer to the both-providers question (#599), from
     # the dialog or the Account page. Strictly true or false: no admin
     # path sets it, and nothing else does.

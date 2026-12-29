@@ -1409,10 +1409,15 @@ _ALWAYS_EXACT = {
     # over the first reflection with nobody having pressed anything. Counts
     # only, no model call; the routes that start a glean stay closed.
     ("GET", "/api/read/sources"),
+    # The voices Loore can read in (A.259): the Account page asks by itself,
+    # and the choice is a setting. Stored files, no request to a provider.
+    ("GET", "/api/voices"),
 }
 # A refused Voice turn said aloud (fixed sentences, the route's own
 # checks).
 _REFUSAL_CLIP = re.compile(r"^/api/voice/refusal/[^/]+\.mp3$")
+# A voice's sample: a stored file, the same for everyone.
+_VOICE_SAMPLE = re.compile(r"^/api/voices/[^/]+\.mp3$")
 # /api/nodes/<id>[/<what>]: the methods open for a node in the thread.
 _NODE_CALL = re.compile(r"^/api/nodes/(\d+)(?:/([a-z-]+))?$")
 _NODE_METHODS = {
@@ -1706,7 +1711,8 @@ def _classify(user, method, path, req):
     request names is checked."""
     if path.startswith(_ALWAYS_PREFIXES) or (method, path) in _ALWAYS_EXACT:
         return "open", None
-    if method == "GET" and _REFUSAL_CLIP.match(path):
+    if method == "GET" and (_REFUSAL_CLIP.match(path)
+                            or _VOICE_SAMPLE.match(path)):
         return "open", None
     refl = first_reflection(user)
     if refl is None:
