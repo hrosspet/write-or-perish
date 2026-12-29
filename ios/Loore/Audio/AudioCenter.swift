@@ -396,7 +396,10 @@ final class AudioCenter {
     /// Sign-out: stop everything, forget the conversation, and delete this user's
     /// temporary files (dictation, exports, downloads; M2). Recorded audio not
     /// yet on the server is kept or deleted as `unsentAudio` says (#763).
-    func signedOut(unsentAudio: UnsentAudio) {
+    /// - Returns: whether something that was said before its recording was open waits for the
+    ///   account.
+    @discardableResult
+    func signedOut(unsentAudio: UnsentAudio) -> Bool {
         // First: its last words can't be sent any more. The recording has them.
         call.signedOut()
         voiceController?.tearDown()
@@ -404,6 +407,8 @@ final class AudioCenter {
         voiceApprovals = nil
         queuedAnnouncementValue = nil
         activeDictation?.cancel()
+        // Voice, closed just now, may have kept something.
+        let holdsUnopened = uploader.holdsUnopened
         switch unsentAudio {
         case .keep: uploader.hold()
         case .keepUntilDeleted(let deleted):
@@ -421,6 +426,7 @@ final class AudioCenter {
         sounds.stopCue()
         session.deactivate()
         nowPlaying.update(.none)
+        return holdsUnopened
     }
 
     // MARK: Listening outside voice mode
@@ -749,7 +755,10 @@ extension AudioCenter: VoiceAudio {
     func stopCue() { sounds.stopCue() }
     func playErrorSound() { sounds.playError() }
 
-    func speak(_ refusal: SpokenRefusal) async {
+    func speak(_ refusal: SpokenRefusal) async { await saying { await $0.say(refusal) } }
+    func say(_ sentence: String) async { await saying { await $0.say(sentence) } }
+
+    private func saying(_ say: (RefusalVoice) async -> Void) async {
         // Recording's session stays as it is (it plays too); otherwise playback.
         call.giveSound()
         session.activateForPlayback()
@@ -762,7 +771,7 @@ extension AudioCenter: VoiceAudio {
             application.endBackgroundTask(token.id)
             token.id = .invalid
         }
-        await refusalVoice.say(refusal)
+        await say(refusalVoice)
         if token.id != .invalid {
             application.endBackgroundTask(token.id)
             token.id = .invalid

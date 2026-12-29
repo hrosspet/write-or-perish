@@ -376,6 +376,11 @@ final class ChunkUploader: NSObject {
             .sorted { $0.0 < $1.0 }
     }
 
+    /// Whether something waits that the signed-in account said, also while it is still written.
+    var holdsUnopened: Bool {
+        manifests.values.contains { $0.unopened != nil && $0.account == account }
+    }
+
     /// The server has opened no session for it. It stays. False when it isn't the signed-in
     /// account's (any more): nothing is to be said of it then.
     func notOpened(_ name: String, refusal: String?) -> Bool {

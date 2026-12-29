@@ -324,6 +324,10 @@ final class CallUITests: XCTestCase {
         let message = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "What you said is kept")).firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 15))
         snapshot("start-failed")
+        // From the first try that fails it is on the screen, and Record can be pressed.
+        XCTAssertTrue(element("voice.kept").waitForExistence(timeout: 15))
+        XCTAssertTrue(element("voice.record").isEnabled)
+        snapshot("kept")
         try server(["openAfter": 0, "record": NSNull()])
         XCTAssertTrue(app.buttons["Continue recording"].waitForExistence(timeout: 40))
         pass(1)

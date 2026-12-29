@@ -792,7 +792,7 @@ final class AppState {
     }
 
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
-        audio.signedOut(unsentAudio: unsentAudio)
+        let holdsUnopened = audio.signedOut(unsentAudio: unsentAudio)
         user = nil
         phase = newPhase
         spendCapped = false
@@ -814,6 +814,7 @@ final class AppState {
         pendingLandingPath = nil
         router.reset()
         toasts.clear()
+        if holdsUnopened, case .keep = unsentAudio { toasts.show(UnopenedRecordings.signedOutMessage, duration: 8) }
         nodeTitles.reset()
         artifacts.reset()
         profileWatcher.stop()

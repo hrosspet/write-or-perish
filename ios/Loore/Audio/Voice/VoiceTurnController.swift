@@ -549,8 +549,11 @@ final class VoiceTurnController {
                         self.state = .idle
                         self.audio.refreshNowPlaying()
                         self.speakThenDeactivate(.approvalWaiting)
+                    } else if isKept, case APIError.unauthorized = error {
+                        // The sign-out that follows says it again: it clears the messages.
+                        self.failStart(UnopenedRecordings.signedOutMessage)
                     } else if isKept {
-                        self.failStart(Self.startKeptMessage)
+                        self.failStart(Self.startKeptMessage, aloud: Self.startKeptSentence)
                     } else {
                         self.failStart((error as? APIError)?.userMessage(fallback: "Could not start recording. Please try again.")
                                        ?? "Could not start recording. Please try again.")
@@ -622,6 +625,7 @@ final class VoiceTurnController {
     /// app says the same).
     static let startKeptMessage =
         "Loore can't be reached right now. What you said is kept and will be sent later."
+    static let startKeptSentence = "Loore can't be reached. What you said is kept."
 
     /// What was said since the press on Record, before the recording was open: a session of
     /// its own is opened for it. False when there is nothing, or too little.
@@ -631,12 +635,14 @@ final class VoiceTurnController {
         return unopened.keep(early.sound.takeKept(), of: early.press)
     }
 
-    private func failStart(_ message: String) {
+    /// `sentence`: said aloud, for somebody who isn't looking.
+    private func failStart(_ message: String, aloud sentence: String? = nil) {
         notices.toast(message, duration: 8)
-        audio.deactivate()
+        if sentence == nil { audio.deactivate() }
         state = .idle
         flagError()
         audio.refreshNowPlaying()
+        if let sentence { speakThenDeactivate { await $0.say(sentence) } }
     }
 
     /// Pause (lock screen or on-screen): the segment so far is flushed and uploaded.
@@ -2300,13 +2306,15 @@ final class VoiceTurnController {
     /// session: a second refusal's sentence starts while the first is said, and
     /// the first one's end must not cut it off. A new turn meanwhile keeps the
     /// session.
-    private func speakThenDeactivate(_ refusal: SpokenRefusal) {
+    private func speakThenDeactivate(_ refusal: SpokenRefusal) { speakThenDeactivate { await $0.speak(refusal) } }
+
+    private func speakThenDeactivate(_ speak: @escaping (VoiceAudio) async -> Void) {
         speechToken += 1
         let token = speechToken
         let gen = generation
         speechTask = Task { [weak self] in
             guard let self else { return }
-            await self.audio.speak(refusal)
+            await speak(self.audio)
             guard token == self.speechToken else { return }
             self.speechTask = nil
             guard gen == self.generation, self.state == .idle || self.state == .done else { return }

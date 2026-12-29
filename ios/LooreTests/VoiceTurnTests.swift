@@ -348,8 +348,9 @@ final class FakeAudio: VoiceAudio {
     var holdSpeech = false
     private var speechWaiter: CheckedContinuation<Void, Never>?
     var isSpeaking: Bool { speechWaiter != nil }
-    func speak(_ refusal: SpokenRefusal) async {
-        events.append("speak: \(refusal.text)")
+    func speak(_ refusal: SpokenRefusal) async { await say(refusal.text) }
+    func say(_ sentence: String) async {
+        events.append("speak: \(sentence)")
         guard holdSpeech else { return }
         // Like SentenceSpeaker: a new sentence ends the one being said.
         finishSpeech()

@@ -227,7 +227,9 @@ protocol VoiceAudio: AnyObject {
     /// clip in the replies' voice, else the device's own speech. Returns when it
     /// is said.
     func speak(_ refusal: SpokenRefusal) async
-    /// Stops that sentence at once (a new recording starts); `speak` returns.
+    /// Says a sentence by the device's own speech, when the server can't be reached.
+    func say(_ sentence: String) async
+    /// Stops that sentence at once (a new recording starts); `speak` and `say` return.
     func stopSpeaking()
     func playInterruptionAlert()
     func playLongRecordingWarning()

@@ -60,7 +60,9 @@ final class VoiceLiveTests: XCTestCase {
         var log: [String] = []
         var isLongEnough = true
         var account: Int? = 5
+        var accounts: [Int?] = []
         func keep(_ sound: [AVAudioPCMBuffer], of press: RecordPress) -> Bool {
+            accounts.append(press.account)
             if isLongEnough { log.append("\(sound.count) under \(press.parentId ?? 0) \(press.aiUsage)") }
             return isLongEnough
         }
@@ -197,6 +199,9 @@ final class VoiceLiveTests: XCTestCase {
         await fails(tooMany(nil))
         XCTAssertEqual(kept.log, Array(repeating: "1 under 50 none", count: 3))
         XCTAssertEqual(notices.toasts, Array(repeating: VoiceTurnController.startKeptMessage, count: 3))
+        await wait("said aloud") {
+            audio.events.filter { $0 == "speak: Loore can't be reached. What you said is kept." }.count == 3
+        }
         XCTAssertFalse(live.isOn)
 
         // Refused, or too short: as ever.
@@ -206,6 +211,27 @@ final class VoiceLiveTests: XCTestCase {
         XCTAssertEqual(kept.log.count, 3)
         XCTAssertEqual(notices.toasts.count, 5)
         XCTAssertFalse(notices.toasts[3...].contains(VoiceTurnController.startKeptMessage))
+    }
+
+    /// The server ends the sign-in with its answer to the start: kept under the account that
+    /// pressed Record, whether the sign-out closes Voice before the answer is handled or after.
+    func testTheSignInEndsAtTheStart() async {
+        backend.startResult = .failure(APIError.unauthorized())
+        turn.start()
+        await wait("failed") { turn.state == .idle }
+        XCTAssertEqual(notices.toasts, [UnopenedRecordings.signedOutMessage])
+        XCTAssertFalse(audio.events.contains { $0.hasPrefix("speak") })
+        turn.tearDown()
+        XCTAssertEqual(kept.accounts, [5], "once")
+
+        backend.startDelay = 0.1
+        turn.start()
+        turn.tearDown()
+        kept.account = nil
+        XCTAssertEqual(kept.accounts, [5, 5])
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(kept.accounts, [5, 5])
+        XCTAssertEqual(kept.log, ["1 under 50 none", "1 under 50 none"])
     }
 
     func testMuteBeforeTheRecordingIsOpen() async {

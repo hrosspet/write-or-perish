@@ -747,6 +747,26 @@ final class UnopenedRecordingsTests: XCTestCase {
         }
     }
 
+    /// Kept only when the sign-out is done already: it is still the account's that pressed
+    /// Record, and nobody else's.
+    func testKeptAfterTheSignOut() async throws {
+        let store = store()
+        let press = RecordPress(parentId: nil, aiUsage: "chat", account: store.account)
+        uploader.hold()
+        XCTAssertTrue(store.keep(try sound(4), of: press))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        uploader.resumePending(account: 2)
+        XCTAssertFalse(uploader.holdsUnopened)
+        store.send()
+        XCTAssertNil(store.sending)
+        XCTAssertEqual(server.parents.count, 0)
+        uploader.resumePending(account: 1)
+        XCTAssertTrue(uploader.holdsUnopened)
+        store.send()
+        await wait("offered") { offered == 1 }
+        XCTAssertEqual(stored.count, 1)
+    }
+
     /// The server's answer comes when somebody else is signed in: nothing of it is theirs.
     func testAnAnswerThatComesToAnotherAccount() async throws {
         let answers: [Error?] = [APIError.server(status: 403, body: nil), APIError.server(status: 404, body: nil),
