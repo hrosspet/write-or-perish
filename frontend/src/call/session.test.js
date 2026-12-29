@@ -389,6 +389,15 @@ test('the call does not start: the recording goes on alone, and nothing is asked
   expect(endCall).not.toHaveBeenCalled();
 });
 
+test('the start got no answer: the recording goes on alone, because the connection is slow', async () => {
+  session.leave();
+  over = [];
+  await begin({ starting: Promise.reject(new Error('Network Error')) });
+  await flush();
+  expect(over).toEqual([expect.objectContaining({ reason: 'recording', why: 'slow' })]);
+  expect(recorder.stop).not.toHaveBeenCalled();
+});
+
 test('a browser that cannot listen: the recording goes on alone', async () => {
   session.leave();
   over = [];
@@ -402,11 +411,22 @@ test('what is said before the server has answered the start goes out with its an
   over = [];
   sendTurn.mockClear();
   let start;
+  heard = { commits: [], samples: 0, again: [] };
   await begin({ starting: new Promise((resolve) => { start = resolve; }) });
   await frames(quiet, 400);
-  await say('I had a free evening.');
-  expect(sendTurn).not.toHaveBeenCalled();
+  await frames(loud, 6000);
+  await frames(quiet, 6000);
+  // All of it is given to the transcription, which keeps it.
+  expect(heard.samples).toBeGreaterThan(24000 * 6);
+  expect(heard.commits).toEqual([]);
+  expect(state()).toBe('listening');
   start(ON);
+  await flush();
+  transcription.onOnline();
+  await frames(quiet, 1500);
+  expect(heard.commits).toEqual([1]);
+  expect(sendTurn).not.toHaveBeenCalled();
+  transcription.onWords({ segment: 1, text: 'I had a free evening.', final: true, lost: false });
   await flush();
   expect(sendTurn).toHaveBeenCalledWith(
     expect.objectContaining({ call_id: 'c', text: 'I had a free evening.' }), expect.anything());

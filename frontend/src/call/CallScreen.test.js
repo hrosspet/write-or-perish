@@ -110,6 +110,18 @@ test.each([
   expect(state()).toBe('Muted0:07');
 });
 
+test('the start got no answer: the screen says that the connection is slow, there and then only', () => {
+  const slow = 'The connection is slow. Loore answers after Stop.';
+  const { rerender } = show({ phase: null, view: null, alone: 'slow' });
+  expect(state()).toBe('Recording0:07');
+  expect(screen.getByRole('alert').textContent).toBe(slow);
+  rerender(screenOf({ phase: 'starting', view: null }));
+  expect(state()).toMatch(/^Starting/);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  rerender(screenOf({ phase: null, view: null, alone: 'refused' }));
+  expect(screen.queryByText(slow)).not.toBeInTheDocument();
+});
+
 test('another app took the microphone from the recording: one button goes on with it', () => {
   show({ phase: null, view: null, alone: 'refused' }, {}, { isPaused: true });
   expect(state()).toMatch(/^Paused/);

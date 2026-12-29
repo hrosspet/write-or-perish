@@ -125,7 +125,13 @@ The place is `Node.heard_chars`, moved to the nearest border between two words. 
 
 ## When live can't start, or breaks
 
-The press on Record always starts the usual recording. The call listens to the same microphone. So where live can't go on, the recording does, with the state "Recording" and without an error: no sound access for live in this browser, no answer to the start within 5 s, no transcription secret, too many starts, the transcription gone for 20 s, the live time of the first reflection used up. The page says "Loore answers when you press Stop."; Loore finishes what it is saying first.
+The press on Record always starts the usual recording. The call listens to the same microphone. So where live can't go on, the recording does, with the state "Recording" and without an error: no sound access for live in this browser, no answer to the start within 20 s, no transcription secret, too many starts, the transcription gone for 20 s, the live time of the first reflection used up. The page says "Loore answers when you press Stop."; Loore finishes what it is saying first. Only when the start got no answer it says why instead: "The connection is slow. Loore answers after Stop." (Peter's words, 30 December 2026; `SLOW_START_TEXT`, the reason `slow`).
+
+**A slow connection at the start.** On a full connection a packet can take 3 s, and the start several times that. So its answer may take 20 s from the press on (`START_WITHIN_MS`, an introduced number; it was 5 s until 30 December 2026). A request that got no answer at all is made once more, 1 s later (`START_AGAIN_MS`, introduced) and within the 20 s. A refusal ends the waiting at once. Until the answer the state is "Starting", and what is said is kept, in one piece with its pauses: nothing is cut, sent or called lost. With the answer all of it goes to the transcription and is answered as one entry. Stop meanwhile gives it to the recording, and an answer that comes after that, or after the 20 s, changes nothing.
+
+- The engine hears of it as `offline {starting: true}` when the call opens, `offline` when the start is answered, `online` when the first connection is open.
+- 20 s of sound are understood for about 5.5 s (3.7 times as fast as they were spoken). So the rules that take a missing word for a lost one, a dead connection or a noise count from the last word that came, for this sound and for what is said behind it; for all later sound they are as they were. The sound is about 1.3 MB; on a connection so full that no word comes for 2.5 s, the words of this entry come from its recording.
+- The transcription's own 10 s for opening a connection begin with the answer.
 
 What refuses a recording refuses this one too, with today's screens and the refusals read aloud: AI usage None, spending, a waiting approval, a thread that is too long.
 
