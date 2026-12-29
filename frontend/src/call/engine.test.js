@@ -831,6 +831,16 @@ describe('speaking over Loore', () => {
     expect(c.last('louder')).toBeTruthy();
   });
 
+  test('its own voice that did not make it quieter: there is nothing to tell the microphone', () => {
+    const c = untilSpeaking();
+    c.send('sound', { since: 80, sure: false });
+    c.wait(400);
+    c.send('silence');
+    c.wait(300);
+    c.words(2, 'the kitchen got it instead', { final: true });
+    expect(['quieter', 'silence', 'lessSensitive'].map(c.count)).toEqual([0, 0, 0]);
+  });
+
   test('the person after its own voice: only their words are sent', () => {
     const c = untilSpeaking();
     c.send('sound', { since: 80 });
