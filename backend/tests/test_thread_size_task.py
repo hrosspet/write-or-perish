@@ -176,7 +176,7 @@ def test_under_the_notice_size_the_bytes_sent_are_unchanged(  # noqa: F811
 def test_the_measure_matches_the_next_turns_real_count(limited, counting):
     """With the thread's own measured ratio the estimate is certain and
     close: within 1 % of what the provider counts for the next turn."""
-    alice, entry, _row = _long_thread(limited, 30_000)
+    alice, entry, _row = _long_thread(limited, 29_000)
     pending = _placeholder(entry, alice)
     _ScriptedProvider.reset([_resp("Fine.")])
     _run(entry, pending, alice)
@@ -360,8 +360,8 @@ def test_a_first_reply_over_the_estimate_but_under_the_count_goes_out(
     """A new account (no measured call): the prior says over the limit,
     the count says under. The reply goes out, no refusal recorded."""
     alice, system, user_node, pending = _build_chain("textmode")
-    user_node.set_content("x" * 28_000)
-    user_node.token_count = 28_000 // 4
+    user_node.set_content("x" * 27_000)
+    user_node.token_count = 27_000 // 4
     _db.session.commit()
     _ScriptedProvider.reset([_resp("Read it.")])
 
@@ -407,7 +407,7 @@ def test_an_uncapped_archive_that_fits_is_not_cut(limited, counting,
 
     def fake_export(user, max_tokens=None, **_kwargs):
         budgets.append(max_tokens)
-        return "e" * (4 * (max_tokens if max_tokens else 7_000))
+        return "e" * (4 * (max_tokens if max_tokens else 6_750))
     monkeypatch.setattr(_llm_task_mod, "build_user_export_content",
                         fake_export)
     _ScriptedProvider.reset([_resp("A letter.")])
