@@ -791,11 +791,86 @@ def _quotations(line):
     return found, "".join(without)
 
 
-def language_around_quotations(text):
-    """The locale of *text* apart from what it quotes; that of all of it
-    comes from ``language_of``."""
-    return language_of("\n".join(
-        _quotations(line)[1] for line in (text or "").split("\n")))
+def _unquoted(text):
+    return "\n".join(
+        _quotations(line)[1] for line in (text or "").split("\n"))
+
+
+# INTRODUCED HEURISTIC: of two languages in a text the one whose sentences
+# are this many times as long together is the text's; nearer than that it is
+# close.
+CLEARLY_MORE = 1.5
+
+
+def _lengths(text, locales):
+    """{one of *locales*: the length, in Latin letters, of the sentences
+    that are more in it than in the others}, and the locale of the first
+    such sentence."""
+    lengths, first = dict.fromkeys(locales, 0), None
+    for line in text.splitlines(keepends=True):
+        for start, end in _sentences(line):
+            sentence = line[start:end]
+            its = language_of(sentence)
+            if its not in lengths:
+                points = {}
+                for script, languages in _GROUPS.items():
+                    mine = [one for one in locales
+                            if _language(one) in languages]
+                    if mine:
+                        of_all = _points(sentence, script)[0]
+                        points.update((one, of_all[_language(one)])
+                                      for one in mine)
+                best = max(points.values(), default=0)
+                its = [one for one in points if points[one] == best > 0]
+                if len(its) != 1:
+                    continue
+                (its,) = its
+            lengths[its] += sum(worth * len(pattern.findall(sentence))
+                                for _name, pattern, worth in _SCRIPTS)
+            first = first or its
+    return lengths, first
+
+
+def language_around_quotations(text, conversations=lambda: None):
+    """The locale most of *text* is in, apart from what it quotes; that of
+    all of it comes from ``language_of``. Where sentences are in different
+    languages the longer part counts, whatever the marks on the letters of
+    the other. Where that is close it is the answer of *conversations*(), if
+    that is one of the two, or the first sentence's."""
+    text = _unquoted(text)[:SAMPLE_CHARS]
+    whole = language_of(text)
+    shown = {whole} | {language_of(line[start:end])
+                       for line in text.splitlines(keepends=True)
+                       for start, end in _sentences(line)}
+    shown.discard(None)
+    if len(shown) < 2:
+        return whole
+    lengths, first = _lengths(text, sorted(shown))
+    best, second = sorted(lengths, key=lengths.get, reverse=True)[:2]
+    if lengths[best] >= lengths[second] * CLEARLY_MORE:
+        return best
+    around = conversations()
+    return around if around in (best, second) else first
+
+
+# INTRODUCED HEURISTIC: so few sentences show their language no better than
+# a sentence inside a text does ("Ten sen se vrací." is all Galician words).
+SHORT_SENTENCES = 2
+
+
+def is_short(text):
+    """Whether *text* has at most SHORT_SENTENCES sentences."""
+    return len(text) < SAMPLE_CHARS and len(sentences(text)) <= (
+        SHORT_SENTENCES)
+
+
+def language_in(text, around):
+    """The locale of a reply in a conversation in *around*, or of a part of
+    a reply in *around*, apart from what it quotes. A short one leaves
+    *around* only on the evidence that a sentence inside a text needs."""
+    if around and is_short(text):
+        return _clearly(_unquoted(text), around) or around
+    return language_around_quotations(text, lambda: around) or around
 
 
 def _before_each(shown):

@@ -346,6 +346,20 @@ def test_no_text_takes_time(what):
     assert min(seconds() for _ in range(3)) < 0.1
 
 
+@pytest.mark.parametrize("text, most", [
+    ("You said it was enough. Řeka byla hlasitější, než tvrdil vodočet, a "
+     "ty sis to zapsala. Celý den pršelo.", "cs-CZ"),
+    ("You said it was enough for you. And then it rained all day. Celý den "
+     "pršelo.", "en-US"),
+    # One word of it is enough where the two have no letter in common.
+    ("今日は川沿いを散歩して、少し楽になった。 It was fine.", "ja-JP"),
+    ("It was fine, and then we went home by the river. 雨だ。", "en-US"),
+    ("Je to tak. Je to tak.", None), ("", None),
+])
+def test_the_language_of_most_of_a_text(text, most):
+    assert tl.language_around_quotations(text) == most
+
+
 @pytest.mark.parametrize("line, sentences", [
     ("One. Two! Three?", ["One. ", "Two! ", "Three?"]),
     ("Wait... what?! No.\n", ["Wait... what?! ", "No.\n"]),

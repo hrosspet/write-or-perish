@@ -606,9 +606,8 @@ class _StreamedSpeechEngine:
             segment = segment + AudioSegment.silent(
                 duration=CHAPTER_END_SILENCE_MS, frame_rate=SAMPLE_RATE)
         writer.write(segment.raw_data)
-        logger.info("%s speech %s: %s chars, %.1f s of audio, first audio "
-                    "%.2f s, whole %.2f s", self.label, reading.request_id,
-                    len(text), reading.seconds, reading.first_audio_s or 0.0,
+        logger.info("%s speech: %s chars, %.1f s of audio, first audio "
+                    "%.2f s, whole %.2f s", self.label, len(text), reading.seconds, reading.first_audio_s or 0.0,
                     reading.total_s or 0.0)
         return segment
 
