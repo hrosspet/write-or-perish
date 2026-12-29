@@ -4,11 +4,9 @@ and what code keeps of their answers.
 One making, started by the person or by Loore (utils/year_ahead):
 
 1. ``collect`` their own entries of the year (utils/year_entries).
-2. Up to DIRECT_TOKENS of them go to their chat model whole. More: the
-   small model of the same provider (the profile's version model,
-   PROFILE_VERSION_MODEL_<PROVIDER>) reads all of them in windows, twice:
-   for what the person wished for, then, with that list, for the entries
-   that bear on it. The chat model reads the chosen entries.
+2. Up to DIRECT_TOKENS of them go to their chat model whole. A longer year
+   the same model reads in windows, and then the entries that were found in
+   them (utils/year_windows).
 3. The chat model writes the year (prompts/year_write.txt).
 4. ``draft_from`` keeps what code can prove: every quote stands word for
    word in the entry it names, a day comes after its wish, an outcome has
@@ -56,24 +54,12 @@ REQUEST_TYPE = "year_review"
 # them (Making.size: Loore's estimate by the ratio of its tokenizer). It
 # bounds what one making costs (a test in test_your_year.py does the sum).
 DIRECT_TOKENS = 120_000
-# One window of the small model (this and MAX_TOKENS in Loore's estimate).
-# Smaller than it could be: in a long one it passes over sentences that
-# stand in the middle of an entry.
-WINDOW_TOKENS = 25_000
-# All that one making reads. Above it the longest imported texts are left
-# out, and the page says so.
-MAX_TOKENS = 1_500_000
-# Requests to the small model at the same time.
-SMALL_AT_ONCE = 3
-MAX_WISHES_PER_WINDOW = 12
-# Sentences with a wish that go into the second reading; of more, the first
-# quarter of these and a choice spread over the rest of the year.
-MAX_WISHES = 40
-# An entry up to this length is given whole to the second reading.
-WISH_ENTRY_CHARS = 600
-MAX_DAYS_PER_WINDOW = 40
+# All that one making reads, counted the same way: about three million
+# tokens and what the estimate may be too high. Above it the longest
+# imported texts are left out, and the page says so.
+MAX_TOKENS = 3_500_000
 # The words by which code finds the entries that touch a wish: at most
-# this many of one entry's, each at least three characters long.
+# this many of one topic's, each at least three characters long.
 MAX_ABOUT = 16
 MAX_WANTED, MAX_UNNOTICED = 7, 3
 # The second reading counts as read when it answers for this share of what
@@ -82,11 +68,12 @@ MIN_ANSWERED = 0.5
 # "What kept coming back" needs this many entries of different months.
 MIN_RETURNS = 3
 
-# For the estimate of a making's cost (estimated_microdollars): what the
-# prompts add to the entries, what the two answers together hold (the one
-# real run wrote 8,447 tokens), and what the small model writes about one
-# window (a guess).
-PROMPT_TOKENS, ANSWER_TOKENS, WINDOW_ANSWER_TOKENS = 3_000, 8_500, 1_500
+# For the estimate of a making's cost (estimate): what the prompts add to
+# the entries, what the writer and the second reader write together (the one
+# real run: 8,447 tokens), what one window's notes hold and what the joining
+# request reads of them (both guesses).
+PROMPT_TOKENS, ANSWER_TOKENS = 3_000, 8_500
+WINDOW_ANSWER_TOKENS, JOIN_READS = 5_000, 0.6
 
 BECAME = ("happened", "changed", "let_go", "open")
 
@@ -104,24 +91,19 @@ class YearFailed(Exception):
 
 # ── Models and requests ─────────────────────────────────────────────────
 
-def models_for(user):
-    """(chat model, small model of the same provider)."""
+def model_for(user):
+    """The person's chat model, with a key for it."""
     from flask import current_app
     from backend.tasks.intentions import model_for_user
     from backend.utils.api_keys import get_api_keys_for_usage
-    cfg = current_app.config
-    supported = cfg["SUPPORTED_MODELS"]
     try:
         chat = model_for_user(user)
     except RuntimeError:
         raise YearFailed("no_model")
-    provider = (supported.get(chat) or {}).get("provider")
-    if not get_api_keys_for_usage(cfg, "chat").get(provider):
+    if not get_api_keys_for_usage(current_app.config, "chat").get(
+            provider_of(chat)):
         raise YearFailed("no_model")
-    small = cfg.get(f"PROFILE_VERSION_MODEL_{(provider or '').upper()}")
-    if (supported.get(small) or {}).get("provider") != provider:
-        small = chat
-    return chat, small
+    return chat
 
 
 def provider_of(model_id):
@@ -140,17 +122,31 @@ def _in_model_tokens(units, origin, model_id):
         tokenizer_family(model_id)])
 
 
-def estimated_microdollars(user, year):
-    """About what one making of *year* costs, from the token counts stored
-    with the entries: none is opened."""
+def tokens_of(user, year, model_id):
+    """About how many tokens *model_id* counts in *year*, from the counts
+    stored with the entries: none is opened."""
     from sqlalchemy import func
     from backend.models import Node
+    return sum(_in_model_tokens(units or 0, origin, model_id)
+               for origin, units in ye.own_entries(user, year).with_entities(
+                   Node.origin, func.sum(Node.token_count)).group_by(
+                       Node.origin))
+
+
+def is_long(user, year, model_id):
+    """Whether *year* will be read in windows, as far as one can tell
+    before it is opened."""
+    return tokens_of(user, year, model_id) > DIRECT_TOKENS
+
+
+def estimate(user, year):
+    """About what one making of *year* costs: {"tokens" of the year as the
+    chat model counts them, "ahead" and "button": microdollars, made in
+    advance and made on the button}."""
     from backend.utils.cost import calculate_llm_cost_microdollars as cost
-    chat, small = models_for(user)
-    sums = ye.own_entries(user, year).with_entities(
-        Node.origin, func.sum(Node.token_count)).group_by(Node.origin).all()
-    whole = sum(_in_model_tokens(units or 0, origin, chat)
-                for origin, units in sums)
+    from backend.utils.year_windows import WINDOW_TOKENS
+    chat = model_for(user)
+    whole = min(tokens_of(user, year, chat), MAX_TOKENS)
     read = min(whole, DIRECT_TOKENS)
     if provider_of(chat) == "anthropic":
         first, second = {"cache_write_tokens": read}, {
@@ -159,14 +155,18 @@ def estimated_microdollars(user, year):
     else:
         first, second = {}, {"cached_input_tokens": read}
         prompt = PROMPT_TOKENS + read
-    total = (cost(chat, prompt, ANSWER_TOKENS, **first)
-             + cost(chat, prompt, 0, **second))
+    ahead = button = (cost(chat, prompt, ANSWER_TOKENS, **first)
+                      + cost(chat, prompt, 0, **second))
     if whole > DIRECT_TOKENS:
-        units = min(sum(n or 0 for _origin, n in sums), MAX_TOKENS)
-        parts = units // WINDOW_TOKENS + 1
-        total += 2 * parts * cost(
-            small, whole // parts + PROMPT_TOKENS, WINDOW_ANSWER_TOKENS)
-    return total
+        parts = -(-whole // WINDOW_TOKENS)
+        join = cost(chat, int(
+            parts * WINDOW_ANSWER_TOKENS * JOIN_READS) + PROMPT_TOKENS,
+            WINDOW_ANSWER_TOKENS)
+        ahead, button = (total + join + parts * cost(
+            chat, whole // parts + PROMPT_TOKENS, WINDOW_ANSWER_TOKENS,
+            batch=batch) for total, batch in ((ahead, True),
+                                              (button, False)))
+    return {"tokens": whole, "ahead": ahead, "button": button}
 
 
 def prompt_text(name, **values):
@@ -195,11 +195,11 @@ def messages_for(entries, period, task, provider):
     ]
 
 
-def _call_model(model_id, messages, api_keys, user_id):
+def _call_model(model_id, messages, api_keys, user_id, **options):
     """The one request (stubbed in tests)."""
     from backend.llm_providers import LLMProvider
     return LLMProvider.get_completion(
-        model_id, messages, api_keys, user_id=user_id)
+        model_id, messages, api_keys, user_id=user_id, **options)
 
 
 def json_in(text):
@@ -216,7 +216,7 @@ def json_in(text):
 
 
 class Making:
-    """One run: its models, its requests and their cost rows."""
+    """One run: its model, its requests and their cost rows."""
 
     def __init__(self, user, year, on_step=None, may_go_on=None,
                  cost_ref=None):
@@ -227,7 +227,7 @@ class Making:
         self.user_id = user.id
         self.cost_ref = cost_ref or f"year:{year}"
         self.year = year
-        self.chat, self.small = models_for(user)
+        self.chat = model_for(user)
         self.provider = provider_of(self.chat)
         self.on_step = on_step or (lambda step: None)
         self.may_go_on = may_go_on or (lambda: None)
@@ -253,19 +253,20 @@ class Making:
     def period(self):
         return ye.period_text(self.user(), self.year)
 
-    def ask(self, model_id, build, answers=None):
-        """The JSON object *model_id* answers to the messages *build*
+    def ask(self, build, answers=None, once=False):
+        """The JSON object the chat model answers to the messages *build*
         gives, asked a second time when the first answer is none, or none
         to this question (*answers*: a test of the object). *build* is
         called right before each request and reads the entries as they are
-        then; None from it: nothing is left to ask about."""
+        then; None from it: nothing is left to ask about. *once*: no later
+        request begins with the same text."""
         from backend.llm_providers import is_refused
         for _attempt in range(2):
             self.may_go_on()
             messages = build()
             if messages is None:
                 return None
-            resp = self._request(model_id, messages)
+            resp = self._request(messages, once)
             if is_refused(resp):
                 raise YearFailed("declined")
             found = json_in(resp.get("content"))
@@ -273,7 +274,7 @@ class Making:
                 return found
         raise YearFailed("no_answer")
 
-    def _request(self, model_id, messages):
+    def _request(self, messages, once):
         from backend.llm_providers import note_account_failure
         from backend.utils import soft_limit
         from backend.utils.api_keys import get_api_keys_for_usage
@@ -282,51 +283,37 @@ class Making:
         # training, and this carries a whole year.
         keys = get_api_keys_for_usage(self.app.config, "chat")
         try:
-            resp = _call_model(model_id, messages, keys, self.user_id)
+            resp = _call_model(self.chat, messages, keys, self.user_id,
+                               **({"one_shot": True} if once else {}))
         except Exception as e:  # noqa: BLE001 - the page says it stopped
             soft_limit.reraise(e)
-            account = note_account_failure(e, self.provider, model=model_id)
+            account = note_account_failure(e, self.provider,
+                                           model=self.chat)
             logger.warning("Year of user %s: a request to %s failed: %s",
-                           self.user_id, model_id, describe_exception(e))
+                           self.user_id, self.chat, describe_exception(e))
             raise YearFailed("model", account=account is not None)
-        self._log_cost(model_id, resp)
+        self._log_cost(resp)
         return resp
 
-    def _log_cost(self, model_id, resp):
+    def _log_cost(self, resp):
         from backend.extensions import db
         from backend.models import APICostLog
         from backend.utils.cost import llm_cost_log_fields
         db.session.add(APICostLog(
-            user_id=self.user_id, model_id=model_id,
+            user_id=self.user_id, model_id=self.chat,
             request_type=REQUEST_TYPE, request_ref=self.cost_ref,
-            **llm_cost_log_fields(model_id, resp)))
+            **llm_cost_log_fields(self.chat, resp)))
         db.session.commit()
-
-    def ask_small(self, builds):
-        """The small model's answers to what *builds* give (``ask``), a
-        few at a time, in order; {} where nothing was left to ask."""
-        from concurrent.futures import ThreadPoolExecutor
-        from backend.extensions import db
-
-        def one(build):
-            with self.app.app_context():
-                try:
-                    return self.ask(self.small, build) or {}
-                finally:
-                    db.session.remove()
-        with ThreadPoolExecutor(SMALL_AT_ONCE,
-                                thread_name_prefix="year") as pool:
-            return list(pool.map(one, builds))
 
 
 # ── What is read ────────────────────────────────────────────────────────
 
-def within_limits(entries):
+def within_limits(making, entries):
     """(entries, whether something was left out): no single text over
     MAX_ENTRY_TOKENS (cut by ``collect``), and all of them within
     MAX_TOKENS, the longest imported ones given up first."""
     cut = any(e.text.endswith(ye.CUT) for e in entries)
-    over = sum(e.tokens for e in entries) - MAX_TOKENS
+    over = sum(map(making.size, entries)) - MAX_TOKENS
     if over <= 0:
         return entries, cut
     gone = set()
@@ -334,20 +321,8 @@ def within_limits(entries):
         if over <= 0:
             break
         gone.add(e.number)
-        over -= e.tokens
+        over -= making.size(e)
     return [e for e in entries if e.number not in gone], True
-
-
-def windows(entries):
-    """*entries* in runs of at most WINDOW_TOKENS."""
-    out, size = [[]], 0
-    for e in entries:
-        if out[-1] and size + e.tokens > WINDOW_TOKENS:
-            out.append([])
-            size = 0
-        out[-1].append(e)
-        size += e.tokens
-    return out
 
 
 def quote_of(raw, by_number, after=None):
@@ -369,15 +344,15 @@ def quote_of(raw, by_number, after=None):
     return {"node": entry.node_id, "words": words, "number": entry.number}
 
 
-def _list(value):
+def as_list(value):
     return value if isinstance(value, list) else []
 
 
-def _known(value, by_number):
+def known_numbers(value, by_number):
     """The entry numbers of a model's list that exist: a choice of what to
     read next."""
     out = []
-    for n in _list(value):
+    for n in as_list(value):
         try:
             if int(n) in by_number:
                 out.append(int(n))
@@ -390,8 +365,8 @@ def _rests_on(value, by_number):
     """The node ids of the entries a text says it rests on, or None when
     it names none, or one that is not there: then nobody can say what it
     rests on, and it is not kept."""
-    numbers = _list(value)
-    known = _known(numbers, by_number)
+    numbers = as_list(value)
+    known = known_numbers(numbers, by_number)
     if not numbers or len(known) != len(numbers):
         return None
     return sorted({by_number[n].node_id for n in known})
@@ -448,8 +423,9 @@ def _still_quoted(q, by_node):
         q["words"], entry.text) is not None
 
 
-def _about(value):
-    return [w.strip() for w in _list(value)
+def about_words(value):
+    """The words of a model's "about" that a search can use."""
+    return [w.strip() for w in as_list(value)
             if isinstance(w, str) and 3 <= len(w.strip()) <= 40][:MAX_ABOUT]
 
 
@@ -492,101 +468,6 @@ def evenly(entries):
                 half += [part[:m], part[m + 1:]]
         parts = half
     return out
-
-
-def _wish_text(entry, words):
-    """What the second reading is told of an entry with a wish in it: the
-    whole entry when it is short, because the small model tends to copy
-    one line of a list and leave the others; else the lines it copied."""
-    text = " ".join(entry.text.split())
-    return text if len(text) <= WISH_ENTRY_CHARS else " ".join(words)
-
-
-def choose(making, entries):
-    """The entries the chat model reads out of a year over DIRECT_TOKENS:
-    chosen by the small model in two readings (year_find_wishes, then
-    year_find_days with the wishes of the whole year)."""
-    by_number = {e.number: e for e in entries}
-    parts = windows(entries)
-
-    def build(name, i, **values):
-        """What reads window *i*, put together when it is asked for."""
-        def messages():
-            part = making.now(parts[i])
-            filled = {k: v() if callable(v) else v
-                      for k, v in values.items()}
-            if not part or None in filled.values():
-                return None
-            return messages_for(part, making.period(), prompt_text(
-                name, part=i + 1, parts=len(parts), **filled),
-                making.provider)
-        return messages
-    wishes, returning, about = [], [], {}
-    for answer in making.ask_small([
-            build("year_find_wishes", i, max_wishes=MAX_WISHES_PER_WINDOW)
-            for i in range(len(parts))]):
-        for raw in _list(answer.get("wishes")):
-            if not isinstance(raw, dict):
-                continue
-            found = [q for words in _list(raw.get("sentences"))
-                     if (q := quote_of({**raw, "words": words}, by_number))]
-            wishes += found
-            if found:
-                about[found[0]["number"]] = _about(raw.get("about"))
-        for raw in _list(answer.get("returning")):
-            if isinstance(raw, dict):
-                returning.append(_known(raw.get("entries"), by_number))
-    wishes.sort(key=lambda q: q["number"])
-    if len(wishes) > MAX_WISHES:
-        # A quarter from the start, where the resolutions stand.
-        first = MAX_WISHES // 4
-        wishes = wishes[:first] + sorted(
-            evenly(wishes[first:])[:MAX_WISHES - first],
-            key=lambda q: q["number"])
-
-    def listed():
-        """The wishes whose entries still say them, or None."""
-        by_node = {e.node_id: e for e in making.now(
-            [by_number[n] for n in sorted({w["number"] for w in wishes})])}
-        said = {}
-        for w in wishes:
-            if _still_quoted(w, by_node):
-                said.setdefault(w["node"], []).append(w["words"])
-        return "\n".join(
-            f"{i + 1}. \"{_wish_text(by_node[node], words)}\" "
-            f"({by_node[node].when:%B %Y})"
-            for i, (node, words) in enumerate(said.items())) or None
-    days = []
-    if wishes:
-        for answer in making.ask_small([
-                build("year_find_days", i, wishes=listed,
-                      max_days=MAX_DAYS_PER_WINDOW)
-                for i in range(len(parts))]):
-            days.append([n for raw in _list(answer.get("days"))
-                         if isinstance(raw, dict)
-                         for n in _known([raw.get("entry")], by_number)])
-    # The wishes first; then, up to a quarter of the room, what the small
-    # model picked, by turns, so that every part of the year is there; then
-    # what returns; most of the room goes to the sentences in which code
-    # finds the words of a wish. The small model overlooks a sentence in
-    # the middle of an entry about something else; a search does not.
-    chosen, room = {}, DIRECT_TOKENS
-
-    def take(some, limit):
-        nonlocal room
-        for e in some:
-            size = making.size(e)
-            if e.number not in chosen and size <= min(room, limit):
-                chosen[e.number] = e
-                room -= size
-                limit -= size
-    take([by_number[w["number"]] for w in wishes], room)
-    take([by_number[d[i]] for i in range(max(map(len, days), default=0))
-          for d in days if i < len(d)], room // 4)
-    take([by_number[n] for numbers in returning
-          for n in numbers[:2] + numbers[-2:]], room // 8)
-    take(touching(entries, about), room)
-    return [chosen[e.number] for e in entries if e.number in chosen]
 
 
 # ── The writer's answer, as far as code can prove it ────────────────────
@@ -653,13 +534,13 @@ def draft_from(answer, entries):
     about it when one of the quotes that showed it is not there."""
     by_number = {e.number: e for e in entries}
     passages = []
-    for raw in _list(answer.get("wanted"))[:MAX_WANTED]:
+    for raw in as_list(answer.get("wanted"))[:MAX_WANTED]:
         wish = quote_of(raw.get("wish"), by_number) \
             if isinstance(raw, dict) else None
         if wish is None or any(
                 p["lead"]["words"] == wish["words"] for p in passages):
             continue
-        asked = _list(raw.get("shown_by"))[:3]
+        asked = as_list(raw.get("shown_by"))[:3]
         shown = [quote_of(q, by_number, after=wish["number"] - 1)
                  for q in asked]
         proven = all(q is not None for q in shown)
@@ -672,7 +553,7 @@ def draft_from(answer, entries):
                        and became in BECAME else None),
         }, by_number))
     days = []
-    for raw in _list(answer.get("unnoticed")):
+    for raw in as_list(answer.get("unnoticed")):
         if not isinstance(raw, dict) or len(days) == MAX_UNNOTICED:
             continue
         wish = quote_of(raw.get("wish"), by_number)
@@ -685,7 +566,7 @@ def draft_from(answer, entries):
     passages += days
     raw = answer.get("returning")
     if isinstance(raw, dict):
-        times = [quote_of(q, by_number) for q in _list(raw.get("times"))[:4]]
+        times = [quote_of(q, by_number) for q in as_list(raw.get("times"))[:4]]
         name = _name(raw.get("name"), times)
         months = {by_number[q["number"]].when.month for q in times if q}
         if name and all(times) and len(months) >= MIN_RETURNS \
@@ -758,7 +639,7 @@ def answers_for(draft):
     asked = {p["id"] for p in draft["passages"] if p["said"]}
 
     def test(verdict):
-        named = {v["id"] for v in _list(verdict.get("texts"))
+        named = {v["id"] for v in as_list(verdict.get("texts"))
                  if isinstance(v, dict) and isinstance(v.get("id"), str)}
         return len(asked & named) >= MIN_ANSWERED * len(asked)
     return test
@@ -774,7 +655,7 @@ def after_second_reader(draft, verdict, entries, year):
     write); of a longer one the first form would hold what it objected to,
     so none stays."""
     judged, texts = ({
-        v["id"]: v for v in _list(verdict.get(part))
+        v["id"]: v for v in as_list(verdict.get(part))
         if isinstance(v, dict) and isinstance(v.get("id"), str)}
         for part in ("unnoticed", "texts"))
     by_number = {e.number: e for e in entries}
@@ -947,24 +828,16 @@ def carried_over(passages, p):
 
 # ── The whole making ────────────────────────────────────────────────────
 
-SELECTION_NOTE = (
-    "You see a choice of the entries, not all of them: the numbers have "
-    "gaps. Never write that something was not mentioned again or never "
-    "happened; write what the last entry you see says. \"[...]\" stands "
-    "where a part of an entry was left out; it is never part of a quote."
-    "\n\n")
-
-
-def write_year(making, entries, earlier=(), whole_now=None):
+def write_year(making, entries, left_out=False, earlier=(), whole_now=None,
+               choose=None):
     """The year of *entries* as {"passages", "question", "left_out"}, with
     the corrections of *earlier* (the passages of the version before).
     *whole_now* gives, for stored passages, the test whether all their
-    quotes may be read at the moment it is called (year_page.whole_now)."""
-    entries, left_out = within_limits(entries)
+    quotes may be read at the moment it is called (year_page.whole_now).
+    *choose*: of a long year, what gives the entries to write from and the
+    notes about the others (year_windows.LongYear.choose)."""
     making.on_step("reading")
-    chosen, note = entries, ""
-    if sum(map(making.size, entries)) > DIRECT_TOKENS:
-        chosen, note = choose(making, entries), SELECTION_NOTE
+    chosen, notes = choose() if choose else (entries, None)
     kept = corrected(earlier)
     sent = []
 
@@ -976,10 +849,11 @@ def write_year(making, entries, earlier=(), whole_now=None):
             text = task() if len(sent) > 1 else None
             return None if text is None else messages_for(
                 sent, making.period(), text, making.provider)
-        return making.ask(making.chat, build, answers)
+        return making.ask(build, answers)
     making.on_step("writing")
     answer = ask(lambda: prompt_text(
-        "year_write", next_year=making.year + 1, selection_note=note,
+        "year_write", next_year=making.year + 1,
+        selection_note=notes(sent) if notes else "",
         corrections=corrections_note(kept, whole_now(kept)) if kept else ""),
         reads_the_writer)
     if answer is None:
@@ -1003,5 +877,5 @@ def write_year(making, entries, earlier=(), whole_now=None):
             raise YearFailed("nothing_found")
     return {"v": 1, "passages": assemble(draft["passages"], kept),
             "question": draft["question"], "left_out": left_out,
-            "in_part": bool(note),
+            "in_part": bool(notes),
             "made_at": datetime.utcnow().isoformat()}

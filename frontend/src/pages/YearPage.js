@@ -15,6 +15,8 @@ import '../year.css';
  * there already, because Loore made it in advance.
  */
 const POLL_MS = 4000;
+// While a part of a long year is with the provider as a batch, for hours.
+const BATCH_POLL_MS = 60000;
 const BECAME = {
   happened: 'It happened',
   changed: 'It became something else',
@@ -200,8 +202,14 @@ const PARTS = [
   ['returning', 'What kept coming back'],
 ];
 
-function Running({ run }) {
+function Running({ run, long }) {
   const at = STEPS.findIndex(([key]) => key === run.step);
+  let takes = 'This takes a few minutes.';
+  if (long && run.in_advance) {
+    takes = 'This is a long year. Loore began it in advance, and that can take until tomorrow.';
+  } else if (long) {
+    takes = 'This is a long year and is read in several parts, so it can take half an hour.';
+  }
   return (
     <div role="status">
       <ul className="year-steps">
@@ -210,7 +218,7 @@ function Running({ run }) {
         ))}
       </ul>
       <p className="year-start">
-        {at === -1 ? 'It begins in a moment. ' : ''}This takes a few minutes. You can leave this page and come back.
+        {at === -1 ? 'It begins in a moment. ' : ''}{takes} You can leave this page and come back.
       </p>
     </div>
   );
@@ -256,9 +264,10 @@ function Start({ page, onStart, busy }) {
         {page.model
           ? `${page.model}, the model ${page.model_chosen ? 'you chose' : 'Loore answers you with'}, does it.`
           : 'The model Loore answers you with does it.'}{' '}
-        Through a long year a smaller model of the same provider goes first. It takes a few minutes
-        and counts toward your usage. What it writes is private, and you can correct it or take it
-        out.
+        {page.long
+          ? 'This is a long year. It is read in several parts, so it takes longer, up to half an hour, and counts more toward your usage than a short one.'
+          : 'It takes a few minutes and counts toward your usage.'}{' '}
+        What it writes is private, and you can correct it or take it out.
       </p>
       <div className="year-start">
         <button type="button" className="year-button" disabled={busy} onClick={onStart}>
@@ -347,8 +356,13 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
       </p>
       {review.in_part && (
         <p className="year-small">
-          Your year is long. A smaller model went through all of it, and the model Loore answers you
-          with read only what touches what you wanted, so something can be missing here.
+          Your year is long. It was read in several parts, and this was written from notes on all of
+          them and from a choice of the entries, so something can be missing here.
+        </p>
+      )}
+      {review.unread && (
+        <p className="year-small">
+          The model gave no answer about a part of the year, so nothing from it is here.
         </p>
       )}
       {review.left_out && (
@@ -528,11 +542,12 @@ export default function YearPage() {
 
   const run = page && page.run;
   const running = !!run && run.state !== 'failed';
+  const batched = !!run && run.state === 'batched';
   useEffect(() => {
     if (!running && !offline) return undefined;
-    const timer = setInterval(() => load(), POLL_MS);
+    const timer = setInterval(() => load(), batched ? BATCH_POLL_MS : POLL_MS);
     return () => clearInterval(timer);
-  }, [running, offline, load]);
+  }, [running, batched, offline, load]);
   const newer = !!page && !!page.newer;
   useEffect(() => { if (newer && !writing) load(); }, [newer, writing, load]);
   // An entry may have been deleted or closed in another tab meanwhile.
@@ -588,7 +603,7 @@ export default function YearPage() {
       )}
       {page && (
         <>
-          {running && <Running run={run} />}
+          {running && <Running run={run} long={page.long || run.long} />}
           {run && run.state === 'failed' && (
             <p className="year-failed" role="alert">
               {run.message}{' '}

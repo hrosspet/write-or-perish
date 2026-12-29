@@ -291,7 +291,7 @@ class Entry:
                 f"{text}")
 
 
-_SENTENCE = re.compile(r"[^.!?\n]*(?:[.!?]+|\n+|$)\s*")
+SENTENCE = re.compile(r"[^.!?\n]*(?:[.!?]+|\n+|$)\s*")
 # Sentences kept on each side of one in which a word of a wish stands.
 NEIGHBOURS = 2
 
@@ -299,7 +299,7 @@ NEIGHBOURS = 2
 def excerpt(text, pattern):
     """The sentences of *text* in which *pattern* is found, each with its
     neighbours, and "[...]" where something was left out."""
-    parts = [m for m in _SENTENCE.finditer(text) if m.group()]
+    parts = [m for m in SENTENCE.finditer(text) if m.group()]
     keep = {i + d for i, m in enumerate(parts) if pattern.search(m.group())
             for d in range(-NEIGHBOURS, NEIGHBOURS + 1)}
     out, gap = [], False

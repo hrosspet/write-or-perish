@@ -162,6 +162,9 @@ TASK_QUEUES = {
     # the other for `flask make-years`.
     "backend.tasks.year.make_ahead": _B,
     "backend.tasks.year.make_years": _B,
+    # The batches of long years made in advance: collects them and sends
+    # their years on (make_year).
+    "backend.tasks.year.collect_year_batches": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.

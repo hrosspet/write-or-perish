@@ -134,7 +134,7 @@ class Script:
         self.models = []
         monkeypatch.setattr(ym, "_call_model", self)
 
-    def __call__(self, model_id, messages, api_keys, user_id):
+    def __call__(self, model_id, messages, api_keys, user_id, **_options):
         text = "\n".join(b["text"] for m in messages for b in m["content"])
         self.requests.append(text)
         self.keys.append(api_keys["anthropic"])
@@ -372,51 +372,6 @@ def test_an_entry_closed_while_the_second_reader_read_is_not_saved(
     assert row.state == "done" and DAY not in row.get_content()
 
 
-def test_a_long_year_looks_again_before_every_request(
-        app, ines, monkeypatch):
-    """Both readings of the small model: a wish closed after the first
-    window is not in the list of the second reading, an entry closed
-    after the first reading is in no window of the second."""
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 132)
-    monkeypatch.setattr(ym, "WINDOW_TOKENS", 70)
-    monkeypatch.setattr(ym, "SMALL_AT_ONCE", 1)
-    asked = {"wishes": 0, "days": 0}
-
-    def play(model_id, messages, api_keys, user_id):
-        text = "\n".join(b["text"] for m in messages for b in m["content"])
-        task = messages[1]["content"][1]["text"]
-        requests.append((model_id, text, task))
-        if '"wishes": [' in task:
-            asked["wishes"] += 1
-            if asked["wishes"] == 1:
-                return reply({"wishes": [{
-                    "entry": 1, "about": ["key", "radio"], "sentences": [
-                        WISH, "I repair the kitchen radio."]}]})
-            return reply({"wishes": []})
-        if '"days": [' in task:
-            asked["days"] += 1
-            if asked["days"] == 1:
-                close(DAY, "none")
-                close(WISH, "deleted")
-            return reply({"days": [{"entry": n} for n in range(1, 7)]})
-        return reply(draft(wanted=[], unnoticed=[], question=None))
-
-    def reply(answer):
-        return {"content": json.dumps(answer), "input_tokens": 1,
-                "output_tokens": 1}
-    requests = []
-    monkeypatch.setattr(ym, "_call_model", play)
-    make(app, ines)
-    assert asked["wishes"] > 1
-    first_days = next(i for i, r in enumerate(requests)
-                      if '"days": [' in r[2])
-    assert WISH in requests[first_days][2]
-    for _model, text, _task in requests[first_days + 1:]:
-        assert WISH not in text and DAY not in text
-    # Nothing was left to look for once the wishes were gone.
-    assert asked["days"] == 1
-
-
 def test_a_correction_is_told_only_while_its_entries_may_be_read(
         app, ines, monkeypatch):
     """Finding 5: looked at when the request is put together, not when
@@ -439,23 +394,6 @@ def test_a_correction_is_told_only_while_its_entries_may_be_read(
     own = [p for p in yp.shown(ines, row)["passages"] if p["own"]]
     assert own[0]["own"] == "Wenzel had let them in."
     assert own[0]["lead"] is None or own[0]["shown"] == []
-
-
-def test_code_finds_what_the_small_model_overlooks(app, ines, monkeypatch):
-    """A day whose sentence stands in the middle of an entry about
-    something else reaches the writer although the small model named
-    nothing: the words of the wish stand in it."""
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 220)
-    entries = ye.collect(ines, 2026)
-    day = next(e for e in entries if DAY in e.text)
-    word = next(w for w in day.text.split() if len(w) > 5).strip(".,")
-    model = Script(monkeypatch, {"wishes": [
-        {"entry": 1, "sentences": [WISH], "about": [word, "x", 3]}]},
-        {"days": []}, draft(), verdict())
-    row = make(app, ines)
-    assert yp.shown(ines, row)["in_part"] is True
-    writer = model.requests[2]
-    assert DAY in writer and WISH in writer
 
 
 def _entry(number, text):
@@ -506,14 +444,6 @@ def test_every_request_of_the_making_goes_out_on_the_chat_key(
     model = Script(monkeypatch, draft(), verdict())
     make(app, ines)
     assert model.keys == ["k-chat", "k-chat"]
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 132)
-    model = Script(monkeypatch, {"wishes": [
-        {"entry": 1, "sentences": [WISH], "about": []}]},
-                   {"days": [q(5, DAY)]}, draft(
-                       wanted=[], unnoticed=[], returning=None,
-                       question=None))
-    make(app, ines)
-    assert model.keys and set(model.keys) == {"k-chat"}
 
 
 def test_the_year_and_its_session_are_never_at_train(
@@ -1345,11 +1275,8 @@ def test_what_is_read_whole_is_counted_as_the_model_counts(
     making.chat = "gpt-6.2-astra"
     assert making.size(e) == int(1000 * prior["threads"]["o200k"])
     # A year over the line by that count, under it by Loore's estimate.
-    units = sum(e.tokens for e in ye.collect(ines, 2026))
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", units + 1)
-    model = Script(monkeypatch, {"wishes": []}, draft(), verdict())
-    make(app, ines)
-    assert model.models[0] == "claude-haiku-5.5"
+    wrote(ines, ym.DIRECT_TOKENS - 1_000)
+    assert ym.is_long(ines, 2026, "claude-opus-5.5")
 
 
 @pytest.mark.parametrize("model_id", ["claude-opus-5.5"])
@@ -1395,23 +1322,6 @@ def test_the_message_of_a_failed_making_can_be_closed(
     page = client.delete("/api/year/2026/failed").get_json()
     assert page["run"] is None and page["review"]["id"] == good.id
     assert client.get("/api/year/2026").get_json()["run"] is None
-
-
-def test_wishes_of_the_whole_year_go_into_the_second_reading(
-        app, ines, monkeypatch):
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 220)
-    monkeypatch.setattr(ym, "MAX_WISHES", 8)
-    many = [entry(ines, f"2026-{m:02d}-{d:02d}T10:00",
-                  f"I want thing{m:02d}x{d:02d} this year.")
-            for m in range(1, 13) for d in (11, 21)]
-    numbers = {e.node_id: e.number for e in ye.collect(ines, 2026)}
-    model = Script(monkeypatch, {"wishes": [
-        {"entry": numbers[n.id], "sentences": [n.get_content()],
-         "about": []} for n in many]}, {"days": []}, draft(), verdict())
-    make(app, ines)
-    named = {int(m) for m in re.findall(
-        r"thing(\d+)x", model.requests[1].split("</entries>")[1])}
-    assert 1 in named and max(named) >= 10
 
 
 def test_a_correction_goes_on_into_a_newer_version(

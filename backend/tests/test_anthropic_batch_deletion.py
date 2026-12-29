@@ -31,7 +31,7 @@ import backend.llm_providers  # noqa: E402,F401 - before the SDK is faked
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
     AnthropicBatchDeletion, ExternalDigestBatchJob, Node, PollDraftBatchJob,
-    ProfileBatchJob, RecentContextBatchJob, User,
+    ProfileBatchJob, RecentContextBatchJob, User, YearBatchJob,
 )
 from backend.scripts import delete_anthropic_batches as script  # noqa: E402
 from backend.tests import anthropic_batch_fake as fake  # noqa: E402
@@ -72,8 +72,9 @@ def anthropic(monkeypatch):
 
 
 def _job(model, batch_id, status="pending", provider_key="anthropic"):
+    more = {"review_id": 1} if model is YearBatchJob else {}
     job = model(provider_key=provider_key, batch_id=batch_id,
-                status=status, items=[])
+                status=status, items=[], **more)
     _db.session.add(job)
     _db.session.commit()
     return job
@@ -156,7 +157,7 @@ class TestRegister:
 
     @pytest.mark.parametrize("model", [
         ProfileBatchJob, PollDraftBatchJob, ExternalDigestBatchJob,
-        RecentContextBatchJob])
+        RecentContextBatchJob, YearBatchJob])
     def test_a_job_needs_its_batch_while_it_is_pending(self, app, model):
         job = _job(model, "msgbatch_1")
         row = abd.register("anthropic", "msgbatch_1", model.__tablename__)

@@ -347,8 +347,11 @@ def test_it_stops_when_the_provider_refuses_loores_account(
     def refused(_text):
         raise RuntimeError("no credit")
     Script(monkeypatch, refused)
-    assert run_command(sent) == [(0, "account")]
-    assert YearReview.query.count() == 0
+    for _time in range(ya.TRIES + 1):
+        assert run_command(sent) == [(0, "account")]
+        assert ya.why_not(ready, 2026) is None
+    assert {(r.state, r.error) for r in YearReview.query.all()} == {
+        ("failed", yp.ACCOUNT)}
 
 
 # ── One only ────────────────────────────────────────────────────────────
@@ -490,7 +493,7 @@ def test_a_block_set_while_it_was_made_goes(
     ready.monthly_spend_limit_usd = 10
     paid(ready, 8.9)
 
-    def one_dollar_after_the_other(making, model_id, _resp):
+    def one_dollar_after_the_other(making, _resp):
         paid(ready, 0.95 if not blocks else 2.0, request_type="year_review",
              request_ref=making.cost_ref)
         paid(ready, 0.3)
@@ -533,17 +536,10 @@ def test_the_admin_sees_the_increase_in_the_row(
     assert users["other"]["spend_limit_raised_usd"] == 0
 
 
-def test_the_estimate_is_near_what_the_rows_say(
-        app, ready, monkeypatch):  # noqa: F811
-    """A short year, and one longer than the chat model reads itself."""
-    from backend.models import Node
-    short = ym.estimated_microdollars(ready, 2026)
-    assert 100_000 < short < 400_000
-    for node in Node.query.all():
-        node.token_count = 20_000
-    _db.session.commit()
-    long = ym.estimated_microdollars(ready, 2026)
-    assert short < long < 2_000_000
+def test_the_estimate_of_a_short_year(app, ready):  # noqa: F811
+    one = ym.estimate(ready, 2026)
+    assert one["ahead"] == one["button"] and 4_000 < one["tokens"] < 10_000
+    assert 100_000 < one["ahead"] < 400_000
 
 
 # ── When it fails ───────────────────────────────────────────────────────

@@ -282,6 +282,8 @@ def finalize_deleted_nodes(now=None):
     # (YEAR_V1): of every such entry, not only today's.
     try:
         from backend.utils.year_page import forget_deleted
+        from backend.utils.year_windows import drop_old_work
+        drop_old_work()
         years_changed, years_failed = forget_deleted()
     except Exception:
         db.session.rollback()

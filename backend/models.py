@@ -2173,9 +2173,11 @@ class YearReview(db.Model):
     display. Encrypted at rest; private always."""
     __tablename__ = "year_review"
 
+    # "batched": a part of a long year is with the provider as a batch, and
+    # no worker holds the run (utils/year_windows).
     # "deleted": the person deleted this year. An empty row, so that Loore
     # does not make them another one by itself (utils/year_ahead).
-    STATES = ("waiting", "running", "done", "failed", "deleted")
+    STATES = ("waiting", "running", "batched", "done", "failed", "deleted")
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
@@ -2188,7 +2190,8 @@ class YearReview(db.Model):
     state = db.Column(db.String(16), nullable=False, default="waiting")
     # "reading", "writing" or "checking" while it runs: what the page says.
     step = db.Column(db.String(16), nullable=True)
-    # Why a failed run stopped: a code of year_page.FAILURES, never text.
+    # Why a failed run stopped: a code of year_page.FAILURES (or
+    # year_page.ACCOUNT), never text.
     error = db.Column(db.String(32), nullable=True)
     task_id = db.Column(db.String(64), nullable=True)
     model_id = db.Column(db.String(64), nullable=True)
@@ -2202,6 +2205,10 @@ class YearReview(db.Model):
     # made (a JSON list, ids only): what is not among them is new
     # (year_page.added_since).
     read_nodes = db.Column(db.Text, nullable=True)
+    # Of a long year, while it is made: what its windows are and what was
+    # read of them (JSON, utils/year_windows), encrypted. NULL when done; a
+    # failed run's goes after a few days.
+    work = db.Column(db.Text, nullable=True)
     # Always "chat", never "train": a year is made of all entries, and one
     # not licensed for training is enough.
     ai_usage = db.Column(db.String(16), nullable=False, default="chat")
@@ -2210,7 +2217,8 @@ class YearReview(db.Model):
     unlicensed_input = db.Column(db.String(16), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)     # asked for, or begun
-    started_at = db.Column(db.DateTime, nullable=True)    # the work
+    # The work, or its part after the last batch.
+    started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
     # The root of the session started from this year, or NULL. No foreign
     # key: the thread can be deleted without the year.
@@ -3493,6 +3501,31 @@ class RecentContextBatchJob(db.Model):
     # Indexed: the refusal backoff counts failed items in jobs collected
     # after the user's last saved summary (utils/refusal_backoff.py).
     collected_at = db.Column(db.DateTime, nullable=True, index=True)
+
+
+class YearBatchJob(db.Model):
+    """A submitted provider batch that reads windows of one person's long
+    year, made in advance (YEAR_V1, A.232; utils/year_windows): one item
+    for each window. Mirrors RecentContextBatchJob. Ids, numbers and times
+    only; what was read is in YearReview.work."""
+    __tablename__ = "year_batch_job"
+
+    id = db.Column(db.Integer, primary_key=True)
+    # "anthropic" | "openai:<api_model>"
+    provider_key = db.Column(db.String(64), nullable=False)
+    batch_id = db.Column(db.String(255), nullable=False, index=True)
+    # "pending" | "collected" | "abandoned" (never ended) | "cancelled"
+    status = db.Column(db.String(16), nullable=False, default="pending",
+                       index=True)
+    # The YearReview it reads for. No foreign key: the person can delete
+    # the year while the batch runs, and its cost is still to be booked.
+    review_id = db.Column(db.Integer, nullable=False, index=True)
+    # List of {custom_id, user_id, window, model_id, cost_ref, read_at},
+    # plus `outcome` once closed: "read" | "declined" | "failed".
+    items = db.Column(db.JSON, nullable=False, default=list)
+    submitted_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow)
+    collected_at = db.Column(db.DateTime, nullable=True)
 
 
 class AnthropicBatchDeletion(db.Model):

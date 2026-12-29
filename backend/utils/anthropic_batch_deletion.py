@@ -56,7 +56,8 @@ log = logging.getLogger(__name__)
 # The batch job tables. A batch one of them owns is needed while its job
 # is pending.
 JOB_SOURCES = ("profile_batch_job", "poll_draft_batch_job",
-               "external_digest_batch_job", "recent_context_batch_job")
+               "external_digest_batch_job", "recent_context_batch_job",
+               "year_batch_job")
 # A Glean reply's one-item batch, owned by its reply node.
 READ_SOURCE = "read"
 # Batches registered only once nothing needs them: a Glean reply's batch
@@ -128,11 +129,11 @@ def job_models():
     """{source: model} of the batch job tables."""
     from backend.models import (
         ExternalDigestBatchJob, PollDraftBatchJob, ProfileBatchJob,
-        RecentContextBatchJob,
+        RecentContextBatchJob, YearBatchJob,
     )
     return {m.__tablename__: m for m in (
         ProfileBatchJob, PollDraftBatchJob, ExternalDigestBatchJob,
-        RecentContextBatchJob)}
+        RecentContextBatchJob, YearBatchJob)}
 
 
 def register(provider_key, batch_id, source, key_type="chat",

@@ -3,8 +3,10 @@
 
     flask make-years 2026 --look
         how many people would get one now, how many when they next open
-        Loore, who is left out and why (counts only), and about what it
-        costs. Changes nothing, opens no entry, asks no model.
+        Loore, who is left out and why (counts only). For each year its
+        size as the person's model counts it, and about what it costs made
+        in advance and made on the button. Changes nothing, opens no entry,
+        asks no model.
     flask make-years 2026
         makes them in the background queue, one after the other, for the
         people who wrote something in the last 30 days. COSTS MONEY. Safe
@@ -17,8 +19,8 @@ from flask.cli import with_appcontext
 from backend.utils import year_ahead
 
 
-def _dollars(costs):
-    return f"about ${sum(costs) / 1e6:.2f}"
+def _dollars(years):
+    return f"about ${sum(y['ahead'] for y in years) / 1e6:.2f}"
 
 
 def _people(n):
@@ -45,6 +47,11 @@ def make_years_command(year, look):
                f"{_dollars(now)}.")
     click.echo(f"When they next open Loore: {_people(len(later))}, "
                f"{_dollars(later)}.")
+    if look:
+        for y in sorted(now + later, key=lambda y: -y["tokens"]):
+            click.echo(f"  {y['tokens']:>9,} tokens: "
+                       f"${y['ahead'] / 1e6:.2f} in advance, "
+                       f"${y['button'] / 1e6:.2f} on the button")
     if report["not_over"]:
         click.echo(f"Of these, {year} is not over yet for "
                    f"{_people(report['not_over'])}: theirs is made when "

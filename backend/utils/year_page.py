@@ -60,6 +60,16 @@ RUN_TTL = 5 * 60
 RUN_BEAT_EVERY = 60
 SENT_KEY = "loore:year:sent:{row_id}"
 
+# The states of a making that goes on.
+UNDER_WAY = ("waiting", "running", "batched")
+# Why a making in advance stopped when nobody could have had one: the
+# provider refuses Loore's account, or takes no more batches. No try of this
+# person's (year_ahead.TRIES), and never shown.
+ACCOUNT = "account"
+# The person closed the message of a failed making whose reading a next one
+# can go on with (year_windows): the row stays, unseen.
+CLOSED = "closed"
+
 # Why a run stopped: the sentence the page shows.
 FAILURES = {
     "ai_off": "AI usage is set to None for your account, so no model reads "
@@ -87,6 +97,10 @@ FAILURES = {
                "again.",
 }
 
+
+# In place of "Nothing was saved." after a long year stopped on its way.
+KEPT = ("What was read so far is kept for a few days, and a new start goes on "
+        "from there.")
 
 BUSY = ("Your year is busy saving another change, so this one was not "
         "saved. Try again in a moment.")
@@ -237,27 +251,42 @@ def refusal(user):
     return None
 
 
+def failure_message(row):
+    """What the page says of a failed making; None when nothing: Loore had
+    begun it by itself, or the person closed the message."""
+    if row.by_itself or row.error == CLOSED:
+        return None
+    text = FAILURES.get(row.error, FAILURES["stopped"])
+    return text.replace("Nothing was saved.", KEPT) if row.work else text
+
+
 def under_way(row):
-    return row is not None and row.state in ("waiting", "running")
+    return row is not None and row.state in UNDER_WAY
 
 
 def settle(row, now=None):
     """Mark a run that is over without having said so as stopped. While it
-    waits, its age since the press says so. Once it runs, its lock in
-    Redis does (it holds it from its first moment, and beats); without
-    Redis, its age since it began, which may be long after the press."""
+    waits, its age says so, since the press or since its last batch. Once
+    it runs, its lock in Redis does (it holds it from its first moment, and
+    beats); without Redis, its age since it began, which may be long after
+    the press. One with a batch out is over when no batch is."""
+    from backend.models import YearBatchJob
     from backend.utils import run_locks
     if not under_way(row):
         return row
     now = now or datetime.utcnow()
+    since = row.started_at or row.created_at
     if row.state == "waiting":
-        over = now - row.created_at > WAITING_FOR
+        over = now - since > WAITING_FOR
+    elif row.state == "batched":
+        over = YearBatchJob.query.filter_by(
+            review_id=row.id, status="pending").first() is None
     else:
         holder = run_locks.holder(RUN_KEY.format(user_id=row.user_id),
                                   unreachable="unknown")
         over = holder is None or (
             holder == "unknown"
-            and now - (row.started_at or row.created_at) > RUNNING_FOR)
+            and now - since > RUNNING_FOR)
     if over:
         row_id, user_id, state = row.id, row.user_id, row.state
         try:
@@ -272,7 +301,7 @@ def settle(row, now=None):
         if changed:
             logger.warning("Year %s of user %s: the run was over without "
                            "an end; marked stopped", row_id, user_id)
-    elif row.state == "waiting" and now - row.created_at > SENT_AGAIN_AFTER:
+    elif row.state == "waiting" and now - since > SENT_AGAIN_AFTER:
         _send_again(row.id)
     return row
 
@@ -418,8 +447,8 @@ def general_question(year):
 
 def shown(user, row):
     """The year as it may be shown now: {"passages", "question",
-    "something_gone", "left_out", "in_part"}. Passages taken out are among them,
-    marked ``out``."""
+    "something_gone", "left_out", "in_part", "unread"}. Passages taken out
+    are among them, marked ``out``."""
     return _shown(user, row, content_of(row))
 
 
@@ -438,6 +467,7 @@ def _shown(user, row, data):
         "something_gone": gone,
         "left_out": bool(data.get("left_out")),
         "in_part": bool(data.get("in_part")),
+        "unread": bool(data.get("unread")),
     }
 
 

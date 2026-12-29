@@ -19,8 +19,11 @@ person, like the profile's, and it blocks nobody: when it cost more than a
 dollar, their limit is raised once by what it cost (utils/spend, "The
 one-time increase"), and nobody gets one who has not that dollar left. So
 whoever is at their limit gets theirs when it has lifted, at their next
-opening. When it fails, the person is told nothing;
-it is tried again once, AGAIN_AFTER or more later, and then no more. Who
+opening. A long year is read as provider batches, which can take hours
+(utils/year_windows).
+
+When it fails, the person is told nothing; it is tried again once,
+AGAIN_AFTER or more later, and then no more. Who
 deleted their look back on a year (a row in state "deleted" stays) gets no
 other one by itself. The page's button works at any time, as it does for
 everybody, and what it makes counts toward their usage.
@@ -84,10 +87,11 @@ def _of_the_rows(user_id, year, now=None):
     None."""
     rows = _rows(user_id, year).order_by(YearReview.id).all()
     for state, why in (("done", "made"), ("deleted", "deleted"),
-                       ("waiting", "under_way"), ("running", "under_way")):
+                       *((s, "under_way") for s in yp.UNDER_WAY)):
         if any(row.state == state for row in rows):
             return why
-    failed = [r for r in rows if r.state == "failed" and r.by_itself]
+    failed = [r for r in rows if r.state == "failed" and r.by_itself
+              and r.error != yp.ACCOUNT]
     if len(failed) >= TRIES:
         return "failed"
     if failed and (now or datetime.utcnow()) - failed[-1].created_at \
@@ -104,10 +108,10 @@ def why_not(user, year, look=False):
     from backend.tasks.profile_batch import import_settling
     from backend.utils.spend import (
         AHEAD_RAISES_FROM_USD, ceiling_reached, refresh_spend_carry)
-    from backend.utils.year_making import YearFailed, models_for
+    from backend.utils.year_making import YearFailed, model_for
     if not look:
         for row in _rows(user.id, year).filter(
-                YearReview.state.in_(("waiting", "running"))).all():
+                YearReview.state.in_(yp.UNDER_WAY)).all():
             yp.settle(row)
     why = _of_the_rows(user.id, year)
     if why is not None:
@@ -132,7 +136,7 @@ def why_not(user, year, look=False):
                        int(AHEAD_RAISES_FROM_USD * 1_000_000)):
         return "capped"
     try:
-        models_for(user)
+        model_for(user)
     except YearFailed:
         return "no_model"
     return None
@@ -147,7 +151,7 @@ def begin(user_id, year):
             if _of_the_rows(user_id, year) is not None \
                     or YearReview.query.filter(
                         YearReview.user_id == user_id,
-                        YearReview.state.in_(("waiting", "running"))
+                        YearReview.state.in_(yp.UNDER_WAY)
                     ).first() is not None:
                 return None
             row = YearReview(user_id=user_id, year=year, state="waiting",
@@ -282,11 +286,11 @@ WHY = {
 
 def look(year):
     """What ``make-years`` would do, in numbers: {"command", "on_opening"}
-    as lists of estimated microdollars, one for each person, "not_over"
+    as lists of year_making.estimate, one for each person, "not_over"
     (how many of all these have not reached the end of the year), and
     "left" ({why: people with a whole year who get none}). Reads dates and
     token counts, opens no entry and writes nothing."""
-    from backend.utils.year_making import estimated_microdollars
+    from backend.utils.year_making import estimate
     lately = {i for (i,) in _wrote_lately().with_entities(User.id)}
     out = {"command": [], "on_opening": [], "not_over": 0, "left": {}}
     ids = [i for (i,) in User.profile_eligible_query().order_by(
@@ -301,5 +305,5 @@ def look(year):
             continue
         out["not_over"] += not is_over(user, year)
         out["command" if user_id in lately else "on_opening"].append(
-            estimated_microdollars(user, year))
+            estimate(user, year))
     return out

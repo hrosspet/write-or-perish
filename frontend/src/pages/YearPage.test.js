@@ -308,6 +308,26 @@ test.each(['Put it back', 'Look back again'])(
 test('of a long year it says that something can be missing', async () => {
   await open(page({ review: review({ in_part: true }) }));
   expect(screen.getByText(/something can be missing here/)).toBeInTheDocument();
+  expect(screen.queryByText(/gave no answer about a part/)).toBeNull();
+});
+
+test('a part of a long year the model said nothing about is told', async () => {
+  await open(page({ review: review({ in_part: true, unread: true }) }));
+  expect(screen.getByText(/gave no answer about a part of the year/)).toBeInTheDocument();
+});
+
+test('before a long year is begun the page says that it takes longer and costs more', async () => {
+  await open(page({ long: true }));
+  expect(screen.getByText(/up to half an hour, and counts more toward your usage/)).toBeInTheDocument();
+});
+
+test.each([
+  [{ state: 'running', step: 'reading' }, false, /This takes a few minutes\. You can leave/],
+  [{ state: 'running', step: 'reading' }, true, /it can take half an hour\. You can leave/],
+  [{ state: 'batched', step: 'reading', in_advance: true, long: true }, true, /can take until tomorrow\. You can leave/],
+])('a making says how long it takes (%#)', async (run, long, text) => {
+  await open(page({ long, run }));
+  expect(screen.getByRole('status')).toHaveTextContent(text);
 });
 
 test('an earlier version is only read', async () => {

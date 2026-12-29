@@ -45,12 +45,15 @@ def _on(view):
 def _run_json(row):
     """The making the page speaks of. One that Loore began by itself and
     that failed is none of the person's business."""
+    message = None
+    if row is not None and row.state == "failed":
+        message = yp.failure_message(row)
     if row is None or row.state == "done" or (
-            row.state == "failed" and row.by_itself):
+            row.state == "failed" and message is None):
         return None
     return {"state": row.state, "step": row.step, "error": row.error,
-            "message": yp.FAILURES.get(row.error, yp.FAILURES["stopped"])
-            if row.state == "failed" else None,
+            "in_advance": row.by_itself, "long": row.work is not None,
+            "message": message,
             "started_at": iso_utc(row.created_at)}
 
 
@@ -84,7 +87,7 @@ def _review_json(row, latest):
 
 def _page(year, version=None):
     from backend.utils.privacy import account_allows_ai
-    from backend.utils.year_making import YearFailed, models_for
+    from backend.utils.year_making import YearFailed, is_long, model_for
     run = yp.settle(yp.newest(current_user.id, year))
     done = yp.finished(current_user.id, year)
     row = done[-1] if done else None
@@ -93,9 +96,10 @@ def _page(year, version=None):
         if row is None:
             return None
     span = ye.span(current_user, year)
-    model, chosen = None, False
+    model, chosen, long = None, False, False
     try:
-        model_id = models_for(current_user)[0]
+        model_id = model_for(current_user)
+        long = is_long(current_user, year, model_id)
         model = _model_name(model_id)
         chosen = current_user.preferred_model == model_id
     except YearFailed:
@@ -109,6 +113,8 @@ def _page(year, version=None):
         "ai_off": not account_allows_ai(current_user),
         "model": model,
         "model_chosen": chosen,
+        # Read in several parts: it takes longer and costs more.
+        "long": long,
         "can_voice": bool(current_user.has_voice_mode),
         "run": _run_json(run),
         # What the newest version has not read; the page then offers to
@@ -145,7 +151,7 @@ def start(year):
     from backend.utils.privacy import account_allows_ai
     from backend.utils.spend import spend_cap_response, user_is_capped
     from backend.utils.subscriptions import refuse_billed_call
-    from backend.utils.year_making import YearFailed, models_for
+    from backend.utils.year_making import YearFailed, model_for
     if not account_allows_ai(current_user):
         return jsonify({"error": yp.FAILURES["ai_off"],
                         "code": "ai_usage_none"}), 403
@@ -158,13 +164,15 @@ def start(year):
         return jsonify({"error": yp.FAILURES["too_little"],
                         "code": "too_little"}), 409
     try:
-        models_for(current_user)
+        model_for(current_user)
     except YearFailed as e:
         return jsonify({"error": yp.FAILURES[e.code], "code": e.code}), 409
     user_id = current_user.id
+    # One of another year that waits for its batch is in nobody's way.
     under_way = YearReview.query.filter(
         YearReview.user_id == user_id,
-        YearReview.state.in_(("waiting", "running")))
+        YearReview.state.in_(yp.UNDER_WAY),
+        db.or_(YearReview.year == year, YearReview.state != "batched"))
     # A run whose worker died makes room first. Then, of two presses at
     # one moment, the second finds the first one's run.
     for running in under_way.all():
@@ -215,10 +223,14 @@ def delete(year):
 @year_bp.route("/<int:year>/failed", methods=["DELETE"])
 @_on
 def close_message(year):
-    """The person has read why a making stopped: the message goes."""
+    """The person has read why a making stopped: the message goes. What a
+    long year's making had read stays for the next one."""
     with yp.changing(current_user.id):
-        YearReview.query.filter_by(user_id=current_user.id, year=year,
-                                   state="failed", by_itself=False).delete()
+        failed = YearReview.query.filter_by(
+            user_id=current_user.id, year=year, state="failed",
+            by_itself=False)
+        failed.filter(YearReview.work.is_(None)).delete()
+        failed.update({"error": yp.CLOSED})
     return jsonify(_page(year)), 200
 
 
