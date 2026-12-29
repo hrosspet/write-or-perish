@@ -375,14 +375,17 @@ def _transcribe_files(client, files):
     return "\n\n".join(t.strip() for t in texts if t and t.strip())
 
 
-def _voice_approval_skip(user_id, parent_id):
+def _voice_approval_skip(user_id, parent_id, session_id=None):
     """VOICE_REPLY_SKIPPED_APPROVAL when a call of the user's waits in the
     thread the recording continues (tool_approvals.waiting_in_thread), else
-    None."""
+    None. One that waits since the live conversation this recording ran
+    along with doesn't count, as in live_call_turns.start_reply."""
     if not user_id or not parent_id:
         return None
     from backend.utils.tool_approvals import waiting_in_thread
-    if waiting_in_thread(user_id, Node.query.get(parent_id)):
+    live = _live_entry(session_id, user_id) if session_id else None
+    if waiting_in_thread(user_id, Node.query.get(parent_id),
+                         before=live[0].started if live else None):
         return VOICE_REPLY_SKIPPED_APPROVAL
     return None
 
@@ -1593,7 +1596,8 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                 and not user_is_capped(user_id)
                 and _ai_replies_allowed(user_id, parent_id)
                 and _voice_reply_refusal(user_id, parent_id, draft) is None
-                and _voice_approval_skip(user_id, parent_id) is None
+                and _voice_approval_skip(user_id, parent_id,
+                                         session_id) is None
                 and not _voice_thread_too_long(user_id, parent_id, model)):
             try:
                 model_cfg = flask_app.config["SUPPORTED_MODELS"].get(model)
@@ -1840,18 +1844,12 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         # nothing) to the model.
         no_text = (user_id and model and label == 'Voice'
                    and not full_transcript.strip())
-        # Loore said during the call that it prepares a change at Stop.
-        promised = live is not None and _is_change_promised(live[0], parent_id)
         if no_text and live is not None:
             if (_live_entry(session_id, user_id) or live)[1] is not None:
                 # Its entry has words already, written down live: they are
                 # answered, with a note of what could not be.
                 full_transcript = (final_content if failed_chunks
                                    or untranscribed else "")
-                no_text, should_chain, untranscribed_note = False, True, ""
-            elif promised and chunks:
-                # Answered all the same: the promise is kept.
-                full_transcript = final_content
                 no_text, should_chain, untranscribed_note = False, True, ""
 
         if no_text and not chunks:
@@ -1905,7 +1903,6 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                     timing=timing,
                     client=client,
                     entry=entry,
-                    promised=promised,
                 )
             except Exception as e:
                 logger.error(
@@ -1946,17 +1943,6 @@ def _live_entry(session_id, user_id):
         logger.exception("Session %s: its live entry was not found",
                          session_id)
         return None
-
-
-def _is_change_promised(call, parent_id):
-    """live_call_turns.promised_change, never in the way of a recording."""
-    from backend.utils.live_call_turns import promised_change
-    try:
-        return promised_change(call, parent_id)
-    except Exception:  # noqa: BLE001 - the thread says so too
-        db.session.rollback()
-        logger.exception("A promised change was not looked for")
-        return False
 
 
 def _stop_was_answered(draft):
@@ -2051,8 +2037,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
                                  user_id, parent_id, model, label,
                                  cache_split_offset=None, timing=None,
                                  client=None, prewarm_token=None,
-                                 entry=None, skip_message=None,
-                                 promised=False):
+                                 entry=None, skip_message=None):
     """
     Create nodes and kick off LLM + TTS generation server-side.
 
@@ -2091,7 +2076,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     # AI replies is told that first, by create_llm_placeholder below.
     if (refused is None and not skip_message
             and _ai_replies_allowed(user_id, parent_id)):
-        skip_message = _voice_approval_skip(user_id, parent_id)
+        skip_message = _voice_approval_skip(user_id, parent_id, session_id)
     if refused is None and skip_message:
         # No reply for another reason (#513: nothing was transcribed); the
         # recording is saved on its own, like a refused one.
@@ -2301,7 +2286,6 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
             source_mode='voice',
             cache_split_offset=cache_split_offset,
             prewarm_token=prewarm_token,
-            **({"promised": True} if promised else {}),
         ).apply_async(),
         record_task_id=False)
 

@@ -20,9 +20,11 @@ from backend.extensions import db
 from backend.models import APICostLog, Node
 from backend.utils.live_call import (
     CALL_MARKER, RUNNING, _mark_removed, _others_under, drop_speech,
-    lock_reply, outcome_of, promise_change, purge_removed, set_outcome,
+    last_said, lock_reply, outcome_of, purge_removed, set_outcome,
     stop_requested, wake,
 )
+from backend.utils.live_call_text import (
+    HARDER_LINE, HARDER_LINE_HEARD, call_note, spoken_part)
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +62,9 @@ CALL_MODE = "call"
 class CallStopped(BaseException):
     """The reply is over before its end: ``stopped`` (or removed) by the
     person, or the model has nothing to say yet (``listening``) or until
-    they press Stop (``until_stop``). Not an Exception, so that nothing that handles failures (a retry, the mark
-    "failed", the note of a cut-off reply) takes it for one."""
+    they press Stop (``until_stop``). Not an Exception, so that nothing that
+    handles failures (a retry, the mark "failed", the note of a cut-off
+    reply) takes it for one."""
 
     def __init__(self, reason="stopped"):
         super().__init__(reason)
@@ -76,15 +79,12 @@ class _Left(BaseException):
     """Ends a model call nobody waits for any more, in its thread."""
 
 
-def call_tools(config):
-    """The tools of a call: the ones that read. Taken from the list every
-    reply gets, so a tool that is switched off is off in a call too. The
-    warm-up sends the same list (the tools are the first thing in the
-    provider's cache)."""
-    from backend.tasks.llm_completion import (
-        RETRIEVAL_TOOLS, gated_voice_tools)
-    return [t for t in gated_voice_tools(config)
-            if t.get("name") in RETRIEVAL_TOOLS]
+# An answer that only changes something, or only proposes, without a word
+# for the person: the model is asked for the words, once.
+WORDS_LINE = ("[That is being done. Now say your answer to them: they have "
+              "not heard anything yet. Only the words, nothing else.]")
+# What is said when it has no words then either.
+ON_SCREEN_TEXT = "I've put it on your screen."
 
 
 def call_effort(config, model_id):
@@ -259,6 +259,13 @@ class _Inline:
 
 # ── The reply ────────────────────────────────────────────────────────────
 
+def between_requests(answered, line):
+    """What stands between two requests of one answer: what the model
+    answered to the first, and *line*, in the form of a tool round's."""
+    return [{"role": role, "content": [{"type": "text", "text": text}]}
+            for role, text in (("assistant", answered), ("user", line))]
+
+
 def first_clause_after(app):
     """FIRST_CLAUSE_AFTER_CHARS with the engine the seam was measured with
     (and whose parts can be trimmed there: tasks/tts.SpeechAsReceived),
@@ -302,7 +309,21 @@ class CallReply:
         # Whether the thread's prompt has any tools (the first reflection's
         # has none). Set by the task, before the model is asked.
         self.tools = True
-        self._promised = False
+        # What this answer changes, from all its steps: carried out only
+        # once it stays (utils/live_call_changes).
+        self.changes = []
+        self.proposal = ""
+        # The rows its tools read, {table: ids} for each result.
+        self.rows_read = []
+        # The effort the person asked for, for this answer or from an
+        # earlier one on; None: the call's.
+        self.more_effort = None
+        self._effort_mark = False
+        self._thought_again = False
+        # They don't want what is proposed (live_call_text.TAKE_OFF).
+        self.take_off = False
+        self._asked_for_words = False
+        self._writing = None        # the ReplyStream of the model call
         self._looked = 0.0
         self._calls = []
 
@@ -367,14 +388,6 @@ class CallReply:
         """Tell the page's stream that something was committed."""
         wake(self.reply_id)
 
-    def promise(self):
-        """The answer says that Loore prepares a change at Stop. Known
-        before its first word reaches the page. Without tools there is no
-        change to prepare: the mark is only left out."""
-        if self.tools and not self._promised:
-            self._promised = True
-            promise_change(self.reply_id)
-
     def sleep(self, seconds):
         until = time.monotonic() + seconds
         while time.monotonic() < until:
@@ -407,19 +420,120 @@ class CallReply:
         """The call's note, dated at the call's start: the same bytes on
         every turn of the call."""
         from datetime import timezone
-        from backend.utils.live_call_text import call_note
         from backend.utils.timefmt import local_stamp
         stamp = local_stamp(self.started.replace(tzinfo=timezone.utc),
                             user_tz)
+        note = call_note(self.tools, harder=self.can_think_harder())
         return {"role": "user", "content": [
-            {"type": "text", "text": f"{stamp} {call_note(self.tools)}"}]}
+            {"type": "text", "text": f"{stamp} {note}"}]}
 
     def tool_meta(self, node, entries):
         """*entries* for *node*'s tool record, with the mark of the call
         on the reply's first node."""
-        mark = [self._marker] if (
+        from backend.utils.live_call_changes import MORE_EFFORT
+        marks = [self._marker] if (
             self._marker and node.id == self.reply_id) else []
-        return mark + list(entries or [])
+        if self._effort_mark:
+            self._effort_mark = False
+            marks.append({"name": MORE_EFFORT})
+        return marks + list(entries or [])
+
+    # ── more effort, when they ask for it ───────────────────────────────
+    def can_think_harder(self):
+        """Whether they can ask for more effort: where the call has less
+        than usual, and not in the first reflection."""
+        return bool(self.tools and self.effort)
+
+    def go_on_harder(self, node_chain):
+        """They asked for it "from now on" earlier in this call."""
+        from backend.utils.live_call_changes import asked_from_now_on
+        if (self.can_think_harder()
+                and asked_from_now_on(node_chain, self.user_id,
+                                      self.started)):
+            self.more_effort = self._app.config["LIVE_CALL_HARDER_EFFORT"]
+
+    def think_harder(self):
+        """The model answered with the mark for more effort, and a sentence
+        for the time until then: the next request gets it. Returns the line
+        for that request, None without the mark; once in an answer."""
+        gate = self._writing.gate
+        if (gate.harder is None or self._thought_again
+                or not self.can_think_harder()):
+            return None
+        self._thought_again = True
+        self.more_effort = self._app.config["LIVE_CALL_HARDER_EFFORT"]
+        self._effort_mark = gate.harder == "on"
+        return (HARDER_LINE_HEARD if spoken_part(self._writing.text).strip()
+                else HARDER_LINE)
+
+    # ── what the answer changes ─────────────────────────────────────────
+    def take_changes(self, tool_calls):
+        """Keep the calls of *tool_calls* that change something for later.
+        Returns the others, which only read, and a line about each one kept
+        for a request that follows in this answer."""
+        from backend.tasks.llm_completion import RETRIEVAL_TOOLS
+        self.take_off = self.take_off or self._writing.gate.take_off
+        reads = [c for c in tool_calls if c.get("name") in RETRIEVAL_TOOLS]
+        changing = [c for c in tool_calls if c not in reads]
+        if self.tools:
+            self.changes += changing
+        return reads, [f"[{c.get('name')}: is done in the background once "
+                       "you have answered.]" for c in changing]
+
+    def keep_proposal(self, text):
+        """*text*, a step of the answer that is not its last, without the
+        proposal at its end: that belongs to the end of the answer."""
+        said = spoken_part(text)
+        self.proposal = text[len(said):].strip() or self.proposal
+        return said.strip() if self.proposal else text
+
+    def ask_for_words(self, text):
+        """*text*, the model's whole answer, has no word to say although it
+        changes or proposes something: the messages that ask for them, once.
+        None: go on with what there is (``with_words``)."""
+        if spoken_part(text).strip() or not (self.changes or text.strip()):
+            return None
+        self.proposal = self.proposal or text.strip()
+        if self._asked_for_words:
+            return None
+        self._asked_for_words = True
+        from backend.tasks.llm_completion import _interim_fallback_text
+        return between_requests(
+            self.proposal or _interim_fallback_text(self.changes),
+            WORDS_LINE)
+
+    def for_later(self, node, text, to_report):
+        """What is done once the answer *text* on *node* stays: (the work
+        for live_call_changes.keep, None without any; the entries that mark
+        it in the tool record). *to_report*: the (node, entry name) of the
+        earlier outcomes it tells them of."""
+        from backend.utils import live_call_changes as later
+        if not self.tools:
+            return None, []
+        proposals = later.proposals_in(text, self.user_id)
+        if not (self.changes or proposals or self.take_off or to_report):
+            return None, []
+        mark = later.mark_of(self.changes, proposals)
+        return {
+            "reply": self.reply_id, "node": node.id, "user": self.user_id,
+            "calls": [{"name": c.get("name"), "input": c.get("input") or {}}
+                      for c in self.changes],
+            "proposals": proposals, "take_off": self.take_off,
+            "reported": [[n.id, name] for n, name in to_report],
+        }, [mark] if mark else []
+
+    def with_words(self, text):
+        """The final text of the answer: *text*, with the proposal written
+        before the model was asked for its words."""
+        said = spoken_part(text).strip()
+        if not said and (self.changes or self.proposal):
+            from backend.tasks.llm_completion import _interim_fallback_text
+            said = (_interim_fallback_text(self.changes) if self.changes
+                    else ON_SCREEN_TEXT)
+            return "\n\n".join(t for t in (said, self.proposal) if t)
+        if self.proposal and said == text.strip():
+            return f"{said}\n\n{self.proposal}"
+        return text
 
     # ── the model call ──────────────────────────────────────────────────
     def model_call(self, call, reply):
@@ -427,6 +541,8 @@ class CallReply:
         *reply* (a ReplyStream) in this thread. A stop ends it within
         STOP_LOOK_SECONDS (CallStopped); what it used until then is
         charged."""
+        self._writing = reply
+
         def take(kind, value):
             if kind == "text":
                 reply.on_text(value)
@@ -509,10 +625,35 @@ class CallReply:
         db.session.rollback()
         if stop.reason in NOTHING_TO_SAY:
             self._nothing_said(speech_turn, stop.reason)
+        elif self.tools:
+            self._note_unfinished()
         logger.info("Live call: reply %s ended early (%s)", self.reply_id,
                     stop.reason)
         return {"llm_node_id": self.reply_id, "status": "cancelled",
                 "reason": stop.reason}
+
+    def _note_unfinished(self):
+        """The person spoke over the answer while it still wrote a proposal
+        or asked for a change: that is gone, and the next answer is told so
+        (live_call_changes.later_note)."""
+        from backend.utils.live_call_changes import LATER, mark_of
+        from backend.utils.tool_meta import update_tool_meta
+        from backend.utils.tool_record import entry_names
+        try:
+            mark = mark_of(self.changes + getattr(
+                self._writing, "changes_begun", []), getattr(
+                    self._writing, "proposals_begun", []))
+            nodes = lock_reply(self.reply_id, self.user_id) if mark else []
+            node = last_said(nodes) if nodes else None
+            if (node is not None and node.llm_task_status == "completed"
+                    and LATER not in entry_names(node)):
+                update_tool_meta(node, LATER, mark, append_if_missing=True)
+                db.session.commit()
+                return
+        except Exception:  # noqa: BLE001 - the answer itself is saved
+            logger.exception("Live call: what reply %s was about to change "
+                             "was not noted", self.reply_id)
+        db.session.rollback()
 
     def _nothing_said(self, speech_turn, reason):
         """The model waits for more, or until Stop: the node that would

@@ -138,7 +138,8 @@ class ReplyStream:
 
     *call*: a live call's reply. An answer that says nothing
     (``[listening]``, ``[silent until stop]``) ends it before a word is
-    shown or spoken (CallStopped, which is no Exception)."""
+    shown or spoken (CallStopped, which is no Exception). A proposal at its
+    end is not spoken: its speech ends before it."""
 
     def __init__(self, node, canonicalize=None, speech=None, show=True,
                  call=None):
@@ -148,7 +149,10 @@ class ReplyStream:
                         if show else None)
         self._speech = speech
         self._call = call
-        self._gate = self._new_gate()
+        self._said = 0
+        # The calls for a change this answer has begun with.
+        self.changes_begun = []
+        self.gate = self._new_gate()
 
     def _new_gate(self):
         if self._call is None:
@@ -188,45 +192,74 @@ class ReplyStream:
             return None
 
     def on_text(self, text):
-        if self._gate is not None:
-            text = self._gate.feed(text)
-            if self._gate.listening:
+        if self.gate is not None:
+            text = self.gate.feed(text)
+            if self.gate.listening:
                 from backend.utils.live_call_reply import CallStopped
-                raise CallStopped("until_stop" if self._gate.until_stop
+                raise CallStopped("until_stop" if self.gate.until_stop
                                   else "listening")
-            if self._gate.promised:
-                self._call.promise()
         self._take(text)
 
     def finish(self):
         """A live call's model call is over: what the gate still held."""
-        if self._gate is not None:
-            self._take(self._gate.close())
+        if self.gate is not None:
+            self._take(self.gate.close())
         self._writer_call("flush")
+        self._speak(final=True)
 
     def _take(self, text):
         if not text:
             return
         self._parts.append(text)
         self._writer_call("feed", text)
-        self._speech_call("feed", text)
+        if self._call is None:
+            self._speech_call("feed", text)
+        else:
+            self._speak()
+
+    def _speak(self, final=False):
+        """A live call's answer: speak what is new of its spoken part, and
+        end the speech where a proposal begins."""
+        if self._call is None or self._speech is None:
+            return
+        from backend.utils.live_call_text import spoken_part
+        text = self.text
+        said = spoken_part(text, final=final)
+        if len(said) > self._said:
+            self._speech_call("feed", said[self._said:])
+            self._said = len(said)
+        rest = text[len(said):]
+        if said.strip() and rest and (final or "\n" in rest):
+            self._speech_call("close")
+
+    @property
+    def proposals_begun(self):
+        """The labels of the proposals in what was written so far."""
+        from backend.utils.live_call_changes import proposals_in
+        return proposals_in(self.text, self._call.user_id)
 
     def on_tool_call(self, name):
         # The text before a tool call is the round's whole text: show it
         # all and let the speech finish it now, not after the tool input
         # has streamed too. A round with no text is closed later, with
         # the fallback line it speaks instead.
-        if self._gate is not None:
-            self._take(self._gate.close())
+        if self.gate is not None:
+            from backend.tasks.llm_completion import RETRIEVAL_TOOLS
+            self._take(self.gate.close())
+            self._speak(final=True)
+            if name not in RETRIEVAL_TOOLS:
+                self.changes_begun.append({"name": name})
         self._writer_call("flush")
-        if self._parts:
+        if self._parts and (self._call is None or self._said):
             self._speech_call("close")
 
     def on_restart(self):
         if self._speech is not None and self._speech_call("restart") is False:
             return False
         self._parts = []
-        self._gate = self._new_gate()
+        self._said = 0
+        self.changes_begun = []
+        self.gate = self._new_gate()
         self._writer_call("reset")
         return True
 

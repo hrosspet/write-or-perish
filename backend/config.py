@@ -232,6 +232,10 @@ class Config:
     # unless set; set to an empty value, a call sends none, as every other
     # reply.
     LIVE_CALL_EFFORT = os.environ.get("LIVE_CALL_EFFORT", "low").strip()
+    # The effort of an answer the person asked to think harder about. Taken
+    # by every model that takes LIVE_CALL_EFFORT.
+    LIVE_CALL_HARDER_EFFORT = (
+        os.environ.get("LIVE_CALL_HARDER_EFFORT", "").strip() or "high")
     # The model that writes down the speech of a call while it is spoken
     # (OpenAI's realtime transcription; the browser connects with a
     # short-lived secret). It must have a price in AUDIO_PRICING.
@@ -1073,6 +1077,10 @@ class Config:
     #                is refused at boot.
     #   featured   — in the picker's short list (with the selected model);
     #                the rest sit behind "More models…". Set by hand.
+    #   per_message_effort — a Claude model that takes the effort of one
+    #                answer as a message of the conversation (Anthropic's
+    #                docs, "Per-message effort", 2026-12-29), so that the
+    #                prompt cache still matches.
     #   read       — a read (Community Archive picks) may run on it; the
     #                Read button's picker lists only these.
     #   chat       — False keeps the model to reads: it is left out of
@@ -1397,6 +1405,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "lowest_effort": "low",
+            "per_message_effort": True,
             "api_model": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5",
             # Read only (Peter, 2026-10-02): "for Read (not for normal
@@ -1419,6 +1428,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "lowest_effort": "low",
+            "per_message_effort": True,
             "api_model": "claude-haiku-5-5",
             "display_name": "Haiku 5.5",
             # Read only (Peter, 2026-10-08): "yes pls, add it to the list
@@ -1468,6 +1478,7 @@ class Config:
             "provider": "anthropic",
             # Effort: low, medium (the default), high, xhigh, max.
             "lowest_effort": "low",
+            "per_message_effort": True,
             "api_model": "claude-opus-5-6",
             "display_name": "Opus 5.6",
             # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
@@ -1490,6 +1501,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "lowest_effort": "low",
+            "per_message_effort": True,
             "api_model": "claude-opus-5-5",
             "display_name": "Opus 5.5",
             "featured": True,
@@ -1507,6 +1519,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "lowest_effort": "low",
+            "per_message_effort": True,
             "api_model": "claude-fable-5-1",
             "display_name": "Fable 5.1",
             "context_window": 1000000,
@@ -1521,6 +1534,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "lowest_effort": "low",
+            "per_message_effort": True,
             "api_model": "claude-fable-5-2",
             "display_name": "Fable 5.2",
             "context_window": 1000000,

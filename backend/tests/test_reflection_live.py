@@ -383,7 +383,7 @@ def test_no_change_is_prepared_there(live):
     call, token = _call(mara, root)
     entry, reply = _said(mara, opening, call)
     response = _client(live, mara).post("/api/call/turn", json={
-        "call_id": token, "final": True, "promised": True, "text": "",
+        "call_id": token, "final": True, "text": "",
         "parent_id": reply.id, "key": "k1"})
     assert response.status_code == 400, response.get_json()
     assert response.get_json()["code"] == "empty"

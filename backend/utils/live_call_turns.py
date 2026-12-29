@@ -201,16 +201,14 @@ def go_on_with(entry, call, user, text, recording=False):
 # ── The reply ────────────────────────────────────────────────────────────
 
 def start_reply(call, user, entry, silent=False, marks=None, final=False,
-                promised=False, then=None):
+                then=None):
     """Make the reply to *entry* (already committed) and start it.
     Returns (reply id, None), or (None, (body, status)) with the refusal.
 
     *final*: the person pressed Stop. The reply is the usual Voice reply
     (usual effort, every tool, proposals), written and spoken as the one
-    after a recording is; the call has no say in it any more. *promised*:
-    during the call Loore said it would prepare a change then; *entry* may
-    be that answer, when nothing was said after it. *then*: what follows
-    this answer, for its note (utils/reflection_live)."""
+    after a recording is; the call has no say in it any more. *then*: what
+    follows this answer, for its note (utils/reflection_live)."""
     from backend.utils.llm_nodes import (
         AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
         ai_usage_refused_response, create_llm_placeholder,
@@ -232,7 +230,9 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
     refused = voice_turn_refusal(user, tip)
     if refused is not None:
         return None, _answer(ai_usage_refused_response(refused))
-    waiting = waiting_in_thread(user.id, tip)
+    # A write that waits since this conversation is on its screen, and
+    # doesn't hold it up.
+    waiting = waiting_in_thread(user.id, tip, before=call.started)
     if waiting:
         return None, _answer(approval_pending_response(waiting))
     try:
@@ -280,9 +280,7 @@ def start_reply(call, user, entry, silent=False, marks=None, final=False,
 
     from backend.tasks.llm_completion import generate_llm_response
     how = {"source_mode": "voice"}
-    if final:
-        how.update({"promised": True} if promised else {})
-    else:
+    if not final:
         how["call"] = {"started": call.started.isoformat(),
                        "silent": bool(silent),
                        **({"then": then} if then else {})}
@@ -318,19 +316,6 @@ def entry_of_recording(session_id, user_id):
     if linked is None:
         return None
     return linked[0], call_entry(linked[1], linked[0])
-
-
-def promised_change(call, node_id):
-    """Whether one of Loore's answers in *call*, down to *node_id*, said that
-    a change is prepared at Stop."""
-    from backend.utils.live_call import is_promised
-    node = db.session.get(Node, node_id) if node_id else None
-    while (node is not None and node.human_owner_id == call.user_id
-            and node.created_at >= call.started):
-        if node.node_type == "llm" and is_promised(node.id):
-            return True
-        node = db.session.get(Node, node.parent_id) if node.parent_id else None
-    return False
 
 
 def words_of_recording(session_id, transcript, user):

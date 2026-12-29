@@ -66,6 +66,11 @@ class ArtifactCopies:
             return None
         return cls({artifact_id: payload[HELD_STAMP_KEY]})
 
+    def stamps(self):
+        """The same as a dict, for a request made later from the same
+        prompt (utils/live_call_changes)."""
+        return dict(self._stamps)
+
     def given(self, row):
         """The model got *row*'s text as it is now."""
         if row is not None:

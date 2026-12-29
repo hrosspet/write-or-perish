@@ -13,8 +13,8 @@ from backend.models import TTSChunk
 from backend.utils import voice_timing
 from backend.utils.encryption import decrypt_content
 from backend.utils.live_call import (
-    RUNNING, WakeUps, is_promised, outcome_of, place_after, reply_nodes,
-    reply_text, step_text,
+    RUNNING, WakeUps, outcome_of, place_after, reply_nodes, reply_text,
+    step_text,
 )
 
 LONGEST_WAIT = 1.0
@@ -35,7 +35,6 @@ class ReplyView:
         self.over = False
         self._after = after
         self._text = ""
-        self._promised = False
 
     def look(self):
         """New events, as (name, data, id or None)."""
@@ -53,9 +52,8 @@ class ReplyView:
         if text and text != self._text:
             if not self._text:
                 voice_timing.mark(self.reply_id, "text_sent")
-                self._promised = is_promised(self.reply_id)
             self._text = text
-            events.append(("text", {"text": text, **self._promise()}, None))
+            events.append(("text", {"text": text}, None))
         for index, chunk in enumerate(self._parts(nodes)):
             if index <= self._after:
                 continue
@@ -69,11 +67,6 @@ class ReplyView:
             }, index))
         events += self._end(nodes, text)
         return events
-
-    def _promise(self):
-        """At Stop Loore prepares what this answer says it will
-        (live_call_text.AT_STOP)."""
-        return {"at_stop": True} if self._promised else {}
 
     @staticmethod
     def _parts(nodes):
@@ -97,11 +90,9 @@ class ReplyView:
                 or any(n.tts_task_status in RUNNING for n in nodes)):
             return []
         self.over = True
-        self._promised = is_promised(self.reply_id)
         return [("done", {
             "text": text, "parent_id": place_after(nodes),
             "speech": all(n.tts_task_status == "completed" for n in nodes),
-            **self._promise(),
         }, None)]
 
 

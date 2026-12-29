@@ -3,9 +3,12 @@ database, no Redis.
 
 - ``ListeningGate``: a reply that is only ``[listening]`` means "they are
   not finished", one that is only ``[silent until stop]`` "they asked me to
-  only listen", and ``[at stop]`` in front of an answer "I said that I
-  prepare a change when they press Stop". They are recognised from the
-  first characters of the stream, before anything is shown or spoken.
+  only listen". In front of an answer ``[think harder]`` means "ask me the
+  same again with more effort" and ``[take it off]`` "they don't want what
+  I proposed". They are recognised from the first characters of the stream,
+  before anything is shown or spoken.
+- ``spoken_part``: an answer without the proposal at its end, which is
+  shown as a card and not said.
 - ``with_heard_line``: what the model is told of an interrupted reply on
   every later turn.
 - ``silence_line`` and the call's note.
@@ -20,12 +23,16 @@ import re
 
 from backend.utils.markdown_cut import cut_place, words_after
 from backend.utils.timefmt import _LEADING_STAMPS_RE
-from backend.utils.tts_stream_text import _is_stamp_prefix
+from backend.utils.tts_stream_text import (
+    _FENCE_OPEN_RE, _HEADING_LINE_RE, _VALUE_HEADINGS, _is_stamp_prefix,
+    _is_structural_heading)
 
 LISTENING = "[listening]"
 UNTIL_STOP = "[silent until stop]"
-AT_STOP = "[at stop]"
-MARKERS = (LISTENING, UNTIL_STOP, AT_STOP)
+HARDER = "[think harder]"
+HARDER_ON = "[think harder from now on]"
+TAKE_OFF = "[take it off]"
+MARKERS = (LISTENING, UNTIL_STOP, HARDER, HARDER_ON, TAKE_OFF)
 
 # What the model reads at the place where the person began to speak over a
 # reply. The second sentence only where something follows.
@@ -37,13 +44,13 @@ HEARD_LINE_AT_END = "[They began to speak here.]"
 SILENCE_LINE = ("[They have been silent for a while now. Answer them, even "
                 "if their words sound unfinished.]")
 
-# The reply after Stop, when an answer before it said that Loore prepares a
-# change then (AT_STOP). In the turn's notes, never stored.
-PROMISED_LINE = (
-    "[They have pressed Stop. The live conversation is over, and you have "
-    "all your tools again. In it you told them that you would prepare a "
-    "change when they press Stop: prepare it now, unless they have taken it "
-    "back since, and say briefly what you prepared.]")
+# The second request of an answer that began with HARDER: the same words
+# again, with more effort. What Loore said meanwhile stands before it.
+HARDER_LINE = ("[You have more time to think now. Think it through, then "
+               "give them the answer itself.]")
+HARDER_LINE_HEARD = ("[You have more time to think now. Think it through, "
+                     "then give them the answer itself. They have heard the "
+                     "sentence above: don't say it again.]")
 
 _PROMPTS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "prompts")
 
@@ -53,15 +60,43 @@ def _prompt(name):
         return f.read().strip()
 
 
-@functools.lru_cache(maxsize=2)
-def call_note(tools=True):
+@functools.lru_cache(maxsize=4)
+def call_note(tools=True, harder=False):
     """The call's note for the model (prompts/live_call_note.txt), in
     brackets as the mode notes are; the same bytes on every turn. *tools*:
     the thread's prompt has any; without them (the first reflection) nothing
-    is said about looking up and changing, which that prompt settles."""
-    changes = f"\n{_prompt('live_call_changes.txt')}\n" if tools else ""
-    note = _prompt("live_call_note.txt").replace("{changes}", changes)
+    is said about looking up and changing, which that prompt settles.
+    *harder*: the model can be asked for more effort (HARDER)."""
+    parts = ([_prompt("live_call_changes.txt")] if tools else []) + (
+        [_prompt("live_call_harder.txt")] if harder else [])
+    more = "".join(f"\n{part}\n" for part in parts)
+    note = _prompt("live_call_note.txt").replace("{changes}", more)
     return f"[Mode: Live conversation. {note}]"
+
+
+def spoken_part(text, final=True):
+    """*text*, an answer in a live conversation, up to its first proposal
+    ("### New Tasks" and the like, ":::share"): what is said aloud and what
+    the characters heard are counted in. The proposal is shown as a card.
+    With *final* False the text may still grow: a last line that may yet
+    become such a heading is left out."""
+    at = 0
+    for line in text.splitlines(keepends=True):
+        whole = final or line.endswith("\n")
+        if line[:1] in "#:" and (not whole or _starts_proposal(line)):
+            return text[:at]
+        at += len(line)
+    return text
+
+
+def _starts_proposal(line):
+    line = line.rstrip()
+    if _FENCE_OPEN_RE.fullmatch(line):
+        return True
+    m = _HEADING_LINE_RE.fullmatch(line)
+    title = m.group(2).strip().lower() if m else ""
+    return bool(title) and (title in _VALUE_HEADINGS
+                            or _is_structural_heading(title))
 
 
 # INTRODUCED CONSTANTS (heuristics of joined_words). Two texts are the
@@ -443,18 +478,21 @@ class ListeningGate:
     ``listening`` turns True as soon as the answer is known to be
     ``[listening]`` or ``[silent until stop]`` (then ``until_stop`` too):
     nothing is said, and what a model writes after the mark is dropped
-    with it. ``promised`` turns True with ``[at stop]``, which is left out
-    of the answer it stands in. Spaces and an echoed timestamp in front of
-    a mark are ignored, its case too; one further on in an answer is only
-    left out. ``close()`` returns what is still held when the text ended
-    without becoming a mark."""
+    with it. ``harder`` is "once" with ``[think harder]`` at the start and
+    "on" with ``[think harder from now on]``, ``take_off`` is True with
+    ``[take it off]``; these are left out of the answer they stand in front
+    of. Spaces and an echoed timestamp in front of a mark
+    are ignored, its case too; one further on in an answer is only left
+    out. ``close()`` returns what is still held when the text ended without
+    becoming a mark."""
 
     def __init__(self):
         self._held = ""
         self._open = True
         self.listening = False
         self.until_stop = False
-        self.promised = False
+        self.harder = None
+        self.take_off = False
 
     def feed(self, text):
         if self.listening:
@@ -469,12 +507,16 @@ class ListeningGate:
                 self.until_stop = marker == UNTIL_STOP
                 self._held = ""
                 return ""
-        if start.startswith(AT_STOP):
-            # The answer comes after it.
-            self.promised = True
-            stamped = _LEADING_STAMPS_RE.sub("", self._held).lstrip()
-            self._held = stamped[len(AT_STOP):].lstrip()
-            return self.feed("") if self._held else ""
+        for marker in (HARDER, HARDER_ON, TAKE_OFF):
+            if start.startswith(marker):
+                # The answer comes after it.
+                if marker == TAKE_OFF:
+                    self.take_off = True
+                else:
+                    self.harder = "once" if marker == HARDER else "on"
+                stamped = _LEADING_STAMPS_RE.sub("", self._held).lstrip()
+                self._held = stamped[len(marker):].lstrip()
+                return self.feed("") if self._held else ""
         if not start or any(m.startswith(start) for m in MARKERS) or (
                 start.startswith("[") and _is_stamp_prefix(start)):
             return ""
@@ -484,8 +526,6 @@ class ListeningGate:
     def _later(self):
         """The answer has begun: all of it but a mark, or what may yet
         become one."""
-        if AT_STOP in self._held.lower():
-            self.promised = True
         text = without_marker(self._held)
         start = _MARKER_START_RE.search(text)
         begun = start.group(0).strip().lower() if start else ""
@@ -506,11 +546,16 @@ def with_heard_line(content, heard):
     person began to speak, as the model reads it: at the place where the
     thread divides the reply for people (utils/interrupted), also in the
     middle of a sentence. The text is cut there as it is; emphasis or a link
-    may stand open. A pure function of its arguments, so the model reads the
+    may stand open. A proposal at its end was shown, not said: it follows
+    unchanged. A pure function of its arguments, so the model reads the
     same bytes on every later turn. Unchanged with *heard* None. The line is
     never stored, shown to the person or exported."""
     if heard is None or not content:
         return content
+    said = spoken_part(content)
+    if said.strip() and said != content:
+        return (f"{with_heard_line(said, heard)}\n\n"
+                f"{content[len(said):]}")
     place = cut_place(content, heard)
     before, after = content[:place].rstrip(), content[place:].strip()
     if not after:

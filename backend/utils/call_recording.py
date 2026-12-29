@@ -275,18 +275,12 @@ def saved_as(session_id, user_id):
     """Where a recording is that is over and has no row any more: the ids
     of its entry and of Loore's answer to it, as far as there are any. A
     page that was offline when they were made asks for them."""
-    from backend.utils.live_call import linked_entry, stop_answer
+    from backend.utils.live_call import linked_entry
     chunk = NodeTranscriptChunk.query.filter(
         NodeTranscriptChunk.session_id == session_id,
         NodeTranscriptChunk.node_id.isnot(None)).first()
     linked = linked_entry(session_id, user_id) if chunk is None else None
     entry_id = chunk.node_id if chunk else linked[1] if linked else None
-    if linked is not None and entry_id is None:
-        # A promised change, with nothing new said: its answer stands alone.
-        reply_id = (stop_answer(linked[0]) or {}).get("reply_id")
-        reply = db.session.get(Node, reply_id) if reply_id else None
-        return ({"llm_node_id": reply.id}
-                if reply is not None and reply.deleted_at is None else {})
     entry = db.session.get(Node, entry_id) if entry_id else None
     if entry is None or entry.user_id != user_id \
             or entry.deleted_at is not None:

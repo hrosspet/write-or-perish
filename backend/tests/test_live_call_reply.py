@@ -30,6 +30,7 @@ from backend.utils.live_call_reply import CallStopped
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, SILENCE_LINE, call_note)
 
+NOTE = call_note(harder=True)
 PENDING = "[LLM response generation pending...]"
 LONG = ("I hear that the week was heavy for you. "
         "You wrote on Monday that the garden helps. "
@@ -173,15 +174,14 @@ class TestAReply:
             0.0, planner.pending_chars)
         assert planner.take(limit, jit, least) is None
 
-    def test_reading_tools_only_and_the_calls_effort(self, call):
+    def test_every_tool_and_the_calls_effort(self, call):
         alice, entry, reply = _turn()
         _Provider.reset([(["Fine."], _resp("Fine."))])
         _run(entry, reply, alice)
         sent = _Provider.sent[0]
-        names = {t["name"] for t in sent["tools"]}
-        assert names and names <= _llm_task_mod.RETRIEVAL_TOOLS
-        assert "read_artifact" in names
-        assert sent["effort"] == "low"
+        # The same list as everywhere: the provider's cache begins with it.
+        assert sent["tools"] == _llm_task_mod.gated_voice_tools(call.config)
+        assert sent["effort"] == "low" and "turn_effort" not in sent
 
     @pytest.mark.parametrize("setting, model_takes", [("", True),
                                                       ("low", False)])
@@ -211,23 +211,6 @@ class TestAReply:
         assert "[Mode: Voice." in text and "Live call" not in text
         assert [c.spoken_text for c in _chunks(reply.id)] == [None]
         assert call.redis.every == []
-
-    def test_a_proposal_in_the_text_is_not_one(self, call):
-        alice, entry, reply = _turn()
-        text = "Sure.\n\n### New Tasks\n- [ ] water the plants\n"
-        _Provider.reset([([text], _resp(text))])
-        _run(entry, reply, alice)
-        assert Draft.query.count() == 0
-
-    def test_a_tool_that_changes_something_is_not_run(self, call):
-        alice, entry, reply = _turn()
-        _Provider.reset([(["Noted."], _resp("Noted.", tool_calls=[{
-            "id": "t", "name": "update_artifact",
-            "input": {"kind": "memory", "content": "x"}}]))])
-        _run(entry, reply, alice)
-        assert _Provider.calls == 1
-        assert _fresh(reply.id).get_content() == "Noted."
-        assert "update_artifact" not in _fresh(reply.id).tool_calls_meta
 
     def test_a_failure(self, call):
         alice, entry, reply = _turn()
@@ -284,9 +267,9 @@ class TestWhatTheModelReads:
         first, later = (_texts(s) for s in _Provider.sent)
         # [prompt] [note] [entry] ..., the first turn's messages the
         # beginning of the second's: the cache reads them.
-        assert first[1][0].endswith(call_note())
+        assert first[1][0].endswith(NOTE)
         assert later[:len(first)] == first
-        assert sum(call_note() in t for m in later for t in m) == 1
+        assert sum(NOTE in t for m in later for t in m) == 1
 
     def test_before_the_calls_first_entry_only(self, call):
         alice, entry, reply = _turn()
@@ -298,7 +281,7 @@ class TestWhatTheModelReads:
         _Provider.reset([(["Yes."], _resp("Yes."))])
         _run(new, llm, alice, started=new.created_at.replace(microsecond=0))
         texts = [m[0] for m in _texts(_Provider.sent[0])]
-        at = next(i for i, t in enumerate(texts) if call_note() in t)
+        at = next(i for i, t in enumerate(texts) if NOTE in t)
         assert "From before the call." in texts[at - 1]
         assert "Go on, please." in texts[at + 1]
 
@@ -752,45 +735,13 @@ class TestListening:
         assert ReplyView(reply.id, alice.id).look() == [
             ("listening", {"until_stop": True}, None)]
 
-    def test_a_promised_change(self, call):
-        """The mark is neither heard nor kept; the page is told of it."""
-        from backend.utils.live_call_stream import ReplyView
-        alice, entry, reply = _turn()
-        said = "I'll prepare that for you when you press Stop."
-        _Provider.reset([(["[at ", "stop] ", said],
-                          _resp("[at stop] " + said))])
-        _run(entry, reply, alice)
-        assert _fresh(reply.id).get_content() == said
-        assert [t for t, _ in _FakeAudio.spoken] == [said]
-        events = {name: data for name, data, _ in ReplyView(
-            reply.id, alice.id).look()}
-        assert events["text"] == {"text": said, "at_stop": True}
-        assert events["done"]["at_stop"] is True
-        # The reply to Stop is asked for it, also when nothing new was said.
-        from backend.utils.live_call_text import PROMISED_LINE
-        change = Node(user_id=reply.user_id, human_owner_id=alice.id,
-                      parent_id=reply.id, node_type="llm",
-                      llm_model="gpt-5", llm_task_status="pending",
-                      privacy_level="private", ai_usage="chat")
-        change.set_content(PENDING)
-        _db.session.add(change)
-        _db.session.commit()
-        _Provider.reset([(["Here it is."], _resp("Here it is."))])
-        _llm_task_mod.generate_llm_response(
-            _FakeSelf(), reply.id, change.id, "gpt-5", alice.id,
-            source_mode="voice", promised=True)
-        assert PROMISED_LINE in json.dumps(
-            _Provider.sent[-1]["messages"], ensure_ascii=False)
-        assert _Provider.sent[-1]["messages"][-1]["role"] == "user"
-
     def test_the_first_reflection_has_no_tools_live_either(
             self, call, monkeypatch):
         """Neither the answers nor the one to Stop: nothing is looked up,
-        and nothing is promised, even when the model writes the mark."""
+        changed or thought about harder, even when the model writes a mark
+        or a proposal."""
         from backend.models import UserPrompt
         from backend.utils import free_period
-        from backend.utils.live_call_stream import ReplyView
-        from backend.utils.live_call_text import PROMISED_LINE
         monkeypatch.setattr(
             free_period, "reflection_caps", lambda *a: types.SimpleNamespace(
                 output=4321, reply=2000))
@@ -801,18 +752,21 @@ class TestListening:
             row.prompt_key = "cohort_first_reflection"
         _db.session.commit()
         said = "That sounds like a full week."
-        _Provider.reset([(["[at stop] ", said], _resp("[at stop] " + said))])
+        whole = f"[think harder] {said}\n\n### New Tasks\n- Rest"
+        _Provider.reset([([whole], _resp(whole))])
         _run(entry, reply, alice)
+        assert len(_Provider.sent) == 1
         sent = _Provider.sent[-1]
         text = json.dumps(sent["messages"], ensure_ascii=False)
         assert not sent.get("tools")
         assert "[Mode: Live conversation." in text
-        for gone in ("look things up", "[at stop]", "prepare"):
+        for gone in ("look things up", "[think harder]", "update_artifact"):
             assert gone not in text, gone
-        assert _fresh(reply.id).get_content() == said
-        assert not live_call.is_promised(reply.id)
-        assert not any("at_stop" in data for _, data, _ in ReplyView(
-            reply.id, alice.id).look())
+        assert _fresh(reply.id).get_content().startswith(said)
+        assert Draft.query.count() == 0
+        assert not {"_later", "propose_todo"} & {
+            e["name"] for e in json.loads(_fresh(reply.id).tool_calls_meta)}
+        assert not any("changes" in key for key in call.redis.data)
 
         # Stop: today's reply in that thread, whatever the page asked for.
         final = Node(user_id=reply.user_id, human_owner_id=alice.id,
@@ -825,10 +779,10 @@ class TestListening:
         _Provider.reset([(["Rest well."], _resp("Rest well."))])
         _llm_task_mod.generate_llm_response(
             _FakeSelf(), reply.id, final.id, "gpt-5", alice.id,
-            source_mode="voice", promised=True)
+            source_mode="voice")
         sent = _Provider.sent[-1]
         text = json.dumps(sent["messages"], ensure_ascii=False)
-        assert not sent.get("tools") and PROMISED_LINE not in text
+        assert not sent.get("tools")
         assert _llm_task_mod.TOOLLESS_MODE_NOTES["voice"] in text
         assert sent["max_tokens"] == 4321
 
