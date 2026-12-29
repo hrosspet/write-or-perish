@@ -969,8 +969,14 @@ export function useStreamingTranscription(options = {}) {
         // A fresh Voice thread started from the Glean card (#435).
         if (extraParams?.entry) payload.entry = extraParams.entry;
         const session = sessionIdRef.current;
-        await sender.finish(payload, liveRef.current
-          ? { isAnswered: (status) => isAnswered(session, status) } : undefined);
+        await sender.finish(payload, liveRef.current ? {
+          isAnswered: async (status) => {
+            const found = await isAnswered(session, status);
+            // Nobody knows it: then its end is an error, as any recording's.
+            if (!found && liveRef.current) liveRef.current = 'alone';
+            return found;
+          },
+        } : undefined);
         // The screen was left meanwhile: a form opened again at the place
         // was not offered what this page still sent.
         if (goneRef.current) window.dispatchEvent(new Event(AUDIO_ARRIVED));

@@ -445,22 +445,22 @@ exports[`the page, its requests and the microphone are as they were: in a thread
 `;
 
 exports[`the page, its requests and the microphone are as they were: in a thread: requests 1`] = `
-"[\\"GET\\",\\"/drafts/interrupted\\"]
+"[\\"GET\\",\\"/drafts/interrupted\\",{\\"params\\":{\\"device_key\\":\\"KEY\\"}}]
 [\\"GET\\",\\"/voice/availability\\",{\\"params\\":{\\"parent\\":\\"12\\"}}]
 [\\"GET\\",\\"/tool-approvals\\",{\\"params\\":{\\"node\\":12}}]
 [\\"POST\\",\\"/drafts/streaming/init\\",{\\"parent_id\\":12,\\"privacy_level\\":\\"private\\",\\"ai_usage\\":\\"chat\\",\\"label\\":\\"Voice\\",\\"device_key\\":\\"KEY\\"}]
 [\\"getUserMedia\\",{\\"audio\\":true}]
 [\\"MediaRecorder\\",\\"{\\\\\\"mimeType\\\\\\":\\\\\\"audio/webm;codecs=opus\\\\\\"}\\"]
 [\\"recorder.start\\",15000]
-[\\"EventSource\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY\\"]
-[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"5 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"0\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"]]]
-[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"6 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"1\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"]]]
+[\\"EventSource\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY&keeps_audio=1\\"]
+[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"5 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"0\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"],[\\"recorded_by\\",\\"1\\"]]]
+[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"6 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"1\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"],[\\"recorded_by\\",\\"1\\"]]]
 [\\"recorder.stop\\"]
-[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"4 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"2\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"]]]
 [\\"track.stop\\"]
-[\\"POST\\",\\"/drafts/streaming/s1/finalize\\",{\\"total_chunks\\":3,\\"device_key\\":\\"KEY\\",\\"label\\":\\"Voice\\",\\"parent_id\\":12}]
+[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"4 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"2\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"],[\\"recorded_by\\",\\"1\\"]]]
+[\\"POST\\",\\"/drafts/streaming/s1/finalize\\",{\\"label\\":\\"Voice\\",\\"parent_id\\":12,\\"total_chunks\\":3,\\"device_key\\":\\"KEY\\"}]
 [\\"POST\\",\\"/voice\\",{\\"content\\":\\"I was at the river.\\",\\"ai_usage\\":\\"chat\\",\\"parent_id\\":12,\\"session_id\\":\\"s1\\"}]
-[\\"EventSource closed\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY\\"]"
+[\\"EventSource closed\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY&keeps_audio=1\\"]"
 `;
 
 exports[`the page, its requests and the microphone are as they were: on a new thread: markup 1`] = `
@@ -908,18 +908,18 @@ exports[`the page, its requests and the microphone are as they were: on a new th
 `;
 
 exports[`the page, its requests and the microphone are as they were: on a new thread: requests 1`] = `
-"[\\"GET\\",\\"/drafts/interrupted\\"]
+"[\\"GET\\",\\"/drafts/interrupted\\",{\\"params\\":{\\"device_key\\":\\"KEY\\"}}]
 [\\"POST\\",\\"/drafts/streaming/init\\",{\\"parent_id\\":null,\\"privacy_level\\":\\"private\\",\\"ai_usage\\":\\"chat\\",\\"label\\":\\"Voice\\",\\"device_key\\":\\"KEY\\"}]
 [\\"getUserMedia\\",{\\"audio\\":true}]
 [\\"MediaRecorder\\",\\"{\\\\\\"mimeType\\\\\\":\\\\\\"audio/webm;codecs=opus\\\\\\"}\\"]
 [\\"recorder.start\\",15000]
-[\\"EventSource\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY\\"]
-[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"5 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"0\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"]]]
-[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"6 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"1\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"]]]
+[\\"EventSource\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY&keeps_audio=1\\"]
+[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"5 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"0\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"],[\\"recorded_by\\",\\"1\\"]]]
+[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"6 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"1\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"],[\\"recorded_by\\",\\"1\\"]]]
 [\\"recorder.stop\\"]
-[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"4 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"2\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"]]]
 [\\"track.stop\\"]
-[\\"POST\\",\\"/drafts/streaming/s1/finalize\\",{\\"total_chunks\\":3,\\"device_key\\":\\"KEY\\",\\"label\\":\\"Voice\\"}]
+[\\"POST\\",\\"/drafts/streaming/s1/audio-chunk\\",[[\\"chunk\\",\\"4 bytes audio/webm;codecs=opus\\"],[\\"chunk_index\\",\\"2\\"],[\\"mime_type\\",\\"audio/webm;codecs=opus\\"],[\\"device_key\\",\\"KEY\\"],[\\"recorded_by\\",\\"1\\"]]]
+[\\"POST\\",\\"/drafts/streaming/s1/finalize\\",{\\"label\\":\\"Voice\\",\\"total_chunks\\":3,\\"device_key\\":\\"KEY\\"}]
 [\\"POST\\",\\"/voice\\",{\\"content\\":\\"I was at the river.\\",\\"ai_usage\\":\\"chat\\",\\"session_id\\":\\"s1\\"}]
-[\\"EventSource closed\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY\\"]"
+[\\"EventSource closed\\",\\"/api/sse/drafts/s1/transcription-stream?device_key=KEY&keeps_audio=1\\"]"
 `;

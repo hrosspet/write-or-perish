@@ -598,6 +598,76 @@ test('a browser that keeps nothing: said so, and it asks before the page is clos
   expect(after.defaultPrevented).toBe(false);
 });
 
+describe('beside a live conversation (docs/LIVE-CALL.md)', () => {
+  test('what it has the words of is only stored, also when a later try sends it', async () => {
+    open().begin(0);
+    mockServer.refuse = lost;
+    sender.add(audio('one'), { storeOnly: true });
+    sender.add(audio('two'));
+    await settle();
+    expect(disk.rows('chunks').map((row) => row.storeOnly)).toEqual([true, undefined]);
+    mockServer.refuse = () => undefined;
+    await comeBack();
+    expect(mockServer.of('audio-chunk').map(({ body }) => [body.get('chunk_index'), body.get('store_only')]))
+      .toEqual([['0', '1'], ['0', '1'], ['1', null]]);
+  });
+
+  test('sent: once everything so far is there, and at once when nothing waits', async () => {
+    open().begin(0);
+    const done = jest.fn();
+    sender.sent().then(done);
+    await settle();
+    expect(done).toHaveBeenCalledTimes(1);
+    mockServer.refuse = lost;
+    sender.add(audio('one'));
+    sender.sent().then(done);
+    await pass(20);
+    expect(done).toHaveBeenCalledTimes(1);
+    mockServer.refuse = () => undefined;
+    await comeBack();
+    expect(done).toHaveBeenCalledTimes(2);
+    // Nothing is sent any more: nobody waits for it.
+    mockServer.refuse = lost;
+    sender.add(audio('two'));
+    sender.sent().then(done);
+    sender.drop();
+    await settle();
+    expect(done).toHaveBeenCalledTimes(3);
+  });
+
+  test('settle: the rest goes out, and nothing is finalized, offered or kept', async () => {
+    open().begin(0);
+    mockServer.refuse = lost;
+    sender.add(audio('one'), { storeOnly: true });
+    const done = jest.fn();
+    sender.settle().then(done);
+    await pass(20);
+    expect(done).not.toHaveBeenCalled();
+    mockServer.refuse = () => undefined;
+    await comeBack();
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(mockServer.held()).toEqual([0]);
+    expect([...mockServer.of('finalize'), ...mockServer.of('release')]).toEqual([]);
+    expect(kept()).toEqual([]);
+    expect(await isHere()).toBe(false);
+  });
+
+  test('a finalize that is refused: no recording is offered when the conversation has its answer', async () => {
+    const statuses = [];
+    for (const answered of [true, false]) {
+      mockServer = fakeRecordingServer();
+      said = [];
+      open().begin(0);
+      await speak(1);
+      mockServer.refuse = ({ what }) => (what === 'finalize' ? refusal(404, { error: 'gone' }) : undefined);
+      await sender.finish({}, { isAnswered: async (status) => { statuses.push(status); return answered; } });
+      expect(mockServer.of('release')).toHaveLength(answered ? 0 : 1);
+      expect(said).toHaveLength(answered ? 0 : 1);
+    }
+    expect(statuses).toEqual([404, 404]);
+  });
+});
+
 test('the sentences', () => {
   const words = (reason, stage, isKept = true) => unsentMessage({ reason, stage, kept: isKept, message: 'You have reached the usage limit.' });
   expect(words(NO_ANSWER, 'recording')).toBe("Loore isn't answering — recording continues, uploads will retry");

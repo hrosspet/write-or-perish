@@ -72,7 +72,10 @@ const newTrack = () => {
   return track;
 };
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 5)); });
-const chunks = () => mockPost.mock.calls.filter(([url]) => /audio-chunk$/.test(url))
+// Of this test's recording: the last test's may still be sending its last piece.
+const posts = () => mockPost.mock.calls.filter(
+  ([url]) => url === '/drafts/streaming/init' || url.includes(`/${session}/`));
+const chunks = () => posts().filter(([url]) => url.endsWith('/audio-chunk'))
   .map(([, form]) => [form.get('chunk_index'), form.get('store_only')]);
 
 beforeEach(() => {
@@ -87,6 +90,7 @@ beforeEach(() => {
   mockPost.mockImplementation((url) => Promise.resolve({
     data: url === '/drafts/streaming/init' ? { draft_id: 7, session_id: session } : {},
   }));
+  mockDelete.mockResolvedValue({ data: {} });
   mockGet.mockImplementation(() => new Promise(() => {}));
   global.MediaRecorder = FakeRecorder;
   URL.createObjectURL = () => 'blob:fake';
@@ -247,57 +251,63 @@ test('Stop answered in the thread: nothing is finalized, released or reported', 
   act(() => along.over());
   expect(result.current.sessionState).toBe('idle');
   unmount();
-  expect(mockPost.mock.calls.map(([url]) => url)).toEqual([
+  expect(posts().map(([url]) => url)).toEqual([
     '/drafts/streaming/init', `/drafts/streaming/${session}/audio-chunk`]);
   expect(navigator.sendBeacon).not.toHaveBeenCalled();
   expect(onError).not.toHaveBeenCalled();
   expect(onComplete).not.toHaveBeenCalled();
 });
 
-test('a chunk refused after Stop, because its answer ended the session, is no error', async () => {
-  const onError = jest.fn();
-  mockPost.mockImplementation((url) => {
-    if (url === '/drafts/streaming/init') {
-      return Promise.resolve({ data: { draft_id: 7, session_id: session } });
-    }
-    return Promise.reject(Object.assign(new Error('ended'), {
-      response: { status: 400, data: { code: 'session_not_recording' } },
+// Stop's answer ended the recording, and the last chunk arrives after it: the
+// server has it (*chunk*: 'ended'), or it was there before ('open') and the
+// finalize is refused, or taken as the one that ended it (200).
+const answeredBefore = ({ finalize, chunk }) => (url) => {
+  if (/audio-chunk$/.test(url)) {
+    return Promise.resolve({
+      status: 200, data: { session_id: session, status: 'received', recording: chunk },
+    });
+  }
+  if (/finalize$/.test(url) && finalize !== 200) {
+    return Promise.reject(Object.assign(new Error('refused'), {
+      response: { status: finalize, data: { error: 'x' } },
     }));
-  });
+  }
+  return Promise.resolve({ data: url === '/drafts/streaming/init' ? { draft_id: 7, session_id: session } : {} });
+};
+
+test('a chunk that arrives after Stop, when its answer has ended the recording, is no error', async () => {
+  const onError = jest.fn();
+  mockPost.mockImplementation(answeredBefore({ finalize: 400, chunk: 'ended' }));
   const { along, result } = await record({ onError });
   await act(async () => { await along.stop(); });
   await flush();
+  expect(chunks()).toHaveLength(1);
   expect(onError).not.toHaveBeenCalled();
   expect(result.current.sessionState).toBe('recording');
 });
 
-// Stop's answer was lost, and the last chunk is still being sent again: the
-// server refuses it, because that answer ended the session.
-const refusing = ({ finalize, chunk = 'session_not_active' }) => (url) => {
-  const refused = (status, data) => Promise.reject(
-    Object.assign(new Error('refused'), { response: { status, data } }));
-  if (/audio-chunk$/.test(url)) return refused(400, { code: chunk });
-  if (/finalize$/.test(url)) return refused(finalize, { error: 'x' });
-  return Promise.resolve({ data: { draft_id: 7, session_id: session } });
+const ITS_ROW = {
+  'is there': () => Promise.resolve({
+    data: { streaming_status: 'completed', content: '', llm_node_id: 12, user_node_id: 11 },
+  }),
+  'is gone': () => Promise.reject(Object.assign(new Error('gone'), {
+    response: { status: 404, data: { error: 'x', user_node_id: 11, llm_node_id: 12 } },
+  })),
 };
 test.each([
-  ['its row is there', 400, () => Promise.resolve({
-    data: { streaming_status: 'completed', content: '', llm_node_id: 12, user_node_id: 11 },
-  })],
-  ['its row is gone', 404, () => Promise.reject(Object.assign(new Error('gone'), {
-    response: { status: 404, data: { error: 'x', user_node_id: 11, llm_node_id: 12 } },
-  }))],
-])('a chunk refused after Stop was given to the recording is no end elsewhere: %s', async (_, finalize, status) => {
+  ['ended', 'is there', 400], ['ended', 'is gone', 404],
+  ['open', 'is there', 400], ['open', 'is there', 200], ['open', 'is gone', 404],
+])('Stop’s answer was lost, the last chunk is told "%s", the row %s (finalize %d): it is found', async (chunk, row, finalize) => {
   const onError = jest.fn();
   const onComplete = jest.fn();
-  mockPost.mockImplementation(refusing({ finalize }));
-  mockGet.mockImplementation(status);
+  mockPost.mockImplementation(answeredBefore({ finalize, chunk }));
+  mockGet.mockImplementation(ITS_ROW[row]);
   const { along, result } = await record({ onError, onComplete });
   let stopped;
   act(() => { stopped = along.stop(); });
   along.goOn({ stopped: true });
   await act(async () => { await stopped; await result.current.stopStreaming({ label: 'Voice' }); });
-  expect(mockPost.mock.calls.map(([url]) => url)).toContain(`/drafts/streaming/${session}/finalize`);
+  expect(posts().some(([url]) => url.endsWith('/finalize'))).toBe(chunk === 'open');
   await act(async () => { window.dispatchEvent(new Event('online')); });
   await flush();
   expect(onError).not.toHaveBeenCalled();
@@ -308,7 +318,7 @@ test.each([
 
 test('a refusal that was lost is found too: the entry without a reply, and why', async () => {
   const onComplete = jest.fn();
-  mockPost.mockImplementation(refusing({ finalize: 400 }));
+  mockPost.mockImplementation(answeredBefore({ finalize: 400, chunk: 'ended' }));
   mockGet.mockResolvedValue({
     data: {
       streaming_status: 'completed', content: '', user_node_id: 11, warning: 'The limit.',
@@ -342,7 +352,7 @@ test('another device goes on with the recording: that is still said', async () =
 
 test('a recording nobody knows any more is an error, and not waited for', async () => {
   const onError = jest.fn();
-  mockPost.mockImplementation(refusing({ finalize: 404 }));
+  mockPost.mockImplementation(answeredBefore({ finalize: 404, chunk: 'open' }));
   mockGet.mockRejectedValue(Object.assign(new Error('gone'), {
     response: { status: 404, data: { error: 'x' } },
   }));

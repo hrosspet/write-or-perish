@@ -122,6 +122,35 @@ test('after an error a fresh recorder goes on, and nobody has to do anything', a
   expect(hook.result.current.status).toBe('recorded');
 });
 
+test('beside a live conversation: it hears the new stream, muted if the person is, and a cut goes on from it', async () => {
+  const heard = [];
+  hook = renderHook(() => useStreamingMediaRecorder({
+    onChunkReady: (blob, index) => pieces.push({ index, seconds: blob.size / BYTES_PER_SECOND }),
+    onNewStream: (stream) => heard.push(stream),
+  }));
+  await act(async () => { await hook.result.current.startRecording({ audio: { echoCancellation: true } }); });
+  await speak(5);
+  act(() => hook.result.current.setMuted(true));
+  expect(microphones[0].track.enabled).toBe(false);
+  await act(async () => { last().fail(); });
+  await speak(1);
+  expect(heard).toEqual([microphones[1]]);
+  expect(hook.result.current.getStream()).toBe(microphones[1]);
+  expect(microphones[1].track.enabled).toBe(false);
+  act(() => hook.result.current.setMuted(false));
+  await speak(4);
+  let next;
+  await act(async () => { const cut = hook.result.current.cutRecording(); jest.advanceTimersByTime(1); next = await cut; });
+  expect(next).toBe(pieces.length);
+  expect(recorders).toHaveLength(3);
+  await speak(20);
+  await act(async () => { hook.result.current.stopRecording(); });
+  await speak(1);
+  expect(pieces.map((p) => p.index)).toEqual(pieces.map((_, i) => i));
+  expect(recorded()).toBe(30);
+  expect(heard).toHaveLength(1);
+});
+
 test('a recorder that stops without a word is started again as well', async () => {
   await start();
   await speak(20);

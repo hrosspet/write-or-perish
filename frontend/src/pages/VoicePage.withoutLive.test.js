@@ -1,8 +1,9 @@
 // Without the switch (user.live_call) the Voice page is as it was before the
 // live conversation: its markup in every phase, and what it asks of the
-// server and of the microphone. The snapshot was made with the code of main
-// before any of it (970db74ae), by this file. When the page is changed on
-// purpose for everyone, it is made again (-u).
+// server and of the microphone. The snapshot was made by this file with the
+// code of the release that takes the live conversation in, before it did
+// (85aa77f82). When the page is changed on purpose for everyone, it is made
+// again (-u).
 let mockUser;
 jest.mock('../contexts/UserContext', () => ({
   useUser: () => ({ user: mockUser, markHasOwnEntries: () => {} }),

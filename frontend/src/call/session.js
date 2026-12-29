@@ -446,7 +446,9 @@ export function createSession({
   const onStream = (stream) => {
     if (over || deaf) return;
     if (stream) {
-      openMicrophone(stream).catch(() => { loseMicrophone(); openAgain(); });
+      openMicrophone(stream).then(() => {
+        if (!deaf && microphoneIsGone) haveMicrophone();
+      }).catch(() => { loseMicrophone(); openAgain(); });
     } else {
       loseMicrophone();
       openAgain();

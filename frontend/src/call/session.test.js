@@ -533,6 +533,39 @@ test('the headset is gone: another microphone is asked for', async () => {
   expect(state()).toBe('listening');
 });
 
+test('the browser\'s recorder gave up: heard is the stream it goes on with, or another microphone is asked for', async () => {
+  session.leave();
+  let tell;
+  recorder.listen = (listener) => { tell = listener; };
+  await begin();
+  await frames(quiet, 400);
+  const first = microphone;
+  const next = { getTracks: () => [] };
+  tell(next);
+  await flush();
+  expect(listenTo.mock.calls[listenTo.mock.calls.length - 1][1]).toBe(next);
+  expect(first.close).toHaveBeenCalled();
+  expect(recorder.again).not.toHaveBeenCalled();
+  expect(state()).toBe('listening');
+
+  let give;
+  recorder.again.mockReturnValue(new Promise((resolve) => { give = resolve; }));
+  tell(null);
+  expect(state()).toBe('no-microphone');
+  // It got one by itself meanwhile.
+  tell(next);
+  await flush();
+  expect(state()).toBe('listening');
+  give(next);
+  await flush();
+  expect(state()).toBe('listening');
+  session.stop();
+  const before = listenTo.mock.calls.length;
+  tell(next);
+  await flush();
+  expect(listenTo).toHaveBeenCalledTimes(before);
+});
+
 test('Stop in the middle of a word: nothing more is heard, though its words are waited for', async () => {
   await frames(loud, 800);
   session.stop();
