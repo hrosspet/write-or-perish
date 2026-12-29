@@ -998,10 +998,10 @@ class VoiceTurnController(
                 val kept = if (UnopenedRecordings.isRefusal(error)) null else live?.takeKept()
                 kept?.let { onLeftUnopened?.invoke(it, parentId, usage) }
                 failStart(
-                    if (kept != null) {
-                        SAID_IS_KEPT_MESSAGE
-                    } else {
-                        (error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE
+                    when {
+                        kept == null -> (error as? ApiError)?.userMessage(START_FAILED_MESSAGE) ?: START_FAILED_MESSAGE
+                        (error as? ApiError)?.status == 401 -> SAID_WHILE_SIGNED_OUT_MESSAGE
+                        else -> SAID_IS_KEPT_MESSAGE
                     },
                 )
             }
@@ -2674,6 +2674,7 @@ class VoiceTurnController(
         const val START_FAILED_MESSAGE = "Could not start recording. Please try again."
 
         /** In its place when the microphone had heard something before the start failed. */
+        const val SAID_WHILE_SIGNED_OUT_MESSAGE = "You're signed out. What you said is kept and is offered when you sign in again."
         const val SAID_IS_KEPT_MESSAGE = "Loore can't be reached right now. What you said is kept and will be sent later."
         const val MICROPHONE_FAILED_MESSAGE =
             "The microphone could not start. Close other apps using it (calls, voice memos) and try again."

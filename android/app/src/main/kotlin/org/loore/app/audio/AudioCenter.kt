@@ -569,6 +569,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     override fun activateForLive() {
         container.uploads.log.begin("record tap, live")
+        container.uploads.unopened.pressed()
         startVoiceService()
     }
 

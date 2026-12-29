@@ -263,7 +263,11 @@ class VoiceLiveTest : VoiceTurnTestBase() {
     /** The server can't be reached while they are still there: what they said waits on the phone, and they are told so. */
     @Test
     fun aStartThatFailsKeepsWhatWasSaid() = test {
-        for (error in listOf(apiError(503, "{}"), ApiError.Transport(ApiError.TransportKind.OFFLINE, "timeout"))) {
+        for ((error, message) in listOf(
+            apiError(503, "{}") to VoiceTurnController.SAID_IS_KEPT_MESSAGE,
+            ApiError.Transport(ApiError.TransportKind.OFFLINE, "timeout") to VoiceTurnController.SAID_IS_KEPT_MESSAGE,
+            apiError(401, "{}") to VoiceTurnController.SAID_WHILE_SIGNED_OUT_MESSAGE,
+        )) {
             live.calls.clear()
             notices.toasts.clear()
             val kept = CallControllerTest.Microphone()
@@ -276,7 +280,7 @@ class VoiceLiveTest : VoiceTurnTestBase() {
             turn.start()
             wait("failed", timeout = 5.0) { turn.state == State.IDLE }
             assertEquals(listOf(Triple<PcmSource, Int?, String>(kept, 50, "chat")), waiting)
-            assertEquals(listOf(VoiceTurnController.SAID_IS_KEPT_MESSAGE), notices.toasts)
+            assertEquals(listOf(message), notices.toasts)
             assertTrue(turn.hasError)
             assertEquals(listOf("press 50", "take kept", "reset"), live.calls)
         }

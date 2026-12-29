@@ -100,13 +100,19 @@ class UnopenedRecordingsTest {
         return microphone
     }
 
+    /** Record is pressed, they speak, and Voice is left before the recording is open. */
+    private fun UnopenedRecordings.say(parentId: Int?) {
+        pressed()
+        keep(sound(), parentId, "chat")
+    }
+
     private val waiting: Int get() = root.listFiles()?.size ?: 0
 
     @Test
     fun itIsSentAsSoonAsTheServerOpensARecording() = runTest {
         server.answers += listOf(offline, answers(503, "{}"), opens)
         val (uploader, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         assertTrue("the app stays awake", unopened.isSaving)
         runCurrent()
         assertEquals("it is on the phone meanwhile", 1, waiting)
@@ -129,7 +135,7 @@ class UnopenedRecordingsTest {
     fun itWaitsForTheNextStartOfTheApp() = runTest {
         server.answers += offline
         val (_, before) = app()
-        before.keep(sound(), null, "chat")
+        before.say(null)
         advanceUntilIdle()
         assertEquals(UnopenedRecordings.WAITS_SECONDS.size, server.asked.size)
         assertFalse("the app needn't stay awake for ever", before.isSaving)
@@ -169,7 +175,7 @@ class UnopenedRecordingsTest {
             sent.clear()
             offered = 0
             val (_, unopened) = app()
-            unopened.keep(sound(), 7, "chat")
+            unopened.say(7)
             advanceUntilIdle()
             assertEquals("$status: not again and again", 1, server.asked.size)
             assertEquals("$status: it stays on the phone", 1, waiting)
@@ -197,15 +203,15 @@ class UnopenedRecordingsTest {
     fun whatWaitsIsShown() = runTest {
         server.answers += listOf(opens, offline)
         val (_, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         assertTrue("nothing, when it is sent at once", unopened.waiting.value.isEmpty())
 
         clock = Instant.parse("2026-12-29T20:00:00Z")
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         clock = Instant.parse("2026-12-29T21:00:00Z")
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         val both = unopened.waiting.value
         assertEquals("the oldest first", listOf(20, 21), both.map { it.saidAt.atZone(ZoneOffset.UTC).hour })
@@ -238,7 +244,7 @@ class UnopenedRecordingsTest {
     fun whatWaitsIsShownToItsAccountOnly() = runTest {
         server.answers += offline
         val (uploader, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         assertEquals(1, unopened.waiting.value.size)
         unopened.hold()
@@ -257,7 +263,7 @@ class UnopenedRecordingsTest {
         root.writeText("no folder can be made here")
         server.answers += offline
         val (_, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         assertTrue(unopened.holds(5))
         assertEquals(1, unopened.waiting.value.size)
@@ -275,7 +281,7 @@ class UnopenedRecordingsTest {
     fun aDeletedThreadDoesNotTakeTheWordsWithIt() = runTest {
         server.answers += listOf(answers(404, """{"error":"Not found"}"""), opens)
         val (_, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         assertEquals(listOf<Pair<Int?, String>>(7 to "chat", null to "chat"), server.asked)
         assertEquals(1, offered)
@@ -286,7 +292,7 @@ class UnopenedRecordingsTest {
     fun whatMayPassIsNoRefusal() = runTest {
         server.answers += listOf(answers(429, """{"error":"Slow down."}"""), answers(408, "{}"), answers(502, ""), opens)
         val (_, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         advanceUntilIdle()
         assertTrue(refused.isEmpty())
         assertEquals(1, offered)
@@ -296,7 +302,7 @@ class UnopenedRecordingsTest {
     fun thePersonsSignOutDeletesIt() = runTest {
         server.answers += offline
         val (_, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         runCurrent()
         unopened.delete(5)
         assertEquals(0, waiting)
@@ -314,7 +320,7 @@ class UnopenedRecordingsTest {
     fun aSignOutByTheSystemKeepsIt() = runTest {
         server.answers += answers(401, "{}")
         val (uploader, unopened) = app()
-        unopened.keep(sound(), 7, "chat")
+        unopened.say(7)
         runCurrent()
         unopened.hold()
         uploader.hold()
@@ -331,5 +337,63 @@ class UnopenedRecordingsTest {
         advanceUntilIdle()
         assertEquals(1, offered)
         assertEquals(0, waiting)
+    }
+
+    /** The sign-in had ended at the press on Record already (401): the account is gone when the words are handed over. */
+    @Test
+    fun aSignInThatEndsBeforeTheWordsAreHandedOver() = runTest {
+        server.answers += opens
+        val (uploader, unopened) = app()
+        unopened.pressed()
+        unopened.hold()
+        uploader.hold()
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        assertEquals("they are kept", 1, waiting)
+        assertTrue(unopened.holds(5))
+        assertTrue("nothing is asked while nobody is signed in", server.asked.isEmpty())
+
+        uploader.resumePending(6)
+        unopened.sendAll()
+        advanceUntilIdle()
+        assertTrue("nor for another account", server.asked.isEmpty())
+        assertTrue(unopened.waiting.value.isEmpty())
+        uploader.hold()
+
+        uploader.resumePending(5)
+        unopened.sendAll()
+        advanceUntilIdle()
+        assertEquals("offered after signing in again", 1, offered)
+        assertEquals(0, waiting)
+    }
+
+    /** Another account signs in between two tries: the next one is not made under it. */
+    @Test
+    fun noTryUnderAnotherAccount() = runTest {
+        server.answers += offline
+        val (uploader, unopened) = app()
+        unopened.say(7)
+        runCurrent()
+        assertEquals(1, server.asked.size)
+        uploader.hold()
+        uploader.resumePending(6)
+        advanceUntilIdle()
+        assertEquals(1, server.asked.size)
+        assertEquals(1, waiting)
+    }
+
+    /** The person signs out while the server still opens the recording: Voice is closed after that, and keeps nothing. */
+    @Test
+    fun nothingIsKeptAfterThePersonsOwnSignOut() = runTest {
+        server.answers += opens
+        val (uploader, unopened) = app()
+        unopened.pressed()
+        unopened.delete(5)
+        uploader.reset(5)
+        unopened.keep(sound(), 7, "chat")
+        advanceUntilIdle()
+        assertEquals(0, waiting)
+        assertFalse(unopened.holds(null))
+        assertTrue(server.asked.isEmpty())
     }
 }

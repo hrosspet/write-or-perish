@@ -90,9 +90,17 @@ class UnopenedRecordings(
     /** The server refused it, in its words: said once, it stays on the phone. */
     var onRefused: (String) -> Unit = {}
 
+    /** Whose press on Record it was: a sign-in that ended meanwhile (401) has nobody signed in any more. */
+    private var speaker: Int? = null
+
+    /** Record was pressed for a conversation; what is heard from now on is this account's. */
+    fun pressed() {
+        speaker = uploader.account
+    }
+
     /** [sound] was heard for a recording under [parentId] that the server has not opened yet. */
     fun keep(sound: PcmSource, parentId: Int?, aiUsage: String) {
-        val account = uploader.account ?: return
+        val account = speaker ?: return
         val name = UUID.randomUUID().toString()
         attempt(name) {
             withContext(storage) {
@@ -150,6 +158,8 @@ class UnopenedRecordings(
 
     /** The person signed out, or the account was deleted: its sound leaves the phone. */
     fun delete(owner: Int?) {
+        // Voice is closed only after this: what it would hand over is not kept either.
+        if (owner == null || owner == speaker) speaker = null
         val tried = trying.values.toList()
         fun remove() {
             folders().forEach { if (owner == null || accountOf(it) == owner) it.deleteRecursively() }
@@ -169,6 +179,8 @@ class UnopenedRecordings(
             val recording = load() ?: return@launch
             for (wait in WAITS_SECONDS) {
                 delay((wait * 1000).toLong())
+                // Nobody is signed in, or somebody else: it waits for its account.
+                if (uploader.account != recording.account) return@launch
                 if (send(name, recording)) return@launch
                 waits(name, recording)
             }
