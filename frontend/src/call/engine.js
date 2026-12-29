@@ -25,7 +25,9 @@
 //   silence {since}                     it ended
 //   words {segment, text, final, lost}  the segment's words so far; lost:
 //                                       the transcription gave up on it
-//   offline, online                     the transcription connection
+//   offline {starting}, online          the transcription connection. starting:
+//                                       the server has not answered the start
+//                                       yet; offline without it once it has
 //   microphone {ok, blocked}            the microphone was lost / is back;
 //                                       blocked: the browser refuses it, and
 //                                       this is what the person can do
@@ -104,6 +106,12 @@ import {
 } from './words';
 
 export const RULES = {
+  // The start (server.js). INTRODUCED HEURISTICS: so long an answer to it is
+  // waited for, from the press on; and so long after a request that got no
+  // answer it is asked for once more. On a full connection a packet can take
+  // 3 s, and a request several.
+  START_WITHIN_MS: 20000,
+  START_AGAIN_MS: 1000,
   // From the specification.
   PAUSE_MS: 600,
   LONG_PAUSE_MS: 2500,
@@ -211,6 +219,10 @@ export const RULES = {
   SAID_AFTER: 60,
 };
 
+// On the screen when the start got no answer and the recording goes on alone.
+// (Peter, 30 December 2026: word for word.)
+export const SLOW_START_TEXT = 'The connection is slow. Loore answers after Stop.';
+
 export const SILENT_REPLY_TEXT = "Loore's voice is missing for now. "
   + 'You can read the answer here, and go on speaking.';
 
@@ -249,6 +261,8 @@ export function createEngine({
   const stops = []; // Loore held by the voice alone: whether each was right
   let noEcho = false; // Loore's voice doesn't come back through the microphone
   let offlineSince = null;
+  let starting = false; // the server has not answered the start yet
+  let startedAt = 0; // since when the sound kept until then is being sent
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
   let held = false;
@@ -358,10 +372,16 @@ export function createEngine({
 
   // ── Time ───────────────────────────────────────────────────────────────
 
+  // When the last word came of what was kept until the start was answered, up
+  // to this segment: much sound at once is understood for some seconds, and
+  // what is said meanwhile waits behind it.
+  const keptWordAt = (number) => Math.max(0, ...loose()
+    .filter((s) => s.kept && s.number <= number).map((s) => s.wordAt));
+
   // Sound that holds no words: a fan that was switched on, a street. A voice
   // that begins while it goes on counts from there.
-  const isNoise = () => voice && offlineSince === null
-    && now - Math.max(voiceSince, lastWordAt, sure ? sureSince : 0) > RULES.NOISE_MS;
+  const isNoise = () => voice && offlineSince === null && now - Math.max(
+    voiceSince, lastWordAt, sure ? sureSince : 0, startedAt, keptWordAt(current)) > RULES.NOISE_MS;
 
   // Since when the person has said nothing.
   const quietSince = () => {
@@ -373,8 +393,8 @@ export function createEngine({
   // Sent once more after a break: its words come one after another again, and
   // the connection may stop in the middle of them. Only the service can say
   // which was the last one.
-  const waitsSince = (segment) => (segment.resent
-    ? Math.max(segment.committedAt, segment.wordAt) : segment.committedAt);
+  const waitsSince = (segment) => Math.max(
+    segment.committedAt, segment.resent ? segment.wordAt : 0, keptWordAt(segment.number));
 
   // The segment's words may still come.
   const isWaiting = (segment, patience) => {
@@ -388,7 +408,7 @@ export function createEngine({
     }
     if (patience) return now - segment.committedAt < patience;
     if (offlineSince === null) return now - waitsSince(segment) < RULES.LAST_WORDS_MS;
-    return now - offlineSince < RULES.OFFLINE_MS
+    return starting || now - offlineSince < RULES.OFFLINE_MS
       || now - segment.committedAt < RULES.PAUSE_MS;
   };
 
@@ -765,6 +785,9 @@ export function createEngine({
       const s = segments.get(n);
       const joined = entry.segments.includes(n);
       if (s.closed || s.aside || s.echo || s.lost || s.unheard || s.settled) break;
+      // Kept until the start was answered: with its pauses it is longer than
+      // its sound, so nobody knows which words the last seconds of it hold.
+      if (s.kept) break;
       // Loore's own words were cut off its beginning.
       if (s.from && ownWords(s) !== s.text.trim()) break;
       if (joined || !s.final) {
@@ -791,7 +814,7 @@ export function createEngine({
       text: '', final: false, lost: false, closed: false, aside: false, echo: false,
       unheard: false, settled: false, from: null, fromCharacter: 0, spoken: null,
       again: again.numbers, skip: again.skip, inside: again.inside, stopped: false, fixed: null,
-      resent: false, sure, place: null,
+      resent: false, kept: starting, sure, place: null,
     };
     segments.set(current, segment);
     if (again.numbers.length) {
@@ -873,7 +896,10 @@ export function createEngine({
 
     const open = segments.get(current);
     if (open && open.committedAt === null) {
-      const quiet = quietFor() >= RULES.COMMIT_MS && (!voice || hasWords(newWordsOf(open)));
+      // What is said before the server has answered stays in one piece: it is
+      // understood better as a whole, and nothing waits for it.
+      const quiet = !starting && quietFor() >= RULES.COMMIT_MS
+        && (!voice || hasWords(newWordsOf(open)));
       if (quiet || ending) commitSegment(open);
     }
 
@@ -893,7 +919,7 @@ export function createEngine({
       return;
     }
 
-    if (offlineSince !== null && now - offlineSince >= RULES.PLAIN_AFTER_MS) {
+    if (offlineSince !== null && !starting && now - offlineSince >= RULES.PLAIN_AFTER_MS) {
       plain = plain || 'lost';
     }
     if (plain && !reply && !(entry.posting && !entry.posting.trouble)) {
@@ -940,7 +966,7 @@ export function createEngine({
     }
 
     const heardAll = !loose().some((s) => !s.aside && !s.echo && isWaiting(s));
-    if (!reply && !entry.posting && heardAll) {
+    if (!reply && !entry.posting && heardAll && !starting) {
       const lost = loose().some((s) => isMissing(s) && !s.unheard && s.committedAt !== null);
       const text = textOf(entry.segments);
       const usual = endsSentence(text) ? RULES.SENTENCE_PAUSE_MS : RULES.PAUSE_MS;
@@ -1045,8 +1071,9 @@ export function createEngine({
         && entry.posting.segments.includes(number)) return;
       judge(segment);
     },
-    offline() {
-      if (offlineSince !== null) return;
+    offline({ starting: isStarting = false }) {
+      if (offlineSince !== null && !starting) return;
+      starting = isStarting;
       offlineSince = lastOffline && now - lastOffline.until < RULES.BACK_MS
         ? lastOffline.since : now;
     },
@@ -1054,9 +1081,15 @@ export function createEngine({
       if (offlineSince === null) return;
       lastOffline = { since: offlineSince, until: now };
       offlineSince = null;
+      starting = false;
       // The kept sound is on its way: its words may take as long as ever.
       loose().filter((s) => !s.final && s.committedAt !== null)
         .forEach((s) => { Object.assign(s, { committedAt: now, resent: true }); });
+      const open = segments.get(current);
+      if (open && open.kept) {
+        open.resent = true;
+        startedAt = now;
+      }
     },
     microphone({ ok, blocked: refused = null }) {
       microphone = !!ok;
@@ -1258,7 +1291,7 @@ export function createEngine({
     if (ending) return 'ending';
     if (stopAt !== null) return 'speaking';
     if (!microphone) return 'no-microphone';
-    if ((offlineSince !== null && now - offlineSince >= RULES.RECONNECTING_AFTER_MS)
+    if ((offlineSince !== null && !starting && now - offlineSince >= RULES.RECONNECTING_AFTER_MS)
         || (entry.posting && entry.posting.trouble)) return 'reconnecting';
     if (muted) return 'muted';
     if (speaking()) return 'speaking';

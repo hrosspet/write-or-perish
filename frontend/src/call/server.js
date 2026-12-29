@@ -1,6 +1,7 @@
 // What a live call asks of Loore's server (docs/LIVE-CALL.md, "Server").
 
 import api from '../api';
+import { RULES } from './engine';
 
 const BASE = process.env.REACT_APP_BACKEND_URL || '';
 
@@ -34,6 +35,23 @@ export const startCall = async (nodeId) => {
   const given = data.transcription;
   return { ...data, transcription: given ? keepSecret(given, data.call_id) : have };
 };
+
+// The start of a conversation. What is said until its answer comes is kept
+// (session.js). Rejects with the server's refusal, or without a *response* when
+// there was none. isWanted(): false once nobody waits for it any more.
+export const askToStart = (nodeId, isWanted = () => true) => new Promise((resolve, reject) => {
+  let isLate = false;
+  const timer = setTimeout(() => {
+    isLate = true;
+    reject(new Error('The call did not start in time'));
+  }, RULES.START_WITHIN_MS);
+  startCall(nodeId).catch(async (error) => {
+    if (error && error.response) throw error;
+    await wait(RULES.START_AGAIN_MS);
+    if (isLate || !isWanted()) throw error;
+    return startCall(nodeId);
+  }).then(resolve, reject).finally(() => clearTimeout(timer));
+});
 
 export const freshSecret = (callId) => (
   api.post('/call/secret', { call_id: callId })
