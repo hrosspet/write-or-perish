@@ -14,12 +14,12 @@ from backend.tasks import year as task
 from backend.tests.test_sign_in_links import real_app, _db, User  # noqa: F401
 from backend.tests.test_your_year import (  # noqa: F401
     ENTRIES, Script, app, client, draft, entry, hold, ines, nothing_waits,
-    queue, redis, run_of, verdict, whats_new)
+    made, queue, redis, run_of, verdict, whats_new, wrote)
 from backend.utils import year_ahead as ya
 from backend.utils import year_entries as ye
 from backend.utils import year_making as ym
 from backend.utils import year_page as yp
-from backend.utils.system_accounts import get_years_system_user
+from backend.utils import spend
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def sent(monkeypatch):
 def ready(app, ines, redis, clock, sent):  # noqa: F811
     """Everything a making of Loore's own needs; returns the account."""
     ines.accepted_terms_version = CURRENT_TERMS_VERSION
-    _db.session.commit()
+    wrote(ines)
     return ines
 
 
@@ -61,12 +61,23 @@ def person(name, entries=ENTRIES, **columns):
     _db.session.commit()
     for at, text in entries:
         entry(user, at, text)
+    wrote(user)
     return user
 
 
 def rows(user, year=2026):
     return [(r.state, r.by_itself) for r in YearReview.query.filter_by(
         user_id=user.id, year=year).order_by(YearReview.id)]
+
+
+def paid(user, usd, **columns):
+    """A cost row of the person's."""
+    row = APICostLog(user_id=user.id, model_id="claude-opus-5.5", **{
+        "request_type": "conversation", **columns},
+        cost_microdollars=int(usd * 1e6))
+    _db.session.add(row)
+    _db.session.commit()
+    return row
 
 
 def run_command(sent, year=2026):  # noqa: F811
@@ -122,6 +133,15 @@ def _over_the_limit(app, user, monkeypatch):  # noqa: F811
     monkeypatch.setattr(spend, "user_is_capped", lambda user, now=None: True)
 
 
+def _hardly_anything_written(app, user, monkeypatch):  # noqa: F811
+    wrote(user, ya.FROM_TOKENS - 100)
+
+
+def _less_than_a_dollar_left(app, user, monkeypatch):  # noqa: F811
+    user.monthly_spend_limit_usd = 10
+    paid(user, 9.01)
+
+
 def _no_key(app, user, monkeypatch):  # noqa: F811
     for name in ("ANTHROPIC_API_KEY_CHAT", "ANTHROPIC_API_KEY"):
         monkeypatch.setitem(app.config, name, "")
@@ -136,7 +156,8 @@ def _part_of_a_year(app, user, monkeypatch):  # noqa: F811
     (_without_ai, "no_access"), (_off_the_plan, "no_access"),
     (_not_approved, "no_access"), (_held, "no_access"),
     (_replies_paused, "no_access"), (_importing, "importing"),
-    (_over_the_limit, "capped"), (_no_key, "no_model"),
+    (_over_the_limit, "capped"), (_less_than_a_dollar_left, "capped"),
+    (_no_key, "no_model"), (_hardly_anything_written, "too_little"),
     (_part_of_a_year, "no_year")])
 def test_the_gates_of_background_work_hold(
         app, ready, monkeypatch, change, why):  # noqa: F811
@@ -365,7 +386,6 @@ def test_who_deleted_theirs_gets_no_other_by_itself(
     assert sent == [] and task.ahead(ready.id, 2026) == "deleted"
     assert run_command(sent) == [(0, "nobody is left")]
     # The button works, and what it makes can be deleted like any other.
-    from backend.tests.test_your_year import made
     made(app, ready, monkeypatch)
     assert client.get("/api/year/2026").get_json()["review"]
     client.delete("/api/year/2026")
@@ -375,19 +395,142 @@ def test_who_deleted_theirs_gets_no_other_by_itself(
 
 # ── Who carries the cost ────────────────────────────────────────────────
 
-def test_its_cost_is_loore_s_and_the_button_s_is_the_person_s(
-        app, ready, monkeypatch):  # noqa: F811
+def test_its_cost_is_the_person_s_and_names_the_making(
+        app, ready, client, monkeypatch):  # noqa: F811
     Script(monkeypatch, draft(), verdict())
     assert task.ahead(ready.id, 2026) == "done"
-    loore = get_years_system_user()
+    row = YearReview.query.one()
     costs = APICostLog.query.all()
     assert {(c.user_id, c.request_type, c.request_ref) for c in costs} == {
-        (loore.id, "year_review", "year:2026")}
+        (ready.id, "year_review", f"year:2026:ahead:{row.id}")}
     assert len(costs) == 2 and all(c.cost_microdollars > 0 for c in costs)
-    assert loore.approved is False and loore.monthly_spend_limit_usd == 0
-    from backend.tests.test_your_year import made
+    assert client.get("/api/year/2026").get_json()["review"]["in_advance"]
     made(app, ready, monkeypatch)
-    assert APICostLog.query.filter_by(user_id=ready.id).count() == 2
+    assert APICostLog.query.filter_by(request_ref="year:2026").count() == 2
+    page = client.get("/api/year/2026").get_json()
+    assert page["review"]["in_advance"] is False
+
+
+def in_advance(user, *usd, number=1, **columns):
+    for cost in usd:
+        paid(user, cost, request_type="year_review",
+             request_ref=spend.ahead_ref(2026, number), **columns)
+
+
+def by_hand(user):
+    user.monthly_spend_limit_usd = 10
+
+
+def by_the_level(user):
+    """A subscription, counted from the start of its paid period."""
+    now = datetime.utcnow()
+    user.plan, user.subscription_level = "free", "standard"
+    user.subscription_status = "active"
+    user.subscription_ever_paid = True
+    user.subscription_period_start = now - timedelta(days=3)
+    user.subscription_period_end = now + timedelta(days=27)
+
+
+def on_trial(user):
+    by_the_level(user)
+    user.subscription_status = "trialing"
+    user.subscription_ever_paid = False
+    user.subscription_trial_start = user.subscription_period_start
+    user.subscription_trial_end = user.subscription_period_end
+
+
+@pytest.mark.parametrize("kind,limit", [
+    (by_hand, 10), (by_the_level, 10), (on_trial, 10)])
+def test_what_it_cost_raises_the_limit_once(
+        app, ready, monkeypatch, kind, limit):  # noqa: F811
+    """Every kind of limit; only from more than a dollar on; not for the
+    button."""
+    for name in ("SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD",
+                 "SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"):
+        monkeypatch.setitem(app.config, name, limit)
+    kind(ready)
+    paid(ready, limit - 2)
+
+    def blocked(more):
+        return spend.ceiling_reached(ready, app.config, int(more * 1e6))
+    assert not blocked(1.99) and blocked(2)
+    in_advance(ready, 0.6, 0.4)             # a dollar: it counts
+    assert not blocked(0.99) and blocked(1)
+    in_advance(ready, 3)                    # four dollars: all of it is free
+    assert not blocked(1.99) and blocked(2)
+    assert spend.limit_raised_now(ready, app.config) == 4_000_000
+    spend.enforce_user_spend_cap(ready.id, app.config, send_email=paid)
+    assert not spend.user_is_capped(ready)
+    paid(ready, 1.5, request_type="year_review", request_ref="year:2026")
+    assert not blocked(0.49) and blocked(0.5)
+
+
+def test_the_increase_holds_for_its_month_only(app, ready):  # noqa: F811
+    ready.monthly_spend_limit_usd = 10
+    ready.spend_carry_month = "2027-01"
+    january, february = datetime(2027, 1, 5), datetime(2027, 2, 5)
+    in_advance(ready, 6, created_at=january)
+    paid(ready, 9, created_at=january)
+    # Nothing is carried over, and February has its ten dollars.
+    assert spend.carried_spend_microdollars(
+        ready, app.config, now=february) == 0
+    assert spend.limit_raised_now(ready, app.config, now=january) == 6e6
+    assert spend.limit_raised_now(ready, app.config, now=february) == 0
+    paid(ready, 10, created_at=february)
+    assert spend.ceiling_reached(ready, app.config, now=february)
+    paid(ready, 3, created_at=january)      # 12 of 10 by their own use
+    assert spend.carried_spend_microdollars(
+        ready, app.config, now=february) == 2_000_000
+
+
+def test_a_block_set_while_it_was_made_goes(
+        app, ready, monkeypatch):  # noqa: F811
+    """Its first dollar counts until there is a second one; what the person
+    did meanwhile was too much with it."""
+    ready.monthly_spend_limit_usd = 10
+    paid(ready, 8.9)
+
+    def one_dollar_after_the_other(making, model_id, _resp):
+        paid(ready, 0.95 if not blocks else 2.0, request_type="year_review",
+             request_ref=making.cost_ref)
+        paid(ready, 0.3)
+        spend.enforce_user_spend_cap(ready.id, app.config,
+                                     send_email=lambda **_: None)
+        blocks.append(spend.user_is_capped(ready))
+    blocks = []
+    monkeypatch.setattr(ym.Making, "_log_cost", one_dollar_after_the_other)
+    # The gate before each request would stop it here.
+    monkeypatch.setattr(yp, "refusal", lambda user: None)
+    Script(monkeypatch, draft(), verdict())
+    assert task.ahead(ready.id, 2026) == "done"
+    assert blocks == [True, True] and not spend.user_is_capped(ready)
+
+
+def test_at_the_limit_theirs_comes_when_it_has_lifted(
+        app, ready, client, sent, redis, monkeypatch):  # noqa: F811
+    ready.monthly_spend_limit_usd = 10
+    row = paid(ready, 9.5)
+    assert task.ahead(ready.id, 2026) == "capped" and rows(ready) == []
+    row.created_at = datetime(2026, 1, 1)
+    _db.session.commit()
+    redis.advance(ya.AGAIN_AFTER.total_seconds() + 1)
+    whats_new(client)
+    assert sent.pop() == ("make_ahead", ready.id, 2026)
+    assert ya.why_not(ready, 2026) is None
+
+
+def test_the_admin_sees_the_increase_in_the_row(
+        app, ready, client):  # noqa: F811
+    ready.is_admin, ready.monthly_spend_limit_usd = True, 10
+    in_advance(ready, 1.5, 3)
+    other = person("other")
+    in_advance(other, 0.4, number=2)
+    users = {u["username"]: u for u in client.get(
+        "/api/admin/users").get_json()["users"]}
+    assert users["ines"]["spend_limit_usd"] == 10
+    assert users["ines"]["spend_limit_raised_usd"] == 4.5
+    assert users["ines"]["current_month_spending_usd"] == 4.5
+    assert users["other"]["spend_limit_raised_usd"] == 0
 
 
 def test_the_estimate_is_near_what_the_rows_say(
@@ -455,7 +598,6 @@ def test_one_that_failed_and_was_tried_again_is_shown(
 
 def test_nothing_else_is_waited_for_while_a_row_is_held(
         app, ready, client, sent, nothing_waits, monkeypatch):  # noqa: F811
-    get_years_system_user()
     Script(monkeypatch, draft(), verdict())
     assert task.ahead(ready.id, 2026) == "done"
     client.delete("/api/year/2026")

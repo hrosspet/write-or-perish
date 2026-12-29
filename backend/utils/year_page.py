@@ -43,6 +43,10 @@ RUNNING_FOR = timedelta(minutes=70)   # above Celery's hard time limit
 SENT_AGAIN_AFTER = timedelta(minutes=10)
 # The longest version of a passage the person may write.
 MAX_OWN_CHARS = 2_000
+# An older look back offers a new one from this many entries it has not
+# read on, or from this many tokens in two entries or more (as Loore counts
+# them): one late entry alone does not.
+NEW_ENTRIES, NEW_TOKENS = 10, 3_000
 # How long a request waits for another change of the same person's years
 # (each takes milliseconds), and for how long it prepares its own again
 # when another one came first. A finished run tries longer: nobody waits
@@ -186,6 +190,24 @@ def finished(user_id, year):
     """The finished years, oldest first (their versions)."""
     return _rows(user_id, year).filter_by(state="done").order_by(
         YearReview.id).all()
+
+
+def added_since(user, row):
+    """How many entries of its year may be read now that were not there, or
+    were closed to AI, when *row* was made: what a new version would read
+    beside the old. 0 when that is too little to say so (NEW_ENTRIES,
+    NEW_TOKENS). One made before the year was over is behind with the first
+    later entry, once the year is over."""
+    from backend.utils import year_entries as ye
+    if row is None or not row.read_nodes:
+        return 0
+    there = set(json.loads(row.read_nodes))
+    new = [n for i, n in ye.sizes(user, row.year).items() if i not in there]
+    made_in = ye.now_local(user, row.started_at or row.created_at).year
+    too_early = made_in <= row.year < ye.now_local(user).year
+    enough = len(new) >= NEW_ENTRIES or (
+        len(new) > 1 and sum(new) >= NEW_TOKENS)
+    return len(new) if too_early or enough else 0
 
 
 def delete(user_id, year):

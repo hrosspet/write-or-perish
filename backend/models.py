@@ -2181,7 +2181,7 @@ class YearReview(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
                         index=True)
     # Loore began this making by itself (utils/year_ahead), not the person
-    # at the button: its cost is not theirs, and a failure is not shown.
+    # at the button: a failure is not shown to them.
     by_itself = db.Column(db.Boolean, nullable=False, default=False)
     # The calendar year looked back at, in the person's time zone.
     year = db.Column(db.Integer, nullable=False)
@@ -2198,6 +2198,10 @@ class YearReview(db.Model):
     # ids only): the daily cleanup finds by them, without opening any
     # year, the ones that quote an entry whose text is gone.
     quoted_nodes = db.Column(db.Text, nullable=True)
+    # The ids of all entries of the year that could be read when this was
+    # made (a JSON list, ids only): what is not among them is new
+    # (year_page.added_since).
+    read_nodes = db.Column(db.Text, nullable=True)
     # Always "chat", never "train": a year is made of all entries, and one
     # not licensed for training is enough.
     ai_usage = db.Column(db.String(16), nullable=False, default="chat")

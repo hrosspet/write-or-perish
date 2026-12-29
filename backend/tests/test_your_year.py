@@ -111,6 +111,15 @@ def entry(user, at, text, ai_usage="train", **columns):
     return node
 
 
+def wrote(user, tokens=4_000):
+    """Give the entries of *user* a year of *tokens* tokens, as Loore
+    counts them."""
+    nodes = Node.query.filter_by(user_id=user.id).all()
+    for node in nodes:
+        node.token_count = tokens // len(nodes) + 1
+    _db.session.commit()
+
+
 def node_with(words):
     return next(n for n in Node.query.all()
                 if words in (n.get_content() or ""))
@@ -946,6 +955,10 @@ def test_whats_new_shows_the_year_once_it_is_ready(
     run_of(ines, year=2025, state="done")
     assert "year-2026" not in whats_new(client)
     made(app, ines, monkeypatch)
+    # Too little to speak of (year_ahead.FROM_TOKENS); the page has it.
+    assert "year-2026" not in whats_new(client)
+    assert client.get("/api/year/2026").get_json()["review"]
+    wrote(ines)
     # Somebody who signed up after it was written is shown it too.
     assert "year-2026" in whats_new(client)
     monkeypatch.setitem(app.config, "YEAR_V1", False)
@@ -959,6 +972,7 @@ def test_whats_new_shows_the_year_once_it_is_ready(
 def test_the_phone_apps_are_not_led_to_a_page_they_dont_have(
         app, ines, client, monkeypatch, headers):
     made(app, ines, monkeypatch)
+    wrote(ines)
     assert "year-2026" not in whats_new(client, headers)
     assert "year-2026" in whats_new(client)
 
@@ -1027,6 +1041,58 @@ def test_the_year_can_be_deleted_and_the_entries_stay(
     assert page["review"] is None and page["run"] is None
     assert_deleted(ines)
     assert Node.query.count() == before
+
+
+def test_another_look_is_offered_for_what_is_new_only(
+        app, ines, client, monkeypatch):
+    """Entries that were not there, or closed to AI, when it was made."""
+    row = made(app, ines, monkeypatch)
+    row.started_at = datetime(2027, 1, 3)
+    _db.session.commit()
+
+    def added():
+        return client.get("/api/year/2026").get_json()["added"]
+    assert added() == 0
+    node_with(LUMP).ai_usage = "chat"
+    _db.session.commit()
+    assert added() == 0                 # one alone does not count
+    entry(ines, "2025-12-31T10:00", "Another year.", token_count=9_000)
+    entry(ines, "2026-05-02T10:00", "One closed to AI.", "none",
+          token_count=9_000)
+    assert added() == 0
+    late = entry(ines, "2026-03-02T10:00", "A post.", origin="twitter",
+                 token_count=3_000)
+    assert added() == 2                 # 3,000 tokens in two entries
+    late.token_count = 5
+    _db.session.commit()
+    assert added() == 0
+    for day in range(1, 9):
+        entry(ines, f"2026-03-0{day}T12:00", "A post.", origin="twitter")
+    assert added() == 10
+    # An edit of one that was read, or its deletion, is nothing new.
+    node_with(DAY).set_content("It was not running.")
+    _db.session.commit()
+    assert added() == 10
+    # The new version has read them.
+    made(app, ines, monkeypatch)
+    assert added() == 0
+
+
+def test_a_look_back_made_too_early_is_behind_with_the_next_entry(
+        app, ines, client, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    row.started_at = datetime(2026, 12, 28)
+    entry(ines, "2026-12-30T20:00", "The last evening.")
+
+    def added(at):
+        monkeypatch.setattr(ye, "now_local", lambda user, now=None: ye.local(
+            now or datetime.fromisoformat(at), ye.zone_of(user)))
+        return client.get("/api/year/2026").get_json()["added"]
+    assert added("2026-12-31T12:00") == 0
+    assert added("2027-01-01T12:00") == 1
+    row.started_at = datetime(2027, 1, 1, 1)
+    _db.session.commit()
+    assert added("2027-01-02T12:00") == 0
 
 
 # ── What the review of 23 December found ────────────────────────────────

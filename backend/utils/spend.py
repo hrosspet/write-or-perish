@@ -13,7 +13,7 @@ import logging
 from datetime import date, datetime
 from functools import wraps
 
-from sqlalchemy import event, func, or_
+from sqlalchemy import and_, case, event, func, or_
 
 from backend.extensions import db
 from backend.models import APICostLog, SpendAlert
@@ -154,26 +154,99 @@ def check_and_alert(config, now=None, send_email=None):
 
 # --- Per-user monthly hard cap (issue #85 follow-up) -----------------------
 
-def get_user_month_spend_microdollars(user_id, now=None):
-    """Month-to-date spend in microdollars for one user, ALL providers."""
+# The one-time increase (A.232; Peter, 2026-12-29: "it should count towards
+# the user it's for ... we can give the users a one time limit increase").
+# A look back at a year that Loore made in advance (utils/year_ahead) is
+# booked on the person. When it cost more than AHEAD_RAISES_FROM_USD, their
+# limit is raised by what it cost, in the period its cost rows lie in.
+# Nothing is stored: the rows name the making (``ahead_ref``), and the
+# increase is their sum. Every limit is compared with one of the sums below
+# (the calendar month's, the paid period's, the trial's or a free period's,
+# and what a period carries into the next), so the increase is taken off
+# there, once for all of them: spend - increase < limit is the same as
+# spend < limit + increase. APICostLog itself stays what was spent, and the
+# admin's table shows both.
+#
+# HEURISTIC: 1 dollar. Below it a making is a small part of any limit.
+AHEAD_RAISES_FROM_USD = 1.0
+_AHEAD_REF = "year:{year}:ahead:{row_id}"
+_AHEAD_LIKE = "year:%:ahead:%"
+
+
+def ahead_ref(year, row_id):
+    """The ``request_ref`` of the cost rows of one making in advance."""
+    return _AHEAD_REF.format(year=year, row_id=row_id)
+
+
+def limit_raised_microdollars(user_id, start, end=None):
+    """By how much the person's limit is raised between *start* and *end*
+    (not included; None: until now): the cost that lies there of every
+    making in advance that cost more than AHEAD_RAISES_FROM_USD in all."""
+    cost = APICostLog.cost_microdollars
+    there = APICostLog.created_at >= start
+    if end is not None:
+        there = and_(there, APICostLog.created_at < end)
+    rows = db.session.query(
+        func.sum(case((there, cost), else_=0))
+    ).filter(
+        APICostLog.user_id == user_id,
+        APICostLog.request_ref.like(_AHEAD_LIKE),
+    ).group_by(APICostLog.request_ref).having(
+        func.sum(cost) > _usd_to_microdollars(AHEAD_RAISES_FROM_USD))
+    return sum(int(inside or 0) for (inside,) in rows)
+
+
+def users_with_makings_in_advance():
+    """The ids of the accounts that have such cost rows at all."""
+    return {i for (i,) in db.session.query(APICostLog.user_id).filter(
+        APICostLog.request_ref.like(_AHEAD_LIKE)).distinct()}
+
+
+def limit_raised_now(user, config, now=None):
+    """``limit_raised_microdollars`` for the stretch the user's limit is
+    counted over now: the trial's or a free period's, the paid period or
+    the calendar month."""
+    start = None
+    if trial_limit_usd(user, config) > 0:
+        start = trial_ceiling_start(user)
+    start = start or ceiling_period_start(user) or month_start(now)
+    return limit_raised_microdollars(user.id, start)
+
+
+def unblock_after_making(user, config):
+    """A making in advance is over: a block set while its first dollar
+    still counted goes. Commits."""
+    reconcile_trial_cap(user, config)
+    reconcile_user_spend_block(user, config)
+    db.session.commit()
+
+
+def _counted_between(user_id, start, end=None):
+    """What one user spent from *start* up to, not including, *end* (None:
+    until now), all providers, less the one-time increase that lies
+    there."""
     q = db.session.query(
         func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
     ).filter(
         APICostLog.user_id == user_id,
-        APICostLog.created_at >= month_start(now),
+        APICostLog.created_at >= start,
     )
-    return int(q.scalar() or 0)
+    if end is not None:
+        q = q.filter(APICostLog.created_at < end)
+    return int(q.scalar() or 0) - limit_raised_microdollars(
+        user_id, start, end)
+
+
+def get_user_month_spend_microdollars(user_id, now=None):
+    """What one user's limit counts of the month to date, in microdollars,
+    ALL providers."""
+    return _counted_between(user_id, month_start(now))
 
 
 def user_spend_since_microdollars(user_id, since):
-    """One user's spend since *since* (naive UTC), all providers."""
-    q = db.session.query(
-        func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
-    ).filter(
-        APICostLog.user_id == user_id,
-        APICostLog.created_at >= since,
-    )
-    return int(q.scalar() or 0)
+    """What one user's limit counts since *since* (naive UTC), all
+    providers."""
+    return _counted_between(user_id, since)
 
 
 # --- The trial's own ceiling (#438) ------------------------------------------
@@ -412,15 +485,9 @@ def ceiling_period_start(user):
 
 
 def _user_spend_between_microdollars(user_id, start, end):
-    """One user's spend from *start* up to, not including, *end*."""
-    q = db.session.query(
-        func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
-    ).filter(
-        APICostLog.user_id == user_id,
-        APICostLog.created_at >= start,
-        APICostLog.created_at < end,
-    )
-    return int(q.scalar() or 0)
+    """What one user's limit counts from *start* up to, not including,
+    *end*."""
+    return _counted_between(user_id, start, end)
 
 
 def rolled_period_carry(user, config, start):
@@ -602,17 +669,13 @@ def _period_state(user, config, start):
 
 
 def _user_spend_in_month_microdollars(user_id, month):
-    """One user's spend in a whole past month ("YYYY-MM"), all providers."""
+    """What one user's limit counts of a whole past month ("YYYY-MM"),
+    all providers."""
     start = _month_first_day(month)
     end = _month_first_day(month, 1)
-    q = db.session.query(
-        func.coalesce(func.sum(APICostLog.cost_microdollars), 0)
-    ).filter(
-        APICostLog.user_id == user_id,
-        APICostLog.created_at >= datetime(start.year, start.month, 1),
-        APICostLog.created_at < datetime(end.year, end.month, 1),
-    )
-    return int(q.scalar() or 0)
+    return _counted_between(
+        user_id, datetime(start.year, start.month, 1),
+        datetime(end.year, end.month, 1))
 
 
 def _usd_to_microdollars(usd):

@@ -219,7 +219,7 @@ def needs_met(needs, user):
     """Whether *user* has what a section's ``needs`` comment asks for.
 
     ``year <year>``: a finished look back on that year (YEAR_V1; off, nobody
-    has one), and a browser to open it in. The phone apps have no such page
+    has one) with enough in it (year_ahead.FROM_TOKENS), and a browser to open it in. The phone apps have no such page
     and lead its link to their Home, so the section stays away there and
     waits, unread, for the person's next visit on the web.
 
@@ -228,10 +228,11 @@ def needs_met(needs, user):
         return True
     what, _, year = needs.partition(" ")
     if what == "year" and year.isdigit():
-        from backend.utils import year_page
+        from backend.utils import year_ahead, year_page
         from backend.utils.client_platform import WEB, request_client
-        return request_client() == WEB and year_page.is_ready(
-            user.id, int(year))
+        return (request_client() == WEB
+                and year_page.is_ready(user.id, int(year))
+                and year_ahead.enough_written(user, int(year)))
     logger.warning("user_changelog.md: unknown needs %r", needs)
     return False
 

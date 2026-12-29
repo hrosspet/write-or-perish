@@ -24,7 +24,7 @@ const review = (over) => ({
 });
 const page = (over) => ({
   year: 2026, kind: 'year', since: '2026-01-01', ai_off: false, model: 'Claude Opus 5.5',
-  can_voice: true, run: null, review: null, versions: [], ...over,
+  can_voice: true, run: null, review: null, versions: [], added: 0, ...over,
 });
 
 function Where() {
@@ -98,8 +98,29 @@ test('a finished look back opens at once, and its end says what was read and by 
   expect(end).toHaveTextContent(/did not read entries whose AI usage is None, or what others wrote/);
   expect(end).toHaveTextContent(/does not read 40 of your imported files/);
   expect(screen.getByText(/No other user can read it/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Look back again', hidden: true })).toBeInTheDocument();
+  expect(end).not.toHaveTextContent(/in advance/);
+  expect(screen.queryByText('Look back again')).toBeNull();
   expect(screen.getByRole('button', { name: 'Delete', hidden: true })).toBeInTheDocument();
+});
+
+test('one that Loore made in advance says so, and that it counts', async () => {
+  await open(page({ review: review({ in_advance: true }) }));
+  expect(screen.getByText(/It was made in advance and counts toward your usage\./)).toBeInTheDocument();
+});
+
+test('another look is offered with the number of entries that are new', async () => {
+  await open(page({ added: 1200, review: review() }));
+  const line = screen.getByText(/1,200 entries from 2026 were added, or opened to AI, after this was made/);
+  expect(line).toHaveTextContent(/This counts toward your usage/);
+  api.post.mockResolvedValue({ data: page({ run: { state: 'waiting', step: null }, review: review() }) });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Look back again' })); });
+  expect(api.post).toHaveBeenCalledWith('/year/2026/start');
+  expect(screen.queryByText('Look back again')).toBeNull();
+});
+
+test('an older version offers nothing', async () => {
+  await open(page({ added: 12, review: review({ latest: false }) }));
+  expect(screen.queryByText('Look back again')).toBeNull();
 });
 
 test('a part with nothing in it is not there', async () => {
@@ -270,7 +291,7 @@ test.each([['first', 0, 1], ['second', 1, 0]])(
 test.each(['Put it back', 'Look back again'])(
   '%s: another version opened before the answer comes is the one on the screen', async (name) => {
     const versions = [{ id: 7, made_at: '2026-12-29T09:20:00Z' }, { id: 1, made_at: '2026-12-28T09:20:00Z' }];
-    await open(page({ review: review({ passages: [OUT] }), versions }));
+    await open(page({ added: 12, review: review({ passages: [OUT] }), versions }));
     const [press, load] = [later(), later()];
     api.put.mockReturnValue(press.promise);
     api.post.mockReturnValue(press.promise);

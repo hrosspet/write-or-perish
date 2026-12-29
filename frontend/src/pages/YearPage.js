@@ -340,6 +340,7 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
         {review.model || 'Loore'} wrote this on {formatDateTime(review.made_at)}, from what you
         wrote and said in {page.year}, your imported posts, notes and documents among it. It did not
         read entries whose AI usage is None, or what others wrote. {filesLeftOut(page)}
+        {review.in_advance && ' It was made in advance and counts toward your usage.'}
       </p>
       <p className="year-small">
         Each quote is looked up in its entry whenever you open this page. No other user can read it.
@@ -356,17 +357,13 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
           to their end.
         </p>
       )}
-      {!page.ai_off && !running && page.kind !== 'nothing' && (
-        <details>
-          <summary>Look back again</summary>
-          <p className="year-small">
-            Loore reads the year once more and writes a new version. What you corrected stays as you
-            wrote it, and what you took out stays out. This counts toward your usage.
-          </p>
-          <div className="year-buttons">
-            <button type="button" className="year-button" disabled={busy} onClick={onStart}>Look back again</button>
-          </div>
-        </details>
+      {page.added > 0 && review.latest && !page.ai_off && !running && (
+        <p className="year-small">
+          {page.added === 1 ? 'One entry' : `${page.added.toLocaleString('en-US')} entries`} from {page.year}{' '}
+          {page.added === 1 ? 'was' : 'were'} added, or opened to AI, after this was made.{' '}
+          <button type="button" className="year-link" disabled={busy} onClick={onStart}>Look back again</button>{' '}
+          What you corrected or took out stays as it is. This counts toward your usage.
+        </p>
       )}
       {older.length > 0 && (
         <details>

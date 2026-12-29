@@ -77,6 +77,7 @@ def _model_name(model_id):
 def _review_json(row, latest):
     return {"id": row.id, "made_at": iso_utc(row.finished_at),
             "model": _model_name(row.model_id),
+            "in_advance": row.by_itself,
             "latest": latest, "session": _session_json(row),
             **yp.shown(current_user, row)}
 
@@ -110,6 +111,9 @@ def _page(year, version=None):
         "model_chosen": chosen,
         "can_voice": bool(current_user.has_voice_mode),
         "run": _run_json(run),
+        # What the newest version has not read; the page then offers to
+        # look back again.
+        "added": yp.added_since(current_user, done[-1]) if done else 0,
         "review": _review_json(row, row is done[-1]) if row else None,
         "versions": [{"id": r.id, "made_at": iso_utc(r.finished_at)}
                      for r in reversed(done)],

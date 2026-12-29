@@ -219,13 +219,13 @@ class Making:
     """One run: its models, its requests and their cost rows."""
 
     def __init__(self, user, year, on_step=None, may_go_on=None,
-                 payer_id=None):
-        """*payer_id*: the account its cost goes to, when that is not
-        *user*."""
+                 cost_ref=None):
+        """*cost_ref*: what its cost rows name (spend.ahead_ref for a
+        making in advance)."""
         from flask import current_app
         self.app = current_app._get_current_object()
         self.user_id = user.id
-        self.payer_id = payer_id or user.id
+        self.cost_ref = cost_ref or f"year:{year}"
         self.year = year
         self.chat, self.small = models_for(user)
         self.provider = provider_of(self.chat)
@@ -297,8 +297,8 @@ class Making:
         from backend.models import APICostLog
         from backend.utils.cost import llm_cost_log_fields
         db.session.add(APICostLog(
-            user_id=self.payer_id, model_id=model_id,
-            request_type=REQUEST_TYPE, request_ref=f"year:{self.year}",
+            user_id=self.user_id, model_id=model_id,
+            request_type=REQUEST_TYPE, request_ref=self.cost_ref,
             **llm_cost_log_fields(model_id, resp)))
         db.session.commit()
 

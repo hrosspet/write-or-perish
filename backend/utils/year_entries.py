@@ -165,6 +165,13 @@ def own_entries(user, year):
         Node.origin.is_(None), ~undated))
 
 
+def sizes(user, year):
+    """{id: tokens} of the year's entries that may be read, as Loore
+    counts them; none is opened."""
+    return {node_id: tokens or 0 for node_id, tokens in own_entries(
+        user, year).with_entities(Node.id, Node.token_count)}
+
+
 def files_left_out(user, year):
     """How many imported files that may be read are left out because of
     their day."""

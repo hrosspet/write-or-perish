@@ -14,9 +14,12 @@ switch, a running import, the usage limit, and the person's own model and
 provider. Which entries are read is year_entries.may_be_read's, as at the
 person's press.
 
-Such a making has ``YearReview.by_itself``. Its cost goes to a system
-account (utils/system_accounts.YEARS_SYSTEM_USERNAME) and not to the
-person, who did not ask for it. When it fails, the person is told nothing;
+Such a making has ``YearReview.by_itself``. Its cost is booked on the
+person, like the profile's, and it blocks nobody: when it cost more than a
+dollar, their limit is raised once by what it cost (utils/spend, "The
+one-time increase"), and nobody gets one who has not that dollar left. So
+whoever is at their limit gets theirs when it has lifted, at their next
+opening. When it fails, the person is told nothing;
 it is tried again once, AGAIN_AFTER or more later, and then no more. Who
 deleted their look back on a year (a row in state "deleted" stays) gets no
 other one by itself. The page's button works at any time, as it does for
@@ -25,6 +28,7 @@ everybody, and what it makes counts toward their usage.
 import logging
 from datetime import datetime, timedelta
 
+from flask import current_app
 from sqlalchemy import exists
 
 from backend.extensions import db
@@ -41,6 +45,10 @@ WROTE_WITHIN = timedelta(days=30)
 # later; and an opening of Loore looks at most once in this time.
 AGAIN_AFTER = timedelta(hours=12)
 TRIES = 2
+# Tokens in a year, as Loore counts them (Node.token_count). Below this
+# there is hardly anything to look back on: nothing is made in advance, and
+# What's new says nothing. The page has its button all the same.
+FROM_TOKENS = 3_000
 
 OPENED_KEY = "loore:year:opened:{user_id}"
 COMMAND_KEY = "loore:year:command"
@@ -52,7 +60,6 @@ COMMAND_TTL = 3 * 3600
 def switched_off():
     """Whether Loore makes no year by itself at all: YEAR_V1 is off, or
     its background work for people is paused (PROFILE_UPDATES_PAUSED)."""
-    from flask import current_app
     return not yp.enabled() or bool(
         current_app.config.get("PROFILE_UPDATES_PAUSED"))
 
@@ -61,6 +68,11 @@ def is_over(user, year, now=None):
     """Whether *year* has ended where *user* is: before, days would be
     missing."""
     return ye.now_local(user, now).year > year
+
+
+def enough_written(user, year):
+    """Whether *year* holds enough for a look back nobody asked for."""
+    return sum(ye.sizes(user, year).values()) >= FROM_TOKENS
 
 
 def _rows(user_id, year):
@@ -90,7 +102,8 @@ def why_not(user, year, look=False):
     making whose worker died counts as under way."""
     from backend.routes.dashboard import _terms_up_to_date
     from backend.tasks.profile_batch import import_settling
-    from backend.utils.spend import refresh_spend_carry
+    from backend.utils.spend import (
+        AHEAD_RAISES_FROM_USD, ceiling_reached, refresh_spend_carry)
     from backend.utils.year_making import YearFailed, models_for
     if not look:
         for row in _rows(user.id, year).filter(
@@ -104,16 +117,20 @@ def why_not(user, year, look=False):
         return "no_access"
     if ye.span(user, year)["kind"] != "year":
         return "no_year"
+    if not enough_written(user, year):
+        return "too_little"
     if not _terms_up_to_date(user):
         return "terms"      # asked for first when they open Loore
     if import_settling(user):
         return "importing"
     if not look:
-        from flask import current_app
         refresh_spend_carry(user, current_app.config)
     why = yp.refusal(user)
     if why is not None:
         return "capped" if why == "capped" else "no_access"
+    if ceiling_reached(user, current_app.config,
+                       int(AHEAD_RAISES_FROM_USD * 1_000_000)):
+        return "capped"
     try:
         models_for(user)
     except YearFailed:
@@ -257,7 +274,8 @@ WHY = {
     "terms": "have not accepted the current terms; theirs is made when "
              "they have, and open Loore",
     "importing": "an import is running or has just ended",
-    "capped": "have reached their usage limit",
+    "too_little": f"wrote fewer than {FROM_TOKENS:,} tokens that year",
+    "capped": "have reached their usage limit, or nearly",
     "no_model": "their model is not available",
 }
 

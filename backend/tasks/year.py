@@ -10,8 +10,11 @@ past "waiting" and does nothing.
 One run for each person at a time. A year deleted while it was made still
 holds the lock until its last request returns; a new one started meanwhile
 waits for that."""
+import json
 import logging
 from datetime import datetime
+
+from flask import current_app
 
 from backend.celery_app import celery, flask_app
 from backend.extensions import db
@@ -45,9 +48,9 @@ def _run(row):
     from backend.utils import year_page as yp
     from backend.utils.privacy import (
         X_API_INPUT, X_API_PROVENANCES, x_api_account)
-    from backend.utils.system_accounts import get_years_system_user
-    payer_id = get_years_system_user().id if row.by_itself else None
+    from backend.utils.spend import ahead_ref
     row_id, user_id, year = row.id, row.user_id, row.year
+    cost_ref = ahead_ref(year, row_id) if row.by_itself else None
 
     def may_go_on():
         """Before every request. A year deleted while it is made, or one
@@ -76,11 +79,13 @@ def _run(row):
     may_go_on()
     user = db.session.get(User, user_id)
     read_at = datetime.utcnow()
+    row.read_nodes = json.dumps(sorted(ye.sizes(user, year)))
+    db.session.commit()
     entries = ye.collect(user, year)
     if len(entries) < ye.MIN_ENTRIES:
         raise ym.YearFailed("too_little")
     making = ym.Making(user, year, on_step=on_step, may_go_on=may_go_on,
-                       payer_id=payer_id)
+                       cost_ref=cost_ref)
     before = yp.latest_done(user_id, year)
     earlier = yp.content_of(before)["passages"] if before else []
     data = ym.write_year(
@@ -147,14 +152,20 @@ def make_year(self, row_id):
 
 # ── By itself (utils/year_ahead) ────────────────────────────────────────
 
-def _make_begun(row_id):
+def _make_begun(user_id, row_id):
     """``make`` for a year Loore began by itself. When another run of the
     person's goes on, this one makes room and does not wait."""
-    done = make(row_id)
-    if done is None:
-        YearReview.query.filter_by(id=row_id, state="waiting").delete()
-        db.session.commit()
-    return done or "running elsewhere"
+    from backend.utils.spend import unblock_after_making
+    try:
+        done = make(row_id)
+        if done is None:
+            YearReview.query.filter_by(id=row_id, state="waiting").delete()
+            db.session.commit()
+        return done or "running elsewhere"
+    finally:
+        user = db.session.get(User, user_id)
+        if user is not None:
+            unblock_after_making(user, current_app.config)
 
 
 def ahead(user_id, year):
@@ -169,7 +180,8 @@ def ahead(user_id, year):
     if why is not None:
         return why
     row_id = year_ahead.begin(user_id, year)
-    return "nothing to do" if row_id is None else _make_begun(row_id)
+    return "nothing to do" if row_id is None else _make_begun(
+        user_id, row_id)
 
 
 def next_of_all(year, token, after=0):
@@ -192,7 +204,7 @@ def next_of_all(year, token, after=0):
     user_id, row_id = begun
     done = None
     try:
-        done = _make_begun(row_id)
+        done = _make_begun(user_id, row_id)
     finally:
         if done == "account":
             logger.error("Years %s stop here: the provider refuses Loore's "
