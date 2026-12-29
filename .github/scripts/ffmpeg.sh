@@ -14,6 +14,7 @@
 # And from the second attempt on, Ubuntu's own server is asked.
 set -u
 KEPT="$HOME/ffmpeg-packages"
+LISTS_ARE_NEW="$HOME/ffmpeg-lists-are-new"
 APT="apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
 
 # "<sha256>  <file>" for each package that is to be installed, from the lists
@@ -37,6 +38,7 @@ names)
     if sudo timeout --kill-after=10 100 $APT -qq update >&2; then
       list=$(wanted)
       [ -n "$list" ] || exit 1
+      touch "$LISTS_ARE_NEW"
       echo "key=ffmpeg-packages-$(echo "$list" | sha256sum | cut -c1-16)"
       exit 0
     fi
@@ -54,10 +56,10 @@ install)
   done
   echo "Here already: $(find "$KEPT" -name '*.deb' | wc -l) of $(wc -l <<< "$list") packages"
   for attempt in 1 2 3; do
-    # The lists are here from "names" for the first attempt; a missing or an
-    # old one makes it fail, and the next attempt fetches them.
-    update="true"
-    [ "$attempt" -gt 1 ] && update="$APT update"
+    update="$APT update"
+    if [ "$attempt" = 1 ] && [ -e "$LISTS_ARE_NEW" ]; then
+      update="true"     # "names" has just fetched them
+    fi
     if sudo timeout --kill-after=10 180 sh -c "$update && $APT -o Dir::Cache::archives=$KEPT install -y ffmpeg"; then
       # The cache is written by the runner's own user.
       sudo rm -rf "$KEPT/partial" "$KEPT/lock"
