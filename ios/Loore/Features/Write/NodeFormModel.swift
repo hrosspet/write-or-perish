@@ -350,10 +350,10 @@ final class NodeFormModel {
     /// still checked against the stored text).
     private func readCurrentEntry(_ edit: NodeFormConfig.Edit) async {
         guard let fresh = try? await app.api.nodeDetail(edit.nodeId) else { return }
-        if fresh.content != base {
-            if content == base { content = fresh.content }
-            base = fresh.content
-            drafts.base = fresh.content
+        if fresh.editText != base {
+            if content == base { content = fresh.editText }
+            base = fresh.editText
+            drafts.base = fresh.editText
         }
         // Its privacy and AI usage too (#799 second review): a page left open
         // may still show Public after the entry was made Private elsewhere, and

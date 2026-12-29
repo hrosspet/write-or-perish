@@ -1502,6 +1502,24 @@ def _media_node(path):
         return None
 
 
+def _text_after(node, body):
+    """What an edit with *body* would store as *node*'s text, with its
+    language marks: what the model would be sent (routes/nodes.update_node,
+    language_marks.edited). A text that route refuses for its length as it
+    comes."""
+    from backend.utils import language_marks
+    from backend.utils.node_split import MARKED_CHAR_CAP
+    text = body["content"]
+    if len(text) > MARKED_CHAR_CAP:
+        return text
+    return language_marks.edited(node.get_raw_content(), text,
+                                 body.get("base_content"))
+
+
+def _same_text(node, text):
+    return text.strip() == (node.get_raw_content() or "").strip()
+
+
 def _put_allowed(node_id, body, refl=None):
     """An edit of an entry in the first reflection before the start: only
     one that changes nothing but takes the entry away from the AI (its AI
@@ -1526,8 +1544,7 @@ def _put_allowed(node_id, body, refl=None):
     content = body.get("content")
     if not isinstance(content, str):
         return False
-    if not is_prompt and \
-            content.strip() != (node.get_content() or "").strip():
+    if not is_prompt and not _same_text(node, _text_after(node, body)):
         return False
     if "privacy_level" in body and body["privacy_level"] != node.privacy_level:
         return False
@@ -1651,8 +1668,12 @@ def _prompt_edit_refusal(user, refl, node_id, body):
     personal text comes in, and {user_profile} and {user_intentions} once
     each), or when the prompt, counted as the person's own writing, would
     take the conversation at the thread's newest node to its cap
-    (caps_config().conversation). None for any other edit."""
+    (caps_config().conversation). None for any other edit. Both look at the
+    text that would be stored; a placeholder that shows only without the
+    text's language marks counts too."""
+    from backend.utils import language_marks
     from backend.utils.cohort import prompt_tokens_beyond, thread_path
+    from backend.utils.node_split import MARKED_CHAR_CAP
     from backend.utils.tokens import approximate_token_count
     if refl is None:
         return None
@@ -1662,10 +1683,15 @@ def _prompt_edit_refusal(user, refl, node_id, body):
         return None
     content = body.get("content")
     if node is None or node.id != refl.root_id or \
-            not isinstance(content, str) or \
-            content.strip() == (node.get_content() or "").strip():
+            not isinstance(content, str):
         return None
-    if prompt_tokens_beyond(content):
+    content = _text_after(node, body)
+    if _same_text(node, content):
+        return None
+    if len(content) > MARKED_CHAR_CAP:
+        return "prompt_too_long"
+    if any(map(prompt_tokens_beyond,
+               {content, language_marks.visible(content)})):
         return "prompt_tokens"
     tip_id, _path = thread_path(refl.root_id, user.id)
     at = db.session.get(Node, tip_id) if tip_id else node

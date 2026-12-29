@@ -16,6 +16,7 @@ from sqlalchemy import update
 from backend.extensions import db
 from backend.models import Node
 from backend.utils.encryption import encrypt_with_dek, is_encrypted, new_dek
+from backend.utils.language_marks import MarkReader
 from backend.utils.timefmt import _LEADING_STAMPS_RE, _TRAILING_STAMPS_RE
 from backend.utils.tts_stream_text import _is_marker_prefix, _is_stamp_prefix
 
@@ -113,16 +114,21 @@ class ReplyStream:
     ``speech`` is the node's NodeSpeech in a voice turn (None otherwise):
     it gets the same text, and a restart is refused once any of it has
     been cut for speaking. ``show`` writes the partial text for the
-    browser.
+    browser. The marks a model puts around a passage in another language
+    (language_marks) are taken out here, before anything else sees the
+    text; ``tell_language``: the speech is told where the passages are.
 
     Both are best-effort: a failure there (a KMS wrap, the mid-stream
     UPDATE, a bug in the speech side) is logged and switches that side
     off. It must never propagate into the provider's stream loop, which
     would abort the model call itself."""
 
-    def __init__(self, node, canonicalize=None, speech=None, show=True):
+    def __init__(self, node, canonicalize=None, speech=None, show=True,
+                 tell_language=False):
         self._node_id = node.id
         self._parts = []
+        self._marks = MarkReader()
+        self._tell_language = tell_language
         self._writer = (PartialTextWriter(node, canonicalize)
                         if show else None)
         self._speech = speech
@@ -159,13 +165,37 @@ class ReplyStream:
             return None
 
     def on_text(self, text):
-        if not text:
-            return
-        self._parts.append(text)
-        self._writer_call("feed", text)
-        self._speech_call("feed", text)
+        if text:
+            self._pass_on(*self._without_marks(text))
+
+    def _without_marks(self, text):
+        """(the text without marks, the same for the voice)."""
+        if self._marks is None:
+            return text, text
+        try:
+            return self._marks.feed(text)
+        except Exception:
+            logger.exception("Language marks of node %s failed; the text "
+                             "goes on as it comes", self._node_id)
+            self._marks = None
+            return text, text
+
+    def _pass_on(self, text, spoken):
+        if text:
+            self._parts.append(text)
+            self._writer_call("feed", text)
+        spoken = spoken if self._tell_language else text
+        if spoken:
+            self._speech_call("feed", spoken)
+
+    def finish(self, cut=False):
+        """No more text comes: what was held back, because it could have
+        become a mark, is passed on. *cut*: the text broke off."""
+        if self._marks is not None:
+            self._pass_on(*self._marks.close(cut))
 
     def on_tool_call(self, name):
+        self.finish()
         # The text before a tool call is the round's whole text: show it
         # all and let the speech finish it now, not after the tool input
         # has streamed too. A round with no text is closed later, with
@@ -178,6 +208,7 @@ class ReplyStream:
         if self._speech is not None and self._speech_call("restart") is False:
             return False
         self._parts = []
+        self._marks = MarkReader()
         self._writer_call("reset")
         return True
 
@@ -185,9 +216,11 @@ class ReplyStream:
         """The reply as it stood when the provider failed, with the *note*
         that says so (also spoken), as a response dict for _finalize. No
         tool calls: the round never completed."""
-        self.on_text(note)
+        self.finish(cut=True)
+        stored = self._marks.stored if self._marks else self.text
+        self._pass_on(note, note)
         return {
-            "content": self.text,
+            "content": stored + note,
             "tool_calls": [],
             "truncated": False,
             "cut_off": True,

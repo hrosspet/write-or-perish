@@ -30,6 +30,7 @@ from flask import jsonify
 
 from backend.extensions import db
 from backend.models import Node
+from backend.utils.language_marks import without_any
 from backend.utils.quotes import (
     DEFAULT_MAX_DEPTH, find_quote_ids, written_by,
 )
@@ -108,6 +109,8 @@ def publish_refusal(texts, user_id, becoming_public=(), skip_ids=()):
     is not public (unpublished_quotes), else None."""
     if isinstance(texts, str):
         texts = [texts]
+    # Language marks inside a marker hide it here and not from a reader.
+    texts = [without_any(text) for text in texts]
     nodes = unpublished_quotes(texts, user_id, becoming_public=becoming_public,
                                skip_ids=skip_ids)
     if nodes:

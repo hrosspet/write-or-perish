@@ -8,7 +8,7 @@ from backend.extensions import db
 from backend.utils.encryption import (
     encrypt_content, decrypt_content, encrypt_with_dek, is_encrypted,
     is_encryption_enabled)
-from backend.utils import tool_record
+from backend.utils import language_marks, tool_record
 from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
 logger = logging.getLogger(__name__)
@@ -1423,7 +1423,16 @@ class Node(db.Model):
                             else encrypt_content(self.content))
 
     def get_content(self) -> str:
-        """Get decrypted content. Resolves from linked UserPrompt if set."""
+        """The text as people see it: decrypted, without its language marks
+        (utils/language_marks). Whatever stores a changed version of it
+        starts from ``get_raw_content`` or uses ``language_marks.carried``,
+        or the entry loses its marks."""
+        return language_marks.visible(self.get_raw_content())
+
+    def get_raw_content(self) -> str:
+        """Get decrypted content, with its language marks: only for the edit
+        window, the voice and the person's own download. A model gets
+        ``get_content_for_model``. Resolves from linked UserPrompt if set."""
         # Artifact-based prompt resolution
         prompt_artifact = self.get_artifact_row("prompt")
         if prompt_artifact is not None:
@@ -1432,6 +1441,12 @@ class Node(db.Model):
         if self.content is None:
             return ""
         return decrypt_content(self.content)
+
+    def get_content_for_model(self) -> str:
+        """The text for a model that reads the thread: as people see it, and
+        which passages are in another language (language_marks.for_model).
+        The same bytes every time (the prompt cache)."""
+        return language_marks.for_model(self.get_raw_content())
 
     def get_streaming_content(self) -> str:
         """The reply's partial text while it is generated (#367), or ""."""
@@ -1614,7 +1629,7 @@ class NodeVersion(db.Model):
         self.content = encrypt_content(plaintext)
 
     def get_content(self) -> str:
-        """Get decrypted content."""
+        """Get decrypted content, with its language marks."""
         return decrypt_content(self.content)
 
 class Draft(db.Model):

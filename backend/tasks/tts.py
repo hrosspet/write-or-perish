@@ -26,6 +26,7 @@ from datetime import datetime
 from backend.celery_app import celery, flask_app
 from backend.models import Node, UserProfile, ExternalItem, TTSChunk, APICostLog
 from backend.extensions import db
+from backend.utils import language_marks
 from backend.utils.audio_processing import section_aware_chunk_text
 from backend.utils.api_keys import get_speech_key
 from backend.utils.encryption import decrypt_file, encrypt_file
@@ -1315,7 +1316,12 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
                     'tts_url': node.audio_tts_url
                 }
 
-            text = _node_spoken_text(node.get_content(), node.tool_calls_meta)
+            # Microsoft's voice is told which passages are marked as another
+            # language; the others get the text without marks.
+            text = _node_spoken_text(
+                language_marks.tagged(node.get_raw_content())
+                if language_marks.are_on(current_app.config)
+                else node.get_content(), node.tool_calls_meta)
             if not text:
                 logger.info(f"No text to speak for node {node_id}, skipping TTS")
                 node.tts_task_status = 'completed'

@@ -635,7 +635,12 @@ def _format_node_text(node, label, user_id, embedded_quotes,
     # someone else's at any depth), a quote resolves only when every
     # reader of that text can read the quoted node, and a saved
     # reference stays as written (quotes_inside).
-    content = node.get_content()
+    # The person's own download (unfiltered) has their entries and replies
+    # as they are stored, with the language marks (utils/language_marks).
+    content = (node.get_raw_content()
+               if not filter_ai_usage and user_id
+               and (node.human_owner_id or node.user_id) == user_id
+               else node.get_content())
     inside = only = keep_ext = None
     if user_id and (has_quotes(content) or has_ext_quotes(content)):
         inside = quotes_inside(user_id)

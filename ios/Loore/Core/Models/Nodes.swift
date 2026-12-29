@@ -263,6 +263,11 @@ struct NewsWindow: Decodable, Hashable, Sendable {
 struct NodeDetail: Decodable, Identifiable, Sendable {
     var id: Int
     var content: String
+    /// The text with the marks of other languages (`<lang cs>…</lang>`), which
+    /// `content` leaves out; nil when it has none or the viewer can't edit it.
+    var rawContent: String?
+    /// What an edit form opens on.
+    var editText: String { rawContent ?? content }
     var nodeType: NodeType
     var createdAt: Date?
     var updatedAt: Date?
@@ -332,6 +337,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         case threadLength = "thread_length"
         case threadLengthMessage = "thread_length_message"
         case nodeType = "node_type"
+        case rawContent = "raw_content"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case parentUserId = "parent_user_id"
@@ -364,6 +370,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         content = c.tolerant(.content, default: "")
+        rawContent = c.tolerant(.rawContent)
         nodeType = c.tolerant(.nodeType, default: .user)
         createdAt = c.tolerant(.createdAt)
         updatedAt = c.tolerant(.updatedAt)
