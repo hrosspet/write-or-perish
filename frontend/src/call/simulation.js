@@ -77,6 +77,7 @@ export const USUAL = {
   lively: null,
   again: 8, // turns that may go on with the last answer (AGAIN_AFTER)
   lateFinal: 0.05, // and of the segments whose words take seconds
+  startsWithin: null, // ms the server may take to answer the start; null: at once
 };
 
 export async function simulateCall(seed, options = {}) {
@@ -659,6 +660,8 @@ export async function simulateCall(seed, options = {}) {
   Object.defineProperty(window, 'crypto', {
     value: { getRandomValues: (array) => array.fill(7) }, configurable: true,
   });
+  const ON = { call_id: 'c', parent_id: 5, transcription: { value: 's', url: 'wss://x' } };
+  const startsAfter = o.startsWithin === null ? 0 : between(0, o.startsWithin);
   const session = createSession({
     context: {
       state: 'running', addEventListener() {}, removeEventListener() {},
@@ -666,8 +669,8 @@ export async function simulateCall(seed, options = {}) {
     },
     recorder,
     nodeId: 5,
-    starting: Promise.resolve({
-      call_id: 'c', parent_id: 5, transcription: { value: 's', url: 'wss://x' },
+    starting: o.startsWithin === null ? Promise.resolve(ON) : new Promise((resolve) => {
+      later(startsAfter, () => { note('STARTED'); resolve(ON); });
     }),
     onView(view) {
       const next = `${view.state}${view.note ? ` (${view.note.slice(0, 30)})` : ''}`;
@@ -735,7 +738,9 @@ export async function simulateCall(seed, options = {}) {
     }
   };
 
-  for (let t = 0; t < endAt + 9000; t += FRAME_MS) {
+  // Stop as Loore begins to speak: that answer is said to its end.
+  const isBeingSaid = () => state === 'speaking' && !over.length;
+  for (let t = 0; t < endAt + 9000 || (isBeingSaid() && t < endAt + 60000); t += FRAME_MS) {
     const now = t;
     plan.filter(([when]) => when > now - FRAME_MS && when <= now).forEach(([, what]) => what());
     if (o.lively && !ended) goOnLively(t);

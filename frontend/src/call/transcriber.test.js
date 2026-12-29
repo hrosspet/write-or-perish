@@ -134,6 +134,47 @@ test('sound before the connection is open is sent once it is', async () => {
   expect(latest().samples).toBe(RATE);
 });
 
+test('before it is ready nothing is opened or given up, however long that takes', async () => {
+  let ready;
+  FakeSocket.all = [];
+  await start({ ready: new Promise((resolve) => { ready = resolve; }) });
+  transcriber.append(seconds(12));
+  window.dispatchEvent(new Event('online'));
+  jest.advanceTimersByTime(18000);
+  await flush();
+  expect([FakeSocket.all.length, getSecret.mock.calls.length, log]).toEqual([0, 0, []]);
+  ready();
+  await flush();
+  latest().open();
+  expect(log).toEqual(['online']);
+  expect(latest().samples).toBe(12 * RATE);
+  expect(getSecret).toHaveBeenCalledTimes(1);
+});
+
+test('much sound at once is understood for a while: it is not late while words come', async () => {
+  await start();
+  const socket = latest();
+  transcriber.append(seconds(20));
+  transcriber.commit(1);
+  transcriber.append(seconds(1));
+  transcriber.commit(2);
+  socket.open();
+  for (let i = 0; i < 3; i += 1) {
+    jest.advanceTimersByTime(NO_ANSWER_MS - 500);
+    socket.delta('a', ' and');
+    transcriber.tick();
+  }
+  expect(socket.closed).toBeFalsy();
+  socket.completed('a', 'and and and');
+  jest.advanceTimersByTime(NO_ANSWER_MS - 500);
+  transcriber.tick();
+  expect(socket.closed).toBeFalsy();
+  // The second one is never answered: noticed after as long as ever.
+  jest.advanceTimersByTime(600);
+  transcriber.tick();
+  expect(socket.closed).toBe(true);
+});
+
 test('words come by segment, also when two are on their way', async () => {
   await start();
   const socket = latest();
@@ -202,14 +243,14 @@ test('broken in the middle: the sound goes again over a new connection, the word
   first.delta('a', ' I had');
   first.delta('b', ' and then');
   first.break();
-  expect(log).toEqual(['offline']);
+  expect(log).toEqual(['online', 'offline']);
   transcriber.append(seconds(1));
   jest.advanceTimersByTime(0);
   await flush();
   const second = latest();
   expect(second).not.toBe(first);
   second.open();
-  expect(log).toEqual(['offline', 'online']);
+  expect(log).toEqual(['online', 'offline', 'online']);
   expect(second.kinds).toEqual(['append', 'commit', 'append', 'append', 'append']);
   expect(second.samples).toBe(4 * RATE);
   const before = words.length;
@@ -284,13 +325,13 @@ test('no answer for too long: the connection counts as broken', async () => {
   transcriber.commit(1);
   jest.advanceTimersByTime(NO_ANSWER_MS + 100);
   transcriber.tick();
-  expect(log).toEqual(['offline']);
+  expect(log).toEqual(['online', 'offline']);
   jest.advanceTimersByTime(0);
   await flush();
   latest().open();
   expect(latest().samples).toBe(RATE);
   transcriber.tick();
-  expect(log).toEqual(['offline', 'online']);
+  expect(log).toEqual(['online', 'offline', 'online']);
 });
 
 test('taken twice and never answered: the words have to come from the recording', async () => {
@@ -330,7 +371,7 @@ test('before the session’s hour is over a new one is opened, in silence', asyn
   expect(first.closed).toBeUndefined();
   latest().open();
   expect(first.closed).toBe(true);
-  expect(log).toEqual([]);
+  expect(log).toEqual(['online']);
 });
 
 test('the service gives up on a segment: its words so far, marked', async () => {
@@ -354,5 +395,5 @@ test('closed: nothing more is opened or said', async () => {
   jest.advanceTimersByTime(60000);
   await flush();
   expect(FakeSocket.all).toHaveLength(1);
-  expect(log).toEqual([]);
+  expect(log).toEqual(['online']);
 });
