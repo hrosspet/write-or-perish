@@ -110,7 +110,7 @@ test('while they play, one place holds the sound, above the player', async () =>
     audio: {
       isPlaying: true, pause: jest.fn(), play: jest.fn(), chapterStartTime: () => 0, totalDuration: 5,
       whatPlays: () => ({
-        urls: [], url: null, index: 0, time: 0, rate: 1, ahead: null,
+        urls: [], url: null, index: 0, time: 0, rate: 1,
       }),
     },
   };

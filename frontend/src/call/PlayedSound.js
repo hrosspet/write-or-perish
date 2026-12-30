@@ -6,69 +6,94 @@ import { createPlayedWave, lookAt } from './playedWave';
 import './call.css';
 
 // INTRODUCED HEURISTICS.
-const ASKS_MS = 50; // so often the player is asked for its files
-const AHEAD_S = 10; // so much the player has to have before a file is looked at
-const SURELY_AHEAD_S = 1; // for a browser that doesn't say what it has
+const ASKS_MS = 50; // so often the player is asked
 const LONGEST_S = 15 * 60; // of one file: a look holds all of its sound at once
-// So long the line may rest while the first file plays and isn't looked at yet.
-const LOOKS_WITHIN_MS = 700;
+// So long the line may rest while a piece sounds that isn't looked at yet: a
+// reply's first one, and a later one.
+export const RESTS_FIRST_MS = 700;
+export const RESTS_LATER_MS = 3000;
+const STANDS_MS = 200; // a time that doesn't change for so long: nothing sounds
 // After the last word: until its sound has left the line.
 export const RESTS_MS = 3000;
 
 // The line of what *audio* plays (call/playedWave.js), or null when the page
-// shows its pulse and bars: Loore speaks, and the line would stand still, or the
+// shows its pulse and bars: Loore speaks and the line would stand still, or the
 // last word is over.
 function usePlayedWave(audio, isOn) {
-  const files = useRef(new Map()); // url: its points; null: not yet; false: not to be had
+  const files = useRef(new Map()); // url: its points; false: not to be had
   const [, setSeen] = useState(0);
-  const [isLate, setIsLate] = useState(false);
+  const [late, setLate] = useState(null); // the piece that has sounded too long without
   const [isOver, setIsOver] = useState(false);
   const player = useRef(audio);
   player.current = audio;
 
-  // The piece that plays, then the one after it, never two at once. Only their
-  // points are kept: a long reply has many pieces. The sound comes first: nothing
-  // is looked at while the player needs the line. The piece that plays first is
-  // loaded twice for this, because Chrome doesn't give a page what its player has
-  // loaded; the others once, and the player has them from the cache (measured on
-  // 30 December 2026).
+  // The sound comes first: a look never takes the connection, or a file, from
+  // the player. Only the piece that plays is looked at, once the player has all
+  // of it, and nothing ahead: Chrome keeps a player waiting for a file that the
+  // page is loading at that moment until the page has all of it. A look that
+  // still goes on when the player needs the connection again, for this piece or
+  // the next, is broken off. Only the points are kept: a long reply has many
+  // pieces.
   useEffect(() => {
     if (!isOn) return undefined;
-    let isBusy = false;
-    const next = async () => {
-      if (isBusy) return;
-      const {
-        urls, index, time, ahead, isLoaded,
-      } = player.current.whatPlays();
-      if (!(isLoaded || ahead >= AHEAD_S || (ahead === null && time > SURELY_AHEAD_S))) return;
-      const url = urls.slice(index, index + 2).find((one) => !files.current.has(one));
-      if (!url) return;
-      isBusy = true;
-      files.current.set(url, null);
-      const seconds = (player.current.chunkDurations || [])[urls.indexOf(url)] || 0;
-      const points = seconds > LONGEST_S ? false : await lookAt(url).catch(() => false);
+    let look = null; // {url, breaksOff}: the one that goes on
+    const breakOff = () => {
+      if (look) look.breaksOff.abort();
+      look = null;
+    };
+    const begin = async (url, seconds) => {
+      const mine = { url, breaksOff: new AbortController() };
+      look = mine;
+      const points = seconds > LONGEST_S ? false
+        : await lookAt(url, mine.breaksOff.signal).catch(() => false);
+      if (look !== mine) return;
+      look = null;
       files.current.set(url, points);
-      isBusy = false;
       setSeen((n) => n + 1);
     };
-    const timer = setInterval(next, ASKS_MS);
-    next();
-    return () => clearInterval(timer);
+    // How long the piece has sounded without its points.
+    let unseen = {
+      url: null, ms: 0, time: 0, still: 0,
+    };
+    const wait = ({
+      urls, url, time, isSounding,
+    }) => {
+      if (url !== unseen.url) {
+        unseen = {
+          url, ms: 0, time, still: STANDS_MS,
+        };
+        setLate(null);
+      }
+      unseen.still = time === unseen.time ? unseen.still + ASKS_MS : 0;
+      unseen.time = time;
+      if (!isSounding || unseen.still >= STANDS_MS || files.current.has(url)) return;
+      unseen.ms += ASKS_MS;
+      // Whether nothing of this reply was looked at yet.
+      const isFirst = !urls.some((one) => files.current.get(one));
+      if (unseen.ms >= (isFirst ? RESTS_FIRST_MS : RESTS_LATER_MS)) setLate(url);
+    };
+    const ask = () => {
+      const now = player.current.whatPlays();
+      if (look && (look.url !== now.url || !now.isLoaded)) breakOff();
+      if (now.url && now.isLoaded && !look && !files.current.has(now.url)) {
+        begin(now.url, (player.current.chunkDurations || [])[now.index] || 0);
+      }
+      wait(now);
+    };
+    const timer = setInterval(ask, ASKS_MS);
+    ask();
+    return () => {
+      clearInterval(timer);
+      breakOff();
+    };
   }, [isOn]);
 
   const {
     isPlaying, waitingForChunks, cumulativeTime, totalDuration,
   } = audio;
-  const { urls = [], url = null, hasEnded } = isOn ? audio.whatPlays() : {};
+  const { url = null, hasEnded } = isOn ? audio.whatPlays() : {};
   const points = files.current.get(url);
-  // Nothing of this reply was looked at yet.
-  const isFirstLook = isPlaying && points !== false && !urls.some((one) => files.current.get(one));
-  useEffect(() => {
-    setIsLate(false);
-    if (!isFirstLook) return undefined;
-    const timer = setTimeout(() => setIsLate(true), LOOKS_WITHIN_MS);
-    return () => clearTimeout(timer);
-  }, [isFirstLook]);
+  const isUnseen = isPlaying && !points && late !== null && late === url;
 
   // Also when the player was moved there.
   const isAtEnd = !isPlaying && !waitingForChunks
@@ -84,7 +109,7 @@ function usePlayedWave(audio, isOn) {
     whatPlays: () => player.current.whatPlays(),
     pointsFor: (one) => files.current.get(one),
   }), []);
-  if (!isOn || points === false || (isFirstLook && isLate) || (isAtEnd && isOver)) return null;
+  if (!isOn || points === false || isUnseen || (isAtEnd && isOver)) return null;
   return wave;
 }
 

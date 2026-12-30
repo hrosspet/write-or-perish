@@ -28,11 +28,10 @@ export function pointsOf(samples, sampleRate) {
   return { high, low };
 }
 
-// The points of a file that the player plays, too: from the browser's cache
-// where it has the file already.
-export async function lookAt(url) {
+// The points of a file that the player plays, too. *signal* breaks it off.
+export async function lookAt(url, signal) {
   const answer = await fetch(url, {
-    credentials: 'include', cache: 'force-cache', priority: 'low',
+    credentials: 'include', cache: 'force-cache', priority: 'low', signal,
   });
   if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
   const file = await answer.arrayBuffer();

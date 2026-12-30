@@ -1021,8 +1021,15 @@ export const AudioProvider = ({ children }) => {
     const el = audioRef.current;
     const pieces = allChunkUrlsRef.current;
     const url = pieces[currentChunkIndexRef.current] || (el && el.currentSrc) || null;
-    const loaded = el && el.buffered && el.buffered.length
-      ? el.buffered.end(el.buffered.length - 1) : 0;
+    // How far the file is here from that place on, without a gap; 0 also when
+    // the browser doesn't say. A new reply is known a moment before the player
+    // leaves the last one's file.
+    let loaded = 0;
+    const isIts = !!el && !!url && el.src === new URL(url, document.baseURI).href;
+    for (let i = 0; isIts && el.buffered && i < el.buffered.length; i += 1) {
+      const [from, to] = [el.buffered.start(i), el.buffered.end(i)];
+      if (from <= el.currentTime + 0.1 && to >= el.currentTime) loaded = to;
+    }
     return {
       urls: pieces.length ? [...pieces] : [url].filter(Boolean),
       url,
@@ -1031,9 +1038,7 @@ export const AudioProvider = ({ children }) => {
       rate: el ? el.playbackRate : 1,
       isSounding: !!el && !el.paused && !el.ended,
       hasEnded: !!el && el.ended,
-      // Seconds of the file that are here already, after that place; null when
-      // the browser doesn't say.
-      ahead: loaded ? loaded - el.currentTime : null,
+      // To its end: this file needs the connection no more.
       isLoaded: loaded > 0 && loaded >= el.duration - 0.1,
     };
   }, []);
