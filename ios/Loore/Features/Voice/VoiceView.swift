@@ -157,7 +157,7 @@ struct VoiceView: View {
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            if voice.isNoting || voice.closingText != nil {
+            if showsClosing {
                 ClosingWords(isNoting: voice.isNoting, text: voice.closingText)
                     // INTRODUCED HEURISTIC: room for its three sentences from the start, so
                     // that Record stays where it is when they come.
@@ -301,7 +301,7 @@ struct VoiceView: View {
             WaveformBars(animated: player.isPlaying).padding(.bottom, 24)
             VoicePlayerControls(player: player)
             VoiceChapterList(player: player)
-            if voice.isNoting || voice.closingText != nil {
+            if showsClosing {
                 ClosingWords(isNoting: voice.isNoting, text: voice.closingText).padding(.top, 24)
             }
             proposals
@@ -337,6 +337,9 @@ struct VoiceView: View {
             }
         }
     }
+
+    /// Loore closes the conversation that was just stopped, or has.
+    private var showsClosing: Bool { voice.isNoting || voice.closingText != nil }
 
     private var proposals: some View {
         VoiceProposalSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
@@ -462,6 +465,10 @@ struct VoiceView: View {
     /// is too long for another reply (#648) (web `VoicePage`).
     private func aiBlockView(_ block: VoiceAIBlock) -> some View {
         VStack(spacing: 0) {
+            // It took the thread to its limit.
+            if showsClosing {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText).padding(.bottom, 40)
+            }
             Text(block.heading)
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
@@ -641,7 +648,7 @@ struct VoiceView: View {
     }
 
     private func startRecording() {
-        guard aiBlock == nil else { return }
+        guard aiBlock == nil, !voice.hasJustStopped else { return }
         // The button is off while a change waits; the dialog is the way on.
         if voice.approvalWaiting {
             reviewApprovals()

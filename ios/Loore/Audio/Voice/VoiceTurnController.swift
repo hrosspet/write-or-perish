@@ -106,6 +106,10 @@ final class VoiceTurnController {
     /// Record was pressed before the last conversation's end was with the server: the next
     /// one begins as soon as it is.
     private(set) var isRecordWaiting = false
+    /// Record stands where Stop was, and is there at once: the second tap of a double tap on
+    /// Stop is no Record. INTRODUCED HEURISTIC (the web's): 0.6 s.
+    var hasJustStopped: Bool { stoppedAt.map { Date().timeIntervalSince($0) < 0.6 } ?? false }
+    @ObservationIgnored private var stoppedAt: Date?
 
     // MARK: Glean (#435, #475)
 
@@ -208,7 +212,11 @@ final class VoiceTurnController {
     /// else the thread the screen opened on. Nil only while nothing of the
     /// conversation is saved: Text mode starts afresh then. (2026-12-15: Text Mode
     /// right after a reply was heard opened a fresh Text mode.)
-    var textModeNodeId: Int? { textModeReplyId ?? lastReplyNodeId ?? threadParentId }
+    var textModeNodeId: Int? {
+        // A closing turn that has no word yet may go away.
+        if let closing, closing.text == nil, let place = closing.place ?? lastReplyNodeId { return place }
+        return textModeReplyId ?? lastReplyNodeId ?? threadParentId
+    }
     /// The turn's reply for Text Mode: named with `currentNodeId`, but dropped when
     /// the reply fails or is refused and when the next recording starts, so a
     /// failed reply is never what Text Mode opens (review of PR 931).
@@ -885,6 +893,7 @@ final class VoiceTurnController {
     /// - Parameter closes: Loore's closing turn follows, as far as is known.
     private func beginStopping(closes: Bool) {
         timing.startTurn()
+        stoppedAt = Date()
         isClosing = closes
         state = .stopping
         endInterruption()
@@ -1025,11 +1034,16 @@ final class VoiceTurnController {
             liveRefused(code: code, message: message)
         case .finished(.refused, let message, let code):
             liveRefused(code: code, message: message)
-        case .finished(.quiet, _, _), .ended(.quiet, _, _):
+        case .finished(.quiet, _, _):
             finishQuietly()
             sayNobodySpoke()
-        case .ended:
+        case .ended(let why, _, let code):
             finishQuietly()
+            if why == .quiet { sayNobodySpoke() }
+            // The closing turn was left out: a change waits in this thread.
+            if SpokenRefusal(code: code) == .approvalWaiting {
+                Task { [weak self] in await self?.refreshApprovals(openDialog: true) }
+            }
         case .finished(_, let message, _):
             finishQuietly()
             if let message { notices.toast(message, duration: 8) }
