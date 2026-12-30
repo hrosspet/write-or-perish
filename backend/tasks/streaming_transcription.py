@@ -1570,9 +1570,9 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
             return {'session_id': session_id, 'status': 'answered'}
         # Stop of a live conversation in which Loore has answered; only its
         # last words had to come from the recording.
-        closing, unheard = (
-            _stop_brings(live, parent_id) if live is not None and not gave_way
-            else (False, None))
+        closing, unheard = (_stop_brings(live, parent_id)
+                            if live is not None else (False, None))
+        closing = closing and not gave_way
         # Loore said during the call that it prepares a change at Stop.
         # (in what they heard: *parent_id* is still the place the page names).
         promised = live is not None and _is_change_promised(live[0], parent_id)
@@ -1771,6 +1771,8 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
             if chunk.error == LET_GO:
                 chunk.status = 'completed'
         db.session.commit()
+        # A piece that the page has announced never came.
+        is_incomplete = len(chunks) < (total_chunks or 0)
         chunks = [c for c in chunks if c.error != LET_GO]
 
         completed_chunks = [c for c in chunks if c.status == 'completed']
@@ -1866,9 +1868,11 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                                    or untranscribed else "")
                 no_text, should_chain, untranscribed_note = False, True, ""
             elif is_owed and not chunks:
-                # All of its sound was answered before.
+                # All of its sound that is here was answered before.
                 _reply_without_a_recording(
-                    draft, live[0], parent_id, promised, closing)
+                    draft, live[0], parent_id, promised, closing,
+                    VOICE_REPLY_SKIPPED_NO_SOUND if is_incomplete else None)
+                _remove_sound_folder(user_id, session_id)
                 return {'session_id': session_id, 'status': 'completed'}
             elif is_owed:
                 # Answered all the same: the promise is kept, and Loore notes
@@ -1888,11 +1892,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
             draft.streaming_status = 'completed'
             draft.streaming_warning = VOICE_REPLY_SKIPPED_NO_SOUND
             db.session.commit()
-            shutil.rmtree(
-                storage_path(pathlib.Path(os.environ.get(
-                    "AUDIO_STORAGE_PATH", "data/audio")).resolve(),
-                    "drafts", user_id, session_id),
-                ignore_errors=True)
+            _remove_sound_folder(user_id, session_id)
         elif no_text:
             # Keep the recording (note + audio) as an entry, with no reply.
             # Chunks still pending when the wait ran out count as failed
@@ -2019,10 +2019,20 @@ def _stop_brings(live, parent_id):
         return False, None
 
 
-def _reply_without_a_recording(draft, call, parent_id, promised, closing):
+def _remove_sound_folder(user_id, session_id):
+    """The folder of a recording that holds no sound of its own."""
+    shutil.rmtree(
+        storage_path(pathlib.Path(os.environ.get(
+            "AUDIO_STORAGE_PATH", "data/audio")).resolve(),
+            "drafts", user_id, session_id),
+        ignore_errors=True)
+
+
+def _reply_without_a_recording(draft, call, parent_id, promised, closing,
+                               also_say=None):
     """Stop went to the recording, and that holds nothing any more: the reply
     stands under Loore's last answer, as when the page's own Stop asks for
-    it (routes/call)."""
+    it (routes/call). *also_say*: the draft's warning beside it."""
     from backend.models import Node, User
     from backend.utils.live_call_closing import below_closing
     from backend.utils.live_call_turns import start_reply
@@ -2031,11 +2041,11 @@ def _reply_without_a_recording(draft, call, parent_id, promised, closing):
         call, db.session.get(User, call.user_id), place, final=True,
         promised=promised, closing=closing)
     if refused is not None and closing and not promised:
-        _close_quietly(draft, place.id)
+        _close_quietly(draft, place.id, also_say)
         return
     draft.llm_node_id = reply_id
     draft.streaming_status = 'completed'
-    draft.streaming_warning = None if refused is None else str(
+    draft.streaming_warning = also_say if refused is None else str(
         refused[0].get("message") or refused[0].get("error"))
     db.session.commit()
     if closing and refused is None:

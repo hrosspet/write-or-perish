@@ -3,11 +3,13 @@ is left of it: the real Voice finalize puts its words into the entry they
 were said in, and the task after Stop keeps its sound
 (utils/call_recording, tasks/call_recording)."""
 import importlib
+import itertools
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -222,6 +224,25 @@ def test_a_promise_while_the_sound_is_still_the_entrys(
     assert queued["promised"] is True
 
 
+@pytest.mark.parametrize("promise", [False, True])
+def test_the_last_piece_never_came(
+        st, alice, monkeypatch, promise):  # noqa: F811
+    """The page has announced one more than is here. Loore closes, and it is
+    said that no sound was received: nothing is lost without a word."""
+    call, entry, reply, root = _entry(alice, "Add milk to my list.")
+    if promise:
+        live_call.promise_change(reply.id)
+    _, total = _rest(alice, [], reply, let_go=4)
+    live_call.link_recording(SESSION, call, None)
+    clock = MagicMock(wraps=time)
+    clock.monotonic.side_effect = itertools.count(0, 200)
+    clock.sleep = MagicMock()
+    monkeypatch.setattr(st, "time", clock)
+    draft = _finalize(st, alice, total + 1, reply)
+    assert call_recording.stop_fields(draft)["closing"] is True
+    assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_SOUND
+
+
 def _next_answer(alice, call, above, words, answer):
     """What they said after *above*, and the call's answer to it."""
     entry = _node(alice, above, content=words)
@@ -238,8 +259,9 @@ def _next_answer(alice, call, above, words, answer):
     return entry, reply
 
 
+@pytest.mark.parametrize("gave_way", [False, True])
 def test_a_promise_before_an_answer_that_nobody_heard(
-        st, alice):  # noqa: F811
+        st, alice, gave_way):  # noqa: F811
     """The change is prepared all the same, and the model is told which
     answer they have not heard."""
     call, entry, reply, root = _entry(alice, "Add milk to my list.")
@@ -248,8 +270,9 @@ def test_a_promise_before_an_answer_that_nobody_heard(
         alice, call, reply, "Is it cold?", "It is, a little.")
     _, total = _rest(alice, ["Is it cold?"])
     live_call.link_recording(SESSION, call, second.id)
-    told = call_recording.stop_fields(_finalize(st, alice, total, reply))
-    assert told["closing"] is True
+    told = call_recording.stop_fields(
+        _finalize(st, alice, total, reply, gave_way=gave_way))
+    assert ("closing" in told) is not gave_way
     assert db_get(told["llm_node_id"]).parent_id == unheard.id
     assert db_get(unheard.id).heard_chars == 0
     queued = st._fake_llm.generate_llm_response.si.call_args.kwargs
