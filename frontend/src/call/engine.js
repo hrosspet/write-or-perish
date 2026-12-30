@@ -675,7 +675,8 @@ export function createEngine({
     entry.posting = {
       key, segments: [], words: new Map(), trouble: false, missing: false,
     };
-    Object.assign(ending, { key, sentAt: now, isEmpty: true });
+    // A promised change is waited for as words are.
+    Object.assign(ending, { key, sentAt: now, isEmpty: !promised });
     command('turn', {
       key, text: '', parentId, replaces: null, silent: false, segments: [], missing: false,
       pausedAt: quietSince(), final: true, promised, after: null,

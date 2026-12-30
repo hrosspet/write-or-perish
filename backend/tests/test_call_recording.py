@@ -135,14 +135,24 @@ def test_what_came_after_the_last_answer(st, alice):  # noqa: F811
     assert _db.session.get(Node, draft.llm_node_id).parent_id == new.id
 
 
-def test_nothing_recorded_after_the_last_answer(st, alice):  # noqa: F811
+@pytest.mark.parametrize("gave_way", [False, True])
+def test_nothing_recorded_after_the_last_answer(
+        st, alice, gave_way):  # noqa: F811
+    """There is nothing to answer. When live ran until Stop, Loore closes the
+    conversation; else the page is told that there was no sound."""
     call, entry, reply, root = _entry(alice, "I was at the river.")
     _, total = _rest(alice, [], reply, let_go=4)
     live_call.link_recording(SESSION, call, None)
-    draft = _finalize(st, alice, total, reply)
-    assert not Node.query.filter_by(parent_id=reply.id).count()
-    assert draft.llm_node_id is None
-    assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_SOUND
+    draft = _finalize(st, alice, total, reply, gave_way=gave_way)
+    assert [n.id for n in _entries(alice)] == [entry.id]
+    if gave_way:
+        assert draft.llm_node_id is None
+        assert draft.streaming_warning == st.VOICE_REPLY_SKIPPED_NO_SOUND
+    else:
+        told = call_recording.stop_fields(draft)
+        assert told["closing"] is True and told["user_node_id"] == reply.id
+        assert db_get(told["llm_node_id"]).parent_id == reply.id
+        assert draft.streaming_warning is None
 
 
 @pytest.mark.parametrize("texts", [[""], ["", ""]])
@@ -173,6 +183,131 @@ def test_a_promised_change_is_prepared(st, alice, texts):  # noqa: F811
     assert _db.session.get(Node, draft.llm_node_id).parent_id == new.id
     queued = st._fake_llm.generate_llm_response.si.call_args
     assert queued.kwargs["promised"] is True
+    assert draft.streaming_warning is None
+
+
+@pytest.mark.parametrize("gave_way", [False, True])
+def test_a_promise_when_nothing_is_left_of_the_recording(
+        st, alice, gave_way):  # noqa: F811
+    """All of its sound was answered before: no entry is made of nothing."""
+    call, entry, reply, root = _entry(alice, "Add milk to my list.")
+    live_call.promise_change(reply.id)
+    _, total = _rest(alice, [], reply, let_go=4)
+    live_call.link_recording(SESSION, call, None)
+    draft = _finalize(st, alice, total, reply, gave_way=gave_way)
+    told = call_recording.stop_fields(draft)
+    assert db_get(told["llm_node_id"]).parent_id == reply.id
+    assert ("closing" in told) is not gave_way
+    assert [n.id for n in _entries(alice)] == [entry.id]
+    assert draft.streaming_warning is None
+    queued = st._fake_llm.generate_llm_response.apply_async.call_args.kwargs
+    assert queued["kwargs"]["promised"] is True
+
+
+@pytest.mark.parametrize("texts", [["Add milk to my list."], [""]])
+def test_a_promise_while_the_sound_is_still_the_entrys(
+        st, alice, texts):  # noqa: F811
+    """The line was gone before the server knew that the answer was heard.
+    The change is prepared under that answer."""
+    call, entry, reply, root = _entry(alice, "Add milk to my list.")
+    live_call.promise_change(reply.id)
+    _, total = _rest(alice, texts)
+    live_call.link_recording(SESSION, call, entry.id)
+    draft = _finalize(st, alice, total, reply)
+    told = call_recording.stop_fields(draft)
+    assert db_get(told["llm_node_id"]).parent_id == reply.id
+    assert told["closing"] is True
+    assert [n.id for n in _entries(alice)] == [entry.id]
+    queued = st._fake_llm.generate_llm_response.si.call_args.kwargs
+    assert queued["promised"] is True
+
+
+def _next_answer(alice, call, above, words, answer):
+    """What they said after *above*, and the call's answer to it."""
+    entry = _node(alice, above, content=words)
+    entry.started_from = live_call.call_mark(call)
+    entry.created_at = datetime.utcnow()
+    reply = Node(user_id=alice.id, human_owner_id=alice.id, node_type="llm",
+                 parent_id=entry.id, llm_model="gpt-5",
+                 llm_task_status="completed", privacy_level="private",
+                 ai_usage="chat", tool_calls_meta=json.dumps(
+                     [{"name": live_call.CALL_MARKER, "call": call.id}]))
+    reply.set_content(answer)
+    _db.session.add(reply)
+    _db.session.commit()
+    return entry, reply
+
+
+def test_a_promise_before_an_answer_that_nobody_heard(
+        st, alice):  # noqa: F811
+    """The change is prepared all the same, and the model is told which
+    answer they have not heard."""
+    call, entry, reply, root = _entry(alice, "Add milk to my list.")
+    live_call.promise_change(reply.id)
+    second, unheard = _next_answer(
+        alice, call, reply, "Is it cold?", "It is, a little.")
+    _, total = _rest(alice, ["Is it cold?"])
+    live_call.link_recording(SESSION, call, second.id)
+    told = call_recording.stop_fields(_finalize(st, alice, total, reply))
+    assert told["closing"] is True
+    assert db_get(told["llm_node_id"]).parent_id == unheard.id
+    assert db_get(unheard.id).heard_chars == 0
+    queued = st._fake_llm.generate_llm_response.si.call_args.kwargs
+    assert queued["promised"] is True
+
+
+class TestAnAnswerInTwoSteps:
+    """Loore's last answer has looked something up. The page knows it by its
+    first step, "(looking that up…)": what follows stands under the answer
+    itself, so that the model reads it."""
+
+    def _looked_up(self, alice):
+        call, entry, reply, root = _entry(alice, "What did I plan?")
+        last = Node(
+            user_id=alice.id, human_owner_id=alice.id, node_type="llm",
+            parent_id=reply.id, llm_model="gpt-5",
+            llm_task_status="completed", privacy_level="private",
+            ai_usage="chat", tool_calls_meta=reply.tool_calls_meta)
+        last.set_content("A walk by the river.")
+        _db.session.add(last)
+        _db.session.flush()
+        reply.continuation_node_id = last.id
+        _db.session.commit()
+        return call, entry, reply, last
+
+    @pytest.mark.parametrize("gave_way", [False, True])
+    @pytest.mark.parametrize("text, is_linked", [
+        ("Then I will.", False),
+        ("What did I plan? Then I will do that on Sunday.", True)])
+    def test_an_entry(
+            self, st, alice, gave_way, text, is_linked):  # noqa: F811
+        call, entry, reply, last = self._looked_up(alice)
+        _, total = _rest(alice, [text], reply, let_go=0 if is_linked else 4)
+        live_call.link_recording(
+            SESSION, call, entry.id if is_linked else None)
+        told = call_recording.stop_fields(
+            _finalize(st, alice, total, reply, gave_way=gave_way))
+        assert db_get(told["user_node_id"]).parent_id == last.id
+        assert ("closing" in told) is not gave_way
+
+    @pytest.mark.parametrize("texts", [["What did I plan?"], [""], []])
+    def test_a_closing_turn(self, st, alice, texts):  # noqa: F811
+        """Also one that has no entry of its own above it."""
+        call, entry, reply, last = self._looked_up(alice)
+        _, total = _rest(alice, texts, let_go=0 if texts else 2)
+        live_call.link_recording(SESSION, call, entry.id if texts else None)
+        told = call_recording.stop_fields(
+            _finalize(st, alice, total, reply))
+        assert told["closing"] is True
+        assert db_get(told["llm_node_id"]).parent_id == last.id
+
+    def test_a_recording_after_the_conversation(self, st, alice):  # noqa
+        """Live was not to be had for it."""
+        call, entry, reply, last = self._looked_up(alice)
+        _, total = _rest(alice, ["One more thing."])
+        told = call_recording.stop_fields(
+            _finalize(st, alice, total, reply))
+        assert db_get(told["user_node_id"]).parent_id == last.id
 
 
 class TestTheClosingTurn:
@@ -244,17 +379,8 @@ class TestTheClosingTurn:
         wait for; with new words Loore closes the conversation, and knows
         both."""
         call, entry, reply, root = _entry(alice, "I had a free evening.")
-        second = _node(alice, reply, content="I was at the river.")
-        second.started_from = live_call.call_mark(call)
-        unheard = Node(
-            user_id=alice.id, human_owner_id=alice.id, node_type="llm",
-            parent_id=second.id, llm_model="gpt-5",
-            llm_task_status="completed", privacy_level="private",
-            ai_usage="chat", tool_calls_meta=json.dumps(
-                [{"name": live_call.CALL_MARKER, "call": call.id}]))
-        unheard.set_content("How was it?")
-        _db.session.add(unheard)
-        _db.session.commit()
+        second, unheard = _next_answer(
+            alice, call, reply, "I was at the river.", "How was it?")
         _, total = _rest(alice, ["I was at the river." + more])
         live_call.link_recording(SESSION, call, second.id)
         told = call_recording.stop_fields(_finalize(st, alice, total, reply))

@@ -186,6 +186,29 @@ test('no answer to that Stop, or a refusal: nobody waits for it', () => {
     .toMatchObject([{ type: 'finish', reason: 'stopped' }]);
 });
 
+test('the same, but Loore has promised a change: the recording has to ask for it', () => {
+  const c = call();
+  untilHeard(c);
+  c.say(2, 'Put the letter on my list.');
+  c.wait(1000);
+  c.send('answered', { key: 'm2', entryId: 21, replyId: 22 });
+  c.send('text', { replyId: 22, text: 'I will prepare it at Stop.', atStop: true });
+  c.send('part', {
+    replyId: 22, index: 0, url: '/p0', seconds: 2, text: 'I will prepare it at Stop.',
+  });
+  c.send('sounding', { replyId: 22 });
+  c.send('done', { replyId: 22, atStop: true });
+  c.wait(2000);
+  c.send('heard', { replyId: 22, index: 0 });
+  c.wait(1000);
+  expect(c.send('stop')).toMatchObject([{ type: 'turn', text: '', promised: true }]);
+  c.send('trouble', { key: 'm3' });
+  expect(c.wait(7000)).toEqual([]);
+  expect(c.wait(1200)).toEqual([{
+    type: 'over', reason: 'recording', why: 'finalize', parentId: 22,
+  }]);
+});
+
 // The two ways in which Stop is the recording's. Only the first one is closed
 // by Loore: in the second the page has said that Loore answers after Stop, and
 // the finalize carries gave_way.

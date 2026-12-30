@@ -218,6 +218,17 @@ test.each([
   expect(given.onLLMComplete).toHaveBeenCalledTimes(1);
 });
 
+test('the page listens for its speech, and there are no words after all', async () => {
+  await recording();
+  isOver(CLOSED);
+  answers({ status: 'processing', tts_streaming: true });
+  expect(mockSpeech.enabled).toBe(true);
+  answers({ status: 'completed', aloud: false, content: '(updating your memory…)' });
+  await flush();
+  expect(mockSpeech.enabled).toBe(false);
+  expect(mockAudio.setGeneratingTTS).toHaveBeenLastCalledWith(false);
+});
+
 test('Record before its voice has begun: it stays silent, and the conversation goes under it', async () => {
   await recording();
   isOver(CLOSED);
@@ -323,6 +334,10 @@ test('the same, left out, and a sound without words is said', async () => {
   expect(session().getThreadParentId()).toBe(13);
   expect(mockAddToast).toHaveBeenCalledWith('No words.', 8000);
   expect(given.onEntrySaved).toHaveBeenLastCalledWith({ noText: true, warning: true });
+  // Then Glean is offered again.
+  expect(given.onLiveOver).toHaveBeenLastCalledWith({ reason: 'closed', node: 13 });
+  expect(given.onLiveOver.mock.invocationCallOrder[0])
+    .toBeGreaterThan(given.onEntrySaved.mock.invocationCallOrder[0]);
   expect(urls()).toEqual(['/call/start']);
 });
 

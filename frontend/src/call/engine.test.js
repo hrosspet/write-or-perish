@@ -1739,12 +1739,25 @@ describe('a change they ask for is prepared at Stop', () => {
     expect(c.last('turn')).toMatchObject({ final: true, promised: true });
   });
 
-  test('it is refused: they are done all the same', () => {
+  test('there is none to prepare: said so', () => {
     const c = promise();
     c.send('heard', { replyId: 12, index: 0 });
     c.send('stop');
     c.send('refused', { key: c.last('turn').key, message: 'Limit reached.', ends: true });
-    expect(c.last('finish')).toMatchObject({ reason: 'stopped', text: null });
+    expect(c.last('over')).toMatchObject({ reason: 'refused', message: 'Limit reached.' });
+  });
+
+  test('the server does not answer: the recording\'s way to it is used, as for words', () => {
+    const c = promise();
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('stop');
+    c.send('trouble', { key: c.last('turn').key });
+    c.wait(RULES.STOP_TROUBLE_MS - 200);
+    expect(['over', 'finish'].map(c.count)).toEqual([0, 0]);
+    c.wait(300);
+    expect(c.last('over')).toEqual({
+      type: 'over', reason: 'recording', why: 'finalize', parentId: 12,
+    });
   });
 });
 

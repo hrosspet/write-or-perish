@@ -591,7 +591,7 @@ class ClosingGate:
             return "", ""
         known = _NOTHING_RE.sub("", without_marker(begun)).lstrip()
         if not over and not self._shown and (
-                "nothing to add.".startswith(start)
+                "nothing to add.".startswith(start.rstrip())
                 or start.startswith("[") and _is_stamp_prefix(start)):
             return "", ""
         # Spaces wait too: with a mark behind them they are left out.

@@ -571,14 +571,15 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     onComplete: async (data) => {
       const turn = turnRef.current;
       if (data.closing) {
-        closeConversation({
-          replyId: data.llmNodeId, placeId: data.userNodeId || threadParentIdRef.current, aloud: data.aloud,
-        });
+        // First, because it holds Glean back until the conversation is over.
         if (onEntrySavedRef.current) {
           onEntrySavedRef.current(data.warning ? {
             noText: (data.content || '').trimStart().startsWith('*Note:'), warning: true,
           } : undefined);
         }
+        closeConversation({
+          replyId: data.llmNodeId, placeId: data.userNodeId || threadParentIdRef.current, aloud: data.aloud,
+        });
         // Something was kept without its words.
         if (data.warning) addToast(data.warning, 8000);
         return;
@@ -782,6 +783,11 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         aloud: llmData.aloud,
         meta: llmData.tool_calls_meta || null,
       });
+      // It has no words after all: no speech is waited for.
+      if (!closingRef.current.view().plays) {
+        setTtsGenerating(false);
+        latestAudioRef.current.setGeneratingTTS(false);
+      }
     } else if (llmError) tellClosing({ type: 'lost' });
   }, [llmNodeId, llmData, llmStatus, llmError, tellClosing]);
   // Node whose failure was already handled: the effect below re-runs on
@@ -1495,8 +1501,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       setIsStopping(false);
       if (how.node) goOnUnder(how.node);
       if (how.closing) {
-        closeConversation({ replyId: how.replyId, placeId: how.node, aloud: how.aloud });
         if (how.entryId && onEntrySavedRef.current) onEntrySavedRef.current();
+        closeConversation({ replyId: how.replyId, placeId: how.node, aloud: how.aloud });
         if (how.why === 'quiet') addToast(NOBODY_SPOKE_TEXT, 8000);
         return;
       }

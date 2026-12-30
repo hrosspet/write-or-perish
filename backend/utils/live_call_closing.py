@@ -203,17 +203,25 @@ def place_below(place, user_id):
 
 
 def remembered_place(node_id, user_id):
-    """*node_id*, or the place that is there instead of it, when it was a
-    closing turn that had nothing to say. As a request names it: anything
-    that is no id comes back as it is."""
+    """*node_id*, or the place that is meant by it: what a closing turn that
+    had nothing to say stood under; the last step with words of an answer in
+    a live conversation, which an app knows by its first step. As a request
+    names it: anything that is no id comes back as it is."""
     try:
         known = int(node_id)
     except (TypeError, ValueError):
         return node_id
-    if (isinstance(node_id, bool) or not 0 < known < 2 ** 63
-            or db.session.get(Node, known) is not None):
+    if isinstance(node_id, bool) or not 0 < known < 2 ** 63:
         return node_id
-    return place_of_gone(known, user_id) or node_id
+    node = db.session.get(Node, known)
+    if node is None:
+        return place_of_gone(known, user_id) or node_id
+    if (node.continuation_node_id is not None and node.deleted_at is None
+            and node.human_owner_id == user_id
+            and call_of_reply(node) is not None):
+        said = last_said(reply_nodes(known, user_id))
+        return said.id if said is not None else node_id
+    return node_id
 
 
 def without_unwritten(node_chain):

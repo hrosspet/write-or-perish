@@ -288,6 +288,7 @@ class TestItsText:
         ("[nothing to add]\n\nI'll note it.", "", ""),
         ("[at stop] Sleep well.", "Sleep well.", "Sleep well."),
         ("Nothing to add but thanks.",) * 3,
+        ("Nothing to add.\n", "", ""),
         ("Sleep well.\n\n### New Tasks\n- milk\n\nBye.",
          "Sleep well.\n\n### New Tasks\n- milk\n\nBye.", "Sleep well."),
         ("Sleep well.\n:::share\nx\n:::", "Sleep well.\n:::share\nx\n:::",

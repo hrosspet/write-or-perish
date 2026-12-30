@@ -17,10 +17,9 @@ from backend.extensions import db
 from backend.models import Node
 from backend.utils import voice_timing
 from backend.utils.live_call import (
-    CALL_MARKER, alive_place, call_key, call_mark, call_of_reply,
-    remember_words, remove_reply, replace_text,
+    CALL_MARKER, alive_place, call_key, call_mark, call_of_reply, last_said,
+    remember_words, remove_reply, replace_text, reply_nodes,
 )
-
 from backend.utils.live_call_closing import new_mark, place_below
 
 logger = logging.getLogger(__name__)
@@ -356,13 +355,15 @@ def words_of_recording(session_id, transcript, user):
     answered = reply_under(entry, call)
     if answered is not None:
         reply = db.session.get(Node, answered)
+        # An answer that has looked something up has two nodes or more.
+        last = last_said(reply_nodes(answered, user.id)) or reply
         new = transcript and new_words(
             entry.get_content() or "", transcript).strip()
         if reply.llm_task_status != "failed" and not new:
             return entry, answered
         if reply.llm_task_status == "completed":
             # Most likely heard: it stays, and they went on after it.
-            return new_entry(call, user, new, reply), None
+            return new_entry(call, user, new, last), None
     if not transcript and answered is None:
         return entry, None
     return go_on_with(entry, call, user,

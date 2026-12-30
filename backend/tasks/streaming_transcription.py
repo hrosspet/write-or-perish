@@ -1573,6 +1573,9 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         closing, unheard = (
             _stop_brings(live, parent_id) if live is not None and not gave_way
             else (False, None))
+        # Loore said during the call that it prepares a change at Stop.
+        # (in what they heard: *parent_id* is still the place the page names).
+        promised = live is not None and _is_change_promised(live[0], parent_id)
         if live is not None and live[1] is not None:
             parent_id = live[1].parent_id
 
@@ -1852,23 +1855,26 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         # nothing) to the model.
         no_text = (user_id and model and label == 'Voice'
                    and not full_transcript.strip())
-        # Loore said during the call that it prepares a change at Stop.
-        promised = live is not None and _is_change_promised(live[0], parent_id)
         also_say = None
         if no_text and live is not None:
             from backend.utils.live_call_closing import has_tools
+            is_owed = promised or closing and has_tools(parent_id, user_id)
             if (_live_entry(session_id, user_id) or live)[1] is not None:
                 # Its entry has words already, written down live: they are
                 # answered, with a note of what could not be.
                 full_transcript = (final_content if failed_chunks
                                    or untranscribed else "")
                 no_text, should_chain, untranscribed_note = False, True, ""
-            elif chunks and (promised or closing
-                             and has_tools(parent_id, user_id)):
+            elif is_owed and not chunks:
+                # All of its sound was answered before.
+                _reply_without_a_recording(
+                    draft, live[0], parent_id, promised, closing)
+                return {'session_id': session_id, 'status': 'completed'}
+            elif is_owed:
                 # Answered all the same: the promise is kept, and Loore notes
                 # down what was said before.
                 also_say = (
-                    None if promised and not closing
+                    None if promised
                     else VOICE_REPLY_SKIPPED_NOT_TRANSCRIBED
                     if failed_chunks or untranscribed
                     else VOICE_REPLY_SKIPPED_NO_WORDS)
@@ -1993,22 +1999,47 @@ def _stop_brings(live, parent_id):
     one. An answer that never reached them is no answer of Loore's yet: they
     get it now. Never in the way of a recording."""
     from backend.models import Node
+    from backend.utils.live_call import last_said, reply_nodes
     from backend.utils.live_call_closing import is_closing
     from backend.utils.live_call_turns import reply_under
     call, entry = live
     try:
         place = db.session.get(Node, parent_id) if parent_id else None
         answer_id = reply_under(entry, call) if entry is not None else None
-        answer = db.session.get(Node, answer_id) if answer_id else None
-        if answer is not None and answer.heard_chars:
-            place = answer
-        unheard = (answer_id if answer is not None
-                   and (place is None or place.id != answer_id) else None)
+        answer = reply_nodes(answer_id, call.user_id) if answer_id else []
+        if any(node.heard_chars for node in answer):
+            place = last_said(answer) or answer[0]
+        unheard = (answer_id if answer
+                   and (place is None or place.id not in
+                        [node.id for node in answer]) else None)
         return is_closing(call, place), unheard
     except Exception:  # noqa: BLE001 - then it is the usual reply
         db.session.rollback()
         logger.exception("Whether Stop closes was not found out")
         return False, None
+
+
+def _reply_without_a_recording(draft, call, parent_id, promised, closing):
+    """Stop went to the recording, and that holds nothing any more: the reply
+    stands under Loore's last answer, as when the page's own Stop asks for
+    it (routes/call)."""
+    from backend.models import Node, User
+    from backend.utils.live_call_closing import below_closing
+    from backend.utils.live_call_turns import start_reply
+    place = below_closing(db.session.get(Node, parent_id), call.user_id)
+    reply_id, refused = start_reply(
+        call, db.session.get(User, call.user_id), place, final=True,
+        promised=promised, closing=closing)
+    if refused is not None and closing:
+        _close_quietly(draft, place.id)
+        return
+    draft.llm_node_id = reply_id
+    draft.streaming_status = 'completed'
+    draft.streaming_warning = None if refused is None else str(
+        refused[0].get("message") or refused[0].get("error"))
+    db.session.commit()
+    if closing:
+        _remember_closing(draft, reply_id, place.id)
 
 
 def _stop_was_answered(draft):
@@ -2151,7 +2182,8 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     *closing*: the reply is the closing turn of a live conversation
     (utils/live_call_closing). Where a reply would be refused it is left out
     without a word. *unheard*: the id of the answer that the person has not
-    heard: when nothing more was said, it is the reply. *also_say*: the
+    heard: when nothing more was said, it is the reply, unless Loore has
+    *promised* a change before: then that is prepared. *also_say*: the
     draft's warning beside the reply (the recording held no words).
     """
     from backend.models import Node, User
@@ -2182,8 +2214,9 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     live_entry = _go_on_with_live_entry(session_id, transcript, user_id)
     answer = (db.session.get(Node, live_entry[1])
               if live_entry is not None and live_entry[1] else None)
-    if answer is not None and (answer.id == unheard or not (
-            closing and has_tools(answer.id, user_id))):
+    if answer is not None and not promised and (
+            answer.id == unheard or not (
+                closing and has_tools(answer.id, user_id))):
         # Nothing was said that Loore has not answered: that answer.
         move_session_audio_to_node(draft, live_entry[0], logger, root=(
             pathlib.Path(os.environ.get(
@@ -2265,7 +2298,15 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
                 else user_node)
     if answer is not None:
         # Nothing new was said: the closing turn stands under that answer.
-        tip_node = answer
+        from backend.utils.live_call import (
+            last_said, reply_nodes, stop_reply)
+        if answer.id == unheard:
+            # What Loore has promised before comes now, and this answer was
+            # not heard: the model is told so, and the thread shows it.
+            tip_node = db.session.get(
+                Node, stop_reply(answer.id, user_id, 0, ended=True))
+        else:
+            tip_node = last_said(reply_nodes(answer.id, user_id)) or answer
 
     # Move streaming audio and transcript-chunk rows to the user node.
     # Unlike attach_streaming_audio_to_node this does NOT delete the draft
