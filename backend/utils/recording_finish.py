@@ -203,8 +203,8 @@ class Look:
 
 def asked(draft, **job):
     """Keep what the Stop of *draft* asked for: the finalize task's
-    ``label``, ``parent_id``, ``model``, ``client`` and ``entry``. The
-    caller commits."""
+    ``label``, ``parent_id``, ``model``, ``client``, ``entry`` and
+    ``gave_way``. The caller commits."""
     now = datetime.utcnow()
     draft.streaming_finish = {
         **job, "stopped_at": now.replace(tzinfo=timezone.utc).timestamp(),
@@ -303,6 +303,7 @@ def next_run(draft_id):
         "total_chunks": draft.streaming_total_chunks,
         **{name: job.get(name) for name in (
             "label", "parent_id", "model", "client", "entry")},
+        "gave_way": bool(job.get("gave_way")),
         "carried": {
             "run": job.get("runs", 0),
             "wait": {"since": job["stopped_at"]},

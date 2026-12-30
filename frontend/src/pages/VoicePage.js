@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
 import { useLocation, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
+import ClosingTurn from '../call/ClosingTurn';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
@@ -241,9 +242,12 @@ function ThreadLimitActions({ threadId, onNewThread }) {
 // thread. The way on is a new thread (*onNewThread*: a fresh Voice
 // session). Same text as the server's refusal and the iPhone app.
 // *footer*: shown under the buttons (a change still waiting's line).
-export function VoiceThreadTooLong({ threadId, onNewThread, message, footer = null }) {
+export function VoiceThreadTooLong({
+  threadId, onNewThread, message, footer = null, above = null,
+}) {
   return (
     <div style={containerStyle}>
+      {above}
       <p style={{
         fontFamily: 'var(--serif)',
         fontStyle: 'italic',
@@ -274,12 +278,14 @@ export function VoiceThreadTooLong({ threadId, onNewThread, message, footer = nu
   );
 }
 
-export function VoiceNeedsAi({ scope, threadId, onNewThread, limitMessage, footer = null }) {
+export function VoiceNeedsAi({
+  scope, threadId, onNewThread, limitMessage, footer = null, above = null,
+}) {
   if (scope === 'too_long') {
     return (
       <VoiceThreadTooLong
         threadId={threadId} onNewThread={onNewThread} message={limitMessage}
-        footer={footer}
+        footer={footer} above={above}
       />
     );
   }
@@ -624,6 +630,7 @@ function VoiceSession({
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
     handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId, liveCall,
+    closing,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -949,6 +956,11 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
+  // Loore's closing turn after a live conversation: beside Record while it is
+  // made, and its words when they are there.
+  const isClosing = !!closing && (closing.line || !!closing.text);
+  const closingTurn = isClosing ? <ClosingTurn closing={closing} /> : null;
+
   const startRecording = () => {
     // Block before any recording starts — a long recording stopped
     // only at the end would be lost work (issue #85).
@@ -964,7 +976,9 @@ function VoiceSession({
       notifySubscriptionRequired();
       return;
     }
-    handleStart();
+    // It leaves the closing turn to itself, too.
+    if (isClosing) handleContinue(voiceReset);
+    else handleStart();
   };
   // The press was on their Home page: this screen is its answer.
   useEffect(() => {
@@ -1038,6 +1052,7 @@ function VoiceSession({
   if (reflectionClosed && phase === 'ready') {
     return (
       <div style={containerStyle}>
+        {closingTurn}
         <FirstReflectionClosed
           readPath={`/node/${getThreadParentId?.() || threadId}`}
           style={{ margin: '0 auto' }}
@@ -1055,6 +1070,7 @@ function VoiceSession({
           onNewThread={onNewThread}
           limitMessage={limitMessage}
           footer={waitingLine}
+          above={closingTurn}
         />
         {approvalDialog}
       </>
@@ -1088,7 +1104,8 @@ function VoiceSession({
     return (
       <div style={containerStyle}>
         {textModeButton}
-        {question && <p style={{
+        {phase === 'ready' && closingTurn}
+        {question && !(phase === 'ready' && isClosing) && <p style={{
           fontFamily: 'var(--serif)',
           fontStyle: 'italic',
           fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
@@ -1217,6 +1234,17 @@ function VoiceSession({
 
         {phase === 'ready' && waitingLine}
 
+        {phase === 'ready' && isClosing && (
+          <ProposalInline
+            size="roomy"
+            content={llmContent}
+            nodeId={lastLlmNodeIdRef.current}
+            toolCallsMeta={toolCallsMeta}
+            onContentChange={setLlmContent}
+            onError={(msg, ms) => addToast(msg, ms)}
+          />
+        )}
+
         {phase === 'ready' && gleanButton}
 
         {phase === 'recording' && (
@@ -1319,6 +1347,7 @@ function VoiceSession({
       position: 'relative',
     }}>
       {textModeButton}
+      {closingTurn}
       <EcgAnimation
         active={audio.isPlaying}
         dim={!audio.isPlaying}

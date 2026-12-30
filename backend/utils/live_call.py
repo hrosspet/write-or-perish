@@ -9,12 +9,15 @@ settings: utils/live_call_reply). What the call itself has to remember is
 in Redis, ids and marks only, never a word that was said:
 
 - ``loore:call:<call>``: the newest entry and its reply (what ``replaces``
-  may touch), and the answers already given, by request key;
+  may touch), the answers already given, by request key, whether they asked
+  Loore only to listen, and whether Stop has brought the closing turn;
 - ``loore:call:words:<entry>``: which text the call wrote last, as a keyed
   digest that says nothing without the server's secret (``words_now``);
 - ``loore:call:stop:<reply>``: this reply is to stop;
 - ``loore:call:outcome:<reply>``: whose reply it was and why it is gone
   (listening, until_stop, removed);
+- ``loore:call:place:<reply>``: a closing turn that had nothing to say is
+  gone, and what is said next goes there (``place_of_gone``);
 - ``loore:call:promised:<reply>``: this reply told the person that Loore
   prepares a change when they press Stop;
 - ``loore:call:recording:<session>``: the entry a recording that runs along
@@ -220,6 +223,13 @@ class CallState:
     def __init__(self, call):
         self._key = f"loore:call:{call.id}"
 
+    @classmethod
+    def of(cls, call_id):
+        """The state of the call with this id."""
+        state = cls.__new__(cls)
+        state._key = f"loore:call:{call_id}"
+        return state
+
     def get(self, field):
         return _quietly("reading a call",
                         lambda r: _s(r.hget(self._key, field)))
@@ -316,6 +326,21 @@ def outcome_of(reply_id, user_id):
     owner, _, outcome = (_quietly("reading an outcome", lambda r: _s(r.get(
         f"loore:call:outcome:{reply_id}"))) or "").partition(":")
     return outcome if owner == str(int(user_id)) and outcome else None
+
+
+def remember_place(reply_id, user_id, place_id):
+    """The closing turn *reply_id* of *user_id* is about to be gone: a page
+    that was told of it goes on under *place_id*."""
+    _quietly("remembering a place", lambda r: r.set(
+        f"loore:call:place:{reply_id}", f"{int(user_id)}:{int(place_id)}",
+        ex=LINK_SECONDS))
+
+
+def place_of_gone(reply_id, user_id):
+    """The place remember_place kept for *user_id*, or None."""
+    owner, _, place = (_quietly("asking for a place", lambda r: _s(r.get(
+        f"loore:call:place:{reply_id}"))) or "").partition(":")
+    return int(place) if owner == str(int(user_id)) and place else None
 
 
 def promise_change(reply_id):
@@ -445,7 +470,8 @@ def stop_answer(call):
     if not key or key.startswith("rec:"):
         return None
     body, _ = state.answer(key) or ({}, None)
-    if body.get("reply_id") or (body.get("entry_id") and body.get("error")):
+    if body.get("reply_id") or (body.get("entry_id") and (
+            body.get("error") or body.get("closing"))):
         return body
     # The server was stopped before it noted its answer.
     from backend.utils.live_call_turns import call_entry, reply_under
@@ -1152,13 +1178,18 @@ def alive_place(node_id, user_id):
     - that node, or for a reply its last step with words;
     - its nearest living ancestor when it is gone (a reply that was
       removed, an entry deleted in another window), or a reply that failed
-      before it had a word.
+      before it had a word;
+    - what the closing turn of a conversation stood under, when that had
+      nothing to say and is gone without a row.
 
     Only in the person's own thread. Returns (node or None, known):
     *known* False when there is no such node of theirs, None with True
     when nothing of the thread is left."""
     from backend.utils.node_split import split_chain_tip
     node = db.session.get(Node, node_id)
+    if node is None:
+        place = place_of_gone(node_id, user_id)
+        node = db.session.get(Node, place) if place else None
     if node is None or node.human_owner_id != user_id:
         return None, False
     steps = 0

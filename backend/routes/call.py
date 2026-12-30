@@ -22,6 +22,10 @@ from backend.utils.live_call import (
     one_at_a_time, outcome_of, quiet_update, read_call, reply_nodes,
     stop_reply, was_said,
 )
+from backend.utils.live_call_closing import (
+    below_closing, closing_fields, closing_under, has_tools, is_closing,
+    is_leaf, remember_closing, remembered_place,
+)
 from backend.utils.live_call_stream import reply_events
 from backend.utils.live_call_turns import (
     WAITING_FOR_RECORDING, call_entry, expect_recording, go_on_with,
@@ -148,13 +152,14 @@ def start():
         return _say(NOT_FOUND)
     user, parent = _user(), None
     if node_id is not None:
+        node_id = remembered_place(node_id, user.id)
         node = db.session.get(Node, node_id)
         if node is None or node.human_owner_id != user.id:
             return _say(NOT_FOUND)
         if node.deleted_at is not None:
             return jsonify({"error": "This entry was deleted.",
                             "code": "entry_deleted"}), 410
-        parent = alive_place(node_id, user.id)[0]
+        parent = below_closing(alive_place(node_id, user.id)[0], user.id)
     refused = refusal(user, parent)
     if refused is not None:
         return _say(refused)
@@ -232,13 +237,23 @@ def secret():
 def turn():
     """The entry and the start of its reply: ``{entry_id, reply_id}``.
 
-    ``final`` true: the person pressed Stop. This one request saves what
-    was said and starts the usual Voice reply to all of it (usual effort,
-    every tool, proposals), which the page then follows as the one after a
-    recording; the call takes no other turn after it. ``after`` names the
-    key of a turn whose answer the page had not seen yet: this one goes on
-    with that turn's entry. ``promised``: Loore said it would prepare a
-    change at Stop; then a final turn may be without words.
+    ``final`` true: the person pressed Stop; sent at every Stop, also when
+    nothing is unanswered (``text`` empty then). This one request saves what
+    was said and starts the reply to Stop; the call takes no other turn after
+    it. The answer says which one with ``closing``:
+
+    - true: Loore has answered in this call. The reflection is done for the
+      person, and Loore makes its closing turn (utils/live_call_closing): the
+      page shows Record again, plays its words when they come (``aloud``),
+      and goes on under ``reply_id``. ``reply_id`` null: it is left out
+      (``code`` says why, e.g. the usage limit), which is no error.
+    - false: the usual Voice reply to all of it (usual effort, every tool,
+      proposals), which the page follows as the one after a recording; or,
+      with ``reply_id`` null, there is nothing to do.
+
+    ``after`` names the key of a turn whose answer the page had not seen yet:
+    this one goes on with that turn's entry. ``promised``: Loore said it would
+    prepare a change at Stop.
 
     ``session``: the recording that runs along (utils/call_recording). It
     belongs to this entry from now on; with ``final`` it is over.
@@ -287,7 +302,7 @@ def _turn(call, state, key, data, received):
                 and _has_tools(data.get("parent_id")))
     if len(text) > MAX_TURN_CHARS:
         return TOO_LONG
-    if not text and not recording and not promised:
+    if not text and not recording and not final:
         return {"error": "There are no words in this turn.",
                 "code": "empty"}, 400
     ended = state.get("final")
@@ -316,14 +331,16 @@ def _turn(call, state, key, data, received):
     elif not _goes_on(call, state, user, replaces):
         return LIVE_OVER
     if not text and not recording:
-        return _promised_reply(call, state, user, parent_id, session)
+        return _stop_without_words(call, state, user, data, parent_id,
+                                   session, promised)
     entry = call_entry(int(written), call) if written else None
     if entry is not None and not recording:
         # And its reply, when only the note of it is missing.
         started = reply_under(entry, call, final)
         if started is not None:
             state.put(entry=entry.id, reply=started)
-            return {"entry_id": entry.id, "reply_id": started}, 200
+            return {"entry_id": entry.id, "reply_id": started,
+                    **(_which(started) if final else {})}, 200
     if entry is None:
         entry, refused = _write(
             call, user, text or WAITING_FOR_RECORDING, parent_id, replaces,
@@ -346,18 +363,11 @@ def _turn(call, state, key, data, received):
 
 
 def _has_tools(node_id):
-    """Whether Loore can prepare a change in their thread of *node_id*: not
-    in a first reflection, before or after the free period's start."""
-    from backend.utils.session_helpers import chain_has_toolless_prompt
-    from backend.utils.thread_tree import thread_root_of
+    """live_call_closing.has_tools for a node id as sent."""
     try:
-        node_id = _id(node_id)
+        return has_tools(_id(node_id), current_user.id)
     except ValueError:
         return False
-    root_id = thread_root_of([node_id]).get(node_id) if node_id else None
-    root = db.session.get(Node, root_id) if root_id else None
-    return (root is None or root.human_owner_id != current_user.id
-            or not chain_has_toolless_prompt([root]))
 
 
 def _goes_on(call, state, user, replaces):
@@ -378,16 +388,42 @@ def _goes_on(call, state, user, replaces):
     return last == str(replaces) and again <= reflection_live.AGAIN_AFTER
 
 
+def _which(reply_id):
+    """live_call_closing.closing_fields of the reply to Stop."""
+    return closing_fields(db.session.get(Node, reply_id))
+
+
 def _final_reply(call, state, user, entry, session=None, marks=None,
                  promised=False):
-    """The usual Voice reply after Stop. The recording that ran along is
-    over with it, also when there can be no reply: what was said is in the
+    """The reply to Stop: the closing turn when Loore has answered in this
+    call, else the usual Voice reply. The recording that ran along is over
+    with it, also when there can be no reply: what was said is in the
     thread."""
     entry_id = entry.id
-    body, status = _reply(call, state, user, entry, False, marks, final=True,
-                          promised=promised)
+    closing = is_closing(call, entry)
+    body, status = _reply(call, state, user, entry, False,
+                          None if closing else marks, final=True,
+                          promised=promised, closing=closing)
+    body, status = _as_final(state, body, status, closing, entry_id,
+                             promised)
     _recording_over(session, user, entry_id, body)
     return body, status
+
+
+def _as_final(state, body, status, closing, place_id, promised):
+    """The answer to Stop. A closing turn that is refused (the usage limit,
+    a change that waits for approval, a thread that is too long) is left
+    out: the person is done, and what they said is saved. But when Loore has
+    *promised* them a change, they are told, as of any refused reply."""
+    if not closing or promised and status != 200:
+        return {**body, "closing": False}, status
+    remember_closing(
+        state, body.get("reply_id") if status == 200 else None, place_id)
+    if status == 200:
+        return {**body, **_which(body["reply_id"])}, status
+    return {"entry_id": body.get("entry_id"), "reply_id": None,
+            "closing": True,
+            "code": body.get("code") or body.get("error")}, 200
 
 
 def _recording_over(session, user, entry_id, body):
@@ -400,25 +436,53 @@ def _recording_over(session, user, entry_id, body):
         call_recording.end(draft, entry_id, body)
 
 
-def _promised_reply(call, state, user, parent_id, session):
-    """Stop, with nothing new said, after an answer that promised a change:
-    the reply that prepares it, under that answer."""
+def _stop_without_words(call, state, user, data, parent_id, session,
+                        promised):
+    """Stop, with nothing new said: the closing turn under Loore's last
+    answer. When there is none (no answer in this call yet, or a first
+    reflection, where Loore has no tools), nothing is made and the call is
+    over; but a change it *promised* is prepared in any case."""
+    charge_transcription(call, data.get("seconds"))
+    db.session.commit()
     place, known = (alive_place(parent_id, user.id)
                     if parent_id is not None else (None, False))
     if not known or place is None or not _in_its_thread(call, place):
-        return NOT_FOUND
-    started = reply_under(place, call, final=True)
-    if started is not None:
-        body, status = {"entry_id": None, "reply_id": started}, 200
-    else:
-        reply_id, refused = start_reply(call, user, place, final=True,
-                                        promised=True)
-        body, status = (({**refused[0], "reply_id": None}, refused[1])
-                        if refused is not None
-                        else ({"reply_id": reply_id}, 200))
-        body["entry_id"] = None
+        if promised or parent_id is not None and not known:
+            return NOT_FOUND
+        place = None
+    if place is not None:
+        there = closing_under(place, call)
+        started = (there.id if there is not None
+                   else reply_under(place, call, final=True) if promised
+                   else None)
+        if started is not None:
+            body = {"entry_id": None, "reply_id": started, **_which(started)}
+            _recording_over(session, user, None, body)
+            return body, 200
+    closing = (place is not None and _has_tools(place.id)
+               and is_closing(call, place))
+    # Written under in another window meanwhile: the conversation goes on
+    # there, and Loore's next turn knows all of it.
+    if not promised and not (closing and is_leaf(place)):
+        return _nothing_to_do(state, user, session)
+    reply_id, refused = start_reply(call, user, place, final=True,
+                                    promised=promised, closing=closing)
+    body, status = (({**refused[0], "reply_id": None}, refused[1])
+                    if refused is not None
+                    else ({"reply_id": reply_id}, 200))
+    body, status = _as_final(state, {**body, "entry_id": None}, status,
+                             closing, place.id if place is not None else None,
+                             promised)
     _recording_over(session, user, None, body)
     return body, status
+
+
+def _nothing_to_do(state, user, session):
+    draft = (call_recording.own_recording(session, user.id)
+             if session is not None else None)
+    if draft is not None:
+        _nothing_unsent(state, draft, user)
+    return {"entry_id": None, "reply_id": None, "closing": False}, 200
 
 
 def _write(call, user, text, parent_id, replaces, seconds, chars,
@@ -458,7 +522,7 @@ def _write(call, user, text, parent_id, replaces, seconds, chars,
 
 
 def _reply(call, state, user, entry, silent, marks=None, final=False,
-           promised=False):
+           promised=False, closing=False):
     from backend.utils import reflection_live
     entry_id = entry.id
     # Before the start of a free period: what follows this answer
@@ -466,7 +530,8 @@ def _reply(call, state, user, entry, silent, marks=None, final=False,
     then = None if final else reflection_live.after_this_answer(
         user, call, entry)
     reply_id, refused = start_reply(call, user, entry, silent, marks, final,
-                                    promised, then)
+                                    promised, then,
+                                    **({"closing": True} if closing else {}))
     if refused is not None:
         body, status = refused
         return {**body, "entry_id": entry_id, "reply_id": None}, status
@@ -860,6 +925,9 @@ def _is_under(entry, parent_id, user_id):
     places = {place.id if place is not None else None}
     if parent_id is not None:
         places |= {node.id for node in reply_nodes(parent_id, user_id)}
+        # Under the closing text of the conversation before.
+        below = below_closing(place, user_id)
+        places.add(below.id if below is not None else None)
     above = db.session.get(Node, entry.parent_id) if entry.parent_id else None
     return above is not None and (
         above.id in places

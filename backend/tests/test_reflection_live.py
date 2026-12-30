@@ -378,17 +378,17 @@ class TestLiveTime:
 
 def test_no_change_is_prepared_there(live):
     """It has no tools (Peter, 2026-12-29): Stop with nothing new said
-    starts no reply, whatever the page sends, and the call goes on."""
+    starts no reply, whatever the page sends."""
     mara, root, opening = _held()
     call, token = _call(mara, root)
     entry, reply = _said(mara, opening, call)
     response = _client(live, mara).post("/api/call/turn", json={
         "call_id": token, "final": True, "promised": True, "text": "",
         "parent_id": reply.id, "key": "k1"})
-    assert response.status_code == 400, response.get_json()
-    assert response.get_json()["code"] == "empty"
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json() == {
+        "entry_id": None, "reply_id": None, "closing": False}
     assert Node.query.filter_by(parent_id=reply.id).count() == 0
-    assert not live_call.CallState(call).get("final")
 
 
 def test_a_conversation_through_the_app(live, monkeypatch):

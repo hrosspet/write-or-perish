@@ -49,11 +49,13 @@ from backend.utils.session_helpers import (
     strip_agentic_prompts,
 )
 from backend.utils.timefmt import local_stamp, strip_edge_timestamps
+from backend.utils.interrupted import was_stopped
+from backend.utils.live_call_closing import ClosingReply, without_unwritten
 from backend.utils.live_call_reply import (
     CALL_MODE, CallReply, CallStopped, call_effort, call_tools,
 )
 from backend.utils.live_call_text import (
-    PROMISED_LINE, SILENCE_LINE, with_heard_line, without_marker,
+    PROMISED_LINE, SILENCE_LINE, end_note, with_heard_line, without_marker,
 )
 from backend.utils import language_marks
 from backend.utils.llm_stream import ReplyStream
@@ -457,16 +459,17 @@ def _raise_for_account_failure(exc, provider, model=None, model_call=True,
                   api_key=api_key)
 
 
-def _start_voice_tts_stream(llm_node, user_id, source_mode, call=None):
+def _start_voice_tts_stream(llm_node, user_id, source_mode, call=None,
+                            at_once=False):
     """A voice turn's live TTS worker (#367), or None when the reply isn't
     spoken while it is written (not voice, STREAMING_VOICE_TTS off, no TTS
     key). Marks the node's TTS 'processing' first — the SSE the browser
     opens for it refuses otherwise — and the batch path then leaves the
     node alone. *call*: a live call's reply (CallReply), which is always
-    spoken while it is written."""
+    spoken while it is written; *at_once*: so is its closing turn."""
     from backend.utils.privacy import speech_allowed
     if (source_mode != "voice"
-            or not (call is not None
+            or not (call is not None or at_once
                     or flask_app.config.get("STREAMING_VOICE_TTS"))
             or llm_node.audio_tts_url
             or not speech_allowed(llm_node, User.query.get(user_id))):
@@ -1990,6 +1993,14 @@ def _join_natural(items):
     if len(items) <= 1:
         return "".join(items)
     return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _is_proposal(text):
+    """Whether *text* holds a proposal that the thread shows as a card
+    (_auto_create_drafts)."""
+    return any(found(text) for found in (
+        _detect_todo_proposal, _detect_github_issue_proposal,
+        _detect_feedback_proposal, _detect_share_proposal))
 
 
 def _interim_fallback_text(tool_calls):
@@ -4890,7 +4901,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
 def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id: str, user_id: int,
                           source_mode: str = None, cache_split_offset: int = None, ca_live: bool = False,
                           prewarm_token: str = None, call: dict = None,
-                          promised: bool = False):
+                          promised: bool = False, closing: bool = False):
     """
     Asynchronously generate an LLM response and update a placeholder node.
 
@@ -4914,6 +4925,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
         promised: the usual reply after Stop, when Loore said during the
             live conversation that it would prepare a change then
             (live_call_text.PROMISED_LINE).
+        closing: the closing turn after Stop (live_call_closing
+            .ClosingReply): its words first, spoken as they are written, then
+            its tools, in silence. All of it is one node, which goes away
+            when there was nothing to say or do.
     """
     logger.info(f"Starting LLM completion task for parent {parent_node_id}, updating node {llm_node_id}, model={model_id}")
 
@@ -4969,6 +4984,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
         saved_batches = []
         # #367: a voice turn's TTS worker, speaking replies as they stream.
         speech_turn = None
+        closing_reply = None
+        if closing and llm_node is not None:
+            closing_reply = ClosingReply(
+                llm_node, user_id, flask_app.config, model_id, _is_proposal)
         # The app the turn was asked from (create_llm_placeholder stamps
         # it on the node), the platform label of an issue the turn files
         # (apply_github_issue). Read before the tool loop rewrites the
@@ -5016,6 +5035,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             if batch_resp is None and user_is_capped(user_id):
                 logger.warning(
                     "User %s is spend-capped; skipping LLM completion", user_id)
+                if closing_reply is not None:
+                    # Left out, which is no failure: the person is done.
+                    closing_reply.leave()
+                    return
                 llm_node.llm_task_status = 'failed'
                 db.session.commit()
                 return
@@ -5040,6 +5063,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                           reply_id=llm_node_id):
                     logger.warning("Node %s: reply refused, no paid set "
                                    "(#438)", llm_node_id)
+                    if closing_reply is not None:
+                        closing_reply.leave()
+                        return
                     llm_node.llm_task_status = 'failed'
                     if source_mode == "voice":
                         # A Voice turn whose access ended after its
@@ -5075,6 +5101,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     logger.warning(
                         "Node %s: reply refused, AI usage keeps the thread "
                         "away from AI", llm_node_id)
+                    if closing_reply is not None:
+                        closing_reply.leave()
+                        return
                     llm_node.llm_task_status = 'failed'
                     llm_node.llm_task_error = refused.message
                     db.session.commit()
@@ -5102,10 +5131,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 llm_node.llm_task_status = 'processing'
                 llm_node.llm_task_progress = 10
                 db.session.commit()
-            if batch_resp is None:
+            if closing_reply is not None:
+                closing_reply.begin(parent_node)
+            if batch_resp is None and (closing_reply is None
+                                       or closing_reply.aloud):
                 speech_turn = _start_voice_tts_stream(
                     llm_node, user_id, source_mode,
-                    **({"call": call_reply} if call_reply else {}))
+                    **({"call": call_reply} if call_reply else {}),
+                    **({"at_once": True} if closing_reply else {}))
 
             # Step 1: Build the chain of nodes for context
             _progress(llm_node, 20, 'Building context')
@@ -5124,12 +5157,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             from backend.utils import circles as _cz
             from backend.utils.thread_of_two import is_opening
             thread_only = _cz.reply_reads_only_thread(llm_node)
-            node_chain = _load_node_chain(
+            node_chain = without_unwritten(_load_node_chain(
                 parent_node, user_id,
                 in_shared_thread=llm_node.audience_root_id is not None,
                 go_past=(_cz.part_of_thread(
                     parent_node.id, llm_node.audience_root_id) or ())
-                if thread_only else ())
+                if thread_only else ()))
             below_taken_back = frozenset()
             if thread_only:
                 node_chain = _cz.thread_only_chain(
@@ -6429,9 +6462,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The effort of a live call's replies, first call and
             # continuations alike (the provider's cache holds it): nothing
             # is sent anywhere else.
-            call_settings = (
-                {"effort": call_reply.effort}
-                if call_reply is not None and call_reply.effort else {})
+            own_effort = getattr(call_reply or closing_reply, "effort", None)
+            call_settings = {"effort": own_effort} if own_effort else {}
 
             # While Microsoft's voice reads, the model marks what it
             # writes in another language (language_marks, A.260). One look
@@ -6454,6 +6486,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 has already read or heard it."""
                 speech = (speech_turn.node(target_node.id)
                           if speech_turn is not None and stream else None)
+                own_stream = None
+                if closing_reply is not None:
+                    own_stream = closing_reply.stream(
+                        target_node, lambda raw: _canonicalize_quote_labels(
+                            raw, quote_labels), speech, streaming_replies,
+                        tell_language=marks_told and marks_kept)
+                    if own_stream is None:
+                        return _marks_in_order(model_call(None))
                 if speech is not None or call_reply is not None:
                     voice_timing.mark(target_node.id, "llm_request")
                 if call_reply is not None:
@@ -6461,7 +6501,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if (not (stream and streaming_replies) and speech is None
                         and call_reply is None):
                     return _marks_in_order(model_call(None))
-                reply = ReplyStream(
+                reply = own_stream or ReplyStream(
                     target_node,
                     canonicalize=lambda raw: _canonicalize_quote_labels(
                         raw, quote_labels),
@@ -6750,7 +6790,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         # utils/interrupted.)
                         if node_is_users(node, user_id):
                             node_content = with_heard_line(
-                                node_content, node.heard_chars)
+                                node_content, node.heard_chars,
+                                stopped=(node.heard_chars is not None
+                                         and was_stopped(node)))
                         message_text = f"{time_prefix} {node_content}"
                         if others_reply_label:
                             role = "user"
@@ -7072,9 +7114,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 )
                 # Inject mode indicator only when the mode changes
                 # (or on the first turn to establish the initial mode). A
-                # live call has its own note (above).
+                # live call has its own note (above), and its closing turn
+                # one too (below).
                 if (is_agentic and source_mode
-                        and call_reply is None):
+                        and call_reply is None and closing_reply is None):
                     prev_mode = _get_previous_source_mode(
                         node_chain, user_id)
                     if prev_mode != source_mode:
@@ -7190,8 +7233,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if marks_told and marks_kept:
                     # On every turn, whatever the session's prompt says.
                     notes.append(f"[{language_marks.NOTE}]")
-                if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
+                if (toolless_session and source_mode in TOOLLESS_MODE_NOTES
+                        and closing_reply is None):
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
+                limit_note = None
                 if toolless_session:
                     # The first reflection before the free period starts
                     # (#849): how many of the person's turns are left, and
@@ -7203,8 +7248,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     limit_note = (_first_reflection_note(
                         llm_node.human_owner_id or user_id, parent_node_id)
                         if call_reply is None else note_for(call_reply.then))
-                    if limit_note:
-                        notes.append(limit_note)
+                if closing_reply is not None:
+                    # The last reply before the start has to say what opens
+                    # then: it is never left out.
+                    from backend.utils.free_period import LIMIT_NOTE_LAST
+                    notes.append(end_note(
+                        bool(agentic_tools),
+                        silent=limit_note != LIMIT_NOTE_LAST))
+                if limit_note:
+                    notes.append(limit_note)
 
                 if is_agentic and agentic_notes:
                     # Synthetic system-side note injected after the latest real
@@ -7634,6 +7686,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if kind:
                     target.ai_usage = chat_at_most(target.ai_usage)
 
+            if closing_reply is not None:
+                closing_reply.mark_written_from = _mark_written_from
+
             def _finalize(target_node, resp):
                 """Write *resp* as the final answer on *target_node* using the
                 EXACT existing single-shot finalize behavior (cost log, Race B
@@ -7661,6 +7716,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     f_llm_text = f_scrubbed
                 if call_reply is not None:
                     f_llm_text = without_marker(f_llm_text)
+                if closing_reply is not None:
+                    closing_reply.take(f_llm_text, over=True, raw=f_marked)
                 f_total_tokens = resp["total_tokens"]
                 f_tool_calls = resp.get("tool_calls", [])
                 f_truncated = resp.get("truncated", False)
@@ -7682,6 +7739,22 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         # At once: a call's failure rolls back (``lost``).
                         db.session.commit()
                         call_reply.unpaid = None
+
+                if closing_reply is not None:
+                    # Paid. The words, or the tools, were its last act: no
+                    # text after them is needed.
+                    db.session.commit()
+                    closing_reply.calls += f_tool_calls
+                    if closing_reply.is_empty() and not f_tool_calls:
+                        closing_reply.leave(speech_turn)
+                        return {
+                            'parent_node_id': parent_node_id,
+                            'llm_node_id': llm_node_id,
+                            'status': 'cancelled',
+                            'reason': 'nothing_to_add',
+                        }
+                    f_marked = closing_reply.content()
+                    f_llm_text = language_marks.visible(f_marked)
 
                 # Nothing to save: the output limit ran out before the model
                 # wrote a word or a tool call. Fail the node (the cost row
@@ -7819,12 +7892,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f_tool_meta = []
                     f_tool_meta.append({
                         "name": "_mode",
+                        # After the closing turn, too, the next reply is told
+                        # whether it is heard or read.
                         "source_mode": (source_mode if call_reply is None
+                                        and closing_reply is None
                                         else CALL_MODE),
                     })
                 if call_reply is not None:
                     f_tool_meta = call_reply.tool_meta(
                         target_node, f_tool_meta)
+                if closing_reply is not None:
+                    closing_reply.keep_decisions(target_node)
+                    f_tool_meta = closing_reply.meta() + (f_tool_meta or [])
 
                 if f_tool_meta:
                     # Keep the node's "_batch" history in front of the
@@ -7857,12 +7936,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             if speech_turn is not None else None)
                 f_dispatch_tts = (source_mode == "voice" and f_speech is None
                                   and not target_node.audio_tts_url)
+                if closing_reply is not None:
+                    f_dispatch_tts = closing_reply.finish_speech(
+                        target_node, f_dispatch_tts)
                 if f_dispatch_tts:
                     target_node.tts_task_status = 'pending'
                 db.session.commit()
                 if call_reply is not None:
                     call_reply.wake()
-                if f_speech is not None:
+                if closing_reply is not None:
+                    closing_reply.speak(speech_turn, over=True)
+                elif f_speech is not None:
                     f_speech.release()
                 if f_dispatch_tts:
                     _dispatch_voice_tts(target_node.id, user_id)
@@ -7981,6 +8065,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # it's stored on the interim node and spoken in voice.
                     interim_text = strip_edge_timestamps(
                         language_marks.visible(resp_text))
+                    if closing_reply is not None:
+                        closing_reply.take(interim_text, raw=resp_text)
                     if call_reply is not None:
                         interim_text = without_marker(interim_text)
                     # As it is stored, and shown to the model again.
@@ -8041,7 +8127,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # Each version shown is pinned to the interim node
                     # once (the pin's key is unique): a read and a
                     # refused write can show the same one.
-                    pinned_here = set()
+                    pinned_here = (set() if closing_reply is None
+                                   else closing_reply.pinned)
 
                     def _pin_shown(a_type, a_id):
                         if (a_type, a_id) in pinned_here:
@@ -8107,82 +8194,91 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     tools_used.update(
                         t.get("name") for t in tool_results if t.get("name"))
                     _record_written_with(current_node)
-                    # Finalize the interim node (NO _mode, NO proposal
-                    # auto-detect — that belongs to the final answer only).
-                    call_key = {}
-                    if call_reply is not None:
-                        call_reply.own(current_node)
-                        call_key = {"dek": call_reply.dek}
-                    current_node.set_content(interim_marked, **call_key)
-                    current_node.streaming_content = None
-                    current_node.token_count = approximate_token_count(
-                        interim_text or interim_fallback)
-                    current_node.tool_calls_meta = json.dumps(
-                        tool_results if call_reply is None
-                        else call_reply.tool_meta(current_node,
-                                                  tool_results))
-                    _mark_written_from(current_node)
-                    current_node.llm_task_status = 'completed'
-                    current_node.llm_task_progress = 100
+                    if closing_reply is not None:
+                        # One node holds all of the closing turn. Its words
+                        # are complete: the tools go on in silence.
+                        closing_reply.acted(response_tool_calls, tool_results)
+                        closing_reply.store(current_node)
+                        db.session.commit()
+                        closing_reply.speak(speech_turn)
+                        continuation = current_node
+                    else:
+                        # Finalize the interim node (NO _mode, NO proposal
+                        # auto-detect — that belongs to the final answer only).
+                        call_key = {}
+                        if call_reply is not None:
+                            call_reply.own(current_node)
+                            call_key = {"dek": call_reply.dek}
+                        current_node.set_content(interim_marked, **call_key)
+                        current_node.streaming_content = None
+                        current_node.token_count = approximate_token_count(
+                            interim_text or interim_fallback)
+                        current_node.tool_calls_meta = json.dumps(
+                            tool_results if call_reply is None
+                            else call_reply.tool_meta(current_node,
+                                                      tool_results))
+                        _mark_written_from(current_node)
+                        current_node.llm_task_status = 'completed'
+                        current_node.llm_task_progress = 100
 
-                    # Create the continuation node that will hold the answer.
-                    llm_user = User.query.filter_by(
-                        username=model_id).first()
-                    continuation = Node(
-                        user_id=llm_user.id,
-                        parent_id=current_node.id,
-                        human_owner_id=user_id,
-                        node_type="llm",
-                        llm_model=model_id,
-                        llm_task_status='processing',
-                        # Spoken while it streams (#367): the browser opens
-                        # its TTS stream as soon as it moves on to it.
-                        tts_task_status=('processing'
-                                         if speech_turn is not None
-                                         else None),
-                        tts_task_id=(LIVE_TTS_TASK_ID
-                                     if speech_turn is not None else None),
-                        # A new AI reply node: private, like the
-                        # placeholder (Peter, 2026-11-12), with the
-                        # audience pointer of the reply's first node
-                        # (Circles: the thread it was written in, so it
-                        # closes and is deleted with it).
-                        privacy_level="private",
-                        ai_usage=current_node.ai_usage,
-                        audience_root_id=llm_node.audience_root_id,
-                    )
-                    continuation.set_content(
-                        "[LLM response generation pending...]", **call_key)
-                    continuation.token_count = approximate_token_count(
-                        "[LLM response generation pending...]")
-                    db.session.add(continuation)
-                    db.session.flush()
-                    current_node.continuation_node_id = continuation.id
-                    # Voice: the interim step is now final content — kick off
-                    # its TTS immediately so the user can play it while the
-                    # continuation call below is still generating. Status is
-                    # set in the same commit as completion (see _finalize).
-                    interim_speech = (speech_turn.node(current_node.id)
-                                      if speech_turn is not None else None)
-                    interim_dispatch_tts = (source_mode == "voice"
-                                            and interim_speech is None
-                                            and not current_node.audio_tts_url)
-                    if interim_dispatch_tts:
-                        current_node.tts_task_status = 'pending'
-                    if interim_speech is not None:
-                        # A text-less round speaks its fallback line.
-                        interim_speech.close(
-                            extra_text=None if interim_text
-                            else interim_fallback)
-                    db.session.commit()
-                    if call_reply is not None:
-                        call_reply.steps.append(continuation.id)
-                        call_reply.wake()
-                    if interim_speech is not None:
-                        interim_speech.release()
-                        speech_turn.open_node(continuation)
-                    if interim_dispatch_tts:
-                        _dispatch_voice_tts(current_node.id, user_id)
+                        # Create the continuation node that will hold the answer.
+                        llm_user = User.query.filter_by(
+                            username=model_id).first()
+                        continuation = Node(
+                            user_id=llm_user.id,
+                            parent_id=current_node.id,
+                            human_owner_id=user_id,
+                            node_type="llm",
+                            llm_model=model_id,
+                            llm_task_status='processing',
+                            # Spoken while it streams (#367): the browser opens
+                            # its TTS stream as soon as it moves on to it.
+                            tts_task_status=('processing'
+                                             if speech_turn is not None
+                                             else None),
+                            tts_task_id=(LIVE_TTS_TASK_ID
+                                         if speech_turn is not None else None),
+                            # A new AI reply node: private, like the
+                            # placeholder (Peter, 2026-11-12), with the
+                            # audience pointer of the reply's first node
+                            # (Circles: the thread it was written in, so it
+                            # closes and is deleted with it).
+                            privacy_level="private",
+                            ai_usage=current_node.ai_usage,
+                            audience_root_id=llm_node.audience_root_id,
+                        )
+                        continuation.set_content(
+                            "[LLM response generation pending...]", **call_key)
+                        continuation.token_count = approximate_token_count(
+                            "[LLM response generation pending...]")
+                        db.session.add(continuation)
+                        db.session.flush()
+                        current_node.continuation_node_id = continuation.id
+                        # Voice: the interim step is now final content — kick off
+                        # its TTS immediately so the user can play it while the
+                        # continuation call below is still generating. Status is
+                        # set in the same commit as completion (see _finalize).
+                        interim_speech = (speech_turn.node(current_node.id)
+                                          if speech_turn is not None else None)
+                        interim_dispatch_tts = (source_mode == "voice"
+                                                and interim_speech is None
+                                                and not current_node.audio_tts_url)
+                        if interim_dispatch_tts:
+                            current_node.tts_task_status = 'pending'
+                        if interim_speech is not None:
+                            # A text-less round speaks its fallback line.
+                            interim_speech.close(
+                                extra_text=None if interim_text
+                                else interim_fallback)
+                        db.session.commit()
+                        if call_reply is not None:
+                            call_reply.steps.append(continuation.id)
+                            call_reply.wake()
+                        if interim_speech is not None:
+                            interim_speech.release()
+                            speech_turn.open_node(continuation)
+                        if interim_dispatch_tts:
+                            _dispatch_voice_tts(current_node.id, user_id)
 
                     # Inject the assistant turn + retrieved content into the
                     # message stream and re-call so the model answers WITH it.
@@ -8328,6 +8424,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             if call_reply is not None and call_reply.lost(current_node.id):
                 # Stopped or removed meanwhile: nothing failed.
                 return call_reply.stopped(CallStopped(), speech_turn)
+            if closing_reply is not None and closing_reply.failed(
+                    current_node, speech_turn):
+                # What it said, or did, stands; the rest is left out.
+                logger.exception("Live call: closing turn %s ended early",
+                                 llm_node_id)
+                return {'parent_node_id': parent_node_id,
+                        'llm_node_id': llm_node_id, 'status': 'completed'}
             error = e
             error_message = reply_error_text(e)
             if batch_entry is not None:

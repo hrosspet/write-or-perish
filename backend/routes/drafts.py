@@ -27,6 +27,7 @@ from backend.utils.draft_settings import (
     chosen_settings, only_where_stricter, recorded_for_form,
     settings_for_form, store_settings,
 )
+from backend.utils.live_call_closing import remembered_place
 from backend.utils.recording_files import piece_name
 from backend.utils.recording_finish import (
     announced_and_missing, text_left_behind,
@@ -48,9 +49,8 @@ from backend.utils.webm_utils import (
     chunk_is_init_bearing, init_segment_name, persist_init_segment,
 )
 from backend.utils.streaming_session import (
-    ALIVE_AGAIN_IN_SEC, draft_user_node_id, keep_alive,
-    not_live_clause, quiet_clause, release_session, session_is_live,
-    session_is_quiet, stamp_session_alive,
+    ALIVE_AGAIN_IN_SEC, keep_alive, not_live_clause, quiet_clause,
+    release_session, session_is_live, session_is_quiet, stamp_session_alive,
 )
 
 drafts_bp = Blueprint("drafts_bp", __name__)
@@ -1115,7 +1115,7 @@ def init_streaming():
     device_key = data.get("device_key")
     if device_key is not None and not valid_device_key(device_key):
         return jsonify({"error": "Invalid device_key"}), 400
-    parent_id = data.get("parent_id")
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     err = _live_parent_error(parent_id)
     if err is not None:
         return err
@@ -2092,6 +2092,9 @@ def finalize_streaming(session_id):
         "device_key": "..."  // optional, the recording device (#388)
         "label": "Voice",  // optional
         "parent_id": 123,  // optional, the thread a Voice turn continues
+        "gave_way": true,  // optional: it ran along with a live
+                        // conversation that was over before Stop, and the
+                        // page has said that Loore answers after Stop
         "model": "..."  // optional, a new Voice thread's model; a turn
                         // that continues a thread runs on the thread's
                         // (voice_turn_model, #784)
@@ -2114,7 +2117,8 @@ def finalize_streaming(session_id):
     err = _recording_label_error(label, draft)
     if err is not None:
         return err
-    parent_id = data.get("parent_id")  # thread parent for LLM chain
+    # thread parent for LLM chain
+    parent_id = remembered_place(data.get("parent_id"), current_user.id)
     err = _live_parent_error(parent_id)
     if err is not None:
         return err
@@ -2165,8 +2169,11 @@ def finalize_streaming(session_id):
         db.session.rollback()
         return jsonify({"error": "Invalid total_chunks"}), 400
     draft.streaming_status = "finalizing"
+    # The live conversation it ran along with was over before Stop.
+    gave_way = data.get("gave_way") is True
     recording_finish.asked(draft, label=label, parent_id=parent_id,
-                           model=model, client=request_client(), entry=entry)
+                           model=model, client=request_client(), entry=entry,
+                           gave_way=gave_way)
     draft.streaming_end_index = total_chunks
     # The whole recording's chunks: what the devices before this one left,
     # and this one's own.
@@ -2190,6 +2197,7 @@ def finalize_streaming(session_id):
             # request: hand it the app the user is talking from.
             client=request_client(),
             entry=entry,
+            **({"gave_way": True} if gave_way else {}),
         ).id
     except Exception as e:  # noqa: BLE001 - finish_lost_recordings sends it
         current_app.logger.error(
@@ -2442,15 +2450,12 @@ def get_streaming_status(session_id):
         # form was offered the recording.
         "recorded": recorded_for_form(draft, current_user),
     }
-    if draft.llm_node_id:
-        status_data["llm_node_id"] = draft.llm_node_id
-        user_node_id = draft_user_node_id(draft)
-        if user_node_id:
-            status_data["user_node_id"] = user_node_id
+    status_data.update(call_recording.stop_fields(draft))
     # Same field the SSE all_complete event carries: the frontend's polling
     # fallback (iOS drops SSE when backgrounded) needs it too, or it treats
     # a skipped reply as "no server-side chain" and saves the entry again.
-    if draft.streaming_warning:
+    if (draft.streaming_warning
+            and draft.streaming_warning != call_recording.CLOSED_QUIETLY):
         status_data["warning"] = draft.streaming_warning
         entry_id = call_recording.refused_entry(draft)
         if entry_id:

@@ -20,6 +20,9 @@ import { onPageReturn } from '../utils/pageReturn';
  *   not an open. If the poll that returns the finished task was made in a
  *   hidden tab, one more is sent when the tab is next shown, so the reply is
  *   counted when the user can see it. Default false: no parameter is added.
+ * @param {Function} options.onGone - Called when the server answers that there is
+ *   no such task (404, 410); polling stops then. Without it a poll that failed
+ *   is only made again
  * @returns {Object} - { status, progress, data, error, startPolling, stopPolling }
  */
 export function useAsyncTaskPolling(endpoint, options = {}) {
@@ -28,8 +31,11 @@ export function useAsyncTaskPolling(endpoint, options = {}) {
     maxDuration = 30 * 60 * 1000, // 30 minutes
     enabled = false,
     maxConsecutiveErrors = 0,
-    reportVisible = false
+    reportVisible = false,
+    onGone = null
   } = options;
+  const onGoneRef = useRef(onGone);
+  onGoneRef.current = onGone;
 
   const [status, setStatus] = useState(null); // 'pending', 'processing', 'completed', 'failed', 'cancelled'
   const [progress, setProgress] = useState(0);
@@ -154,6 +160,12 @@ export function useAsyncTaskPolling(endpoint, options = {}) {
         }
       }
     } catch (err) {
+      if (onGoneRef.current && [404, 410].includes(err?.response?.status)) {
+        if (currentEndpointRef.current !== requestEndpoint) return;
+        stopPolling();
+        onGoneRef.current();
+        return;
+      }
       console.error('Polling error:', err);
       // Don't stop polling on error, just log it and retry on next interval
       // The task might still be processing or there might be a temporary network issue

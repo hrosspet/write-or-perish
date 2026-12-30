@@ -92,6 +92,27 @@
 @keyframes call-said {
   from { opacity: 0; }
 }
+/* After Stop: Loore's closing words, and the line while it notes things down. */
+.call-closing {
+  width: 100%;
+  max-width: 640px;
+  margin-bottom: 40px;
+  text-align: center;
+}
+/* Below the "Text Mode" button, where that stands above the text's column. */
+@media (max-width: 880px) {
+  .call-closing { padding-top: 32px; }
+}
+.call-closing .call-said { font-size: clamp(1.1rem, 2.2vw, 1.4rem); white-space: normal; }
+.call-noting {
+  min-height: 1.5em;
+  margin: 12px 0 0;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
 .call-text {
   max-width: 560px;
   font-family: var(--sans);

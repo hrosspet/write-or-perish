@@ -5,10 +5,12 @@ import {
   sendTurn, startCall, stopReply, uploadRecording,
 } from './server';
 import {
-  RETRY_MS, createRecordings, sendRecording, transcribeRecording,
+  LARGE, RETRY_MS, createRecordings, fileOf, sendRecording, transcribeRecording,
 } from './recordings';
+import { opusOf } from './webm';
 
 jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn(), delete: jest.fn() } }));
+jest.mock('./webm', () => ({ opusOf: jest.fn(async () => null) }));
 
 const { START_AGAIN_MS, START_WITHIN_MS } = RULES;
 
@@ -336,28 +338,54 @@ describe('following a reply', () => {
 
 describe('recordings', () => {
   const file = new Blob(['RIFF']);
-  const kept = { callId: 'c', entryId: 11, file };
+  const kept = { callId: 'c', entryId: 11, sound: new Int16Array(480) };
 
-  test('a file holds the segments asked for; what came before is let go with them', () => {
+  test('a sound holds the segments asked for; what came before is let go with them', () => {
     const recordings = createRecordings();
     recordings.append(1, new Int16Array(480)); // a cough
     recordings.append(2, new Int16Array(480));
     recordings.append(3, new Int16Array(960));
     recordings.append(4, new Int16Array(480));
-    expect(recordings.fileOf([2, 3]).size).toBe(44 + 2 * 1440);
+    expect(recordings.soundOf([2, 3])).toHaveLength(1440);
     recordings.forget([2, 3]);
-    expect(recordings.fileOf([1, 2, 3])).toBe(null);
-    expect(recordings.fileOf([4]).size).toBe(44 + 960);
-    expect(recordings.fileOf([])).toBe(null);
+    expect(recordings.soundOf([1, 2, 3])).toBe(null);
+    expect(recordings.soundOf([4])).toHaveLength(480);
+    expect(recordings.soundOf([])).toBe(null);
+  });
+
+  test('its file is a small one where the browser can make it, else a WAV', async () => {
+    expect(await fileOf(new Int16Array(480))).toMatchObject({ size: 44 + 960, type: 'audio/wav' });
+    // Half the rate when it is very long, or the line is slow.
+    expect((await fileOf(new Int16Array(LARGE + 2))).size).toBe(44 + LARGE + 2);
+    expect((await fileOf(new Int16Array(480), { isSlow: true })).size).toBe(44 + 480);
+    const small = new Blob(['webm'], { type: 'audio/webm' });
+    opusOf.mockResolvedValueOnce(small);
+    expect(await fileOf(new Int16Array(480))).toBe(small);
+  });
+
+  test('it goes only when nothing more urgent is on its way', async () => {
+    let through;
+    const sending = sendRecording(kept, {
+      isThrough: () => new Promise((resolve) => { through = resolve; }),
+    });
+    await flush();
+    expect(api.post).not.toHaveBeenCalled();
+    through(true);
+    await sending;
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post.mock.calls[0][1].get('audio_file').size).toBe(44 + 480);
   });
 
   test('is sent with the call it is from', async () => {
-    await uploadRecording(kept);
+    await uploadRecording({ ...kept, file });
     const [url, form] = api.post.mock.calls[0];
     expect(url).toBe('/call/entry/11/audio');
     expect(form.get('call_id')).toBe('c');
     expect(form.get('audio_file').name).toBe('entry.wav');
-    await uploadRecording({ ...kept, transcribe: true, reply: false, silent: true });
+    await uploadRecording({
+      ...kept, file: new Blob(['x'], { type: 'audio/webm' }), transcribe: true, reply: false, silent: true,
+    });
+    expect(api.post.mock.calls[1][1].get('audio_file').name).toBe('entry.webm');
     expect(api.post.mock.calls[1][0]).toBe('/call/entry/11/audio?transcribe=1');
     expect(api.post.mock.calls[1][1].get('reply')).toBe('0');
     expect(api.post.mock.calls[1][1].get('silent')).toBe('1');
@@ -391,6 +419,6 @@ describe('recordings', () => {
     const noWords = refusal(422, { error: "Loore couldn't hear any words in this.", entry_id: 11 });
     api.post.mockRejectedValue(noWords);
     expect(await transcribeRecording(kept)).toEqual({ error: noWords });
-    expect(await transcribeRecording({ ...kept, file: null })).toEqual({ error: null });
+    expect(await transcribeRecording({ ...kept, sound: null })).toEqual({ error: null });
   });
 });

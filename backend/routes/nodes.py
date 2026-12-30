@@ -3487,6 +3487,14 @@ def get_llm_status(node_id):
         visible = tool_calls_meta_for(node, current_user.id)
         if visible:
             response_data["tool_calls_meta"] = visible
+            # The closing turn of a live conversation: its words are there,
+            # and may be spoken, while its tools still run.
+            from backend.utils.live_call_closing import (
+                closing_fields, words_so_far)
+            closing = closing_fields(node) if owner else {"closing": False}
+            if closing["closing"]:
+                response_data.update(closing)
+                response_data.setdefault("content", words_so_far(node))
     # Batch stage ({ca_tweets}): the synchronous part is done and the
     # turn is queued at the provider. The thread page uses this to stop
     # the generate spinner and hand the wait to the pending node.

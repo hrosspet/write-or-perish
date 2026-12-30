@@ -40,6 +40,11 @@ logger = logging.getLogger(__name__)
 # only its stream's header).
 LET_GO = recording_pieces.ANSWERED
 
+# Draft.streaming_warning of a recording whose Stop brought the closing turn
+# (utils/live_call_closing), when that is left out or had nothing to say. No
+# client gets it: they are told ``closing`` (stop_fields).
+CLOSED_QUIETLY = "closed_quietly"
+
 # INTRODUCED HEURISTIC: how long after the reply to Stop the page has to
 # send the entry's own recording, before the running one is taken.
 KEEP_AFTER_SECONDS = 5 * 60
@@ -160,9 +165,10 @@ def end(draft, entry_id, answer, seconds=KEEP_AFTER_SECONDS):
     session_id, reply_id = draft.session_id, answer.get("reply_id")
     linked = linked_entry(session_id, draft.user_id)
     entry_id = entry_id or (linked[1] if linked else None)
-    close(draft, reply_id, None if reply_id else str(
-        answer.get("message") or answer.get("error")
-        or "No reply was made."), entry_id)
+    close(draft, reply_id, None if reply_id
+          else CLOSED_QUIETLY if answer.get("closing") else str(
+              answer.get("message") or answer.get("error")
+              or "No reply was made."), entry_id)
     db.session.commit()
     _keep_later(session_id, entry_id, seconds)
 
@@ -272,16 +278,70 @@ def refused_entry(draft):
     return linked[1] if linked is not None else None
 
 
+def stop_fields(draft):
+    """What the page of the finished recording *draft* is told of the reply
+    to its Stop: ``llm_node_id``, ``user_node_id``, and ``closing`` and
+    ``aloud`` when it is the closing turn (utils/live_call_closing); then
+    there may be no ``llm_node_id``, when that was left out or had nothing to
+    say."""
+    from backend.utils.live_call_closing import closing_fields
+    from backend.utils.streaming_session import draft_user_node_id
+    if draft.streaming_warning == CLOSED_QUIETLY:
+        return {"closing": True, **_closed_under(
+            draft.session_id, draft.user_id,
+            refused_entry(draft) or _entry_of_chunks(draft))}
+    if not draft.llm_node_id:
+        return {}
+    said = closing_fields(db.session.get(Node, draft.llm_node_id))
+    entry_id = draft_user_node_id(draft)
+    return {"llm_node_id": draft.llm_node_id,
+            **({"user_node_id": entry_id} if entry_id else {}),
+            **(said if said["closing"] else {})}
+
+
+def _closed_under(session_id, user_id, entry_id=None):
+    """{"user_node_id"}: what the closing turn stands under, or would: the
+    entry with the last words, or Loore's answer when nothing new was said
+    after it. *entry_id*: the entry of the recording, where that is not
+    known any more."""
+    from backend.utils.live_call import CallState, linked_entry
+    from backend.utils.live_call_closing import remembered_closing
+    linked = linked_entry(session_id, user_id)
+    closed = remembered_closing(CallState(linked[0])) if linked else None
+    place_id = closed[1] if closed and closed[1] else entry_id
+    place = db.session.get(Node, place_id) if place_id else None
+    return ({"user_node_id": place.id}
+            if place is not None and place.human_owner_id == user_id
+            and place.deleted_at is None else {})
+
+
+def _entry_of_chunks(draft):
+    chunk = NodeTranscriptChunk.query.filter(
+        NodeTranscriptChunk.session_id == draft.session_id,
+        NodeTranscriptChunk.node_id.isnot(None)).first()
+    return chunk.node_id if chunk is not None else None
+
+
 def saved_as(session_id, user_id):
     """Where a recording is that is over and has no row any more: the ids
     of its entry and of Loore's answer to it, as far as there are any. A
-    page that was offline when they were made asks for them."""
-    from backend.utils.live_call import linked_entry, stop_answer
+    page that was offline when they were made asks for them. ``closing``:
+    Stop brought the closing turn, and there may be none left."""
+    from backend.utils.live_call import CallState, linked_entry, stop_answer
+    from backend.utils.live_call_closing import (
+        closing_fields, remembered_closing)
     chunk = NodeTranscriptChunk.query.filter(
         NodeTranscriptChunk.session_id == session_id,
         NodeTranscriptChunk.node_id.isnot(None)).first()
-    linked = linked_entry(session_id, user_id) if chunk is None else None
+    linked = linked_entry(session_id, user_id)
+    closed = remembered_closing(CallState(linked[0])) if linked else None
     entry_id = chunk.node_id if chunk else linked[1] if linked else None
+    if closed is not None:
+        reply = db.session.get(Node, closed[0])
+        return {
+            "closing": True, **_closed_under(session_id, user_id, entry_id),
+            **({"llm_node_id": reply.id, **closing_fields(reply)}
+               if reply is not None and reply.deleted_at is None else {})}
     if linked is not None and entry_id is None:
         # A promised change, with nothing new said: its answer stands alone.
         reply_id = (stop_answer(linked[0]) or {}).get("reply_id")

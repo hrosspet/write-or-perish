@@ -124,7 +124,7 @@ const isAnswered = async (session, status) => {
     return true;
   } catch (err) {
     const saved = err.response?.data;
-    return !!(saved && (saved.llm_node_id || saved.user_node_id));
+    return !!(saved && (saved.llm_node_id || saved.user_node_id || saved.closing));
   }
 };
 
@@ -507,6 +507,8 @@ export function useStreamingTranscription(options = {}) {
           warning: data.warning || null,
           // "thread_too_long" (#648): the Voice session also says it.
           warningCode: data.warning_code || null,
+          // Loore closes the conversation it ran along with.
+          ...(data.closing ? { closing: true, aloud: !!data.aloud } : {}),
         });
       }
     },
@@ -589,6 +591,7 @@ export function useStreamingTranscription(options = {}) {
           userNodeId: answer.user_node_id || null,
           warning: answer.warning || null,
           warningCode: answer.warning_code || null,
+          ...(answer.closing ? { closing: true, aloud: !!answer.aloud } : {}),
         });
       }
     };
@@ -602,7 +605,7 @@ export function useStreamingTranscription(options = {}) {
         if (cancelled) return;
         if (res.data.streaming_status === 'completed'
             && (res.data.content || (liveRef.current
-              && (res.data.llm_node_id || res.data.user_node_id)))) {
+              && (res.data.llm_node_id || res.data.user_node_id || res.data.closing)))) {
           console.log('[StreamingTranscription] Polling recovery: transcription already complete');
           finish(res.data);
           return; // Done — don't schedule another poll
@@ -617,11 +620,12 @@ export function useStreamingTranscription(options = {}) {
         // reached nobody (offline at that moment): the 404 names the entry
         // and the reply.
         const saved = err.response?.status === 404 && err.response.data;
-        if (saved && (saved.llm_node_id || (liveRef.current && saved.user_node_id))) {
+        if (saved && (saved.llm_node_id
+          || (liveRef.current && (saved.user_node_id || saved.closing)))) {
           finish({
             ...saved,
             content: '',
-            warning: saved.llm_node_id ? null : SAVED_WITHOUT_REPLY_TEXT,
+            warning: saved.llm_node_id || saved.closing ? null : SAVED_WITHOUT_REPLY_TEXT,
           });
           return;
         }
@@ -968,6 +972,8 @@ export function useStreamingTranscription(options = {}) {
         if (extraParams?.model) payload.model = extraParams.model;
         // A fresh Voice thread started from the Glean card (#435).
         if (extraParams?.entry) payload.entry = extraParams.entry;
+        // The live conversation it ran along with was over before Stop.
+        if (extraParams?.gave_way) payload.gave_way = true;
         const session = sessionIdRef.current;
         await sender.finish(payload, liveRef.current ? {
           isAnswered: async (status) => {

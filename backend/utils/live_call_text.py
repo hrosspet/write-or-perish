@@ -32,6 +32,10 @@ MARKERS = (LISTENING, UNTIL_STOP, AT_STOP)
 # reply. The second sentence only where something follows.
 HEARD_LINE = ("[They began to speak here. They did not hear what follows.]")
 HEARD_LINE_AT_END = "[They began to speak here.]"
+# The same when nobody spoke: Stop was pressed, the page was left, or live
+# gave way to the recording (utils/interrupted.STOPPED_MARKER).
+STOPPED_LINE = ("[You were stopped here. They did not hear what follows.]")
+STOPPED_LINE_AT_END = "[You were stopped here.]"
 
 # The turn asked for after a silence (POST /turn with "silent"): the call's
 # note tells the model to answer then, even if the words are unfinished.
@@ -45,6 +49,12 @@ PROMISED_LINE = (
     "all your tools again. In it you told them that you would prepare a "
     "change when they press Stop: prepare it now, unless they have taken it "
     "back since, and say briefly what you prepared.]")
+
+# In place of the closing words, when there is nothing to say (end_note).
+# Never shown, never spoken.
+NOTHING_TO_ADD = "[nothing to add]"
+_NOTHING_RE = re.compile(r"[ \t]*\[\s*nothing to add\s*\]\.?",
+                         re.IGNORECASE)
 
 _PROMPTS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "prompts")
 
@@ -63,6 +73,54 @@ def call_note(tools=True):
     changes = f"\n{_prompt('live_call_changes.txt')}\n" if tools else ""
     note = _prompt("live_call_note.txt").replace("{changes}", changes)
     return f"[Mode: Live conversation. {note}]"
+
+
+@functools.lru_cache(maxsize=4)
+def end_note(tools=True, silent=True):
+    """The note of the closing turn after Stop (prompts/live_call_end.txt,
+    utils/live_call_closing). *tools*: the thread's prompt has any; without
+    them (the first reflection) nothing is said about them, nor about notes
+    and proposals. *silent*: the model may have nothing to say; not where its
+    last reply has to tell the person something (free_period
+    .LIMIT_NOTE_LAST)."""
+    over, words, nothing, housekeeping = _prompt(
+        "live_call_end.txt").split("\n\n")
+    if not tools:
+        over = over.replace(" You have all your tools again.", "")
+        words = words.replace(", before you use any tool", "").replace(
+            " If you promised them a change, say in a few words that they "
+            "will find it below.", "")
+    kept = [over, words] + ([nothing] if silent else []) + (
+        [housekeeping] if tools else [])
+    return "[" + "\n\n".join(kept) + "]"
+
+
+def says_nothing(text):
+    """Whether *text*, of a closing turn, begins with NOTHING_TO_ADD (its
+    brackets may be missing when it is all there is, or the end of it when
+    the provider failed)."""
+    said = _LEADING_STAMPS_RE.sub("", text or "").strip()
+    return (said.casefold().startswith(NOTHING_TO_ADD)
+            or bool(said) and NOTHING_TO_ADD.startswith(said.casefold())
+            or said.strip("[]. ").casefold() == NOTHING_TO_ADD.strip("[]"))
+
+
+def _mark_begins(text):
+    """Where the end of *text* may be the beginning of a mark: the place of
+    its bracket, else the length of *text*."""
+    at = text.rfind("[")
+    tail = re.sub(r"\s+", " ", text[at + 1:]).strip().casefold()
+    if at >= 0 and any(mark[1:].startswith(tail)
+                       for mark in (NOTHING_TO_ADD, *MARKERS)):
+        return at
+    return len(text)
+
+
+def closing_text(text):
+    """The text of a closing turn without NOTHING_TO_ADD, or any other mark
+    of a live conversation, wherever it stands; "" when it is only that."""
+    said = _NOTHING_RE.sub("", without_marker(text or "")).strip()
+    return "" if says_nothing(said) else said[:_mark_begins(said)].rstrip()
 
 
 # INTRODUCED CONSTANTS (heuristics of joined_words). Two texts are the
@@ -502,12 +560,65 @@ class ListeningGate:
         return "" if self.listening else held
 
 
-def with_heard_line(content, heard):
+# A proposal in a reply begins with such a line (prompts/agentic.txt).
+_PROPOSAL_LINE_RE = re.compile(r"^(?:###[ \t]|:::share)", re.MULTILINE)
+
+
+class ClosingGate:
+    """What of a closing turn is said aloud, and shown while it is written:
+    its closing words. ``feed(text)`` returns the new part of them, ("",
+    "") while nothing of it is known to be: (to show, to speak).
+
+    A mark (NOTHING_TO_ADD, MARKERS) is left out wherever it stands, and what
+    may become one is held back until it is known. When the text begins with
+    NOTHING_TO_ADD, nothing of it is said. Nothing is spoken from the first
+    line of a proposal on."""
+
+    def __init__(self):
+        self._text = ""
+        self._shown = 0
+        self._spoken = 0
+        self.nothing = False
+
+    def feed(self, text, over=False):
+        if self.nothing:
+            return "", ""
+        self._text += text
+        begun = _LEADING_STAMPS_RE.sub("", self._text).lstrip()
+        start = begun.casefold()
+        if (start.startswith(NOTHING_TO_ADD)
+                or over and says_nothing(self._text)):
+            self.nothing = True
+            return "", ""
+        known = _NOTHING_RE.sub("", without_marker(begun)).lstrip()
+        if not over and not self._shown and (
+                "nothing to add.".startswith(start.rstrip())
+                or start.startswith("[") and _is_stamp_prefix(start)):
+            return "", ""
+        # Spaces wait too: with a mark behind them they are left out.
+        known = known[:_mark_begins(known)].rstrip(" \t")
+        shown, self._shown = known[self._shown:], max(self._shown, len(known))
+        until = len(known)
+        proposal = _PROPOSAL_LINE_RE.search(known)
+        if proposal is not None:
+            until = proposal.start()
+        elif not over:
+            # A last line that may become one.
+            line = known.rfind("\n") + 1
+            if known[line:line + 1] in ("#", ":"):
+                until = line
+        until = max(until, self._spoken)
+        spoken, self._spoken = known[self._spoken:until], until
+        return shown, spoken
+
+
+def with_heard_line(content, heard, stopped=False):
     """*content*, an interrupted reply, with the line that says where the
     person began to speak, as the model reads it: at the place where the
     thread divides the reply for people (utils/interrupted), also in the
     middle of a sentence. The text is cut there as it is; emphasis or a link
-    may stand open. A pure function of its arguments, so the model reads the
+    may stand open. *stopped*: nobody spoke, Stop was pressed or live ended
+    otherwise. A pure function of its arguments, so the model reads the
     same bytes on every later turn. Unchanged with *heard* None. The line is
     never stored, shown to the person or exported.
 
@@ -518,9 +629,10 @@ def with_heard_line(content, heard):
     place = raw_place(content, cut_place(visible(content), heard))
     before, after = content[:place].rstrip(), content[place:].strip()
     if not after:
-        return f"{before}\n{HEARD_LINE_AT_END}"
+        line = STOPPED_LINE_AT_END if stopped else HEARD_LINE_AT_END
+        return f"{before}\n{line}"
     lead = f"{before}\n" if before else ""
-    return f"{lead}{HEARD_LINE}\n{after}"
+    return f"{lead}{STOPPED_LINE if stopped else HEARD_LINE}\n{after}"
 
 
 def heard_value(text, heard, cut):

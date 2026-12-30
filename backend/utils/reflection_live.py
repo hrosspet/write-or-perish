@@ -269,7 +269,9 @@ def refuse(user, refl, kind, call, body, transcribe=False):
             return limit
     if kind == "call_write":
         # As at a recording's start: the conversation has room before it.
-        place = body.get("replaces") or body.get("parent_id")
+        from backend.utils.live_call_closing import remembered_place
+        place = remembered_place(
+            body.get("replaces") or body.get("parent_id"), user.id)
         return None if fp._conversation_room(user, place, None) else limit
     if not time_left(user, refl, call):
         return jsonify({"error": LIVE_OVER_TEXT, "code": LIVE_OVER_CODE}), 429
