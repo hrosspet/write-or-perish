@@ -53,34 +53,39 @@ struct UpTo: Layout {
     }
 }
 
-/// Loore's closing words above the line: they stand at its upper edge and grow upwards, and
-/// what is longer than the room there scrolls, so that the line and Record stay.
+/// Loore's closing words above the line: they stand at its upper edge and grow upwards. They
+/// come before the line's place, so longer ones push it down as far as Record stays in view,
+/// and scroll in their room only then. With the accessibility text sizes they stand there
+/// whole, and the page scrolls.
 struct WordsRoom<Words: View>: View {
     let above: ClosingWords.Below
     /// The page's height, and that of the line under the words that Loore notes this down.
     let page: CGFloat
     let note: CGFloat
     @ViewBuilder var words: () -> Words
+    @Environment(\.dynamicTypeSize) private var textSize
 
-    /// Below "Text Mode", down to the line; on a small page as much as leaves Record in view.
+    /// What Record and all between leave of the page, margins included.
     static func height(page: CGFloat, above: ClosingWords.Below) -> CGFloat {
-        let isLow = above == .player && page < 600
-        let untilLine = page / 2 + LinePlace.belowMiddle - (isLow ? 62 : 84) - 20 - 40
-        let untilRecord = page - 373 // the line, the player, Record, and the margins
+        let below: CGFloat = above == .record ? 344 : page < 600 ? 373 : 433
         // INTRODUCED HEURISTIC: three lines at least; then the page scrolls.
-        return max(82, above == .player ? min(untilLine, untilRecord) : untilLine)
+        return max(82, page - below)
     }
 
     var body: some View {
-        UpTo(height: Self.height(page: page, above: above) - note) {
-            ViewThatFits(in: .vertical) {
-                words()
-                ScrollView { words().padding(.bottom, 14) }
-                    // They end in a haze where more follows, as during the conversation.
-                    .mask(VStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
-                    })
+        if textSize.isAccessibilitySize {
+            words()
+        } else {
+            UpTo(height: Self.height(page: page, above: above) - note) {
+                ViewThatFits(in: .vertical) {
+                    words()
+                    ScrollView { words().padding(.bottom, 14) }
+                        // They end in a haze where more follows, as during the conversation.
+                        .mask(VStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+                        })
+                }
             }
         }
     }
