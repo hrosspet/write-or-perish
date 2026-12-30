@@ -38,6 +38,8 @@ struct APIRequest: Sendable {
     var timeout: TimeInterval?
     /// Status polls: `Cache-Control: no-cache` and a 10 s timeout (`useAsyncTaskPolling`).
     var isPoll = false
+    /// Can be done without: not sent in Low Data Mode.
+    var isSpare = false
     var accept = "application/json"
     var extraHeaders: [String: String] = [:]
 
@@ -187,6 +189,7 @@ final class APIClient: @unchecked Sendable {
         for (name, value) in request.extraHeaders {
             urlRequest.setValue(value, forHTTPHeaderField: name)
         }
+        if request.isSpare { urlRequest.allowsConstrainedNetworkAccess = false }
         urlRequest.timeoutInterval = request.timeout ?? (request.isPoll ? Self.pollTimeout : Self.defaultTimeout)
         return urlRequest
     }

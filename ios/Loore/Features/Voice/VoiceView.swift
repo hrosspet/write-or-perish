@@ -77,11 +77,13 @@ struct VoiceView: View {
                     }
                     // Centred when it fits; taller content (a long proposal card under
                     // the reply) scrolls instead of being cut to the screen's height.
-                    content(height: viewport.size.height)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, LooreSpacing.lg)
-                        .padding(.vertical, 40)
-                        .frame(minHeight: viewport.size.height, alignment: .center)
+                    LinePlace(height: viewport.size.height) {
+                        content(height: viewport.size.height)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, LooreSpacing.lg)
+                            .padding(.vertical, 40)
+                            .environment(\.voicePageHeight, viewport.size.height)
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
             }
@@ -158,11 +160,7 @@ struct VoiceView: View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
             if showsClosing {
-                ClosingWords(isNoting: voice.isNoting, text: voice.closingText)
-                    // INTRODUCED HEURISTIC: room for its three sentences from the start, so
-                    // that Record stays where it is when they come.
-                    .frame(minHeight: 132, alignment: .bottom)
-                    .padding(.bottom, 32)
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText, above: .record).padding(.bottom, 20)
             } else {
                 Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
                     .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
@@ -172,6 +170,7 @@ struct VoiceView: View {
             EcgView(active: recording && !voice.isPaused, showScanline: recording && !voice.isPaused,
                     dim: !recording)
                 .id(recording)
+                .liveLine(at: showsClosing ? EcgView.box.height / 2 : nil)
             if recording {
                 WaveformBars(animated: !voice.isStopping && !voice.isPaused)
                 Text(AudioTimeFormat.recording(voice.elapsed) + (voice.isPaused ? " · paused" : ""))
@@ -304,15 +303,15 @@ struct VoiceView: View {
 
     private func playbackPhase(height: CGFloat) -> some View {
         VStack(spacing: 0) {
-            ReplySound(player: player, isLive: app.capabilities.liveCall, isLow: voice.isClosing && height < 600,
-                       read: app.audio.points(of:))
+            if showsClosing {
+                ClosingWords(isNoting: voice.isNoting, text: voice.closingText, above: .player).padding(.bottom, 20)
+            }
+            ReplySound(player: player, isLive: app.capabilities.liveCall, isLow: height < 600,
+                       isSeen: app.audio.voiceScreenVisible, read: app.audio.points(of:))
             VoicePlayerControls(player: player)
             VoiceChapterList(player: player)
-            if showsClosing {
-                ClosingWords(isNoting: voice.isNoting, text: voice.closingText).padding(.top, 24)
-            }
             proposals
-            Spacer().frame(height: 32)
+            Spacer().frame(height: voice.isClosing && height < 600 ? 16 : 32)
             OfflineNotice()
             if let block = voice.aiBlock, block.isThreadTooLong {
                 // This reply took the thread to its limit (#648): no Continue; the
@@ -977,16 +976,19 @@ struct VoiceChapterList: View {
 struct ClosingWords: View {
     let isNoting: Bool
     let text: String?
+    /// What stands below them and the line: they keep to the room above it.
+    enum Below { case record, player }
+    var above: Below?
+    @Environment(\.voicePageHeight) private var page
 
     var body: some View {
         VStack(spacing: 12) {
             if let text {
-                Text(MarkdownEdits.stripInlineMarkdown(text))
-                    .font(LooreFont.serif(19.2, .regular, relativeTo: .body))
-                    .foregroundStyle(LooreColor.textPrimary)
-                    .lineSpacing(4)
-                    .accessibilityLabel("Loore: \(text)")
-                    .accessibilityIdentifier("voice.closing")
+                if let above, let page {
+                    WordsRoom(above: above, page: page, note: isNoting ? 30 : 0) { words(text) }
+                } else {
+                    words(text)
+                }
             }
             if isNoting {
                 Text(ClosingTurn.notingText)
@@ -1001,6 +1003,16 @@ struct ClosingWords: View {
         .onAppear {
             if isNoting { AccessibilityNotification.Announcement(ClosingTurn.notingText).post() }
         }
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(MarkdownEdits.stripInlineMarkdown(text))
+            .font(LooreFont.serif(19.2, .regular, relativeTo: .body))
+            .foregroundStyle(LooreColor.textPrimary)
+            .lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Loore: \(text)")
+            .accessibilityIdentifier("voice.closing")
     }
 }
 

@@ -59,6 +59,11 @@ final class ChunkQueuePlayer {
         }
     }
     private(set) var rate: Float = 1
+    /// It sounds: `isPlaying`, and it doesn't wait for more to be loaded.
+    private(set) var isHeard = false
+    /// The piece that plays, while the player has the rest of it and the next one, too: who
+    /// loads something beside it now makes nobody wait.
+    private(set) var restingIndex: Int?
 
     /// The queue drained while generating (voice: start the thinking cue).
     @ObservationIgnored var onDrained: (() -> Void)?
@@ -122,7 +127,9 @@ final class ChunkQueuePlayer {
             let was = change.oldValue == .playing
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, playing, !was else { return }
+                    guard let self else { return }
+                    if self.isHeard != playing { self.isHeard = playing }
+                    guard playing, !was else { return }
                     self.onStartedPlaying?()
                     if let first = self.onFirstPlaying {
                         self.onFirstPlaying = nil
@@ -362,6 +369,23 @@ final class ChunkQueuePlayer {
            entries[index].duration == 0 || abs(entries[index].duration - d) > 1 {
             entries[index].duration = d
         }
+        let next = player.items().dropFirst().first
+        let isResting = Self.has(item, from: offset) && next.map { Self.has($0, from: 0, atMost: Self.ahead) } ?? true
+        if restingIndex != (isResting ? index : nil) { restingIndex = isResting ? index : nil }
+    }
+
+    /// INTRODUCED HEURISTIC: so many seconds of the next piece are enough. The player doesn't
+    /// load a long one to its end before it plays.
+    private static let ahead = 30.0
+
+    /// Whether it is loaded from here to its end. INTRODUCED HEURISTIC: to half a second
+    /// before it, as the length of an MP3 is an estimate.
+    private static func has(_ item: AVPlayerItem, from: Double, atMost: Double = .infinity) -> Bool {
+        let length = CMTimeGetSeconds(item.duration)
+        guard item.status == .readyToPlay, from.isFinite, length.isFinite, length > 0 else { return false }
+        return item.loadedTimeRanges.map(\.timeRangeValue).contains {
+            CMTimeGetSeconds($0.start) <= from + 0.5 && CMTimeGetSeconds($0.end) >= min(length - 0.5, from + atMost)
+        }
     }
 
     /// An item failed to load or to play on: tell the user once, then go on as
@@ -444,6 +468,7 @@ final class ChunkQueuePlayer {
     }
 
     private func teardownItems() {
+        restingIndex = nil
         player.removeAllItems()
         itemIndex = [:]
         itemObservations.values.forEach { $0.invalidate() }

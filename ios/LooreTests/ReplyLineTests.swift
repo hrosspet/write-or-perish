@@ -36,8 +36,10 @@ final class ReplyLineTests: XCTestCase {
         }
     }
 
-    private func moment(_ urls: [URL]? = nil, _ current: Int = 0, begun: Bool = true, over: Bool = false) -> ReplyLine.Moment {
-        .init(urls: urls ?? [first], current: current, hasBegun: begun, isOver: over)
+    private func moment(_ urls: [URL]? = nil, _ current: Int = 0, whole: Bool = true, begun: Bool = true,
+                        playing: Bool = true, over: Bool = false) -> ReplyLine.Moment {
+        .init(urls: urls ?? [first], current: current, mayRead: whole, hasBegun: begun,
+              isHeard: playing && !over, isOver: over)
     }
 
     private func follow(_ moment: ReplyLine.Moment) async {
@@ -123,25 +125,62 @@ final class ReplyLineTests: XCTestCase {
         XCTAssertEqual(height(500), 0)
     }
 
-    /// A long reply: a piece is read when the one before it is said, one at a time.
-    func testThePiecesAreReadAsTheyAreNeeded() async {
-        let urls = (0..<5).map { URL(string: "https://loore.test/\($0).mp3")! }
+    /// A second look at a piece that is still on its way would take the line from the player.
+    func testAPieceIsReadWhenThePlayerHasAllOfIt() async {
+        let urls = (0..<4).map { URL(string: "https://loore.test/\($0).mp3")! }
         for url in urls { files[url] = Self.sound([(1, 0.5)]) }
-        files[urls[3]] = nil
+        files[urls[2]] = nil
+        await follow(moment(urls, whole: false))
+        XCTAssertEqual(readings, [])
         await follow(moment(urls))
-        XCTAssertEqual(readings, Array(urls[0...1]))
+        XCTAssertEqual(readings, [urls[0]], "and nothing ahead")
+        await follow(moment(urls, 1, whole: false))
+        XCTAssertEqual(readings, [urls[0]])
         await follow(moment(urls, 1))
-        XCTAssertEqual(readings, Array(urls[0...2]))
-        await follow(moment(urls, 3))
-        XCTAssertEqual(readings, urls)
+        XCTAssertEqual(readings, Array(urls[0...1]))
+        await follow(moment(urls, 2))
         XCTAssertFalse(line.isShown, "it can't be read: never a line that doesn't move while Loore speaks")
-        await follow(moment(urls, 4))
+        await follow(moment(urls, 3))
         XCTAssertTrue(line.isShown)
-        say(urls[4])
+        say(urls[3])
         draw(500)
         XCTAssertEqual(height(250), 0.5, accuracy: 0.01)
         await follow(moment(urls, 0))
         XCTAssertEqual(readings, urls, "once each")
+    }
+
+    /// The player goes on to the next piece before this one was read, or needs the line for it
+    /// once more.
+    func testAReadingThatComesTooLateIsBrokenOff() async {
+        var broken = 0
+        line = ReplyLine(time: time, place: { nil }, read: { [unowned self] url in
+            readings.append(url)
+            while url == first, !Task.isCancelled { await Task.yield() }
+            if Task.isCancelled { broken += 1 }
+            return Task.isCancelled ? nil : SpeechPoints(samples: files[url]!)
+        })
+        await follow(moment([first, second]))
+        await follow(moment([first, second], whole: false))
+        XCTAssertEqual(broken, 1)
+        await follow(moment([first, second]))
+        XCTAssertEqual(readings, [first, first], "broken off is not failed")
+        await follow(moment([first, second], 1, whole: false))
+        XCTAssertEqual(broken, 2)
+        XCTAssertEqual(readings, [first, first])
+        await follow(moment([first, second], 1))
+        XCTAssertEqual(readings, [first, first, second])
+        XCTAssertTrue(line.isShown)
+
+        // The page is left.
+        await follow(moment([first, second]))
+        XCTAssertEqual(readings.count, 4)
+        line.leave()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(broken, 3)
+        XCTAssertEqual(readings.count, 4, "and not begun again")
+        await follow(moment([first, second]))
+        XCTAssertEqual(readings.count, 5, "until it is back")
+        line.leave()
     }
 
     /// The file bit by bit has the same points as all of it at once.
@@ -168,30 +207,35 @@ final class ReplyLineTests: XCTestCase {
         return file
     }
 
-    /// The first piece is still being read when it is said.
-    func testThePulseWhileTheFirstPieceIsLate() async {
-        var arrives: CheckedContinuation<SpeechPoints?, Never>?
-        line = ReplyLine(time: time, place: { nil }, read: { _ in await withCheckedContinuation { arrives = $0 } })
-        await follow(moment(begun: false))
+    /// The player doesn't have all of the piece, though it is said already.
+    func testThePulseWhileAPieceIsLate() async {
+        await follow(moment(whole: false, begun: false))
         time.pass(2000)
-        await follow(moment())
+        await follow(moment(whole: false))
         time.pass(600)
         XCTAssertTrue(line.isShown, "it may be there in a moment")
         time.pass(200)
         XCTAssertFalse(line.isShown)
-        arrives?.resume(returning: SpeechPoints(samples: files[first]!))
-        for _ in 0..<20 { await Task.yield() }
+        await follow(moment(whole: false, playing: false))
+        await follow(moment(whole: false))
+        XCTAssertFalse(line.isShown, "no other picture for a pause")
+        await follow(moment())
         XCTAssertTrue(line.isShown)
 
-        // A later one that is late has the line at rest.
-        arrives = nil
-        await follow(moment([first, second], 1))
-        XCTAssertNotNil(arrives)
-        time.pass(5000)
+        // A later one has the line at rest for longer: not another picture with each piece.
+        await follow(moment([first, second], 1, whole: false))
+        time.pass(2900)
         XCTAssertTrue(line.isShown)
-        arrives?.resume(returning: nil)
-        for _ in 0..<20 { await Task.yield() }
-        XCTAssertFalse(line.isShown, "it can't be read")
+        await follow(moment([first, second], 1, whole: false, playing: false))
+        time.pass(60_000)
+        XCTAssertTrue(line.isShown, "a pause doesn't count")
+        await follow(moment([first, second], 1, whole: false))
+        time.pass(50)
+        XCTAssertTrue(line.isShown)
+        time.pass(100)
+        XCTAssertFalse(line.isShown)
+        await follow(moment([first, second], 1))
+        XCTAssertTrue(line.isShown)
     }
 
     func testAfterTheLastWordItComesToRest() async {

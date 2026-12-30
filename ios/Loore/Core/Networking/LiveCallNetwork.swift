@@ -126,24 +126,29 @@ final class LiveCallNetwork: CallPhoneNetwork {
         }
     }
 
-    /// The same for the line of a reply that the usual player says (`ReplyLine`).
+    /// The same for the line of a reply that the usual player says (`ReplyLine`), which loads
+    /// it, too: not in Low Data Mode.
     func loadPoints(_ url: String) async -> SpeechPoints? {
-        guard case .here(let data) = await file(url) else { return nil }
+        guard case .here(let data) = await file(url, isSpare: true) else { return nil }
         return await Task.detached(priority: .userInitiated) { SpeechPoints(data) }.value
     }
 
     private enum File { case here(Data), failed(mayPass: Bool) }
 
-    private func file(_ url: String) async -> File {
+    private func file(_ url: String, isSpare: Bool = false) async -> File {
         do {
             let data: Data
             let http: HTTPURLResponse
             if url.hasPrefix("/") {
-                (data, http) = try await api.answer(for: APIRequest(.get, url))
+                var request = APIRequest(.get, url)
+                request.isSpare = isSpare
+                (data, http) = try await api.answer(for: request)
             } else {
                 // Its own host: without Loore's cookies.
                 guard let address = URL(string: url) else { return .failed(mayPass: false) }
-                let (body, response) = try await outside.data(from: address)
+                var request = URLRequest(url: address)
+                request.allowsConstrainedNetworkAccess = !isSpare
+                let (body, response) = try await outside.data(for: request)
                 guard let response = response as? HTTPURLResponse else { return .failed(mayPass: true) }
                 (data, http) = (body, response)
             }
