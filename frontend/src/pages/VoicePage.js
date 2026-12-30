@@ -1,8 +1,8 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
-import ClosingSound from '../call/ClosingSound';
 import ClosingTurn from '../call/ClosingTurn';
+import PlayedSound from '../call/PlayedSound';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
@@ -1287,7 +1287,7 @@ function VoiceSession({
     }}>
       {textModeButton}
       {closingTurn}
-      <ClosingSound audio={audio} isClosing={!!closing}>
+      <PlayedSound audio={audio} isLive={!!user?.live_call}>
         <EcgAnimation
           active={audio.isPlaying}
           dim={!audio.isPlaying}
@@ -1297,7 +1297,7 @@ function VoiceSession({
         <div style={{ marginBottom: '24px' }}>
           <WaveformBars animated={audio.isPlaying} />
         </div>
-      </ClosingSound>
+      </PlayedSound>
 
       {/* Audio controls */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px' }}>

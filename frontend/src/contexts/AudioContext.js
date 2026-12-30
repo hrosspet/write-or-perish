@@ -1014,7 +1014,7 @@ export const AudioProvider = ({ children }) => {
       : prev));
   }, []);
 
-  // What sounds now, for a picture of it (call/ClosingSound.js): the files, the
+  // What sounds now, for a picture of it (call/PlayedSound.js): the files, the
   // one that plays, and the place in it. It is only read here: the sound itself
   // is not led through anything.
   const whatPlays = useCallback(() => {
@@ -1026,10 +1026,14 @@ export const AudioProvider = ({ children }) => {
     return {
       urls: pieces.length ? [...pieces] : [url].filter(Boolean),
       url,
+      index: pieces.length ? currentChunkIndexRef.current : 0,
       time: el ? el.currentTime : 0,
       rate: el ? el.playbackRate : 1,
       isSounding: !!el && !el.paused && !el.ended,
       hasEnded: !!el && el.ended,
+      // Seconds of the file that are here already, after that place; null when
+      // the browser doesn't say.
+      ahead: loaded ? loaded - el.currentTime : null,
       isLoaded: loaded > 0 && loaded >= el.duration - 0.1,
     };
   }, []);

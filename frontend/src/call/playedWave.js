@@ -1,7 +1,7 @@
-// The same line for speech that a player plays from files: Loore's closing words
-// (ClosingSound.js). The player's sound isn't led through anything, since that
-// can silence it (Safari, a locked phone, Bluetooth). The files are looked at a
-// second time, and the player only says where it is.
+// The same line for speech that a player plays from files: Loore's replies on the
+// Voice page (PlayedSound.js). The player's sound isn't led through anything,
+// since that can silence it (Safari, a locked phone, Bluetooth). The files are
+// looked at a second time, and the player only says where it is.
 import {
   POINTS, POINT_MS, SILENT, isHigh, peakOf,
 } from './wave';
@@ -10,7 +10,9 @@ import {
 const JUMP_S = 0.15; // further from where it should be, the player was moved
 const PULL = 0.1; // nearer, the line is led there slowly: a player's time is coarse
 const STANDS_MS = 200; // a time that doesn't change for so long: nothing sounds
-const DECODES_AT = 44100; // samples a second; older Safari decodes at no less
+// Samples a second: enough for the height of a voice, and a long file takes a
+// third of the room. Older Safari decodes at no less than the second.
+const DECODES_AT = [16000, 44100];
 
 // The highest and the lowest sample of each POINT_MS of a file.
 export function pointsOf(samples, sampleRate) {
@@ -29,14 +31,20 @@ export function pointsOf(samples, sampleRate) {
 // The points of a file that the player plays, too: from the browser's cache
 // where it has the file already.
 export async function lookAt(url) {
-  const answer = await fetch(url, { credentials: 'include', cache: 'force-cache' });
+  const answer = await fetch(url, {
+    credentials: 'include', cache: 'force-cache', priority: 'low',
+  });
   if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
   const file = await answer.arrayBuffer();
   const Context = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  // Nothing sounds in this one.
+  let context;
+  try { context = new Context(1, 1, DECODES_AT[0]); } catch (e) {
+    context = new Context(1, 1, DECODES_AT[1]);
+  }
   const sound = await new Promise((resolve, reject) => {
-    // Nothing sounds in this one. The older form with callbacks: every Safari
-    // has it.
-    const decoding = new Context(1, 1, DECODES_AT).decodeAudioData(file, resolve, reject);
+    // The older form with callbacks: every Safari has it.
+    const decoding = context.decodeAudioData(file, resolve, reject);
     if (decoding && decoding.catch) decoding.catch(reject);
   });
   return pointsOf(sound.getChannelData(0), sound.sampleRate);

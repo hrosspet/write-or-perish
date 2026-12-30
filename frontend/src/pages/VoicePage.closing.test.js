@@ -109,12 +109,14 @@ test('while they play, one place holds the sound, above the player', async () =>
     closing: { line: false, text: 'Good.' },
     audio: {
       isPlaying: true, pause: jest.fn(), play: jest.fn(), chapterStartTime: () => 0, totalDuration: 5,
-      whatPlays: () => ({ urls: [], url: null, time: 0, rate: 1 }),
+      whatPlays: () => ({
+        urls: [], url: null, index: 0, time: 0, rate: 1, ahead: null,
+      }),
     },
   };
   const { container } = render(page());
   await screen.findByRole('button', { name: 'Continue' });
-  const sound = container.querySelector('.call-closing-sound');
+  const sound = container.querySelector('.call-played');
   expect(sound.nextElementSibling).toContainElement(screen.getByTitle('Skip back 10s'));
   expect(sound.previousElementSibling).toHaveTextContent('Good.');
 });

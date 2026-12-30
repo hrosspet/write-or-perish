@@ -135,8 +135,24 @@ describe('the second look at a file', () => {
     }));
     window.OfflineAudioContext = function OfflineAudioContext() { this.decodeAudioData = decode; };
     expect([...(await lookAt('/a.mp3')).high]).toEqual([0.5]);
-    expect(global.fetch).toHaveBeenCalledWith('/a.mp3', { credentials: 'include', cache: 'force-cache' });
+    expect(global.fetch).toHaveBeenCalledWith('/a.mp3', {
+      credentials: 'include', cache: 'force-cache', priority: 'low',
+    });
     expect(decode.mock.calls[0][0]).toBe('file');
+  });
+
+  test('an older Safari decodes at its own rate', async () => {
+    global.fetch = jest.fn(async () => ({ ok: true, arrayBuffer: async () => 'file' }));
+    const rates = [];
+    window.OfflineAudioContext = function OfflineAudioContext(channels, length, rate) {
+      rates.push(rate);
+      if (rate < 44100) throw new DOMException('no', 'NotSupportedError');
+      this.decodeAudioData = (data, done) => done({
+        getChannelData: () => Float32Array.of(0.5), sampleRate: rate,
+      });
+    };
+    expect([...(await lookAt('/a.mp3')).high]).toEqual([0.5]);
+    expect(rates).toEqual([16000, 44100]);
   });
 
   test('a file that is not there, or can not be read', async () => {
